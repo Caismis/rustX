@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 #[derive(Clone)]
 pub(crate) struct FleetManager {
+    pub(super) authorities: Arc<super::super::peer::Authorities>,
     pub(super) catalog: Arc<tokio::sync::Mutex<super::super::session::SessionCatalog>>,
     pub(super) registry: Arc<dyn Fn() -> Option<Arc<RuntimeRegistry>> + Send + Sync>,
     pub(super) fleet_delivery: Arc<super::fleet_delivery::Delivery>,
@@ -109,6 +110,7 @@ impl SessionRuntimeManager {
     pub(crate) fn fleet_manager(&self) -> FleetManager {
         let registry = Arc::downgrade(&self.registry);
         FleetManager {
+            authorities: self.sessions.authorities.clone(),
             catalog: self.sessions.catalog.clone(),
             registry: Arc::new(move || registry.upgrade()),
             fleet_delivery: self.fleet_delivery.clone(),
@@ -211,7 +213,10 @@ impl SessionRuntimeManager {
         RuntimeManagerError,
     > {
         let catalog = self.sessions.catalog.lock().await;
-        if fleet::binding(&catalog.product, session)
+        if self
+            .sessions
+            .authorities
+            .binding(session)
             .map_err(error)?
             .is_some_and(|bound| &bound != id)
         {
@@ -220,17 +225,49 @@ impl SessionRuntimeManager {
         Ok(catalog)
     }
 
+    /// Fence admission before checking the selected source. A history-only
+    /// branch may have no resident runtime. An attached switch must match it.
     pub(crate) async fn begin_switch(
         &self,
         session: &SessionId,
-    ) -> Result<impl Drop + use<>, RuntimeManagerError> {
-        let catalog = self.sessions.catalog.lock().await;
-        catalog.require_unbound(session).map_err(error)?;
-        let mut state = self.registry.0.lock().expect("registry mutex");
-        if !state.retiring_sessions.insert(session.clone()) {
-            return Err(error("Session retirement already owns admission"));
-        }
-        Ok(SwitchGuard(self.registry.clone(), session.clone()))
+        expected: Option<(&ConversationId, super::RuntimeIncarnationId)>,
+    ) -> Result<(impl Drop + use<>, Option<crate::runtime::SessionDriver>), RuntimeManagerError>
+    {
+        let (guard, resident) = {
+            let catalog = self.sessions.catalog.lock().await;
+            catalog.require_unbound(session).map_err(error)?;
+            let mut state = self.registry.0.lock().expect("registry mutex");
+            let resident = match state.by_session.get(session) {
+                None if expected.is_none() => None,
+                Some(id) => match state.entries.get(id) {
+                    Some(super::Entry::Loaded(runtime))
+                        if expected
+                            .is_none_or(|source| source == (id, runtime.identity.incarnation)) =>
+                    {
+                        Some(runtime.clone())
+                    }
+                    _ => return Err(RuntimeManagerError::StaleIncarnation),
+                },
+                None => return Err(RuntimeManagerError::StaleIncarnation),
+            };
+            if !state.retiring_sessions.insert(session.clone()) {
+                return Err(error("Session retirement already owns admission"));
+            }
+            (
+                SwitchGuard(self.registry.clone(), session.clone()),
+                resident,
+            )
+        };
+        let Some(resident) = resident else {
+            return Ok((guard, None));
+        };
+        let runtime = resident
+            .shutdown_runtime()
+            .ok_or(RuntimeManagerError::StaleIncarnation)?;
+        runtime
+            .idle_epoch()
+            .map_err(|reason| error(format!("Thread is busy: {reason:?}")))?;
+        Ok((guard, runtime.has_input_hooks().then_some(runtime)))
     }
 }
 

@@ -1,16 +1,16 @@
 #![allow(clippy::too_many_lines)]
 use super::*;
-use crate::durable::CanonicalStore;
-use crate::durable::SqliteConversationStore;
+
 use crate::local_runtime::session::{SessionPersistentState, deletion::SessionDeleteResult};
 use crate::local_runtime::session_controller::SessionController;
 use crate::local_runtime::session_runtime_manager::SessionRuntimeManager;
-use crate::message::types::{
+use crate::runtime::driver::Gate;
+use crate::runtime::identity::MessageId;
+use rustx_model::uploads::UploadProjectionResolver;
+use rustx_session::Session;
+use rustx_transcript::message::types::{
     InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
 };
-use crate::model::uploads::UploadProjectionResolver;
-use crate::runtime::conversation_runtime::Gate;
-use crate::runtime::identity::MessageId;
 use std::cell::RefCell;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
@@ -116,14 +116,8 @@ async fn create_session(
 
 async fn pending_destination(controller: &SessionController) -> SessionId {
     let catalog = controller.catalog.lock().await;
-    assert_eq!(catalog.document.private_sessions.len(), 1);
-    catalog
-        .document
-        .private_sessions
-        .iter()
-        .next()
-        .unwrap()
-        .clone()
+    let [id]: [SessionId; 1] = catalog.pending_copies().unwrap().try_into().unwrap();
+    id
 }
 fn file(name: &str, bytes: &[u8]) -> UploadFile {
     UploadFile {
@@ -145,9 +139,11 @@ fn user(id: &str, refs: &[UploadedFile]) -> MessageBlock {
         content: refs
             .iter()
             .map(|f| UserContentBlock::UploadedFile(f.file.clone()))
-            .chain([UserContentBlock::Text(crate::message::content::TextBlock {
-                text: "Body\n unchanged  ".into(),
-            })])
+            .chain([UserContentBlock::Text(
+                rustx_transcript::message::content::TextBlock {
+                    text: "Body\n unchanged  ".into(),
+                },
+            )])
             .collect(),
     })
 }
@@ -388,11 +384,8 @@ async fn commit_gate_receipts_restart_concurrency_and_failed_turn_are_independen
             .is_err()
     );
     let access = controller.acquire_session(&a.id, None).await.unwrap();
-    let store = SqliteConversationStore::open_existing(
-        a.active_conversation_id.clone(),
-        &access.database_path,
-    )
-    .unwrap();
+    let store =
+        Session::open_existing(a.active_conversation_id.clone(), &access.database_path).unwrap();
     assert!(
         store.load_canonical().unwrap().is_empty(),
         "upload/failed receipt admission creates no User message"
@@ -461,8 +454,7 @@ async fn fork_shares_only_the_cut_and_last_owner_reclaims_the_batch() {
         .unwrap();
     let access = controller.acquire_session(&source.id, None).await.unwrap();
     let store =
-        SqliteConversationStore::open(source.active_conversation_id.clone(), &access.database_path)
-            .unwrap();
+        Session::open(source.active_conversation_id.clone(), &access.database_path).unwrap();
     store
         .append_canonical(&user("first", &[uploaded[0].clone(), uploaded[0].clone()]))
         .unwrap();
@@ -478,7 +470,13 @@ async fn fork_shares_only_the_cut_and_last_owner_reclaims_the_batch() {
     let mut offline = controller.clone();
     offline.execution = None;
     let destination = offline
-        .fork_session(&source.id, None, full_revision, &MessageId::new("boundary"))
+        .fork_session(
+            uuid::Uuid::new_v4(),
+            &source.id,
+            None,
+            full_revision,
+            &MessageId::new("boundary"),
+        )
         .await
         .unwrap()
         .session;
@@ -501,29 +499,34 @@ async fn fork_shares_only_the_cut_and_last_owner_reclaims_the_batch() {
         .acquire_session(&destination.id, None)
         .await
         .unwrap();
-    let store = SqliteConversationStore::open(
+    let store = Session::open(
         destination.active_conversation_id.clone(),
         &access.database_path,
     )
     .unwrap();
-    let messages = crate::model::input::canonical_input(&store.load_canonical().unwrap());
-    let projection =
-        SessionUploadResolver::new(root.path(), destination.active_conversation_id.clone())
-            .resolve(&messages)
-            .unwrap();
+    let messages = rustx_model::input::canonical_input(&store.load_canonical().unwrap());
+    let projection = SessionUploadResolver::for_session(root.path(), destination.id.clone())
+        .resolve(&messages)
+        .unwrap();
     assert_eq!(Path::new(&projection.files[0].path), destination_path);
     store.append_canonical(&user("next", &[])).unwrap();
     let revision = store.load_head().unwrap().revision;
     drop(store);
     drop(access);
     let third = offline
-        .fork_session(&destination.id, None, revision, &MessageId::new("next"))
+        .fork_session(
+            uuid::Uuid::new_v4(),
+            &destination.id,
+            None,
+            revision,
+            &MessageId::new("next"),
+        )
         .await
         .unwrap()
         .session;
     std::fs::write(&projection.files[0].path, b"edited by B").unwrap();
     assert_eq!(std::fs::read(destination_path).unwrap(), b"edited by B");
-    let projected = SessionUploadResolver::new(root.path(), third.active_conversation_id.clone())
+    let projected = SessionUploadResolver::for_session(root.path(), third.id.clone())
         .resolve(&messages)
         .unwrap();
     assert_eq!(
@@ -561,14 +564,19 @@ async fn racing_last_owners_freeze_one_batch_and_retry_after_lost_cleanup_ack() 
         .unwrap();
     let access = controller.acquire_session(&source.id, None).await.unwrap();
     let store =
-        SqliteConversationStore::open(source.active_conversation_id.clone(), &access.database_path)
-            .unwrap();
+        Session::open(source.active_conversation_id.clone(), &access.database_path).unwrap();
     store.append_canonical(&user("boundary", &files)).unwrap();
     let revision = store.load_head().unwrap().revision;
     drop(store);
     drop(access);
     let other = controller
-        .fork_session(&source.id, None, revision, &MessageId::new("boundary"))
+        .fork_session(
+            uuid::Uuid::new_v4(),
+            &source.id,
+            None,
+            revision,
+            &MessageId::new("boundary"),
+        )
         .await
         .unwrap()
         .session;
@@ -924,7 +932,7 @@ async fn same_session_branch_shares_uploads_and_private_session_claim_recovers_a
         .await
         .unwrap();
     let access = controller.acquire_session(&session.id, None).await.unwrap();
-    let store = SqliteConversationStore::open(
+    let store = Session::open(
         session.active_conversation_id.clone(),
         &access.database_path,
     )
@@ -972,6 +980,7 @@ async fn same_session_branch_shares_uploads_and_private_session_claim_recovers_a
     let fork = tokio::spawn(async move {
         worker
             .fork_session(
+                uuid::Uuid::new_v4(),
                 &session.id,
                 Some(&session.active_node),
                 revision,
@@ -993,15 +1002,15 @@ async fn same_session_branch_shares_uploads_and_private_session_claim_recovers_a
     drop(manager);
     let manager = open_manager(root.path());
     assert!(!staged_root.exists());
-    assert!(
+    assert_eq!(
         manager
             .session_controller()
             .catalog
             .lock()
             .await
-            .document
-            .private_sessions
-            .is_empty()
+            .pending_copies()
+            .unwrap(),
+        []
     );
     assert_eq!(std::fs::read(&uploaded[0].path).unwrap(), b"bytes");
 }
@@ -1060,7 +1069,11 @@ async fn ancestor_swap_before_readiness_fails_closed_and_remains_owned() {
 
 #[tokio::test]
 async fn context_estimates_the_same_rendering_as_provider_input() {
-    use crate::context::{ContextConfig, ContextEngine, DefaultTokenEstimator, TokenEstimator};
+    use {
+        crate::context::ContextEngine,
+        rustx_host::tokens::{DefaultTokenEstimator, TokenEstimator},
+        rustx_model::context::engine::ContextConfig,
+    };
     let root = tempdir().unwrap();
     let workspace = tempdir().unwrap();
     let manager = open_manager(root.path());
@@ -1074,7 +1087,7 @@ async fn context_estimates_the_same_rendering_as_provider_input() {
         )
         .await
         .unwrap();
-    let canonical = crate::model::input::canonical_input(&[user("input", &files)]);
+    let canonical = rustx_model::input::canonical_input(&[user("input", &files)]);
     let estimator = Arc::new(DefaultTokenEstimator);
     let mut engine = ContextEngine::new(
         ContextConfig {
@@ -1085,10 +1098,7 @@ async fn context_estimates_the_same_rendering_as_provider_input() {
         estimator.clone(),
     )
     .unwrap();
-    let owner = Arc::new(SessionUploadResolver::new(
-        root.path(),
-        session.active_conversation_id,
-    ));
+    let owner = Arc::new(SessionUploadResolver::for_session(root.path(), session.id));
     engine.set_upload_resolver(owner.clone());
     let mut rendered = canonical.clone();
     owner
@@ -1101,7 +1111,7 @@ async fn context_estimates_the_same_rendering_as_provider_input() {
         .prepare_media(
             &selected,
             &selected,
-            &crate::runtime::CancellationSignal::new(),
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
         )
         .await
         .unwrap();
@@ -1128,8 +1138,7 @@ async fn missing_file_does_not_block_fork_and_deletion_cannot_pass_publication()
         .unwrap();
     let access = controller.acquire_session(&source.id, None).await.unwrap();
     let store =
-        SqliteConversationStore::open(source.active_conversation_id.clone(), &access.database_path)
-            .unwrap();
+        Session::open(source.active_conversation_id.clone(), &access.database_path).unwrap();
     store.append_canonical(&user("input", &files)).unwrap();
     store.append_canonical(&user("next", &[])).unwrap();
     let revision = store.load_head().unwrap().revision;
@@ -1148,7 +1157,13 @@ async fn missing_file_does_not_block_fork_and_deletion_cannot_pass_publication()
     let id = source.id.clone();
     let fork = tokio::spawn(async move {
         worker
-            .fork_session(&id, None, revision, &MessageId::new("next"))
+            .fork_session(
+                uuid::Uuid::new_v4(),
+                &id,
+                None,
+                revision,
+                &MessageId::new("next"),
+            )
             .await
     });
     tokio::task::spawn_blocking(move || gate.wait_entered())
@@ -1181,7 +1196,13 @@ async fn missing_file_does_not_block_fork_and_deletion_cannot_pass_publication()
         .unwrap();
     assert!(
         controller
-            .fork_session(&source.id, None, revision, &MessageId::new("next"))
+            .fork_session(
+                uuid::Uuid::new_v4(),
+                &source.id,
+                None,
+                revision,
+                &MessageId::new("next")
+            )
             .await
             .is_err()
     );
@@ -1240,7 +1261,7 @@ async fn uploads_cannot_nest_inside_another_sessions_cleanup_root() {
 
 #[tokio::test]
 async fn branch_publication_faults_preserve_commit_semantics_and_only_discard_private_nodes() {
-    for after_rename in [false, true] {
+    for committed in [false, true] {
         let root = tempdir().unwrap();
         let workspace = tempdir().unwrap();
         let manager = open_manager(root.path());
@@ -1256,11 +1277,8 @@ async fn branch_publication_faults_preserve_commit_semantics_and_only_discard_pr
             .await
             .unwrap();
         let access = controller.acquire_session(&source.id, None).await.unwrap();
-        let store = SqliteConversationStore::open(
-            source.active_conversation_id.clone(),
-            &access.database_path,
-        )
-        .unwrap();
+        let store =
+            Session::open(source.active_conversation_id.clone(), &access.database_path).unwrap();
         store
             .append_canonical(&user("first", &source_files))
             .unwrap();
@@ -1294,33 +1312,35 @@ async fn branch_publication_faults_preserve_commit_semantics_and_only_discard_pr
             .find(|p| !existing.contains(p))
             .unwrap();
         assert!(controller.catalog.try_lock().is_ok());
-        if after_rename {
-            controller
-                .catalog
-                .lock()
-                .await
-                .arm_write_fault_after_rename();
-        } else {
-            controller
-                .catalog
-                .lock()
-                .await
-                .arm_write_fault_before_rename();
+        let catalog_path = root.path().join("sessions/catalog.json");
+        let original = std::fs::read(&catalog_path).unwrap();
+        if !committed {
+            let db = controller.catalog.lock().await.database_path(&source.id);
+            rusqlite::Connection::open(db)
+                .unwrap()
+                .execute_batch(
+                    "CREATE TRIGGER fail_selection BEFORE UPDATE ON session_records
+                 WHEN NEW.kind='tree_head' BEGIN SELECT RAISE(ABORT,'cancel tree'); END;",
+                )
+                .unwrap();
         }
         drop(release);
         let result = branch.await.unwrap();
-        if after_rename {
+        assert_eq!(std::fs::read(&catalog_path).unwrap(), original);
+        if committed {
             let result = result.unwrap();
-            assert!(result.durability_diagnostic.is_some());
+            assert!(result.durability_diagnostic.is_none());
             assert_eq!(result.session.node_count, 2);
             assert!(staged.exists());
+            let reopened = super::super::SessionCatalog::open_existing(root.path())
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                reopened.snapshot(&source.id).unwrap().active_node,
+                result.session.active_node
+            );
         } else {
-            assert!(matches!(
-                result,
-                Err(SessionError::CatalogCommit {
-                    error: super::super::CatalogCommitError::NotCommitted { .. }
-                })
-            ));
+            assert!(matches!(result, Err(SessionError::Store(_))));
             assert_eq!(controller.read_session(&source.id).await.unwrap(), before);
             assert!(!staged.exists());
             assert_eq!(
@@ -1331,14 +1351,9 @@ async fn branch_publication_faults_preserve_commit_semantics_and_only_discard_pr
         assert_eq!(std::fs::read(&source_files[0].path).unwrap(), b"source");
         assert_eq!(std::fs::read(&other_files[0].path).unwrap(), b"other");
         assert!(controller.read_session(&other.id).await.is_ok());
-        assert!(
-            controller
-                .catalog
-                .lock()
-                .await
-                .document
-                .private_sessions
-                .is_empty()
+        assert_eq!(
+            controller.catalog.lock().await.pending_copies().unwrap(),
+            []
         );
     }
 }
@@ -1358,15 +1373,14 @@ async fn restored_editor_uploads_are_ordered_owned_and_prepared_before_publicati
         let body = "\n Please analyze it.  \r\n";
         let content = vec![
             UserContentBlock::UploadedFile(files[0].file.clone()),
-            UserContentBlock::Text(crate::message::content::TextBlock { text: body.into() }),
+            UserContentBlock::Text(rustx_transcript::message::content::TextBlock {
+                text: body.into(),
+            }),
             UserContentBlock::UploadedFile(files[1].file.clone()),
         ];
         let access = controller.acquire_session(&source.id, None).await.unwrap();
-        let store = SqliteConversationStore::open(
-            source.active_conversation_id.clone(),
-            &access.database_path,
-        )
-        .unwrap();
+        let store =
+            Session::open(source.active_conversation_id.clone(), &access.database_path).unwrap();
         let MessageBlock::User(mut input) = user("boundary", &[]) else {
             unreachable!()
         };
@@ -1382,16 +1396,16 @@ async fn restored_editor_uploads_are_ordered_owned_and_prepared_before_publicati
         let id = source.id.clone();
         let node = source.active_node.clone();
         let fork = tokio::spawn(async move {
-            worker
-                .copy_lineage(
-                    &id,
-                    Some(&node),
-                    revision,
-                    &MessageId::new("boundary"),
-                    tree,
-                    crate::local_runtime::session::LineageSide::Before,
-                )
-                .await
+            let message = MessageId::new("boundary");
+            if tree {
+                worker
+                    .branch_session_node(&id, &node, revision, &message)
+                    .await
+            } else {
+                worker
+                    .fork_session(uuid::Uuid::new_v4(), &id, Some(&node), revision, &message)
+                    .await
+            }
         });
         tokio::task::spawn_blocking(move || gate.wait_entered())
             .await

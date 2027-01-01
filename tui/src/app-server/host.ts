@@ -1,5 +1,5 @@
 import {threadStatusText, statusPage, statusPageSize, ThreadStatusNotifications} from '../../../protocol/app-server/thread-status.ts';
-import type {Request1, ThreadStatusEntry} from '../../../protocol/app-server/v108.ts';
+import type {Request1, ThreadStatusEntry} from '../../../protocol/app-server/v109.ts';
 import { readSourceRepairFields, type SourceRepairRead } from '../../../protocol/app-server/source-observation.ts';
 import { materializeSettings } from '../../../protocol/app-server/settings-observation.ts';
 import { readEditor, type RestoredEditor } from '../../../protocol/app-server/editor.ts';
@@ -42,7 +42,7 @@ import {
 } from "../protocol/app-server.ts";
 import type { SourceRepairObservation } from "../presentation/source-repairs.ts";
 import { laterRepairSequence, retainSourceRepair, sourceRepairDecision, sourceRepairKey } from "../../../protocol/app-server/source-repair.ts";
-import { AppServerClient, AppServerRequestError } from "./client.ts";
+import { AppServerClient, AppServerRequestError, UncertainOutcomeError } from "./client.ts";
 import {
   AppServerChild,
   type AppServerChildOptions,
@@ -552,7 +552,7 @@ export class AppServerHost {
       throw error;
     }
     this.#failedInitializations.delete(sessionId);
-    if (!session.released) await this.repairInputReceipts(session);
+
     if (session.released || session.serverClosed || this.#sessions.get(sessionId) !== session) {
       this.#forgetSession(session);
       throw new Error('Session attachment retired during initialization.');
@@ -576,27 +576,13 @@ export class AppServerHost {
 
   /** Local operation ownership survives a socket, including rejection before
    * close listeners run. Authority and Conversation are never inferred anew. */
-  inheritInputUncertainty(previous: AppServerHost): void {
+  inheritInputUncertainty(previous: AppServerHost): Promise<void> {
     this.client.inputReceipts=previous.client.inputReceipts;
-  }
-
-  async repairInputReceipts(session: AppServerSession): Promise<void> {
-    const target=session.target,authorityId=this.authorityId,receipts=this.client.inputReceipts;
-    for(const record of [...receipts.records.values()]) {
-      if(record.authorityId!==authorityId||record.conversationId!==target.conversation_id)continue;
-      try {
-        const result=await this.client.call('inbound/submissionLookup',{target,inputId:record.inputId},'inbound_submission');
-        if ((result.gate?.status === 'rejected' || result.gate?.status === 'unconsumed') && !session.released && !session.serverClosed && this.authorityId === authorityId) {
-          receipts.release(authorityId,target.conversation_id,record.inputId);
-        }
-        if(result.acceptance&&!session.released&&!session.serverClosed&&this.authorityId===authorityId)
-          receipts.accepted(authorityId,target.conversation_id,record.inputId,result.acceptance);
-      } catch {  }
-    }
+    return this.client.repairInputReceipts();
   }
 
   /** User-confirmed branch switch; the manager owns native retirement. */
-  openNode(sessionId: SessionId, nodeId: SessionNodeId, onSwitched?: () => void): Promise<AppServerSession> {
+  openNode(sessionId: SessionId, nodeId: SessionNodeId, onSwitched?: (threadId?: string) => void): Promise<AppServerSession> {
     return this.#sequence(sessionId, async () => {
       const existing = this.#sessions.get(sessionId);
       let threadId: string | undefined;
@@ -604,7 +590,7 @@ export class AppServerHost {
         threadId = (await existing.switchNode(nodeId)).active_conversation_id;
         this.#forgetSession(existing);
       }
-      onSwitched?.();
+      onSwitched?.(threadId);
       return this.#attach(sessionId, nodeId, undefined, threadId);
     });
   }
@@ -663,7 +649,7 @@ export class AppServerHost {
 
   async retryInitialization(sessionId: SessionId, nodeId: SessionNodeId): Promise<void> {
     if (!this.#failedInitializations.has(sessionId)) return;
-    await this.client.call('session/retryInitialization', { session_id: sessionId, node_id: nodeId }, 'submission_intent_accepted');
+    await this.client.call('session/retryInitialization', { session_id: sessionId, node_id: nodeId }, 'initialization_retry_accepted');
     this.#failedInitializations.delete(sessionId);
   }
 
@@ -688,11 +674,6 @@ export class AppServerHost {
         "session_transition",
       ),
     );
-  }
-
-  /** First Send may arrive while an early attachment is still preparing. */
-  async submissionIntent(sessionId: SessionId, nodeId: SessionNodeId): Promise<void> {
-    await this.client.call('session/submissionIntent', { session_id: sessionId, node_id: nodeId }, 'submission_intent_accepted');
   }
 
   async renameSession(
@@ -726,22 +707,51 @@ export class AppServerHost {
   async forkSession(
     sessionId: SessionId,
     surfaceRevision: SurfaceRevision,
-    boundary: import("../../../protocol/app-server/v108.ts").CanonicalContentLocator,
+    boundary: import("../../../protocol/app-server/v109.ts").CanonicalContentLocator,
     nodeId?: SessionNodeId,
   ): Promise<SessionTransition> {
-    return transitionOf(this.client,
-      await this.client.call(
-        "thread/fork",
-        {
-          session_id: sessionId,
-          node_id: nodeId ?? null,
-          surface_revision: surfaceRevision,
-          side: "before",
-          boundary,
-        },
-        "session_transition",
-      ),
-    );
+    const correlation = crypto.randomUUID();
+    this.#forks.set(correlation, sessionId);
+    const result = await this.client.call("thread/fork", {
+      numbered_title: false,
+      session_id: sessionId,
+      correlation,
+      node_id: nodeId ?? null,
+      surface_revision: surfaceRevision,
+      side: "before",
+      boundary,
+    }, "session_transition").catch(async error => {
+      if (!(error instanceof UncertainOutcomeError || (error instanceof AppServerRequestError &&
+        (error.kind === "outcome_unknown" || error.kind === "committed_durability_uncertain")))) {
+        this.#forks.delete(correlation);
+        throw error;
+      }
+      const receipt = await this.#forkReceipt(sessionId, correlation);
+      if (!receipt) throw error;
+      return receipt;
+    });
+    this.#forks.delete(correlation);
+    return transitionOf(this.client, result);
+  }
+
+  #forks = new Map<string, SessionId>();
+
+  async #forkReceipt(session_id: SessionId, correlation: string) {
+    if (this.client.closed) return;
+    const result = await this.client.call("session/forkReceipt", { session_id, correlation },
+      ["session_transition", "fork_receipt_missing"]).catch(() => undefined);
+    if (result?.type === "session_transition") return result;
+  }
+
+  async inheritForkUncertainty(previous: AppServerHost): Promise<SessionId[]> {
+    if (previous.client.authorityId !== this.client.authorityId) return [];
+    this.#forks = previous.#forks;
+    const confirmed: SessionId[] = [];
+    for (const [correlation, sessionId] of this.#forks) {
+      const receipt = await this.#forkReceipt(sessionId, correlation);
+      if (receipt && this.#forks.delete(correlation)) confirmed.push(receipt.session.id);
+    }
+    return confirmed;
   }
 
   /** Creates a branch node inside the same Session graph. */
@@ -749,7 +759,7 @@ export class AppServerHost {
     sessionId: SessionId,
     nodeId: SessionNodeId,
     surfaceRevision: SurfaceRevision,
-    boundary: import("../../../protocol/app-server/v108.ts").CanonicalContentLocator,
+    boundary: import("../../../protocol/app-server/v109.ts").CanonicalContentLocator,
   ): Promise<SessionTransition> {
     return transitionOf(this.client,
       await this.client.call(
@@ -852,7 +862,7 @@ export class AppServerHost {
 
 async function transitionOf(client: AppServerClient, result: {
   session: SessionSnapshot;
-  editor?: import('../../../protocol/app-server/v108.ts').EditorLocator | null;
+  editor?: import('../../../protocol/app-server/v109.ts').EditorLocator | null;
   durability_diagnostic?: string | null;
 }): Promise<SessionTransition> {
   return {

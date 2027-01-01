@@ -2,13 +2,15 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use futures_util::future::BoxFuture;
-use rustx::context::{
-    ContextError, ContextErrorKind, ContextSummarizer, SummaryRequest, TokenEstimator,
-};
-use rustx::message::types::MessageBlock;
-use rustx::model::ModelInputMessage;
-use rustx::tools::types::ModelToolDefinition;
+use rustx_model::input::ModelInputMessage;
+use rustx_transcript::message::types::MessageBlock;
+use rustx_transcript::tools::types::ModelToolDefinition;
 use tokio::sync::watch;
+use {
+    rustx::context::{ContextSummarizer, SummaryRequest},
+    rustx_host::tokens::TokenEstimator,
+    rustx_model::context::error::{ContextError, ContextErrorKind},
+};
 
 #[derive(Debug, Clone)]
 pub enum FakeSummaryStep {
@@ -71,7 +73,7 @@ impl ContextSummarizer for FakeContextSummarizer {
     fn operation(
         &self,
         budget: rustx::context::compaction_budget::CompactionBudget,
-        cancellation: rustx::runtime::CancellationSignal,
+        cancellation: rustx_transcript::runtime::cancellation::CancellationSignal,
     ) -> Result<Box<dyn rustx::context::summarizer::SummaryOperation>, ContextError> {
         Ok(Box::new(FakeSummaryOperation {
             summarizer: self.clone(),
@@ -84,7 +86,7 @@ impl ContextSummarizer for FakeContextSummarizer {
 struct FakeSummaryOperation {
     summarizer: FakeContextSummarizer,
     budget: rustx::context::compaction_budget::CompactionBudget,
-    cancellation: rustx::runtime::CancellationSignal,
+    cancellation: rustx_transcript::runtime::cancellation::CancellationSignal,
 }
 
 impl rustx::context::summarizer::SummaryOperation for FakeSummaryOperation {
@@ -103,7 +105,7 @@ impl rustx::context::summarizer::SummaryOperation for FakeSummaryOperation {
     }
     fn authorize_commit(
         &self,
-    ) -> Result<rustx::runtime::cancellation::CompactionCommitGrant, ContextError> {
+    ) -> Result<rustx_transcript::runtime::cancellation::CompactionCommitGrant, ContextError> {
         self.cancellation
             .authorize_compaction_commit_with(self.budget.operation_id().clone(), || {
                 self.budget.check(&self.cancellation).is_ok()
@@ -128,7 +130,7 @@ impl rustx::context::summarizer::SummaryOperation for FakeSummaryOperation {
 
 struct FakePreparedSummary {
     summarizer: FakeContextSummarizer,
-    cancellation: rustx::runtime::CancellationSignal,
+    cancellation: rustx_transcript::runtime::cancellation::CancellationSignal,
     budget: rustx::context::compaction_budget::CompactionBudget,
 }
 
@@ -136,7 +138,7 @@ impl rustx::context::summarizer::PreparedSummary for FakePreparedSummary {
     fn summarize(
         self: Box<Self>,
         request: SummaryRequest,
-        _cut: Option<rustx::context::resources::ResourceReadCut>,
+        _cut: Option<rustx_model::context::resources::ResourceReadCut>,
     ) -> BoxFuture<'static, Result<rustx::context::summarizer::SummaryGeneration, ContextError>>
     {
         self.summarizer
@@ -211,7 +213,7 @@ impl TokenEstimator for ScriptedEstimator {
     }
 
     fn estimate_conversation_input(&self, messages: &[MessageBlock]) -> u64 {
-        let messages = rustx::model::input::canonical_input(messages);
+        let messages = rustx_model::input::canonical_input(messages);
         self.items_estimate(&messages)
     }
 }
@@ -223,15 +225,15 @@ impl ScriptedEstimator {
             .map(|message| match message {
                 ModelInputMessage::Canonical(message) => self.message_estimate(message),
                 ModelInputMessage::Derived(derived) => match &derived.message {
-                    rustx::model::projected::ProjectedMessage::User { content, .. }
-                        if derived.transformations.contains(
-                            &rustx::model::projected::SemanticTransformation::Summary,
-                        ) =>
+                    rustx_model::projected::ProjectedMessage::User { content, .. }
+                        if derived
+                            .transformations
+                            .contains(&rustx_model::projected::SemanticTransformation::Summary) =>
                     {
                         content
                             .iter()
                             .filter_map(|b| match b {
-                                rustx::message::types::UserContentBlock::Text(t) => {
+                                rustx_transcript::message::types::UserContentBlock::Text(t) => {
                                     Some(t.text.len() as u64)
                                 }
                                 _ => None,
@@ -239,9 +241,9 @@ impl ScriptedEstimator {
                             .sum::<u64>()
                             .div_ceil(4)
                     }
-                    rustx::model::projected::ProjectedMessage::User { .. }
-                    | rustx::model::projected::ProjectedMessage::Tool { .. } => self.per_message,
-                    rustx::model::projected::ProjectedMessage::Assistant { content } => {
+                    rustx_model::projected::ProjectedMessage::User { .. }
+                    | rustx_model::projected::ProjectedMessage::Tool { .. } => self.per_message,
+                    rustx_model::projected::ProjectedMessage::Assistant { content } => {
                         content.len() as u64 * self.per_block
                     }
                 },
@@ -257,11 +259,11 @@ impl ScriptedEstimator {
         if let Some(weight) = self.overrides.get(message_id(message).as_str()) {
             *weight
         } else if let MessageBlock::User(user) = message
-            && matches!(user.kind, rustx::message::types::InboundKind::Context(rustx::message::types::ContextKind::NativeEnvironment))
-            && user.content.iter().any(|block| matches!(block, rustx::message::types::UserContentBlock::Text(text) if text.text.starts_with("<system-reminder>\nExecution permission mode:")))
+            && matches!(user.kind, rustx_transcript::message::types::InboundKind::Context(rustx_transcript::message::types::ContextKind::NativeEnvironment))
+            && user.content.iter().any(|block| matches!(block, rustx_transcript::message::types::UserContentBlock::Text(text) if text.text.starts_with("<system-reminder>\nExecution permission mode:")))
         {
             user.content.iter().filter_map(|block| match block {
-                rustx::message::types::UserContentBlock::Text(text) => Some(text.text.len() as u64),
+                rustx_transcript::message::types::UserContentBlock::Text(text) => Some(text.text.len() as u64),
                 _ => None,
             }).sum::<u64>().div_ceil(4)
         } else if let MessageBlock::Assistant(assistant) = message {
@@ -286,18 +288,18 @@ pub fn shared_summarizer(summarizer: FakeContextSummarizer) -> Arc<FakeContextSu
 }
 
 pub(crate) fn checkpoint_fixture(
-    store: &dyn rustx::durable::ConversationStore,
+    store: &rustx_session::Session,
     id: &str,
     retired: usize,
     text: &str,
-) -> rustx::context::checkpoint::CheckpointCandidate {
-    rustx::durable::sqlite::test_support::checkpoint_fixture(store, id, retired, text)
+) -> rustx_model::context::checkpoint::CheckpointCandidate {
+    rustx_session::sqlite::test_support::checkpoint_fixture(store, id, retired, text)
 }
 
 pub(crate) fn checkpoint_commit_fixture(
-    store: &dyn rustx::durable::ConversationStore,
-    candidate: rustx::context::checkpoint::CheckpointCandidate,
+    store: &rustx_session::Session,
+    candidate: rustx_model::context::checkpoint::CheckpointCandidate,
     attempt: Option<rustx::runtime::identity::AttemptId>,
-) -> rustx::durable::projection::ProjectionCommitInput {
-    rustx::durable::sqlite::test_support::checkpoint_commit_fixture(store, candidate, attempt)
+) -> rustx_session::projection::ProjectionCommitInput {
+    rustx_session::sqlite::test_support::checkpoint_commit_fixture(store, candidate, attempt)
 }

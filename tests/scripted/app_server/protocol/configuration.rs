@@ -4,7 +4,7 @@ use super::*;
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn web08_source_and_session_cas_cross_the_real_protocol_boundary() {
     use crate::local_runtime::configuration::settings::SourceMutation;
-    use crate::model::{catalog::ModelRef, session::SessionModelConfig};
+    use {crate::model::session::SessionModelConfig, rustx_declarations::model::catalog::ModelRef};
     bounded(async {
         let f = Fixture::with_session_count(None, 1).await;
         std::fs::write(
@@ -136,13 +136,15 @@ async fn web08_catalog_commit_preserves_admitted_attempt_and_updates_cold_resolu
             .unwrap()["local/a"]
             .clone();
         model.request_params = None;
-        model.default_profile = Some(crate::model::catalog::ModelProfileId::new("old"));
+        model.default_profile = Some(rustx_declarations::model::catalog::ModelProfileId::new(
+            "old",
+        ));
         model.profiles = Some(
             ["old", "new"]
                 .into_iter()
                 .map(|name| {
                     (
-                        crate::model::catalog::ModelProfileId::new(name),
+                        rustx_declarations::model::catalog::ModelProfileId::new(name),
                         crate::model::authoring::Profile {
                             ..Default::default()
                         },
@@ -170,10 +172,12 @@ async fn web08_catalog_commit_preserves_admitted_attempt_and_updates_cold_resolu
             101,
             Method::TurnStart {
                 input_id: uuid::Uuid::new_v4().to_string(),
-                target: target.clone(),
-                content: vec![UserInputBlock::Text(crate::message::content::TextBlock {
-                    text: "request-A".into(),
-                })],
+                target: target.input_target(),
+                content: vec![UserInputBlock::Text(
+                    rustx_transcript::message::content::TextBlock {
+                        text: "request-A".into(),
+                    },
+                )],
             },
         )
         .await;
@@ -202,9 +206,11 @@ async fn web08_catalog_commit_preserves_admitted_attempt_and_updates_cold_resolu
             .unwrap()["local/a"]
             .clone();
         model.max_output_tokens = 2048;
-        model.default_profile = Some(crate::model::catalog::ModelProfileId::new("new"));
+        model.default_profile = Some(rustx_declarations::model::catalog::ModelProfileId::new(
+            "new",
+        ));
         model.profiles.as_mut().unwrap().insert(
-            crate::model::catalog::ModelProfileId::new("new"),
+            rustx_declarations::model::catalog::ModelProfileId::new("new"),
             crate::model::authoring::Profile {
                 max_output_tokens: Some(1024),
                 request_params: crate::toml_authoring::AuthoredRequestParams(
@@ -256,7 +262,7 @@ async fn web08_catalog_commit_preserves_admitted_attempt_and_updates_cold_resolu
             .unwrap();
         let next = prospective
             .models
-            .model(&crate::model::catalog::ModelRef::parse("local/a").unwrap())
+            .model(&rustx_declarations::model::catalog::ModelRef::parse("local/a").unwrap())
             .unwrap();
         let frozen = after.attempt.as_ref().unwrap().model.as_ref().unwrap();
         assert_eq!(next.id.as_str(), "a");
@@ -264,7 +270,7 @@ async fn web08_catalog_commit_preserves_admitted_attempt_and_updates_cold_resolu
         assert_eq!(frozen.primary.max_output_tokens, 4096);
         assert_eq!(next.default_profile.as_ref().unwrap().as_str(), "new");
         assert_eq!(frozen.primary.profile.as_ref().unwrap().as_str(), "old");
-        let new = &next.profiles[&crate::model::catalog::ModelProfileId::new("new")];
+        let new = &next.profiles[&rustx_declarations::model::catalog::ModelProfileId::new("new")];
         assert_eq!(new.request_params["temperature"], 0.8);
         assert_eq!(new.request_params["stop"][0], serde_json::Value::Null);
         assert_eq!(new.max_output_tokens, Some(1024));
@@ -350,7 +356,7 @@ async fn c12_source_read_is_independent_of_concurrent_session_revision() {
         catalog.settings_revision(&f.sessions[1].id).unwrap();
         let (_, mut settings) = catalog.lineage(&id, None).unwrap();
         settings.model = Some(crate::model::session::SessionModelConfig::of(
-            crate::model::catalog::ModelRef::parse("local/b").unwrap(),
+            rustx_declarations::model::catalog::ModelRef::parse("local/b").unwrap(),
         ));
         let next = catalog.replace_settings(&id, revision, settings).unwrap();
         drop(catalog);
@@ -672,7 +678,7 @@ async fn cfg332_workspace_mcp_definition_and_config_have_independent_authoring_o
                 expected_revision: definition.workspace.as_ref().unwrap().revision.clone(),
                 mutation: SourceMutation::Config {
                     mutation: ConfigMutation::Approval {
-                        authored: Some(crate::runtime::ApprovalMode::Plan),
+                        authored: Some(rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::Plan),
                     },
                 },
             },
@@ -737,7 +743,7 @@ async fn t15_source_fields_and_many_small_revisions_page_with_exact_cut_evidence
             .await
             .unwrap();
         let title = crate::local_runtime::authoring::AuxiliaryModelAuthoring::Explicit {
-            model: crate::model::catalog::ModelRef::parse("local/b").unwrap(),
+            model: rustx_declarations::model::catalog::ModelRef::parse("local/b").unwrap(),
             profile: crate::local_runtime::authoring::AuxiliaryProfileAuthoring::ModelDefault {},
             request_params: crate::toml_authoring::AuthoredRequestParams::default(),
             max_output_tokens: Some(crate::local_runtime::authoring::ModelOutput::Limit {
@@ -807,7 +813,7 @@ async fn t15_source_fields_and_many_small_revisions_page_with_exact_cut_evidence
         native.agents.push(
             crate::local_runtime::configuration::settings::AgentSourceView {
                 scope: crate::runtime::resources::SourceScope::User,
-                name: crate::runtime::subagent::SubagentName::parse("title-reader").unwrap(),
+                name: rustx_events::runtime::subagent::SubagentName::parse("title-reader").unwrap(),
                 source: crate::local_runtime::configuration::settings::SourceView {
                     path: "/fixture/title-reader.md".into(),
                     revision: "title-source-v1".into(),
@@ -863,7 +869,7 @@ async fn t15_source_fields_and_many_small_revisions_page_with_exact_cut_evidence
             assert!(reconstructed.insert(name, value).is_none());
         }
         let reconstructed: crate::local_runtime::configuration::settings::SourceSettings =
-            crate::observation::structural_json::decode(serde_json::Value::Object(reconstructed))
+            rustx_observation::structural_json::decode(serde_json::Value::Object(reconstructed))
                 .unwrap();
         assert_eq!(reconstructed, native);
         let response = Response::Success(Box::new(Success {
@@ -1047,11 +1053,11 @@ async fn t15_cold_settings_deferred_value_advances_with_exact_catalog_revision()
             .await
             .unwrap();
         settings.model = Some(crate::model::session::SessionModelConfig::of(
-            crate::model::catalog::ModelRef::parse("local/a").unwrap(),
+            rustx_declarations::model::catalog::ModelRef::parse("local/a").unwrap(),
         ));
         settings.model.as_mut().unwrap().auxiliary =
             crate::model::session::AuxiliaryModelPolicy::Explicit {
-                model: crate::model::catalog::ModelRef::parse("local/b").unwrap(),
+                model: rustx_declarations::model::catalog::ModelRef::parse("local/b").unwrap(),
                 profile: crate::model::AuxiliaryProfileSelection::ModelDefault,
                 request_params: serde_json::from_value(
                     serde_json::json!({"title_payload": "exact"}),
@@ -1093,7 +1099,7 @@ async fn t15_cold_settings_deferred_value_advances_with_exact_catalog_revision()
             offset = next;
         }
         assert_eq!(
-            crate::observation::structural_json::decode::<
+            rustx_observation::structural_json::decode::<
                 crate::local_runtime::session::SessionPersistentState,
             >(serde_json::from_slice(&bytes).unwrap())
             .unwrap(),
@@ -1137,7 +1143,7 @@ async fn t15_effective_configuration_preserves_all_fields_and_advancing_pages() 
             .effective_configuration_observation(&f.sessions[0].id)
             .unwrap();
         let title = crate::model::session::AuxiliaryModelPolicy::Explicit {
-            model: crate::model::catalog::ModelRef::parse("local/b").unwrap(),
+            model: rustx_declarations::model::catalog::ModelRef::parse("local/b").unwrap(),
             profile: crate::model::AuxiliaryProfileSelection::ModelDefault,
             request_params: serde_json::from_value(serde_json::json!({"title_payload": "exact"}))
                 .unwrap(),
@@ -1145,7 +1151,8 @@ async fn t15_effective_configuration_preserves_all_fields_and_advancing_pages() 
         };
         native.effective_model.configured.auxiliary = title.clone();
         let mut title_invocation = native.effective_model.effective.clone().unwrap();
-        title_invocation.model = crate::model::catalog::ModelRef::parse("local/b").unwrap();
+        title_invocation.model =
+            rustx_declarations::model::catalog::ModelRef::parse("local/b").unwrap();
         title_invocation.max_output_tokens = 128;
         native.effective_model.auxiliary =
             Some(crate::model::session::AuxiliaryModelView::Explicit {
@@ -1209,7 +1216,7 @@ async fn t15_effective_configuration_preserves_all_fields_and_advancing_pages() 
             assert!(reconstructed.insert(name, value).is_none());
         }
         let reconstructed: crate::local_runtime::configuration::settings::EffectiveConfiguration =
-            crate::observation::structural_json::decode(serde_json::Value::Object(reconstructed))
+            rustx_observation::structural_json::decode(serde_json::Value::Object(reconstructed))
                 .unwrap();
         assert_eq!(reconstructed, native);
         phases.enter("source revisions pages");

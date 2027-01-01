@@ -2,14 +2,17 @@
 use super::configuration::capture::workspace_identity;
 use super::configuration::*;
 use super::launch::*;
-use super::{LocalConversationRuntime, LocalRuntimeDependencies, LocalRuntimeError};
-use crate::capabilities::{CapabilitySourceState, ToolSourceId};
+use super::{LocalRuntimeDependencies, LocalRuntimeError, LocalSessionDriver};
 use serde_json::json;
 use std::path::Path;
+use {
+    rustx_declarations::capabilities::availability::CapabilitySourceState,
+    rustx_declarations::capabilities::source::ToolSourceId,
+};
 
 async fn compose_admitted(
     launch: &AdmittedSessionConfig,
-) -> Result<LocalConversationRuntime, LocalRuntimeError> {
+) -> Result<LocalSessionDriver, LocalRuntimeError> {
     let controller = super::session_controller::SessionController::open(&launch.runtime_root)?;
     compose_admitted_with_controller(launch, &controller).await
 }
@@ -17,7 +20,7 @@ async fn compose_admitted(
 async fn compose_admitted_with_controller(
     launch: &AdmittedSessionConfig,
     controller: &super::session_controller::SessionController,
-) -> Result<LocalConversationRuntime, LocalRuntimeError> {
+) -> Result<LocalSessionDriver, LocalRuntimeError> {
     use super::session::SessionPersistentState;
     let session = controller
         .create_session(SessionPersistentState::from_input(&launch.input))
@@ -29,7 +32,7 @@ async fn compose_admitted_with_controller(
     super::LocalConversationCore::compose_with_access(
         launch,
         &dependencies,
-        std::sync::Arc::new(crate::runtime::types::SystemClock),
+        std::sync::Arc::new(rustx_transcript::runtime::types::SystemClock),
         registry,
         launch.config().clone(),
         SessionPersistentState::from_input(&launch.input),
@@ -38,7 +41,7 @@ async fn compose_admitted_with_controller(
         &access.database_path,
         access.allocation,
         super::composition::McpInitialSubmission::default(),
-        &crate::runtime::cancellation::CancellationSignal::new(),
+        &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
         &[],
         None,
         None,
@@ -109,7 +112,7 @@ fn cfg279_structured_parameters_check_show_and_project_overlay_are_side_effect_f
         )
         .unwrap();
         for operation in ["config_check", "config_show"] {
-            let ((report, launch), effects) = super::static_effects::measure(|| {
+            let ((report, launch), effects) = rustx_transcript::static_effects::measure(|| {
                 super::diagnostics::inspect(operation, &f.request, &f.host)
             });
             assert_eq!(effects, [0; 11]);
@@ -196,9 +199,9 @@ fn cfg237_check_explain_zero_effects_precise_errors_and_authority() {
         f.project(configuration);
         let file = install_workflow(&f, &source);
         for explain in [false, true] {
-            let (report, effects) = super::static_effects::measure(|| {
+            let (report, effects) = rustx_transcript::static_effects::measure(|| {
                 super::workflow_inspection::inspect(
-                    &crate::runtime::workflow::WorkflowId::parse("example").unwrap(),
+                    &rustx_transcript::runtime::workflow::WorkflowId::parse("example").unwrap(),
                     explain,
                     &f.request,
                     &f.host,
@@ -228,7 +231,7 @@ fn cfg237_check_explain_zero_effects_precise_errors_and_authority() {
     }
     f.project(json!({}));
     install_workflow(&f, "invalid: [");
-    let id = crate::runtime::workflow::WorkflowId::parse("example").unwrap();
+    let id = rustx_transcript::runtime::workflow::WorkflowId::parse("example").unwrap();
     assert_eq!(
         super::workflow_inspection::inspect(&id, true, &f.request, &f.host).validity,
         Validity::Invalid
@@ -236,7 +239,7 @@ fn cfg237_check_explain_zero_effects_precise_errors_and_authority() {
     f.project(config);
 
     for explain in [false, true] {
-        let (report, effects) = super::static_effects::measure(|| {
+        let (report, effects) = rustx_transcript::static_effects::measure(|| {
             super::workflow_inspection::inspect(&id, explain, &f.request, &f.host)
         });
         assert_eq!(effects, [0; 11]);
@@ -279,9 +282,9 @@ fn cfg237_graph_paths_reach_diagnostics_with_zero_side_effects() {
         let source = serde_yaml_ng::to_string(&shape).unwrap();
         let file = install_workflow(&f, &source);
         for explain in [false, true] {
-            let (report, effects) = super::static_effects::measure(|| {
+            let (report, effects) = rustx_transcript::static_effects::measure(|| {
                 super::workflow_inspection::inspect(
-                    &crate::runtime::workflow::WorkflowId::parse("example").unwrap(),
+                    &rustx_transcript::runtime::workflow::WorkflowId::parse("example").unwrap(),
                     explain,
                     &f.request,
                     &f.host,
@@ -324,9 +327,9 @@ block:
     f.mcp(false, json!({"external":{"command":"must-never-spawn"}}));
     f.project(json!({}));
     for explain in [false, true] {
-        let (report, effects) = super::static_effects::measure(|| {
+        let (report, effects) = rustx_transcript::static_effects::measure(|| {
             super::workflow_inspection::inspect(
-                &crate::runtime::workflow::WorkflowId::parse("example").unwrap(),
+                &rustx_transcript::runtime::workflow::WorkflowId::parse("example").unwrap(),
                 explain,
                 &f.request,
                 &f.host,
@@ -369,7 +372,7 @@ fn cfg237_nested_paths_parser_locations_and_compiler_agreement() {
     let original = json!({"description":"Nested checks", "block":{
         "input":root["input"], "nodes":{
             "start":{"type":"start"},
-            "repeat":{"type":"loop", "loop_count":1, "body":crate::runtime::workflow::test_body(&root)},
+            "repeat":{"type":"loop", "loop_count":1, "body":rustx_transcript::runtime::workflow::test_body(&root)},
             "done":{"type":"return","outputs":[]}
         },"edges":[{"from":"start","to":"repeat"},{"from":"repeat","to":"done"}]
     }});
@@ -389,7 +392,7 @@ fn cfg237_nested_paths_parser_locations_and_compiler_agreement() {
         *shape.pointer_mut(pointer).unwrap() = value;
         install_workflow(&f, &serde_yaml_ng::to_string(&shape).unwrap());
         let report = super::workflow_inspection::inspect(
-            &crate::runtime::workflow::WorkflowId::parse("example").unwrap(),
+            &rustx_transcript::runtime::workflow::WorkflowId::parse("example").unwrap(),
             true,
             &f.request,
             &f.host,
@@ -400,7 +403,7 @@ fn cfg237_nested_paths_parser_locations_and_compiler_agreement() {
     }
     install_workflow(&f, "description: [\n");
     let report = super::workflow_inspection::inspect(
-        &crate::runtime::workflow::WorkflowId::parse("example").unwrap(),
+        &rustx_transcript::runtime::workflow::WorkflowId::parse("example").unwrap(),
         true,
         &f.request,
         &f.host,
@@ -409,7 +412,7 @@ fn cfg237_nested_paths_parser_locations_and_compiler_agreement() {
     assert!(report.diagnostics[0].column.is_some());
     install_workflow(&f, &serde_yaml_ng::to_string(&original).unwrap());
     let launch = analyze(&f.request, &f.host).unwrap();
-    let id = crate::runtime::workflow::WorkflowId::parse("example").unwrap();
+    let id = rustx_transcript::runtime::workflow::WorkflowId::parse("example").unwrap();
     let report = super::workflow_inspection::inspect(&id, true, &f.request, &f.host);
     let view = report.workflow.unwrap().program.unwrap();
     assert_eq!(
@@ -424,7 +427,7 @@ fn cfg237_workflow_projection_omission_preserves_validity_and_size_bound() {
     f.project(json!({}));
     install_workflow(&f, &template_source("human_plan"));
     let mut report = super::workflow_inspection::inspect(
-        &crate::runtime::workflow::WorkflowId::parse("example").unwrap(),
+        &rustx_transcript::runtime::workflow::WorkflowId::parse("example").unwrap(),
         true,
         &f.request,
         &f.host,
@@ -467,7 +470,7 @@ fn cfg3_offline_agent_shadowing_has_zero_external_effects() {
     );
     f.project(json!({"subagents": {}}));
     for operation in ["config_check", "config_show"] {
-        let ((report, launch), effects) = super::static_effects::measure(|| {
+        let ((report, launch), effects) = rustx_transcript::static_effects::measure(|| {
             super::diagnostics::inspect(operation, &f.request, &f.host)
         });
         assert_eq!(effects, [0; 11]);
@@ -483,7 +486,7 @@ fn cfg3_offline_agent_shadowing_has_zero_external_effects() {
         "---\ndescription: x\nsecretUnsupportedField: SENTINEL\n---\nbody",
     )
     .unwrap();
-    let ((report, _), effects) = super::static_effects::measure(|| {
+    let ((report, _), effects) = rustx_transcript::static_effects::measure(|| {
         super::diagnostics::inspect("config_check", &f.request, &f.host)
     });
     assert_eq!(effects, [0; 11]);
@@ -499,7 +502,7 @@ fn cfg3_offline_agent_shadowing_has_zero_external_effects() {
     );
     assert!(!report.render(true).contains("SENTINEL"));
     f.project(json!({}));
-    let ((report, launch), effects) = super::static_effects::measure(|| {
+    let ((report, launch), effects) = rustx_transcript::static_effects::measure(|| {
         super::diagnostics::inspect("config_show", &f.request, &f.host)
     });
     assert_eq!(effects, [0; 11]);
@@ -527,7 +530,7 @@ fn cfg236_user_role_authority_resolves_alias_once_for_launch_and_diagnostics() {
     let launch = f.resolve();
     assert_eq!(launch.agent_root, physical_config.join(".agents/agents"));
     for operation in ["config_check", "config_show"] {
-        let ((report, prospective), effects) = super::static_effects::measure(|| {
+        let ((report, prospective), effects) = rustx_transcript::static_effects::measure(|| {
             super::diagnostics::inspect(operation, &f.request, &f.host)
         });
         assert_eq!(effects, [0; 11]);
@@ -553,7 +556,7 @@ fn cfg236_user_role_authority_resolves_alias_once_for_launch_and_diagnostics() {
             .unwrap();
     assert_eq!(
         catalog
-            .get(&crate::runtime::subagent::SubagentName::parse("reviewer").unwrap())
+            .get(&rustx_events::runtime::subagent::SubagentName::parse("reviewer").unwrap())
             .unwrap()
             .instructions(),
         "User body"
@@ -593,7 +596,7 @@ fn cfg3_offline_python_discovery_parses_inert_bytes_without_preparing_packages()
     )
     .unwrap();
     crate::tools::python::PACKAGE_PARSE_COUNT.with(|count| count.set(0));
-    let ((report, launch), effects) = super::static_effects::measure(|| {
+    let ((report, launch), effects) = rustx_transcript::static_effects::measure(|| {
         super::diagnostics::inspect("config_check", &f.request, &f.host)
     });
     assert_eq!(effects, [0; 11]);
@@ -632,7 +635,7 @@ fn cfg235_provider_readiness_is_unresolved_without_credential_lookup() {
                 },
             );
             for operation in ["config_check", "config_show"] {
-                let ((report, _), counts) = super::static_effects::measure(|| {
+                let ((report, _), counts) = rustx_transcript::static_effects::measure(|| {
                     super::diagnostics::inspect(operation, &f.request, &f.host)
                 });
                 assert_eq!(counts, [0; 11]);
@@ -685,7 +688,7 @@ fn cfg235_static_check_show_have_zero_effects_and_redacted_outputs() {
     ] {
         f.project(configuration);
         for operation in ["config_check", "config_show"] {
-            let ((report, _), counts) = super::static_effects::measure(|| {
+            let ((report, _), counts) = rustx_transcript::static_effects::measure(|| {
                 super::diagnostics::inspect(operation, &f.request, &f.host)
             });
             assert_eq!(counts, [0; 11]);
@@ -714,7 +717,7 @@ fn cfg235_static_check_show_have_zero_effects_and_redacted_outputs() {
     f.mcp(false, json!({"untrusted":{"command":"must-never-spawn"}}));
     f.project(json!({}));
 
-    let ((report, launch), counts) = super::static_effects::measure(|| {
+    let ((report, launch), counts) = rustx_transcript::static_effects::measure(|| {
         super::diagnostics::inspect("config_show", &f.request, &f.host)
     });
     assert_eq!(counts, [0; 11]);
@@ -1070,7 +1073,7 @@ async fn cfg235_probe_verifies_mcp_without_business_calls_and_respects_inert_sou
     let results = execute(
         &launch,
         &probe_plan,
-        crate::runtime::CancellationSignal::new(),
+        rustx_transcript::runtime::cancellation::CancellationSignal::new(),
     )
     .await;
     let state = |name: &str| {
@@ -1113,7 +1116,7 @@ async fn doctor_refuses_replaced_workspace_before_preparation() {
     let mut effect = std::pin::pin!(execute(
         &launch,
         &prepared,
-        crate::runtime::CancellationSignal::new()
+        rustx_transcript::runtime::cancellation::CancellationSignal::new()
     ));
     let std::task::Poll::Ready(results) = futures_util::poll!(&mut effect) else {
         panic!("a replaced Workspace must fail before Client admission");
@@ -1189,7 +1192,7 @@ with socket.socket(socket.AF_UNIX) as witness:
         let mut plan = plan(&launch, false);
         let expire = Arc::new(tokio::sync::Notify::new());
         plan.hooks.expire = Some(expire.clone());
-        let cancellation = crate::runtime::CancellationSignal::new();
+        let cancellation = rustx_transcript::runtime::cancellation::CancellationSignal::new();
         let work = execute(&launch, &plan, cancellation.clone());
         tokio::pin!(work);
         let mut peer = tokio::select! {
@@ -1261,7 +1264,7 @@ async fn cfg235_probe_close_is_awaited_and_failed_close_is_not_verified() {
     let mut plan = plan(&launch, false);
     let close = Arc::new(crate::tools::mcp::test_sync::CloseProbe::parking());
     plan.hooks.close = Some(close.clone());
-    let cancellation = crate::runtime::CancellationSignal::new();
+    let cancellation = rustx_transcript::runtime::cancellation::CancellationSignal::new();
     let work = execute(&launch, &plan, cancellation.clone());
     tokio::pin!(work);
     tokio::select! { () = close.wait_entered() => {}, _ = &mut work => panic!("returned before close") }
@@ -1275,7 +1278,12 @@ async fn cfg235_probe_close_is_awaited_and_failed_close_is_not_verified() {
     plan.hooks.close = Some(Arc::new(crate::tools::mcp::test_sync::CloseProbe::failing(
         "RUSTX_SECRET_SENTINEL_DO_NOT_LEAK",
     )));
-    let results = execute(&launch, &plan, crate::runtime::CancellationSignal::new()).await;
+    let results = execute(
+        &launch,
+        &plan,
+        rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+    )
+    .await;
     assert_eq!(results[1].state, ProbeState::Failed);
     assert!(results[1].verified.is_none());
     assert!(
@@ -1294,7 +1302,7 @@ fn cfg235_incomplete_missing_explicit_workflow_and_credential_reference_states()
         crate::toml_authoring::parse(&std::fs::read(&model_path).unwrap()).unwrap();
     model["providers"]["host"]["api_key"] = json!("$CFG235_UNSET_CREDENTIAL");
     std::fs::write(&model_path, toml::to_string_pretty(&model).unwrap()).unwrap();
-    let ((report, _), counts) = super::static_effects::measure(|| {
+    let ((report, _), counts) = rustx_transcript::static_effects::measure(|| {
         super::diagnostics::inspect("config_check", &f.request, &f.host)
     });
     assert_eq!(counts, [0; 11]);
@@ -1321,7 +1329,7 @@ fn cfg235_incomplete_missing_explicit_workflow_and_credential_reference_states()
         .join(".agents/workflows/broken.yaml");
     std::fs::create_dir_all(workflow.parent().unwrap()).unwrap();
     std::fs::write(&workflow, "RUSTX_SECRET_SENTINEL_DO_NOT_LEAK: [").unwrap();
-    let ((report, _), counts) = super::static_effects::measure(|| {
+    let ((report, _), counts) = rustx_transcript::static_effects::measure(|| {
         super::diagnostics::inspect("config_check", &f.request, &f.host)
     });
     assert_eq!(counts, [0; 11]);
@@ -1346,7 +1354,7 @@ fn cfg235_incomplete_missing_explicit_workflow_and_credential_reference_states()
         valid.replace("to: read", "to: missing_node"),
     )
     .unwrap();
-    let ((report, _), counts) = super::static_effects::measure(|| {
+    let ((report, _), counts) = rustx_transcript::static_effects::measure(|| {
         super::diagnostics::inspect("config_check", &f.request, &f.host)
     });
     assert_eq!(counts, [0; 11]);
@@ -1388,8 +1396,12 @@ async fn cfg271_probe_requires_explicit_authorization_for_python_preparation() {
         if authorized {
             continue;
         }
-        let results =
-            super::probes::execute(&launch, &plan, crate::runtime::CancellationSignal::new()).await;
+        let results = super::probes::execute(
+            &launch,
+            &plan,
+            rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+        )
+        .await;
         let result = results
             .iter()
             .find(|result| result.target == "python:optional")
@@ -1419,8 +1431,12 @@ async fn cfg235_probe_credential_use_and_failures_never_leak_values() {
             vec![]
         }));
         assert!(plan.targets[1].resolve_credentials);
-        let results =
-            super::probes::execute(&launch, &plan, crate::runtime::CancellationSignal::new()).await;
+        let results = super::probes::execute(
+            &launch,
+            &plan,
+            rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+        )
+        .await;
         assert_eq!(
             results[1].state,
             if present {
@@ -1628,7 +1644,7 @@ async fn bom_instructions_are_valid_for_root_and_inherited_by_named_agents() {
     );
     let reader = resources
         .subagents()
-        .get(&crate::runtime::subagent::SubagentName::parse("reader").unwrap())
+        .get(&rustx_events::runtime::subagent::SubagentName::parse("reader").unwrap())
         .unwrap();
     assert!(reader.inherits_project_instructions());
     product.shutdown().await.unwrap();
@@ -1733,8 +1749,11 @@ async fn ordinary_root_does_not_require_a_live_mcp_catalog() {
 #[tokio::test]
 async fn workflow_discovery_is_cold_and_admission_prepares_only_selected_sources() {
     use crate::capabilities::selection::{SourceResolutionFailure, ToolSelectionError};
-    use crate::runtime::workflow::{WorkflowDependencyFailure, WorkflowId, WorkflowRunError};
     use crate::tools::mcp::fixture::streamable_http::{HttpFixture, HttpFixtureControl};
+    use {
+        crate::runtime::workflow::{WorkflowDependencyFailure, WorkflowRunError},
+        rustx_transcript::runtime::workflow::WorkflowId,
+    };
 
     let fixture = HttpFixture::start(HttpFixtureControl::new()).await;
     let f = Fixture::new();
@@ -1802,12 +1821,12 @@ async fn workflow_discovery_is_cold_and_admission_prepares_only_selected_sources
             "{catalog}"
         );
     }
-    let signal = crate::runtime::CancellationSignal::default();
+    let signal = rustx_transcript::runtime::cancellation::CancellationSignal::default();
     let admitted = crate::runtime::workflow::InvocationResources::prepare(
         product.capability(),
         &resources,
         &sibling,
-        crate::runtime::ApprovalMode::FullAccess,
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
         &signal,
     )
     .await
@@ -1823,7 +1842,7 @@ async fn workflow_discovery_is_cold_and_admission_prepares_only_selected_sources
             product.capability(),
             &resources,
             &broken,
-            crate::runtime::ApprovalMode::FullAccess,
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
             &signal,
         )
         .await
@@ -1862,10 +1881,13 @@ async fn workflow_discovery_is_cold_and_admission_prepares_only_selected_sources
 #[cfg(feature = "mcp-fixture")]
 #[tokio::test]
 async fn unavailable_code_mode_source_keeps_its_required_hook_fail_closed() {
-    use crate::message::{content::TextBlock, types::UserContentBlock};
-    use crate::runtime::conversation_runtime::InboundAdmissionError;
+    use crate::runtime::driver::InboundAdmissionError;
     use crate::runtime::identity::McpServerId;
     use crate::tools::mcp::fixture::streamable_http::{HttpFixture, HttpFixtureControl};
+    use {
+        rustx_transcript::message::content::TextBlock,
+        rustx_transcript::message::types::UserContentBlock,
+    };
 
     let fixture = HttpFixture::start(HttpFixtureControl::new()).await;
     let f = Fixture::new();
@@ -2008,8 +2030,12 @@ async fn cfg233_http_credential_failure_redacts_peer_echo_and_configuration() {
     let launch = f.resolve();
     let mut plan = super::probes::plan(&launch, false);
     plan.hooks.credentials = Some(f.credentials.clone());
-    let error =
-        super::probes::execute(&launch, &plan, crate::runtime::CancellationSignal::new()).await;
+    let error = super::probes::execute(
+        &launch,
+        &plan,
+        rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+    )
+    .await;
     peer.await.unwrap();
     assert_eq!(error[1].state, super::probes::ProbeState::Failed);
     assert!(!format!("{error:?} {launch:?}").contains(SENTINEL));
@@ -2058,12 +2084,12 @@ fn precedence_absence_empty_and_whole_entries_keep_provenance() {
     assert!(service.args.is_empty(), "whole service replacement");
     let role = resolved
         .subagents
-        .get(&crate::runtime::subagent::SubagentName::parse("role").unwrap())
+        .get(&rustx_events::runtime::subagent::SubagentName::parse("role").unwrap())
         .unwrap();
     assert!(role.skills().is_empty(), "whole role replacement");
     assert_eq!(role.instructions(), "Project body");
-    let source =
-        &resolved.role_sources[&crate::runtime::subagent::SubagentName::parse("role").unwrap()];
+    let source = &resolved.role_sources
+        [&rustx_events::runtime::subagent::SubagentName::parse("role").unwrap()];
     assert_eq!(source.layer, "workspace");
     assert_eq!(
         source.overridden.as_ref().unwrap(),
@@ -2138,12 +2164,13 @@ fn explicit_user_config_rebinds_only_the_source_document() {
     assert_eq!(before.agent_root, after.agent_root);
     assert_eq!(after.subagents.len(), 4);
     assert_eq!(
-        after.role_sources[&crate::runtime::subagent::SubagentName::parse("user").unwrap()]
+        after.role_sources[&rustx_events::runtime::subagent::SubagentName::parse("user").unwrap()]
             .selected,
         user_agent
     );
     assert_eq!(
-        after.role_sources[&crate::runtime::subagent::SubagentName::parse("workspace").unwrap()]
+        after.role_sources
+            [&rustx_events::runtime::subagent::SubagentName::parse("workspace").unwrap()]
             .selected,
         workspace_agent
     );
@@ -2442,7 +2469,7 @@ fn workspace_authors_approval_mode_without_granting_root_tools() {
     let resolved = f.resolve();
     assert_eq!(
         resolved.config.approval_mode,
-        crate::runtime::ApprovalMode::Plan
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::Plan
     );
     assert_eq!(
         resolved.config.agent.tools.native,
@@ -2487,7 +2514,7 @@ async fn root_rejects_supplemental_guidance_and_retains_named_agent_discovery() 
             .runtime()
             .runtime_resources()
             .subagents()
-            .get(&crate::runtime::subagent::SubagentName::parse("reader").unwrap())
+            .get(&rustx_events::runtime::subagent::SubagentName::parse("reader").unwrap())
             .unwrap()
             .instructions(),
         "User instructions"
@@ -2521,8 +2548,14 @@ async fn launch_freezes_discovered_skills_with_workspace_precedence() {
         .iter()
         .find(|s| s.name == "shared")
         .unwrap();
-    assert_eq!(shared.source, crate::skills::SkillSource::Workspace);
-    assert_eq!(shared.shadowed[0].source, crate::skills::SkillSource::User);
+    assert_eq!(
+        shared.source,
+        rustx_packages::skills::source::SkillSource::Workspace
+    );
+    assert_eq!(
+        shared.shadowed[0].source,
+        rustx_packages::skills::source::SkillSource::User
+    );
     std::fs::write(
         workspace.join("shared/SKILL.md"),
         "malformed edit after capture",
@@ -2606,7 +2639,7 @@ async fn cfg3_mcp_absolute_working_directory_is_captured_without_connection() {
         false,
         json!({"external":{"command":"must-not-spawn", "cwd":outside}}),
     );
-    let (launch, effects) = super::static_effects::measure(|| f.resolve());
+    let (launch, effects) = rustx_transcript::static_effects::measure(|| f.resolve());
     assert_eq!(effects, [0; 11]);
     let bindings =
         super::composition::captured_mcp_bindings(&launch.config, &f.credentials).unwrap();
@@ -2741,7 +2774,7 @@ fn cfg274_obsolete_registration_and_manifest_fields_are_authoring_errors() {
 #[test]
 fn cfg275_offline_generation_projects_native_facts_once_without_effects_or_secrets() {
     use crate::runtime::capability_inspection::{SourceInspection, WorkflowInspection};
-    use crate::skills::{SkillDiagnostic, SkillSource};
+    use {crate::skills::SkillDiagnostic, rustx_packages::skills::source::SkillSource};
     let f = Fixture::new();
     f.mcp(
         false,
@@ -2776,7 +2809,7 @@ fn cfg275_offline_generation_projects_native_facts_once_without_effects_or_secre
         &f,
         "description: Missing tool\nblock:\n  input: {type: object}\n  nodes:\n    workflow_start:\n      type: start\n    inspect:\n      type: tool\n      selector: {origin: source, source_id: optional, name: inspect}\n      arguments: {type: literal, value: {}}\n      result: {type: text}\n    done:\n      type: return\n      outputs: [{variable: text, value_selector: [inspect, text]}]\n  edges: [{from: workflow_start, to: inspect}, {from: inspect, to: done}]\n",
     );
-    let ((report, launch), effects) = super::static_effects::measure(|| {
+    let ((report, launch), effects) = rustx_transcript::static_effects::measure(|| {
         super::diagnostics::inspect("config_show", &f.request, &f.host)
     });
     assert_eq!(effects, [0; 11]);
@@ -2820,7 +2853,8 @@ fn cfg275_offline_generation_projects_native_facts_once_without_effects_or_secre
         facts.workflows.values().next().unwrap(),
         WorkflowInspection::Unprepared(reasons) if reasons.len() == 1 && reasons[0].path == "block.nodes.inspect.selector"
     ));
-    let named = &facts.agents[&crate::runtime::subagent::SubagentName::parse("reviewer").unwrap()];
+    let named =
+        &facts.agents[&rustx_events::runtime::subagent::SubagentName::parse("reviewer").unwrap()];
     assert!(named.tools.iter().any(|tool| tool.name == "read"));
     assert_eq!(named.skills[0].source, SkillSource::Workspace);
     assert_eq!(
@@ -2829,7 +2863,7 @@ fn cfg275_offline_generation_projects_native_facts_once_without_effects_or_secre
     );
     let expected = serde_json::to_value(facts).unwrap();
     for _ in 0..3 {
-        let ((again, candidate), effects) = super::static_effects::measure(|| {
+        let ((again, candidate), effects) = rustx_transcript::static_effects::measure(|| {
             super::diagnostics::inspect("config_show", &f.request, &f.host)
         });
         assert_eq!(effects, [0; 11]);
@@ -2857,7 +2891,7 @@ fn cfg275_committed_end_to_end_example_uses_final_authoring_and_offline_admissio
     f.host.launch_directory = example.clone();
     f.request.workspace = Some(example.clone());
     f.request.config = Some(example.join("rustx.toml"));
-    let ((report, launch), effects) = super::static_effects::measure(|| {
+    let ((report, launch), effects) = rustx_transcript::static_effects::measure(|| {
         super::diagnostics::inspect("config_show", &f.request, &f.host)
     });
     assert_eq!(effects, [0; 11]);
@@ -2909,7 +2943,7 @@ fn offline_inspection_of_missing_and_valid_sources_is_read_only() {
         }
         let before = tree(f.root.path());
         for operation in ["config_check", "config_show"] {
-            let ((report, _), effects) = super::static_effects::measure(|| {
+            let ((report, _), effects) = rustx_transcript::static_effects::measure(|| {
                 super::diagnostics::inspect(operation, &f.request, &f.host)
             });
             assert_eq!(effects, [0; 11], "{operation} valid={valid}");
@@ -2930,7 +2964,7 @@ async fn composition_shutdown_retry_joins_physical_read_before_immediate_recompo
     let fixture = Fixture::new();
     let launch = fixture.resolve();
     let dependencies = LocalRuntimeDependencies::default();
-    let product = LocalConversationRuntime::compose(&launch, &dependencies)
+    let product = LocalSessionDriver::compose(&launch, &dependencies)
         .await
         .expect("original composition");
     product.host().projection_settled().await;
@@ -2973,7 +3007,7 @@ async fn composition_shutdown_retry_joins_physical_read_before_immediate_recompo
         "no surviving runtime lease"
     );
 
-    let replacement = LocalConversationRuntime::compose(&launch, &dependencies)
+    let replacement = LocalSessionDriver::compose(&launch, &dependencies)
         .await
         .expect("immediate recomposition after physical shutdown and release");
     replacement.shutdown().await.expect("replacement shutdown");

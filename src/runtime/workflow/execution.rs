@@ -1,17 +1,22 @@
 mod locals;
 use super::expressions::{bounded_value_bytes, construction_bytes, reference_value};
 use super::read_model::{WorkflowInstanceView, WorkflowState};
-use super::{
-    BTreeMap, MAX_VALUE_BYTES, RuntimeEvent, Value, WorkflowBlockInstance, WorkflowBlockProgram,
-    WorkflowDefinitionPath, WorkflowExecutionOutcome, WorkflowNodeInstance, WorkflowNodeProgram,
-    WorkflowPort, WorkflowRun, WorkflowRunError, WorkflowRunPolicy, WorkflowRuntime,
-    evaluate_value,
-};
 pub(super) use locals::Variables;
 #[cfg(test)]
 pub(super) use locals::test_variables;
 use locals::{Liveness, Local, LocalReservation, capacity};
 use std::sync::Arc;
+use {
+    super::{
+        BTreeMap, RuntimeEvent, Value, WorkflowBlockProgram, WorkflowNodeProgram, WorkflowRun,
+        WorkflowRunError, WorkflowRuntime, evaluate_value,
+    },
+    rustx_transcript::runtime::workflow::{
+        MAX_VALUE_BYTES, WorkflowBlockInstance, WorkflowDefinitionPath, WorkflowExecutionOutcome,
+        WorkflowNodeInstance, WorkflowRunPolicy,
+    },
+    rustx_workflow::syntax::WorkflowPort,
+};
 
 #[cfg(test)]
 pub(super) struct NodeFrontierHook {
@@ -126,14 +131,14 @@ impl RunBudgets {
 
     fn check_model_retry(
         &self,
-        cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+        cancellation: &rustx_transcript::runtime::cancellation::ExecutionCancellation,
     ) -> Result<(), WorkflowRunError> {
         if cancellation.is_cancelled() {
             return Err(WorkflowRunError::from_cancellation(cancellation));
         }
         if self.model_calls >= self.policy.model_calls as usize {
             return Err(WorkflowRunError::LimitExceeded(
-                super::WorkflowLimit::ModelCalls,
+                rustx_transcript::runtime::workflow::WorkflowLimit::ModelCalls,
             ));
         }
         Ok(())
@@ -141,7 +146,7 @@ impl RunBudgets {
 
     fn admit_model_retry(
         &mut self,
-        cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+        cancellation: &rustx_transcript::runtime::cancellation::ExecutionCancellation,
     ) -> Result<(), WorkflowRunError> {
         self.check_model_retry(cancellation)?;
         self.model_calls += 1;
@@ -151,22 +156,24 @@ impl RunBudgets {
     fn admit(
         &mut self,
         charge: StepCharge,
-        cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+        cancellation: &rustx_transcript::runtime::cancellation::ExecutionCancellation,
     ) -> Result<(), WorkflowRunError> {
         if cancellation.is_cancelled() {
             return Err(WorkflowRunError::from_cancellation(cancellation));
         }
         if self.steps >= self.policy.steps as usize {
-            return Err(WorkflowRunError::LimitExceeded(super::WorkflowLimit::Steps));
+            return Err(WorkflowRunError::LimitExceeded(
+                rustx_transcript::runtime::workflow::WorkflowLimit::Steps,
+            ));
         }
         if charge == StepCharge::Model && self.model_calls >= self.policy.model_calls as usize {
             return Err(WorkflowRunError::LimitExceeded(
-                super::WorkflowLimit::ModelCalls,
+                rustx_transcript::runtime::workflow::WorkflowLimit::ModelCalls,
             ));
         }
         if charge == StepCharge::Agent && self.agents >= self.policy.agent_runs as usize {
             return Err(WorkflowRunError::LimitExceeded(
-                super::WorkflowLimit::Agents,
+                rustx_transcript::runtime::workflow::WorkflowLimit::Agents,
             ));
         }
         if cancellation.is_cancelled() {
@@ -379,7 +386,7 @@ impl WorkflowRuntime {
         context: &'a super::WorkflowExecutionContext,
         mut input: Value,
         invocations: Vec<u32>,
-        cancellation: &'a crate::runtime::cancellation::ExecutionCancellation,
+        cancellation: &'a rustx_transcript::runtime::cancellation::ExecutionCancellation,
     ) -> Result<BlockOutput, WorkflowRunError> {
         let original = LocalReservation::reserve(run, bounded_value_bytes(&input)?)?;
         let mut reservation = LocalReservation::reserve(run, MAX_VALUE_BYTES)?;
@@ -453,7 +460,7 @@ impl WorkflowRuntime {
         values: Variables,
         invocations: Vec<u32>,
         width: usize,
-        cancellation: &'a crate::runtime::cancellation::ExecutionCancellation,
+        cancellation: &'a rustx_transcript::runtime::cancellation::ExecutionCancellation,
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<GraphOutcome, WorkflowRunError>> + Send + 'a>,
     > {
@@ -514,7 +521,7 @@ impl WorkflowRuntime {
         context: &'a super::WorkflowExecutionContext,
         mut values: Variables,
         width: usize,
-        cancellation: &'a crate::runtime::cancellation::ExecutionCancellation,
+        cancellation: &'a rustx_transcript::runtime::cancellation::ExecutionCancellation,
     ) -> Result<GraphOutcome, WorkflowRunError> {
         use futures_util::{StreamExt, stream::FuturesUnordered};
         let mut live = Liveness::new(block, &mut values);
@@ -728,7 +735,7 @@ impl WorkflowRuntime {
         node: &WorkflowNodeInstance,
         body: &WorkflowBlockProgram,
         round: u32,
-        cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+        cancellation: &rustx_transcript::runtime::cancellation::ExecutionCancellation,
     ) -> Result<(WorkflowBlockInstance, Vec<u32>), WorkflowRunError> {
         {
             let mut budgets = run.budgets.lock().expect("run budgets");
@@ -778,7 +785,7 @@ impl WorkflowRuntime {
         failed_outputs: &imbl::OrdSet<String>,
         node_id: &str,
         width: usize,
-        cancellation: &'a crate::runtime::cancellation::ExecutionCancellation,
+        cancellation: &'a rustx_transcript::runtime::cancellation::ExecutionCancellation,
         mut reservation: LocalReservation,
     ) -> Result<NodeCompletion, WorkflowRunError> {
         let args = values.get("args").cloned();
@@ -852,7 +859,7 @@ impl WorkflowRuntime {
                     values.insert(node_id.to_owned(), Arc::new(Local { value: current, reservation: reservation.take() }));
                     let breaks = |values: &Variables| break_condition.as_ref().map_or(Ok(false), |condition| super::expressions::evaluate_condition(condition, input, values, |bytes| LocalReservation::reserve(run, bytes)));
                     let mut status = match breaks(&values) {
-                        Ok(true) => Some(super::WorkflowLoopExit::LoopBreak),
+                        Ok(true) => Some(rustx_transcript::runtime::workflow::WorkflowLoopExit::LoopBreak),
                         Ok(false) => None,
                         Err(WorkflowRunError::UncommittedReference(path))
                             if path.first().is_some_and(|producer| body.nodes.contains_key(producer) && !values.contains_key(producer)) => None,
@@ -860,7 +867,7 @@ impl WorkflowRuntime {
                     };
                     let mut round = 0u32;
                     while status.is_none() {
-                        round = round.checked_add(1).ok_or(WorkflowRunError::LimitExceeded(super::WorkflowLimit::Steps))?;
+                        round = round.checked_add(1).ok_or(WorkflowRunError::LimitExceeded(rustx_transcript::runtime::workflow::WorkflowLimit::Steps))?;
                         #[cfg(test)]
                         self.round_frontier(round).await;
                         context.check_workflow_deadline(cancellation);
@@ -875,9 +882,9 @@ impl WorkflowRuntime {
                         let current = graph.values.get(node_id).cloned().ok_or_else(|| WorkflowRunError::InvalidProgram("Loop variables left the round".into()))?;
                         validate_commit(output_schema, &current.value)?;
                         if graph.ended || breaks(&graph.values)? {
-                            status = Some(super::WorkflowLoopExit::LoopBreak);
+                            status = Some(rustx_transcript::runtime::workflow::WorkflowLoopExit::LoopBreak);
                         } else if round == *loop_count {
-                            status = Some(super::WorkflowLoopExit::LoopCompleted);
+                            status = Some(rustx_transcript::runtime::workflow::WorkflowLoopExit::LoopCompleted);
                         }
                         drop(graph);
                         values.insert(node_id.to_owned(), current);
@@ -909,7 +916,7 @@ impl WorkflowRuntime {
                         let body_width = width / fanout;
                         while rounds.len() < fanout && next < items.len() {
                             let index = next;
-                            let round = u32::try_from(index + 1).map_err(|_| WorkflowRunError::LimitExceeded(super::WorkflowLimit::Steps))?;
+                            let round = u32::try_from(index + 1).map_err(|_| WorkflowRunError::LimitExceeded(rustx_transcript::runtime::workflow::WorkflowLimit::Steps))?;
                             #[cfg(test)]
                             self.round_frontier(round).await;
                             let prepare = (|| {
@@ -1107,11 +1114,11 @@ impl WorkflowRuntime {
                                 if let Err(error) = bounded_value_bytes(&value) {
                                     if cancellation.is_cancelled() { return Err(WorkflowRunError::from_cancellation(cancellation)); }
                                     if model.on_error.is_stop() { return Err(error); }
-                                    break Err(crate::tools::types::ToolExecutionStatus::Failed { error: error.to_string() });
+                                    break Err(rustx_transcript::tools::types::ToolExecutionStatus::Failed { error: error.to_string() });
                                 }
                                 break Ok(value);
                             }
-                            Err(WorkflowRunError::ModelFailed { status: status @ (crate::tools::types::ToolExecutionStatus::Failed { .. } | crate::tools::types::ToolExecutionStatus::TimedOut), .. })
+                            Err(WorkflowRunError::ModelFailed { status: status @ (rustx_transcript::tools::types::ToolExecutionStatus::Failed { .. } | rustx_transcript::tools::types::ToolExecutionStatus::TimedOut), .. })
                                 if !cancellation.is_cancelled() =>
                             {
                                 if let Some(retry) = model.retry && retries < retry.max_retries {
@@ -1150,8 +1157,8 @@ impl WorkflowRuntime {
                             }
                             super::WorkflowModelErrorStrategy::FailBranch => {
                                 let (kind, message) = match status {
-                                    crate::tools::types::ToolExecutionStatus::TimedOut => ("timed_out", "Model call timed out".to_owned()),
-                                    crate::tools::types::ToolExecutionStatus::Failed { error } => ("failed", error),
+                                    rustx_transcript::tools::types::ToolExecutionStatus::TimedOut => ("timed_out", "Model call timed out".to_owned()),
+                                    rustx_transcript::tools::types::ToolExecutionStatus::Failed { error } => ("failed", error),
                                     _ => unreachable!("only handled statuses reach the strategy"),
                                 };
                                 selected = WorkflowPort::Fail;
@@ -1199,7 +1206,7 @@ impl WorkflowRuntime {
                     let mut retries = 0;
                     let outcome = loop {
                         let stdout = result.stdout_capture(selector);
-                        let invocation = crate::tools::types::ToolInvocationId::Workflow {
+                        let invocation = rustx_transcript::tools::types::ToolInvocationId::Workflow {
                             node: Box::new(node_instance.clone()),
                             retry: retries,
                         };
@@ -1212,13 +1219,13 @@ impl WorkflowRuntime {
                             context.authorize_content(&result.schema(), &value, cancellation).await?;
                             Ok::<_, WorkflowRunError>(value)
                         }.await;
-                        let output_error = native.status == crate::tools::types::ToolExecutionStatus::Success && projected.is_err();
+                        let output_error = native.status == rustx_transcript::tools::types::ToolExecutionStatus::Success && projected.is_err();
                         let handled = settled && !cancellation.is_cancelled()
-                            && (output_error || matches!(native.status, crate::tools::types::ToolExecutionStatus::Failed { .. } | crate::tools::types::ToolExecutionStatus::TimedOut));
+                            && (output_error || matches!(native.status, rustx_transcript::tools::types::ToolExecutionStatus::Failed { .. } | rustx_transcript::tools::types::ToolExecutionStatus::TimedOut));
                         if !handled {
                             let value = projected?;
-                            if settled && native.status == crate::tools::types::ToolExecutionStatus::Success
-                                && matches!(selector, crate::capabilities::selection::ExactToolSelector::Builtin { name } if name == "present")
+                            if settled && native.status == rustx_transcript::tools::types::ToolExecutionStatus::Success
+                                && matches!(selector, rustx_declarations::capabilities::selection::ExactToolSelector::Builtin { name } if name == "present")
                                 && !native.deliveries.is_empty()
                             {
                                 delivery = Some((invocation, native.deliveries));
@@ -1226,7 +1233,7 @@ impl WorkflowRuntime {
                             break Ok(value);
                         }
                         let command_expired = command_timeout.is_some()
-                            && native.status == crate::tools::types::ToolExecutionStatus::TimedOut;
+                            && native.status == rustx_transcript::tools::types::ToolExecutionStatus::TimedOut;
                         if let Some(retry) = retry && retries < retry.max_retries && !command_expired
                             && (!output_error || matches!(result, super::tool::WorkflowToolProjection::Code { .. })) {
                             retries += 1;
@@ -1240,7 +1247,7 @@ impl WorkflowRuntime {
                             continue;
                         }
                         if on_error.is_stop() { break Ok(projected?); }
-                        break Err(if output_error { crate::tools::types::ToolExecutionStatus::Failed { error: super::bound_workflow_diagnostic(projected.unwrap_err().to_string()) } } else { native.status });
+                        break Err(if output_error { rustx_transcript::tools::types::ToolExecutionStatus::Failed { error: super::bound_workflow_diagnostic(projected.unwrap_err().to_string()) } } else { native.status });
                     };
                     let (value, schema) = match (outcome, on_error) {
                         (Ok(value), _) => (value, result.schema()),
@@ -1251,7 +1258,7 @@ impl WorkflowRuntime {
                         }
                         (Err(status), _) => {
                             let (kind, message) = match status {
-                                crate::tools::types::ToolExecutionStatus::Failed { error } => ("failed", super::bound_workflow_diagnostic(error)),
+                                rustx_transcript::tools::types::ToolExecutionStatus::Failed { error } => ("failed", super::bound_workflow_diagnostic(error)),
                                 _ => ("timed_out", "Tool call timed out".to_owned()),
                             };
                             selected = WorkflowPort::Fail;
@@ -1287,7 +1294,7 @@ impl WorkflowRuntime {
                     let failure = match self.settle_agent(run, child, &node_instance, agent, cancellation).await {
                         Ok(value) => Ok(value),
                         Err(WorkflowRunError::ChildFailed { detail, .. }) if !agent.on_error.is_stop() && !cancellation.is_cancelled() => Err(("failed", detail)),
-                        Err(WorkflowRunError::ChildOutcome { status: crate::tools::types::ToolExecutionStatus::TimedOut, .. })
+                        Err(WorkflowRunError::ChildOutcome { status: rustx_transcript::tools::types::ToolExecutionStatus::TimedOut, .. })
                             if !agent.on_error.is_stop() && !cancellation.is_cancelled() => Err(("timed_out", "Agent run timed out".to_owned())),
                         Err(error) => return Err(error),
                     };
@@ -1427,7 +1434,7 @@ impl WorkflowRuntime {
 }
 
 fn node_trace_json(value: &impl serde::Serialize) -> Option<String> {
-    rustx_types::observation::bounded::bounded_bytes(value, 65_536)
+    rustx_observation::bounded::bounded_bytes(value, 65_536)
         .and_then(|bytes| String::from_utf8(bytes).ok())
 }
 struct TraceVariables<'a>(&'a Variables);
@@ -1464,7 +1471,7 @@ fn round_key(index: usize) -> String {
 }
 
 fn round_failed(error: &WorkflowRunError) -> bool {
-    use crate::tools::types::ToolExecutionStatus as Status;
+    use rustx_transcript::tools::types::ToolExecutionStatus as Status;
     match error {
         WorkflowRunError::NodesFailed { failures } => {
             !failures.is_empty() && failures.values().all(round_failed)
@@ -1724,16 +1731,16 @@ pub(super) fn outcome<T>(result: &Result<T, WorkflowRunError>) -> WorkflowExecut
     match result {
         Ok(_) => WorkflowExecutionOutcome::Completed,
         Err(error) => match error.execution_status() {
-            crate::tools::types::ToolExecutionStatus::Cancelled { .. } => {
+            rustx_transcript::tools::types::ToolExecutionStatus::Cancelled { .. } => {
                 WorkflowExecutionOutcome::Cancelled
             }
-            crate::tools::types::ToolExecutionStatus::Denied { .. } => {
+            rustx_transcript::tools::types::ToolExecutionStatus::Denied { .. } => {
                 WorkflowExecutionOutcome::Denied
             }
-            crate::tools::types::ToolExecutionStatus::TimedOut => {
+            rustx_transcript::tools::types::ToolExecutionStatus::TimedOut => {
                 WorkflowExecutionOutcome::TimedOut
             }
-            crate::tools::types::ToolExecutionStatus::OutcomeUnknown { .. } => {
+            rustx_transcript::tools::types::ToolExecutionStatus::OutcomeUnknown { .. } => {
                 WorkflowExecutionOutcome::OutcomeUnknown
             }
             _ => WorkflowExecutionOutcome::Failed,
@@ -1744,14 +1751,17 @@ pub(super) fn outcome<T>(result: &Result<T, WorkflowRunError>) -> WorkflowExecut
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::workflow::{MAX_LOCAL_BYTES, WorkflowId, WorkflowProgram, test_instance};
     use std::sync::Arc;
+    use {
+        crate::runtime::workflow::WorkflowProgram,
+        rustx_transcript::runtime::workflow::{MAX_LOCAL_BYTES, WorkflowId, test_instance},
+    };
 
     #[test]
     fn nested_sibling_limit_errors_are_never_handled_as_business_failures() {
         for limit in [
-            super::super::WorkflowLimit::ModelCalls,
-            super::super::WorkflowLimit::Agents,
+            rustx_transcript::runtime::workflow::WorkflowLimit::ModelCalls,
+            rustx_transcript::runtime::workflow::WorkflowLimit::Agents,
         ] {
             let error = WorkflowRunError::NodesFailed {
                 failures: BTreeMap::from([
@@ -1776,10 +1786,10 @@ mod tests {
 
     #[test]
     fn model_call_limit_is_independent_of_agent_and_step_allowances() {
-        let signal = crate::runtime::cancellation::CancellationSignal::new();
-        let cancellation = crate::runtime::cancellation::ExecutionCancellation::detached(
+        let signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
+        let cancellation = rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
             signal,
-            crate::runtime::types::CancellationReason::UserRequested,
+            rustx_transcript::runtime::types::CancellationReason::UserRequested,
         );
         let mut budgets = RunBudgets::default();
         budgets.policy.model_calls = 301;
@@ -1793,7 +1803,7 @@ mod tests {
         assert_eq!(
             budgets.admit(StepCharge::Model, &cancellation),
             Err(WorkflowRunError::LimitExceeded(
-                super::super::WorkflowLimit::ModelCalls
+                rustx_transcript::runtime::workflow::WorkflowLimit::ModelCalls
             ))
         );
         assert_eq!((budgets.steps, budgets.agents, budgets.model_calls), before);
@@ -1806,10 +1816,10 @@ mod tests {
 
     #[test]
     fn shared_admission_counts_agents_separately_and_rejection_commits_nothing() {
-        let signal = crate::runtime::cancellation::CancellationSignal::new();
-        let cancellation = crate::runtime::cancellation::ExecutionCancellation::detached(
+        let signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
+        let cancellation = rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
             signal.clone(),
-            crate::runtime::types::CancellationReason::UserRequested,
+            rustx_transcript::runtime::types::CancellationReason::UserRequested,
         );
         let mut budgets = RunBudgets::default();
         budgets.policy.agent_runs = 300;
@@ -1821,7 +1831,7 @@ mod tests {
         assert_eq!(
             budgets.admit(StepCharge::Agent, &cancellation),
             Err(WorkflowRunError::LimitExceeded(
-                super::super::WorkflowLimit::Agents
+                rustx_transcript::runtime::workflow::WorkflowLimit::Agents
             ))
         );
         assert_eq!((budgets.steps, budgets.agents), before);
@@ -1863,7 +1873,7 @@ mod tests {
         assert_eq!(
             nested.retain(&value),
             Err(WorkflowRunError::LimitExceeded(
-                super::super::WorkflowLimit::RetainedData
+                rustx_transcript::runtime::workflow::WorkflowLimit::RetainedData
             )),
             "child scope cannot reset aggregate counter"
         );

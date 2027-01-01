@@ -19,8 +19,8 @@ ran, a message was accepted or a question was answered.
 [Pi Durable](https://github.com/earendil-works/pi/blob/d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb/packages/durable/docs/spec.md#L6724)
 separates conversation views from execution. The [Roam window merger](https://github.com/earendil-works/pi/blob/d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb/apps/roam/plugins/transcript/conversation-model.ts#L56)
 combines visible history. [Codex resume](https://github.com/openai/codex/blob/968b7400427309832ef8574308d3b51673a34d49/codex-rs/app-server/src/request_processors/thread_lifecycle.rs#L1105)
-rejoins an existing thread. Here the [projection](../../../src/runtime_client/projection/publication.rs)
-publishes one immutable seed. [Registration and selection](../../../src/runtime_client/projection/subscription.rs)
+rejoins an existing thread. Here the [projection](https://github.com/Caismis/rustX/blob/3a113c37c0440be6462c20708b6bb1dde6f42c93/src/runtime_client/projection/publication.rs)
+publishes one immutable seed. [Registration and selection](https://github.com/Caismis/rustX/blob/3a113c37c0440be6462c20708b6bb1dde6f42c93/src/runtime_client/projection/subscription.rs)
 share its lock. A reader selects the latest version and advances its own
 cursor to the selected version before releasing the lock. A racing commit
 remains visible to the next poll. Readers share the materialized view.
@@ -48,7 +48,7 @@ Web keeps at most 32 recently hidden transcripts, 1 MiB each and 16 MiB
 combined. The shared byte reader limits all its caches in one client to
 64 ranges of 64 KiB, four running reads and 32 waiting reads.
 
-- The [projection tests](../../../src/runtime_client/projection/tests.rs)
+- The [projection tests](https://github.com/Caismis/rustX/blob/3a113c37c0440be6462c20708b6bb1dde6f42c93/src/runtime_client/projection/tests.rs)
   hold a stalled reader across 4,100 updates. The healthy reader sees the
   latest view, intermediate owners are released and the stalled reader
   needs one wake to catch up.

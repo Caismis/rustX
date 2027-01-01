@@ -48,7 +48,7 @@ async fn scheduled_target_pending(
     let path = access.database_path.clone();
     let allocation = access.allocation.clone();
     tokio::task::spawn_blocking(move || {
-        let store = crate::durable::SqliteConversationStore::open_existing(id, &path)
+        let store = rustx_session::Session::open_existing(id, &path)
             .map_err(error)?
             .with_lifecycle(allocation);
         Ok(store
@@ -79,7 +79,7 @@ impl SessionRuntimeManager {
             return Err(RuntimeManagerError::Draining);
         }
         if registry.retiring_sessions.contains(session) {
-            return Err(error("Session retirement has fenced runtime admission"));
+            return Err(RuntimeManagerError::StaleIncarnation);
         }
         if let Some(id) = registry.by_session.get(session)
             && let Some(Entry::Loading(flight) | Entry::Unloading { flight, .. }) =
@@ -140,7 +140,7 @@ impl SessionRuntimeManager {
     pub(crate) async fn record_submission_intent(
         &self,
         receipt: super::SubmissionReceipt,
-    ) -> Result<(), RuntimeManagerError> {
+    ) -> Result<Option<Arc<ManagedRuntime>>, RuntimeManagerError> {
         let session = &receipt.accepted.session;
         let node = &receipt.accepted.node;
         let intent = receipt.accepted.intent;
@@ -156,7 +156,7 @@ impl SessionRuntimeManager {
             .await;
         let start = loop {
             let (start, storage) = {
-                let _binding = self.binding_claim(session, &target.conversation_id).await?;
+                let binding = self.binding_claim(session, &target.conversation_id).await?;
                 let mut registry = self.registry.0.lock().expect("registry mutex");
                 registry.check_session(session, &target.conversation_id)?;
                 if receipt.accepted.is_cancelled() {
@@ -165,7 +165,7 @@ impl SessionRuntimeManager {
                         .get(&target.conversation_id)
                         .is_some_and(|flight| receipt.accepted.belongs_to(&flight.initialization))
                     {
-                        Ok(())
+                        Ok(None)
                     } else {
                         Err(RuntimeManagerError::LoadingCancelled)
                     };
@@ -179,11 +179,14 @@ impl SessionRuntimeManager {
                         (None, None)
                     }
                     Some(Entry::Loaded(runtime)) => {
-                        return if receipt.accepted.bind(&runtime.initialization) {
-                            Ok(())
-                        } else {
-                            Err(RuntimeManagerError::LoadingCancelled)
-                        };
+                        if !receipt.accepted.bind(&runtime.initialization) {
+                            return Err(RuntimeManagerError::LoadingCancelled);
+                        }
+                        let resident = runtime.clone();
+                        drop(registry);
+                        drop(binding);
+                        self.rebind_configuration_runtime(session, &resident);
+                        return Ok(Some(resident.identity.clone()));
                     }
                     Some(Entry::Unloading { flight, .. }) => {
                         if flight.prepares_runtime.load(Ordering::Acquire)
@@ -235,7 +238,7 @@ impl SessionRuntimeManager {
         if let Some(flight) = start {
             self.spawn_load(target.conversation_id, session.clone(), target.id, flight);
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Warm loads reuse the current incarnation. Loads racing unload wait for
@@ -609,8 +612,7 @@ impl SessionRuntimeManager {
             );
         }
         if access.node.start_hooks {
-            use crate::durable::hooks::HookStore;
-            let store = crate::durable::SqliteConversationStore::open(
+            let store = rustx_session::Session::open(
                 access.node.conversation_id.clone(),
                 &access.database_path,
             )
@@ -798,8 +800,9 @@ impl SessionRuntimeManager {
             std::sync::Arc::downgrade(&self.sessions.search_index()),
             session_id.clone(),
             access.node.conversation_id.clone(),
-            composition.runtime(),
-        );
+            &composition.runtime().store(),
+        )
+        .map_err(|e| error(e.to_string()))?;
         self.ensure_search_worker();
         match self
             .sessions

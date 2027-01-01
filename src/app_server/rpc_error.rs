@@ -1,56 +1,52 @@
 use super::host::HostAdmissionError;
 use super::protocol::{ErrorData, Failure, JsonRpcVersion, RequestId, Response, RpcError};
 use crate::local_runtime::session_runtime_manager::RuntimeManagerError;
-use crate::runtime_client::types::RuntimeClientError;
+use crate::session_view::types::ViewError;
 
-pub(super) fn client_error(error: RuntimeClientError) -> RpcError {
+pub(super) fn client_error(error: ViewError) -> RpcError {
     domain(match error {
-        RuntimeClientError::OutcomeUnknown => ErrorData::OutcomeUnknown,
-        RuntimeClientError::Auxiliary { reason } => ErrorData::Auxiliary { reason },
-        RuntimeClientError::AgentNotDelivered { agent_id } => {
-            ErrorData::AgentNotDelivered { agent_id }
-        }
-        RuntimeClientError::AgentDeliveryUnknown { agent_id } => {
+        ViewError::OutcomeUnknown => ErrorData::OutcomeUnknown,
+        ViewError::Auxiliary { reason } => ErrorData::Auxiliary { reason },
+        ViewError::AgentNotDelivered { agent_id } => ErrorData::AgentNotDelivered { agent_id },
+        ViewError::AgentDeliveryUnknown { agent_id } => {
             ErrorData::AgentDeliveryUnknown { agent_id }
         }
-        RuntimeClientError::UnknownBackgroundExecution { execution_id } => ErrorData::UnknownJob {
+        ViewError::UnknownBackgroundExecution { execution_id } => ErrorData::UnknownJob {
             job_id: execution_id.to_string(),
         },
-        RuntimeClientError::UnknownJob { job_id } => ErrorData::UnknownJob {
+        ViewError::UnknownJob { job_id } => ErrorData::UnknownJob {
             job_id: job_id.to_string(),
         },
-        RuntimeClientError::JobSettlementUnconfirmed { job_id, message } => {
+        ViewError::JobSettlementUnconfirmed { job_id, message } => {
             return rpc_error(
                 -32000,
                 &message,
                 Some(ErrorData::JobSettlementUnconfirmed { job_id }),
             );
         }
-        RuntimeClientError::JobPublicationAbandoned { job_id } => {
+        ViewError::JobPublicationAbandoned { job_id } => ErrorData::JobPublicationAbandoned {
+            job_id: job_id.to_string(),
+        },
+        ViewError::SupervisedJobPublicationAbandoned { job_id } => {
             ErrorData::JobPublicationAbandoned {
                 job_id: job_id.to_string(),
             }
         }
-        RuntimeClientError::SupervisedJobPublicationAbandoned { job_id } => {
-            ErrorData::JobPublicationAbandoned {
-                job_id: job_id.to_string(),
-            }
-        }
-        RuntimeClientError::AgentStopping { agent_id } => ErrorData::AgentStopping { agent_id },
-        RuntimeClientError::AgentSettlement { agent_id } => ErrorData::AgentSettlement { agent_id },
-        RuntimeClientError::UnknownAgent { agent_id } => ErrorData::UnknownAgent { agent_id },
-        RuntimeClientError::ModelSelectionConflict => ErrorData::ModelSelectionConflict,
-        RuntimeClientError::InvalidModelConfiguration { message } => ErrorData::ModelUnavailable {
+        ViewError::AgentStopping { agent_id } => ErrorData::AgentStopping { agent_id },
+        ViewError::AgentSettlement { agent_id } => ErrorData::AgentSettlement { agent_id },
+        ViewError::UnknownAgent { agent_id } => ErrorData::UnknownAgent { agent_id },
+        ViewError::ModelSelectionConflict => ErrorData::ModelSelectionConflict,
+        ViewError::InvalidModelConfiguration { message } => ErrorData::ModelUnavailable {
             diagnostic: message,
         },
-        RuntimeClientError::InteractionNotPending { interaction } => {
+        ViewError::InteractionNotPending { interaction } => {
             ErrorData::InteractionNotPending { interaction }
         }
-        RuntimeClientError::InteractionAuditFailed { interaction } => {
+        ViewError::InteractionAuditFailed { interaction } => {
             ErrorData::InteractionAuditFailed { interaction }
         }
-        RuntimeClientError::NotAttached => ErrorData::StaleAttachment,
-        RuntimeClientError::ObservationUnavailable { message } => {
+        ViewError::NotAttached => ErrorData::StaleAttachment,
+        ViewError::ObservationUnavailable { message } => {
             let mut end = message.len().min(512);
             while !message.is_char_boundary(end) {
                 end -= 1;
@@ -59,13 +55,14 @@ pub(super) fn client_error(error: RuntimeClientError) -> RpcError {
                 diagnostic: message[..end].into(),
             }
         }
-        RuntimeClientError::ObservationCapacityExceeded => ErrorData::ObservationCapacityExceeded,
-        RuntimeClientError::ContentSourceUnavailable => ErrorData::ContentSourceUnavailable,
-        RuntimeClientError::InvalidRange => ErrorData::InvalidRange,
-        RuntimeClientError::ReadCutExpired => ErrorData::ReadCutExpired,
-        RuntimeClientError::SteerUnavailable => ErrorData::SteerUnavailable,
-        RuntimeClientError::InvalidRequest { .. }
-        | RuntimeClientError::InteractionInvalidResponse { .. } => ErrorData::InvalidParams,
+        ViewError::ObservationCapacityExceeded => ErrorData::ObservationCapacityExceeded,
+        ViewError::ContentSourceUnavailable => ErrorData::ContentSourceUnavailable,
+        ViewError::InvalidRange => ErrorData::InvalidRange,
+        ViewError::ReadCutExpired => ErrorData::ReadCutExpired,
+        ViewError::SteerUnavailable => ErrorData::SteerUnavailable,
+        ViewError::InvalidRequest { .. } | ViewError::InteractionInvalidResponse { .. } => {
+            ErrorData::InvalidParams
+        }
         _ => ErrorData::InvalidState,
     })
 }
@@ -114,7 +111,7 @@ pub(super) fn model_selection_error(
     error: crate::local_runtime::session_runtime_manager::ModelSelectionError,
 ) -> RpcError {
     use crate::local_runtime::session_runtime_manager::ModelSelectionError;
-    use crate::runtime::conversation_runtime::ModelUpdateError;
+    use crate::runtime::driver::ModelUpdateError;
     match error {
         ModelSelectionError::Model(ModelUpdateError::SessionOwned) => {
             domain(ErrorData::OperationFailed)
@@ -186,28 +183,28 @@ pub(super) fn domain(data: ErrorData) -> RpcError {
             }
         },
         ErrorData::SessionFileRead { reason } => match reason {
-            crate::tools::session_files::SessionFileReadFailure::Missing => {
+            rustx_transcript::tools::session_files::SessionFileReadFailure::Missing => {
                 "Delivered Session file is missing"
             }
-            crate::tools::session_files::SessionFileReadFailure::Unauthorized => {
+            rustx_transcript::tools::session_files::SessionFileReadFailure::Unauthorized => {
                 "Session file access is not authorized"
             }
-            crate::tools::session_files::SessionFileReadFailure::Unavailable => {
+            rustx_transcript::tools::session_files::SessionFileReadFailure::Unavailable => {
                 "Original delivery Session filesystem is unavailable"
             }
-            crate::tools::session_files::SessionFileReadFailure::NotRegular => {
+            rustx_transcript::tools::session_files::SessionFileReadFailure::NotRegular => {
                 "Delivered target is not a regular file"
             }
-            crate::tools::session_files::SessionFileReadFailure::Replaced => {
+            rustx_transcript::tools::session_files::SessionFileReadFailure::Replaced => {
                 "Session file was replaced during read; reopen explicitly"
             }
-            crate::tools::session_files::SessionFileReadFailure::TooLarge => {
+            rustx_transcript::tools::session_files::SessionFileReadFailure::TooLarge => {
                 "Delivered Session file exceeds the requested read budget"
             }
-            crate::tools::session_files::SessionFileReadFailure::Capacity => {
+            rustx_transcript::tools::session_files::SessionFileReadFailure::Capacity => {
                 "Session file read capacity reached"
             }
-            crate::tools::session_files::SessionFileReadFailure::ReadFailed => {
+            rustx_transcript::tools::session_files::SessionFileReadFailure::ReadFailed => {
                 "Session file read failed"
             }
         },
@@ -340,11 +337,10 @@ mod tests {
     #[test]
     fn agent_delivery_failures_preserve_the_owner_three_way_contract() {
         let agent_id = crate::runtime::identity::AgentId::new("agent-delivery");
-        let missing = super::client_error(
-            crate::runtime_client::types::RuntimeClientError::AgentNotDelivered {
+        let missing =
+            super::client_error(crate::session_view::types::ViewError::AgentNotDelivered {
                 agent_id: agent_id.clone(),
-            },
-        );
+            });
         assert_eq!(
             missing.data,
             Some(super::ErrorData::AgentNotDelivered {
@@ -353,7 +349,7 @@ mod tests {
         );
         assert!(missing.message.contains("input was not delivered"));
         let unknown = super::client_error(
-            crate::runtime_client::types::RuntimeClientError::AgentDeliveryUnknown {
+            crate::session_view::types::ViewError::AgentDeliveryUnknown {
                 agent_id: agent_id.clone(),
             },
         );
@@ -366,11 +362,9 @@ mod tests {
 
     #[test]
     fn agent_settlement_wire_error_does_not_advise_retry() {
-        let error = super::client_error(
-            crate::runtime_client::types::RuntimeClientError::AgentSettlement {
-                agent_id: crate::runtime::identity::AgentId::new("agent-unavailable"),
-            },
-        );
+        let error = super::client_error(crate::session_view::types::ViewError::AgentSettlement {
+            agent_id: crate::runtime::identity::AgentId::new("agent-unavailable"),
+        });
         assert!(
             matches!(&error.data, Some(super::ErrorData::AgentSettlement { agent_id }) if agent_id.as_str() == "agent-unavailable")
         );
@@ -380,8 +374,7 @@ mod tests {
 
     #[test]
     fn steer_unavailable_maps_to_typed_wire_refusal() {
-        let error =
-            super::client_error(crate::runtime_client::types::RuntimeClientError::SteerUnavailable);
+        let error = super::client_error(crate::session_view::types::ViewError::SteerUnavailable);
         assert_eq!(error.data, Some(super::ErrorData::SteerUnavailable));
     }
 }

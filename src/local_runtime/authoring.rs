@@ -3,9 +3,9 @@ use super::{
     config::{CurrentRuntimeConfig, McpServerDocument, McpTransportType},
     configuration::Origin,
 };
-use crate::model::catalog::{ModelProfileId, ModelRef};
 use crate::model::session::{AuxiliaryModelPolicy, SessionModelConfig};
 use crate::toml_authoring::AuthoredRequestParams;
+use rustx_declarations::model::catalog::{ModelProfileId, ModelRef};
 use rustx_execution_protocol::Seconds;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -159,7 +159,7 @@ pub struct RuntimeLayer<P = crate::model::authoring::Provider, E = AuthoredEnvir
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hook_grants: Option<Vec<crate::runtime::hooks::WorkspaceHookGrant>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub phase_budget_seconds: Option<BTreeMap<rustx_types::hooks::HookPhase, Seconds>>,
+    pub phase_budget_seconds: Option<BTreeMap<rustx_transcript::hooks::HookPhase, Seconds>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub models: Option<BTreeMap<String, crate::model::authoring::Model>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -167,7 +167,8 @@ pub struct RuntimeLayer<P = crate::model::authoring::Provider, E = AuthoredEnvir
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<crate::runtime::identity::AgentId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub approval_mode: Option<crate::runtime::ApprovalMode>,
+    pub approval_mode:
+        Option<rustx_declarations::runtime::permission::mode::ExecutionPermissionMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<AgentProfileLayer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -254,7 +255,7 @@ partial!(AgentProfileLayer {
     context: ContextLayer
 });
 partial!(ContextLayer {
-    time: crate::extensions::TimePreference
+    time: rustx_declarations::capabilities::selection::TimePreference
 });
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -456,7 +457,8 @@ pub struct McpAuthoring {
     #[serde(default)]
     pub cwd: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
+    pub permissions:
+        Option<rustx_declarations::runtime::permission::resource::ResourcePermissionSet>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tools: BTreeMap<String, crate::local_runtime::config::McpToolPermissionDocument>,
 }
@@ -605,7 +607,9 @@ impl RuntimeLayer {
 
     pub fn overlay(&mut self, mut layer: Self, origin: &Origin, origins: &mut Origins) {
         if matches!(origin, Origin::Workspace { .. }) {
-            use crate::runtime::ApprovalMode::{Automatic, FullAccess, Plan};
+            use rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::{
+                Automatic, FullAccess, Plan,
+            };
             let ceiling = self.approval_mode.unwrap_or_default();
             if matches!(
                 (ceiling, layer.approval_mode),
@@ -978,7 +982,7 @@ tokens = 256
         assert_eq!(
             profile,
             &crate::model::AuxiliaryProfileSelection::Explicit {
-                id: crate::model::catalog::ModelProfileId::parse("summary").unwrap(),
+                id: rustx_declarations::model::catalog::ModelProfileId::parse("summary").unwrap(),
             }
         );
         assert_eq!(*max_output_tokens, Some(256));

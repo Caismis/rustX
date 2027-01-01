@@ -1,6 +1,9 @@
 use std::path::Path;
 
-use rustx::skills::{AutomaticSkillRoot, SkillDiscovery, SkillDiscoveryConfig, SkillSource};
+use {
+    rustx::skills::{SkillDiscovery, SkillDiscoveryConfig},
+    rustx_packages::skills::source::{AutomaticSkillRoot, SkillSource},
+};
 
 fn write_skill(collection: &Path, directory: &str, frontmatter_name: Option<&str>) {
     let package = collection.join(directory);

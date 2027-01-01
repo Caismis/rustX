@@ -5,9 +5,9 @@ use std::sync::OnceLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::capabilities::selection::SourceExposure;
-use crate::model::structured::{ResponseSchema, STRUCTURED_OUTPUT_BYTES_MAX};
 use crate::runtime::identity::MessageId;
+use rustx_declarations::capabilities::selection::SourceExposure;
+use rustx_model::structured::{ResponseSchema, STRUCTURED_OUTPUT_BYTES_MAX};
 
 pub(crate) const RENDERED_SUMMARY_BYTES_MAX: usize = 5 * STRUCTURED_OUTPUT_BYTES_MAX + 1024;
 const MAX_RETRIEVAL_CUES: usize = 12;
@@ -534,7 +534,7 @@ mod tests {
             generation: None,
             validated_refs: std::collections::BTreeSet::new(),
         };
-        let messages = crate::model::SelectedModelInput::from(vec![
+        let messages = rustx_model::selected_input::SelectedModelInput::from(vec![
             crate::context::planning::minimum_summary(),
         ]);
         let plan = ChunkPlan::new(&messages, 1).unwrap();

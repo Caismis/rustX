@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import type { ViewSources, CheckpointPage, CheckpointValueChunk, RuntimeClientDeliveryItem } from '../../protocol/app-server/v108';
+import type { ViewSources, CheckpointPage, CheckpointValueChunk, ViewDeliveryItem } from '../../protocol/app-server/v109';
 import { viewSourcesKey, observationReadCutKey } from '../../protocol/app-server/content-identity';
 import { domainOriginalValue } from '../../protocol/app-server/domain-observation';
 import { readTraceSelectedWindow } from '../../protocol/app-server/trace-field';
@@ -21,7 +21,7 @@ const wire: ViewSources = {
 it.each(['domain', 'trace', 'delivery_page', 'delivery_metadata'] as const)('%s accepts reordered native evidence and rejects changed ownership', async reader => {
   const file = { scope: { conversation_id: cut.conversation_id, device: '1', inode: '2' }, path: 'a.txt', name: 'a.txt', mime_type: 'text/plain' };
   const text = JSON.stringify(file), domain = 'deliveries.original';
-  const item: RuntimeClientDeliveryItem = { index: 0, locator: { type: 'by_ledger_position', position: 1 }, metadata_deferred: true, metadata_domain: domain, encoded_bytes: String(text.length) };
+  const item: ViewDeliveryItem = { index: 0, locator: { type: 'by_ledger_position', position: 1 }, metadata_deferred: true, metadata_domain: domain, encoded_bytes: String(text.length) };
   const read = async (changed: boolean) => {
     const returned = changed ? { ...wire, activation_id: 'foreign' } : wire;
     const page: CheckpointPage = { read_cut: returned, domain, total: '1', items: [{ offset: '0', identity: 'item', value: item, content: [], deferred: false }], next_offset: null };

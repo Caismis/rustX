@@ -4,7 +4,8 @@ import {AppServerClient, APP_SERVER_PROTOCOL_VERSION} from '../src/app-server/cl
 import {AppServerHost} from '../src/app-server/host.ts';
 import {FakeTransport} from './support/app-server-peer.ts';
 import {harness, nextRequest, SERVER_CAPABILITIES} from './support/app-server-harness.ts';
-import {checkpoint, snapshot} from './support/fixtures.ts';
+import {threadFor} from '../../protocol/app-server/testing.ts';
+import {checkpoint, snapshot, sessionView} from './support/fixtures.ts';
 
 async function connection(authority='fixture-app-server-authority') {
  const transport=new FakeTransport();
@@ -90,14 +91,19 @@ for(const proof of ['accepted','rpc-unknown','absent','failed','other-authority'
  const record=[...old.client.inputReceipts.records.values()][0]!;
  assert.equal(record.inputId,input);
  const rejected=assert.rejects(submitting,/unknown|lost|closed|EOF/i);
- if(proof==='rpc-unknown')old.transport.respondError(sent.id,{code:-32000,message:'acceptance unknown',data:{kind:'outcome_unknown'}});
+ if(proof==='rpc-unknown') {
+   old.transport.respondError(sent.id,{code:-32000,message:'acceptance unknown',data:{kind:'outcome_unknown'}});
+   const lookup=await nextRequest(old,'inbound/submissionLookup');
+   assert.equal((lookup.params as {inputId:string}).inputId,input);
+   old.transport.respond(lookup.id,{type:'inbound_submission',acceptance:null});
+ }
  else old.client.close();
  await rejected;old.client.close();
  const current=await connection(proof==='other-authority'?'different-authority':undefined);t.after(()=>current.client.close());
- current.host.inheritInputUncertainty(old.host);
- const target=proof==='other-conversation'?{...old.session.target,conversation_id:'conv-other'}:old.session.target;
- const repairing=current.host.repairInputReceipts({target,released:false,serverClosed:false} as typeof old.session);
- if(proof==='other-authority'||proof==='other-conversation') {
+ const repairing=current.host.inheritInputUncertainty(old.host);
+ const {session_id,node_id,conversation_id}=old.session.target;
+ const target={session_id,node_id,conversation_id};
+ if(proof==='other-authority') {
    await repairing;assert.equal(current.transport.transportCount('inbound/submissionLookup'),0);
  } else {
    const lookup=await nextRequest(current,'inbound/submissionLookup');
@@ -139,3 +145,31 @@ test('a tool provider reconnects independently and stops at a new authority or r
  await next.client.restoreProviders(same.client);
  assert.equal(next.transport.transportCount('thread/tools/provide'), 0);
 });
+
+for (const result of ['committed', 'missing', 'other-authority'] as const) {
+  test('lost fork response resolves only on its original authority, ' + result, async t => {
+    const prior = await harness();
+    const pending = prior.host.forkSession(prior.session.sessionId, '1',
+      {type: 'by_message_id', message_id: 'original'}, prior.session.nodeId);
+    const sent = await nextRequest(prior, 'thread/fork');
+    const {session_id, correlation} = sent.params as {session_id: string, correlation: string};
+    const lost = assert.rejects(pending);
+    prior.client.close();
+    await lost;
+    const next = await connection(result === 'other-authority' ? 'different' : undefined);
+    t.after(() => next.client.close());
+    const resumed = next.host.inheritForkUncertainty(prior.host);
+    const child = sessionView({id: 'ses_5d906140-8048-712d-8539-25aed45333a1'});
+    if (result !== 'other-authority') {
+      const read = await nextRequest(next, 'session/forkReceipt');
+      assert.deepEqual(read.params, {session_id, correlation});
+      next.transport.respond(read.id, result === 'missing' ? {type: 'fork_receipt_missing'}
+        : {type: 'session_transition', thread: threadFor(child), session: child});
+    }
+    assert.deepEqual(await resumed, result === 'committed' ? [child.id] : []);
+    assert.equal(next.transport.transportCount('session/forkReceipt'), result === 'other-authority' ? 0 : 1);
+    assert.equal(next.transport.transportCount('thread/fork'), 0);
+    assert.equal(next.transport.transportCount('thread/resume'), 0);
+    assert.equal(next.transport.transportCount('inbound/queue'), 0);
+  });
+}

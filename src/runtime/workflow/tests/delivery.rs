@@ -71,7 +71,7 @@ async fn workflow_delivery_commits_distinct_visits_before_outer_settlement() {
             {
                 assert_eq!(
                     envelope.event_id,
-                    rustx_types::events::types::workflow_delivery_event_id(invocation)
+                    rustx_events::types::workflow_delivery_event_id(invocation)
                 );
                 assert_eq!(files.len(), 1);
                 assert_eq!(files[0].name, "report.txt");

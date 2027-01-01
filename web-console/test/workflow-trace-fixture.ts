@@ -1,4 +1,4 @@
-import type { CheckpointPage, ViewSources, TraceRecord, WorkflowRunId } from '../../protocol/app-server/v108';
+import type { CheckpointPage, ViewSources, TraceRecord, WorkflowRunId } from '../../protocol/app-server/v109';
 import type { TraceCache, TraceFieldReader } from '../src/client/trace';
 import type { WorkflowTraceNode } from '../src/app/trajectory/workflow';
 import { traceRecord, traceTool } from './trace-fixture';

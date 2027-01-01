@@ -9,7 +9,7 @@ import { WorkspaceAuthority } from '../src/workspaces/authority';
 import { validateRaster, RASTER_MAX_PIXELS } from '../src/client/raster';
 import { WorkspaceHostError, type DeliveryBytes, type DeliveryRead, type ProductHostWorkspaces } from '../shared/workspaces/host';
 import type { DocumentRequest, DocumentResult } from '../shared/documents';
-import type { SessionFileReference, ToolExecutionResult } from '../../protocol/app-server/v108';
+import type { SessionFileReference, ToolExecutionResult } from '../../protocol/app-server/v109';
 import { Server } from './fixture';
 import { PreviewWorkspaceOwner } from '../src/app/preview-workspace';
 import { firstSubmitPort } from '../src/app/new-conversation/port';
@@ -180,9 +180,9 @@ it.each(['expanded', 'collapsed', 'collapse before attach', 'send while collapsi
       const request = await server.waitFor('session/read', 1);
       owner.collapse();
       const send = mode === 'send while collapsing'
-        ? firstSubmitPort(server.client, f.host, () => true, () => () => {}, true).readExisting!('A')
+        ? firstSubmitPort(server.client, f.host, () => true, () => () => {}, true).readExisting!('A').then(async session=>{const port=firstSubmitPort(server.client,f.host,()=>true,()=>()=>{},true);await Promise.all([port.send(session,{workspaceId:'',text:'hello',files:[]},[],()=>{}),port.attach(session)]);return session;})
         : undefined;
-      if (send) await server.waitFor('session/submissionIntent', 1);
+      if (send) await server.waitFor('turn/start', 1);
       server.held.delete('session/read');
       server.reply(request);
       await opening;

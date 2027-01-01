@@ -1,12 +1,12 @@
 use super::super::super::LineageSide;
 use super::*;
-use crate::durable::{CanonicalStore, JournalStore, ObservationStore};
-use crate::message::types::ContentBlockIndex;
-use crate::observation::content::{
+
+use base64::Engine as _;
+use rustx_observation::content::{
     CanonicalContentComponent, CanonicalContentLocator, ContentRef, ContentRepresentation,
     ContentSource,
 };
-use base64::Engine as _;
+use rustx_transcript::message::types::ContentBlockIndex;
 
 const ORIGINAL: &[u8] = b"immutable artifact evidence";
 
@@ -62,7 +62,7 @@ impl CopyKind {
     }
 }
 
-fn binary_source(store: &SqliteConversationStore) -> ContentSource {
+fn binary_source(store: &Session) -> ContentSource {
     let first = store
         .load_canonical()
         .unwrap()
@@ -78,14 +78,14 @@ fn binary_source(store: &SqliteConversationStore) -> ContentSource {
     }
 }
 
-fn binary_reference(store: &SqliteConversationStore) -> ContentRef {
+fn binary_reference(store: &Session) -> ContentRef {
     store
         .content_descriptor(&binary_source(store), ContentRepresentation::BinaryBytes)
         .unwrap()
         .expect("original canonical binary reference")
 }
 
-fn assert_original(store: &SqliteConversationStore) {
+fn assert_original(store: &Session) {
     let reference = binary_reference(store);
     let chunk = store.content_read(&reference, 0, 65_536).unwrap();
     assert_eq!(

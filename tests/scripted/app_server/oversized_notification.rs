@@ -1,19 +1,19 @@
 use super::super::{Fixture, app_server_conformance::AppServerConformanceDriver, bounded};
 use super::{call, connected, initialize};
 use crate::app_server::protocol::*;
-use crate::runtime_client::{RuntimeClientCursor, checkpoint::RuntimeClientCheckpoint};
+use crate::session_view::{ViewCursor, checkpoint::ViewCheckpoint};
 
 struct Following {
     target: AttachmentTarget,
     registration: String,
-    received: RuntimeClientCursor,
+    received: ViewCursor,
 }
 
 async fn checkpoint(
     client: &impl AppServerConformanceDriver,
     target: &AttachmentTarget,
     id: i64,
-) -> Box<crate::runtime_client::checkpoint::RuntimeClientCheckpoint> {
+) -> Box<crate::session_view::checkpoint::ViewCheckpoint> {
     let MethodResult::Checkpoint { checkpoint } = call(
         client,
         id,
@@ -32,7 +32,7 @@ async fn checkpoint(
 async fn subscribe(
     client: &impl AppServerConformanceDriver,
     target: AttachmentTarget,
-    after_cursor: RuntimeClientCursor,
+    after_cursor: ViewCursor,
     id: i64,
 ) -> Following {
     let MethodResult::Subscribed {
@@ -93,10 +93,10 @@ async fn start(
         id,
         Method::TurnStart {
             input_id: uuid::Uuid::new_v4().to_string(),
-            target: target.clone(),
-            content: vec![UserInputBlock::Text(crate::message::content::TextBlock {
-                text: text.into(),
-            })],
+            target: target.input_target(),
+            content: vec![UserInputBlock::Text(
+                rustx_transcript::message::content::TextBlock { text: text.into() },
+            )],
         },
     )
     .await
@@ -110,7 +110,7 @@ fn complete_record(
     following: &mut Following,
     target: &AttachmentTarget,
     registration: &str,
-    cursor: RuntimeClientCursor,
+    cursor: ViewCursor,
 ) {
     assert_eq!(target, &following.target);
     assert_eq!(registration, following.registration);
@@ -156,7 +156,7 @@ async fn await_overflow(
 async fn await_view(
     client: &impl AppServerConformanceDriver,
     following: &mut Following,
-    selected: impl Fn(&RuntimeClientCheckpoint) -> bool,
+    selected: impl Fn(&ViewCheckpoint) -> bool,
 ) {
     loop {
         match client.next_notification().await.notification {
@@ -206,12 +206,12 @@ async fn await_both_settlements(
                     &mut *sibling
                 };
                 complete_record(following, &target, &registration_id, view.cursor);
-                if let Some(crate::runtime_client::RuntimeClientAttemptPhase::Settled { outcome }) =
+                if let Some(crate::session_view::ViewAttemptPhase::Settled { outcome }) =
                     view.snapshot.attempt.as_ref().map(|attempt| &attempt.phase)
                 {
                     assert!(matches!(
                         outcome,
-                        crate::runtime_client::event::RuntimeClientOutcome::Completed { .. }
+                        crate::session_view::event::ViewOutcome::Completed { .. }
                     ));
 
                     completed[index] = true;

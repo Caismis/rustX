@@ -6,20 +6,20 @@ use support::request;
 
 use std::sync::Arc;
 
-use rustx::agent::{AgentCancellation, AgentExecution};
-use rustx::events::types::{AttemptOutcome, RuntimeEvent};
-use rustx::message::types::{MessageBlock, ToolMessageBlock};
-use rustx::model::event::ModelEvent;
-use rustx::model::finish::ModelFinishReason;
 use rustx::runtime::identity::AttemptId;
-use rustx::runtime::types::CancellationReason;
 use rustx::tools::executor::ToolRegistry;
-use rustx::tools::limits::MAX_PROGRESS_EVENTS_PER_FOREGROUND_CALL;
-use rustx::tools::types::{ToolExecutionPolicy, ToolExecutionStatus};
+use rustx_events::types::{AttemptOutcome, RuntimeEvent};
+use rustx_model::event::ModelEvent;
+use rustx_transcript::message::types::{MessageBlock, ToolMessageBlock};
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::runtime::types::CancellationReason;
+use rustx_transcript::tools::limits::MAX_PROGRESS_EVENTS_PER_FOREGROUND_CALL;
+use rustx_transcript::tools::types::{ToolExecutionPolicy, ToolExecutionStatus};
 use support::fake::{
     FakeModel, FakeStep, FakeTool, ScriptedCall, await_started, fake_model, success_result,
     tool_call_events,
 };
+use {rustx::agent::AgentExecution, rustx_host::cancellation::AgentCancellation};
 
 async fn run(
     model: &std::sync::Arc<FakeModel>,
@@ -53,8 +53,8 @@ async fn run_with_runtime(
     common::durable_agent_result(result, store.as_ref())
 }
 
-fn diagnose_parallel_progress(store: &dyn rustx::durable::ConversationStore) {
-    use rustx::durable::presentation::{FactQuery, FactScope};
+fn diagnose_parallel_progress(store: &rustx_session::Session) {
+    use rustx_session::presentation::{FactQuery, FactScope};
     let through = store.presentation_frontier().expect("diagnostic native J");
     let query = |scope, kind, limit| {
         store
@@ -130,7 +130,7 @@ fn tool_turn_then_stop(calls: &[&ScriptedCall]) -> Vec<Vec<FakeStep>> {
         vec![
             FakeStep::Emit(ModelEvent::Started),
             FakeStep::Emit(ModelEvent::TextDelta {
-                block_index: rustx::message::types::ContentBlockIndex::new(0),
+                block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
                 text: "done".to_owned(),
             }),
             FakeStep::Emit(ModelEvent::Completed {

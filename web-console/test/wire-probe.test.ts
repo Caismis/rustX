@@ -1,14 +1,14 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import type { Page } from '@playwright/test';
-import type { AttachmentTarget } from '../../protocol/app-server/v108';
+import type { AttachmentTarget } from '../../protocol/app-server/v109';
 import { checkpoint, snapshot } from './fixture';
 import { wireProbe } from './e2e/wire-probe';
 
 type Frame = { id?: string | number; method?: string; params?: object; result?: unknown; error?: unknown };
 type Message = string | Buffer;
 type Close = (code: number, reason: string) => void;
-const target: AttachmentTarget = { session_id: 'A', conversation_id: 'conversation-A', runtime_incarnation: '1', attachment_id: 'attachment-A' };
+const target: AttachmentTarget = { node_id: 'node_00000000-0000-7000-8000-000000000001', session_id: 'A', conversation_id: 'conversation-A', runtime_incarnation: '1', attachment_id: 'attachment-A' };
 const nativeCheckpoint = { type: 'checkpoint', checkpoint: checkpoint(snapshot()) };
 
 class FakeRoute {
@@ -121,7 +121,7 @@ describe('acceptance probe shares only its added physical occupancy', () => {
   });
 
   it.each([
-    ['control', 'session/submissionIntent', { session_id: 'A', node_id: 'node-A' }],
+    ['control', 'session/retryInitialization', { session_id: 'A', node_id: 'node-A' }],
     ['control cancellation', 'turn/interrupt', { target, turnId: 'attempt-A' }],
     ['attachment', 'thread/resume', { threadId: target.conversation_id }],
     ['metadata', 'session/settings', { session_id: 'A' }],

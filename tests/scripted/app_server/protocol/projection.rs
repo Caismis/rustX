@@ -1,6 +1,5 @@
 #![allow(clippy::large_futures)]
 use super::*;
-use crate::durable::CanonicalStore;
 
 async fn activity_published(f: &Fixture, id: &crate::local_runtime::session::SessionId) {
     let mut changes = f.manager.sessions.summary_invalidations().changes();
@@ -34,7 +33,7 @@ async fn the_first_turn_publishes_the_bounded_projection_and_later_turns_never_r
             50,
             Method::TurnStart {
                 input_id: uuid::Uuid::new_v4().to_string(),
-                target: target.clone(),
+                target: target.input_target(),
                 content: wire_text(&text),
             },
         )
@@ -49,18 +48,19 @@ async fn the_first_turn_publishes_the_bounded_projection_and_later_turns_never_r
             let probe = probe.borrow();
             assert!(probe.attempted && probe.published);
         }
-        let expected =
-            crate::durable::preview::preview_of(&crate::message::types::UserMessageBlock {
+        let expected = rustx_session::preview::preview_of(
+            &rustx_transcript::message::types::UserMessageBlock {
                 id: crate::runtime::identity::MessageId::new("p05-companion"),
                 content: input(&text),
-                source: crate::message::types::UserSource::Human,
-                kind: crate::message::types::InboundKind::Message,
+                source: rustx_transcript::message::types::UserSource::Human,
+                kind: rustx_transcript::message::types::InboundKind::Message,
                 timestamp: None,
-            })
-            .expect("text renders a line");
+            },
+        )
+        .expect("text renders a line");
         assert_eq!(expected.chars().count(), 120);
         assert!(expected.ends_with('\u{2026}'));
-        let before = crate::durable::conversation_store_opens_on_this_thread();
+        let before = rustx_session::conversation_store_opens_on_this_thread();
         let MethodResult::Sessions { sessions, .. } = call(
             &connection,
             51,
@@ -74,7 +74,7 @@ async fn the_first_turn_publishes_the_bounded_projection_and_later_turns_never_r
         else {
             panic!("list")
         };
-        let after = crate::durable::conversation_store_opens_on_this_thread();
+        let after = rustx_session::conversation_store_opens_on_this_thread();
         assert_eq!(after, before, "listing reads the persisted projection");
         let row = sessions
             .iter()
@@ -82,13 +82,8 @@ async fn the_first_turn_publishes_the_bounded_projection_and_later_turns_never_r
             .unwrap();
         assert_eq!(row.preview.as_deref(), Some(expected.as_str()));
         activity_published(&f, &target.session_id).await;
-        let generation = f
-            .manager
-            .sessions
-            .catalog
-            .lock()
-            .await
-            .document_generation();
+        let directory = f.archive_root.join("sessions/catalog.json");
+        let before = std::fs::read(&directory).unwrap();
         f.gates[0].release();
         completion.observed(&connection, &target).await;
         let completion = AttemptCompletion::capture(&f, &target);
@@ -97,7 +92,7 @@ async fn the_first_turn_publishes_the_bounded_projection_and_later_turns_never_r
             53,
             Method::TurnStart {
                 input_id: uuid::Uuid::new_v4().to_string(),
-                target: target.clone(),
+                target: target.input_target(),
                 content: wire_text("a follow-up repaints nothing"),
             },
         )
@@ -121,16 +116,19 @@ async fn the_first_turn_publishes_the_bounded_projection_and_later_turns_never_r
         };
         activity_published(&f, &target.session_id).await;
         assert_eq!(summary.preview.as_deref(), Some(expected.as_str()));
-        assert_eq!(
-            f.manager
-                .sessions
-                .catalog
-                .lock()
-                .await
-                .document_generation(),
-            generation + 1,
-            "a later human turn publishes activity without repainting the preview"
-        );
+        assert_eq!(std::fs::read(&directory).unwrap(), before);
+        let cold = crate::local_runtime::SessionCatalog::open_existing(&f.archive_root)
+            .unwrap()
+            .unwrap();
+        let reopened = cold.summary(&target.session_id).unwrap();
+        assert_eq!(reopened.preview.as_deref(), Some(expected.as_str()));
+        let live = f
+            .manager
+            .sessions
+            .read_session_summary(&target.session_id)
+            .await
+            .unwrap();
+        assert_eq!(reopened.updated_at, live.updated_at);
         f.close().await;
     })
     .await;
@@ -166,7 +164,7 @@ async fn a_projection_published_underneath_a_name_survives_over_the_wire() {
             61,
             Method::TurnStart {
                 input_id: uuid::Uuid::new_v4().to_string(),
-                target: target.clone(),
+                target: target.input_target(),
                 content: wire_text("named session first subject"),
             },
         )
@@ -218,7 +216,7 @@ async fn an_agent_sourced_boundary_never_repaints_the_settled_projection() {
             63,
             Method::TurnStart {
                 input_id: uuid::Uuid::new_v4().to_string(),
-                target: target.clone(),
+                target: target.input_target(),
                 content: wire_text("human root subject"),
             },
         )
@@ -245,7 +243,7 @@ async fn an_agent_sourced_boundary_never_repaints_the_settled_projection() {
         let completion = AttemptCompletion::capture(&f, &target);
         runtime
             .submit_sourced_inbound(
-                crate::message::types::UserSource::Agent {
+                rustx_transcript::message::types::UserSource::Agent {
                     agent_id: crate::runtime::identity::AgentId::new("parent-agent"),
                 },
                 input("an agent-authored repaint attempt"),
@@ -298,7 +296,7 @@ async fn a_failed_projection_commit_preserves_history_and_repairs_exactly_once()
             65,
             Method::TurnStart {
                 input_id: uuid::Uuid::new_v4().to_string(),
-                target: target.clone(),
+                target: target.input_target(),
                 content: wire_text("recovered after the fault"),
             },
         )
@@ -332,17 +330,15 @@ async fn a_failed_projection_commit_preserves_history_and_repairs_exactly_once()
             .lock()
             .await
             .database_path(&target.session_id);
-        let store =
-            crate::durable::SqliteConversationStore::open(target.conversation_id.clone(), &path)
-                .unwrap();
+        let store = rustx_session::Session::open(target.conversation_id.clone(), &path).unwrap();
         let canonical = store.load_canonical().unwrap();
         assert_eq!(
             canonical
                 .iter()
                 .filter(|message| matches!(
                     message,
-                    crate::message::types::MessageBlock::User(user)
-                        if user.kind == crate::message::types::InboundKind::Message
+                    rustx_transcript::message::types::MessageBlock::User(user)
+                        if user.kind == rustx_transcript::message::types::InboundKind::Message
                 ))
                 .count(),
             1
@@ -352,7 +348,7 @@ async fn a_failed_projection_commit_preserves_history_and_repairs_exactly_once()
                 .iter()
                 .filter(|message| matches!(
                     message,
-                    crate::message::types::MessageBlock::Assistant(_)
+                    rustx_transcript::message::types::MessageBlock::Assistant(_)
                 ))
                 .count(),
             1
@@ -421,7 +417,7 @@ async fn an_upload_only_first_turn_settles_the_projection_absent_and_never_repai
             71,
             Method::TurnStart {
                 input_id: uuid::Uuid::new_v4().to_string(),
-                target: target.clone(),
+                target: target.input_target(),
                 content: vec![UserInputBlock::Upload(files[0].receipt.clone())],
             },
         )
@@ -457,7 +453,7 @@ async fn an_upload_only_first_turn_settles_the_projection_absent_and_never_repai
             73,
             Method::TurnStart {
                 input_id: uuid::Uuid::new_v4().to_string(),
-                target: target.clone(),
+                target: target.input_target(),
                 content: wire_text("text after the upload"),
             },
         )
@@ -501,7 +497,7 @@ async fn a_parked_publication_serves_a_null_summary_then_invalidates_it() {
             80,
             Method::TurnStart {
                 input_id: uuid::Uuid::new_v4().to_string(),
-                target: target.clone(),
+                target: target.input_target(),
                 content: wire_text("live convergence subject"),
             },
         )
@@ -585,20 +581,19 @@ async fn cold_loading_a_branch_repairs_the_projection_from_the_session_root() {
         let session = f.sessions[0].clone();
         let root_node = session.active_node.clone();
         let text = |id: &str, text: &str| {
-            crate::message::types::MessageBlock::User(crate::message::types::UserMessageBlock {
-                id: crate::runtime::identity::MessageId::new(id),
-                content: input(text),
-                source: crate::message::types::UserSource::Human,
-                kind: crate::message::types::InboundKind::Message,
-                timestamp: None,
-            })
+            rustx_transcript::message::types::MessageBlock::User(
+                rustx_transcript::message::types::UserMessageBlock {
+                    id: crate::runtime::identity::MessageId::new(id),
+                    content: input(text),
+                    source: rustx_transcript::message::types::UserSource::Human,
+                    kind: rustx_transcript::message::types::InboundKind::Message,
+                    timestamp: None,
+                },
+            )
         };
         let store = |access: &crate::local_runtime::session_controller::SessionAccess| {
-            crate::durable::SqliteConversationStore::open(
-                access.node.conversation_id.clone(),
-                &access.database_path,
-            )
-            .unwrap()
+            rustx_session::Session::open(access.node.conversation_id.clone(), &access.database_path)
+                .unwrap()
         };
         let boundary = crate::runtime::identity::MessageId::new("root-subject-a");
         let revision = {

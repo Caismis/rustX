@@ -289,7 +289,7 @@ synchronous transport failure and diagnostic-isolation tests remain unchanged.
 ## Opening a saved Session
 
 The same Open transaction resolves `session/read` under Host admission.
-Native can report `idle_history` for an initialized, nonempty Conversation
+Native can report `idle_history_generation` for an initialized, nonempty Conversation
 with an authenticated, current recovery frontier. It also checks for
 unsettled work and the manager's current activity. Unknown, active or
 interrupted work follows ordinary attachment and recovery.

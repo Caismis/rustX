@@ -46,21 +46,24 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use chrono::{DateTime, Utc};
 
-use crate::events::types::SubagentOwnershipKind;
-use crate::runtime::cancellation::CancellationSignal;
 use crate::runtime::identity::{AgentId, ConversationId, SubagentId};
 use crate::runtime::inbound::ConversationInboundMailbox;
-use crate::runtime::interaction::InteractionRef;
-use crate::runtime::types::{CancellationReason, DurabilityGate};
-use crate::runtime::workflow::WorkflowId;
-use crate::runtime::{MonotonicClock, RuntimeClock};
+use rustx_events::runtime::interaction::InteractionRef;
+use rustx_events::types::SubagentOwnershipKind;
+use rustx_transcript::runtime::cancellation::CancellationSignal;
+use rustx_transcript::runtime::types::{CancellationReason, DurabilityGate};
+use rustx_transcript::runtime::workflow::WorkflowId;
+use {
+    rustx_transcript::runtime::monotonic::MonotonicClock,
+    rustx_transcript::runtime::types::RuntimeClock,
+};
 
 use super::SubagentTerminalState;
 use super::activity::{SubagentExecutionProfile, SubagentObservation};
-use super::catalog::{NamedAgentDefinitionDigest, SubagentName};
 use super::process::SubagentSpawnPlan;
 use super::resolver::ResolvedSubagentSpec;
 use super::resolver::SubagentExecutionProfileDigest;
+use {super::catalog::NamedAgentDefinitionDigest, rustx_events::runtime::subagent::SubagentName};
 
 mod agents;
 mod control;
@@ -91,9 +94,10 @@ pub use observation::{
     SubagentSettlement, SubagentSnapshot, SubagentState,
 };
 pub use preparation::{
-    ActivationAdmission, AgentActivationOrigin, PreparedSubagent, SubagentAccepted,
-    SubagentStartError, SubagentStartOutcome, SubagentStartSpec,
+    ActivationAdmission, PreparedSubagent, SubagentAccepted, SubagentStartError,
+    SubagentStartOutcome, SubagentStartSpec,
 };
+use rustx_events::runtime::subagent::AgentActivationOrigin;
 #[cfg(test)]
 use test_hooks::{AllocationTestHook, ResumeCleanupHook};
 #[cfg(test)]
@@ -153,7 +157,7 @@ enum Decision {
     Accepted {
         started_at: DateTime<Utc>,
         deadline_at_millis: u64,
-        committed: Box<crate::events::types::RuntimeEventEnvelope>,
+        committed: Box<rustx_events::types::RuntimeEventEnvelope>,
     },
     RolledBack,
     Failed(SubagentStartError),
@@ -165,7 +169,7 @@ struct TerminalCandidate {
     physical_settlement_proven: bool,
     state: SubagentTerminalState,
     content: Option<String>,
-    report: Option<rustx_types::runtime::subagent::ChildReport>,
+    report: Option<rustx_events::runtime::subagent::ChildReport>,
     workflow_value: Option<serde_json::Value>,
     diagnostic: Option<String>,
     reason: Option<CancellationReason>,
@@ -192,9 +196,9 @@ pub enum SubagentTerminalMode {
         /// The immutable Workflow identity owning this `AgentRun`.
         workflow_id: WorkflowId,
         /// The immutable Workflow invocation identity.
-        run_id: crate::runtime::workflow::WorkflowRunId,
+        run_id: rustx_transcript::runtime::workflow::WorkflowRunId,
         /// The stable Workflow node identity owning this `AgentRun`.
-        node_id: Box<crate::runtime::workflow::WorkflowNodeInstance>,
+        node_id: Box<rustx_transcript::runtime::workflow::WorkflowNodeInstance>,
     },
 }
 
@@ -232,7 +236,7 @@ struct SubagentRecord {
     subagent_id: SubagentId,
     child_agent_id: AgentId,
     child_conversation_id: ConversationId,
-    task_name: Option<super::catalog::AgentTaskName>,
+    task_name: Option<rustx_events::runtime::subagent::AgentTaskName>,
     origin: AgentActivationOrigin,
     agent: SubagentName,
     definition_digest: NamedAgentDefinitionDigest,
@@ -258,16 +262,16 @@ struct SubagentRecord {
 impl SubagentRecord {
     fn recovered(
         parent_agent_id: AgentId,
-        evidence: &crate::runtime::recovery::SubagentEvidence,
-        task_name: Option<super::catalog::AgentTaskName>,
-    ) -> Result<Self, crate::durable::ConversationStoreError> {
-        use crate::durable::ConversationStoreError;
+        evidence: &rustx_session::work::SubagentEvidence,
+        task_name: Option<rustx_events::runtime::subagent::AgentTaskName>,
+    ) -> Result<Self, rustx_session::StoreError> {
+        use rustx_session::StoreError;
         let agent = SubagentName::parse(&evidence.agent)
-            .map_err(|error| ConversationStoreError::InvalidReference(error.to_string()))?;
+            .map_err(|error| StoreError::InvalidReference(error.to_string()))?;
         let definition_digest = serde_json::from_value(serde_json::Value::String(
             evidence.definition_digest.clone(),
         ))
-        .map_err(|error| ConversationStoreError::InvalidReference(error.to_string()))?;
+        .map_err(|error| StoreError::InvalidReference(error.to_string()))?;
         Ok(Self {
             execution: None,
             physical_settlement_proven: false,
@@ -370,8 +374,7 @@ struct RegistryState {
     job_owners: BTreeMap<ConversationId, crate::tools::background::ConversationBackgroundRegistry>,
     job_supervision: Option<jobs::JobSupervision>,
     activity_records: std::collections::BTreeSet<usize>,
-    activity_fault_records: std::collections::BTreeSet<usize>,
-    failed_admissions: std::collections::BTreeSet<AgentId>,
+    resuming_agents: std::collections::BTreeSet<AgentId>,
     max_active: usize,
     goal_idle_committing: bool,
     capacity_waiters: BTreeMap<u64, CancellationSignal>,
@@ -390,16 +393,19 @@ struct RegistryState {
     #[cfg(test)]
     reported_message: u64,
     agents: BTreeMap<AgentId, agents::AgentRecord>,
-    agent_names: BTreeMap<super::catalog::AgentTaskName, AgentId>,
-    inherited_names: std::collections::BTreeSet<super::catalog::AgentTaskName>,
+    agent_names: BTreeMap<rustx_events::runtime::subagent::AgentTaskName, AgentId>,
+    inherited_names: std::collections::BTreeSet<rustx_events::runtime::subagent::AgentTaskName>,
     occupied_ordinals: BTreeMap<String, rangemap::RangeInclusiveSet<u64>>,
-    task_name_reservations: BTreeMap<super::catalog::AgentTaskName, SubagentId>,
+    task_name_reservations: BTreeMap<rustx_events::runtime::subagent::AgentTaskName, SubagentId>,
     agent_creation_order: std::collections::BTreeSet<(std::cmp::Reverse<u64>, AgentId)>,
-    agent_observation_order: Vec<AgentId>,
-    agent_observation_index: HashMap<AgentId, usize>,
+    historical: Option<agents::HistoricalAgents>,
+    agent_total: usize,
+    agent_observation_order: BTreeMap<usize, AgentId>,
+    agent_observation_index: HashMap<AgentId, (usize, u64)>,
     observation_generation: u64,
-    observation_layouts: HashMap<AgentId, rustx_durable::read_layout::ObservationLayoutCache>,
+    observation_layouts: HashMap<AgentId, rustx_session::read_layout::ObservationLayoutCache>,
     recovery_pending: std::collections::BTreeSet<SubagentId>,
+    recovery_watermark: u64,
     recovery_unreserved: std::collections::BTreeMap<SubagentId, ConversationId>,
     recovery_inflight: std::collections::BTreeSet<SubagentId>,
     terminal_inflight: std::collections::BTreeSet<SubagentId>,
@@ -410,7 +416,7 @@ struct RegistryState {
     records: Vec<SubagentRecord>,
     index: HashMap<SubagentId, usize>,
     routed_interactions:
-        HashMap<InteractionRef, crate::observation::interaction::RuntimeClientInteractionHeader>,
+        HashMap<InteractionRef, crate::observation::interaction::ViewInteractionHeader>,
     routed_order: BTreeMap<u64, InteractionRef>,
     routed_direct: HashMap<InteractionRef, SubagentId>,
     routed_by_child: HashMap<ConversationId, BTreeMap<u64, InteractionRef>>,
@@ -438,7 +444,7 @@ struct RegistryState {
     #[cfg(test)]
     staged_overrides: std::collections::VecDeque<super::process::StagedChild>,
     #[cfg(test)]
-    prepared_policies: Vec<super::InheritedExecutionPolicy>,
+    prepared_policies: Vec<rustx_events::runtime::subagent::InheritedExecutionPolicy>,
     /// Signals the production allocation attempt; substitutes only process
     /// staging AFTER the real identity/incarnation reservation has completed.
     #[cfg(test)]
@@ -511,7 +517,7 @@ pub struct SubagentRegistry {
     state_version: tokio::sync::watch::Sender<u64>,
     #[cfg(test)]
     pub(crate) interaction_published: Arc<tokio::sync::Notify>,
-    /// An early root Runtime Client human-provider availability hint. Each
+    /// An early root session view human-provider availability hint. Each
     /// child driver receives a reliable subscription for fast fail-closed
     /// behavior, but the publication authority below remains the admission
     /// decision and is not inferred from this cached value.
@@ -562,19 +568,21 @@ impl SubagentRegistry {
                 #[cfg(test)]
                 reported_message: 0,
                 activity_records: std::collections::BTreeSet::new(),
-                activity_fault_records: std::collections::BTreeSet::new(),
-                failed_admissions: std::collections::BTreeSet::new(),
+                resuming_agents: std::collections::BTreeSet::new(),
                 agents: BTreeMap::new(),
                 agent_names: BTreeMap::new(),
                 inherited_names: std::collections::BTreeSet::new(),
                 occupied_ordinals: BTreeMap::new(),
                 task_name_reservations: BTreeMap::new(),
                 agent_creation_order: std::collections::BTreeSet::new(),
-                agent_observation_order: Vec::new(),
+                historical: None,
+                agent_total: 0,
+                agent_observation_order: BTreeMap::new(),
                 agent_observation_index: HashMap::new(),
                 observation_generation: 0,
                 observation_layouts: HashMap::new(),
                 recovery_pending: std::collections::BTreeSet::new(),
+                recovery_watermark: 0,
                 recovery_unreserved: std::collections::BTreeMap::new(),
                 recovery_inflight: std::collections::BTreeSet::new(),
                 terminal_inflight: std::collections::BTreeSet::new(),
@@ -685,10 +693,9 @@ impl SubagentRegistry {
     pub(crate) fn configuration_busy(&self) -> bool {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         !state.capacity_waiters.is_empty()
-            || state.records.iter().any(|record| {
-                record.lifecycle.is_active()
-                    || matches!(record.lifecycle, SubagentLifecycle::PublishingTerminal)
-            })
+            || state
+                .unresolved()
+                .any(|record| record.lifecycle.is_active())
     }
 
     #[must_use]
@@ -717,7 +724,7 @@ impl SubagentRegistry {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let snapshots: Vec<_> = state
             .agent_observation_order
-            .iter()
+            .values()
             .rev()
             .take(32)
             .filter_map(|id| {

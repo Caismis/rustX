@@ -1,0 +1,451 @@
+use super::super::support;
+
+use rustx::runtime::identity::{AttemptId, ConversationId, InteractionId};
+use rustx::session_view::ViewError;
+use rustx::session_view::ViewHost;
+use {
+    rustx_events::interaction::{
+        AnswerSpecification, FiniteNumber, InteractionRequester, NumberAnswerSpecification,
+        OptionAnswer, OptionSpecification, QuestionSpecification, QuestionnaireAnswer,
+        QuestionnaireAnswerEntry, QuestionnaireResponse, QuestionnaireSpecification,
+        QuestionnaireSubmission, SingleChoiceSpecification,
+    },
+    rustx_events::runtime::interaction::{
+        InteractionKind, InteractionRef, InteractionRequest, InteractionResponse,
+        InteractionSource, RoutedInteraction,
+    },
+};
+
+async fn host() -> ViewHost {
+    support::session_view_fixture::ViewFixture::builder("conv_ab537f72-9ee5-7ccf-989d-90fbe352ca87")
+        .build()
+        .await
+        .into_parts()
+        .1
+}
+
+#[test]
+fn protocol_errors_round_trip_with_stable_categories() {
+    let cases = [
+        ViewError::NotAttached,
+        ViewError::InvalidRequest {
+            message: "empty content".to_owned(),
+        },
+        ViewError::NoCurrentAttempt,
+        ViewError::UnknownBackgroundExecution {
+            execution_id: rustx::runtime::identity::ToolExecutionId::new(
+                "exec_215a03ee-2332-70b6-8e2d-634da8066f98",
+            ),
+        },
+        ViewError::ObservationUnavailable {
+            message: "storage failure".into(),
+        },
+        ViewError::RuntimeShutdown,
+        ViewError::InvalidState {
+            message: "mailbox full".to_owned(),
+        },
+        ViewError::ProjectionExhausted,
+        ViewError::RuntimeFailure {
+            message: "boom".to_owned(),
+        },
+    ];
+    for error in cases {
+        let json = serde_json::to_string(&error).expect("serialize error");
+        let value: serde_json::Value = serde_json::from_str(&json).expect("json");
+        assert!(value.get("type").is_some(), "typed category: {json}");
+        let decoded: ViewError = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(decoded, error);
+    }
+}
+
+fn questionnaire() -> QuestionnaireSpecification {
+    QuestionnaireSpecification {
+        questions: vec![QuestionSpecification {
+            id: None,
+            question: "Which direction?".to_owned(),
+            header: "Direction".to_owned(),
+            answer: AnswerSpecification::SingleChoice(SingleChoiceSpecification {
+                external_url: None,
+                options: vec![
+                    OptionSpecification {
+                        label: "First".to_owned(),
+                        description: "The first authored option.".to_owned(),
+                        preview: Some("# First".to_owned()),
+                    },
+                    OptionSpecification {
+                        label: "Second".to_owned(),
+                        description: "The second authored option.".to_owned(),
+                        preview: None,
+                    },
+                ],
+                allow_custom: true,
+            }),
+        }],
+    }
+}
+
+#[test]
+fn v3_questionnaire_pending_response_decline_and_settlement_round_trip() {
+    let questionnaire = questionnaire();
+    let requester = InteractionRequester {
+        tool_id: crate::runtime::identity::ToolId::new("mcp:github:create_issue"),
+        tool_name: "create_issue".to_owned(),
+        origin: rustx_transcript::tools::types::ToolOrigin::Mcp {
+            server_id: crate::runtime::identity::McpServerId::new("github"),
+            source: None,
+            annotations: None,
+            plugin: None,
+        },
+    };
+    let interaction_id = InteractionId::new("interaction-questionnaire-v3");
+    let request = InteractionRequest {
+        id: interaction_id.clone(),
+        conversation_id: ConversationId::new("conv_6261dea0-82cb-7ad5-8559-9b2de4dcbfe6"),
+        execution: rustx_events::runtime::interaction::InteractionExecution::Attempt {
+            attempt_id: AttemptId::new("attempt-questionnaire-v3"),
+            turn: 1,
+        },
+        kind: InteractionKind::Questionnaire {
+            invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
+                call_id: crate::runtime::identity::ToolCallId::new("questionnaire-call"),
+            },
+            requester: requester.clone(),
+            questionnaire: questionnaire.clone(),
+        },
+    };
+    let submitted = QuestionnaireResponse::Submitted(QuestionnaireSubmission {
+        answers: vec![QuestionnaireAnswerEntry {
+            question_index: 0,
+            answer: QuestionnaireAnswer::Option(OptionAnswer { option_index: 0 }),
+        }],
+    });
+    let submitted_request = InteractionResponse::Questionnaire {
+        response: submitted,
+    };
+    let declined_request = InteractionResponse::Questionnaire {
+        response: QuestionnaireResponse::Declined,
+    };
+    let pending = crate::observation::interaction::interaction_header(&RoutedInteraction {
+        interaction: InteractionRef::new(request.conversation_id.clone(), request.id.clone()),
+        source: InteractionSource::Primary,
+        request: request.clone().into(),
+    });
+    let pending_json = serde_json::to_value(&pending).unwrap();
+    assert_eq!(pending_json["kind"], "questionnaire");
+    assert_eq!(pending_json["body_complete"], true);
+    assert_eq!(pending_json["body"], serde_json::json!(request));
+    assert_eq!(pending_json["request_id"], serde_json::json!(request.id));
+    assert_eq!(
+        pending_json["conversation_id"],
+        serde_json::json!(request.conversation_id)
+    );
+    let original_json = serde_json::to_value(&request).expect("canonical native request JSON");
+    assert_eq!(
+        original_json["kind"]["questionnaire"],
+        serde_json::to_value(&questionnaire).expect("questionnaire JSON")
+    );
+    assert_eq!(
+        original_json["kind"]["requester"],
+        serde_json::json!({
+            "tool_id": "mcp:github:create_issue", "tool_name": "create_issue",
+            "origin": {"mcp": {"server_id": "github"}},
+        })
+    );
+    assert_eq!(
+        serde_json::from_value::<InteractionRequest>(original_json)
+            .expect("canonical request round trip"),
+        request
+    );
+    assert_eq!(pending_json["source"]["type"], "primary");
+    assert_eq!(
+        serde_json::from_value::<crate::observation::interaction::ViewInteractionHeader>(
+            pending_json
+        )
+        .expect("pending round trip"),
+        pending
+    );
+
+    for request in [submitted_request, declined_request] {
+        let json = serde_json::to_value(&request).expect("questionnaire response JSON");
+
+        assert_eq!(json["type"], "questionnaire");
+        let decoded: InteractionResponse =
+            serde_json::from_value(json).expect("questionnaire response round trip");
+        assert_eq!(decoded, request);
+    }
+
+    let old_question_response = serde_json::json!({"type":"question","answer":"pasted text"});
+    assert!(
+        serde_json::from_value::<InteractionResponse>(old_question_response).is_err(),
+        "the obsolete Question response is not a valid response"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn snapshot_dto_round_trips() {
+    let host = host().await;
+    host.projection_settled().await;
+    let attachment = host.attach().expect("attach");
+    let checkpoint = attachment.checkpoint().unwrap();
+    let frame = serde_json::to_value(&checkpoint).unwrap();
+    assert!(frame.get("id").is_none());
+    assert!(frame.get("event").is_none());
+    assert_eq!(
+        serde_json::from_value::<rustx::session_view::checkpoint::ViewCheckpoint>(frame).unwrap(),
+        checkpoint
+    );
+    assert_eq!(
+        &checkpoint.read_cut.conversation_id,
+        checkpoint.snapshot.conversation_id()
+    );
+    let (snapshot, cursor) = (checkpoint.snapshot, checkpoint.cursor);
+    let json = serde_json::to_string(&snapshot).expect("serialize snapshot");
+    let decoded: rustx::session_view::ViewSnapshot =
+        serde_json::from_str(&json).expect("deserialize snapshot");
+    assert_eq!(decoded, snapshot);
+    assert!(
+        !json.contains("executor"),
+        "no executor data appears on the wire"
+    );
+    assert!(
+        !json.contains("environment_store"),
+        "no environment internals appear on the wire"
+    );
+    let checkpoint = attachment.checkpoint().unwrap();
+    assert_eq!(checkpoint.cursor, cursor);
+
+    assert_eq!(
+        checkpoint.snapshot.conversation_id().as_str(),
+        "conv_ab537f72-9ee5-7ccf-989d-90fbe352ca87"
+    );
+    let _ = attachment;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn detach_releases_the_attachment_exactly() {
+    let host = host().await;
+    let first = host.attach().expect("attach");
+    first.detach();
+    first.detach();
+    let second = host.attach().expect("attach after detach");
+    let response = second.checkpoint();
+    assert!(response.is_ok());
+}
+
+#[test]
+fn review_v21_shared_fixture_pins_complete_subject_and_response_identity() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../../fixtures/session-view/review-v21.json")).unwrap();
+    let request: InteractionRequest = serde_json::from_value(fixture.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&request).unwrap(), fixture);
+    let InteractionKind::Review {
+        review,
+        subject_digest,
+    } = request.kind
+    else {
+        panic!("Review")
+    };
+    review.validate().unwrap();
+    assert_eq!(review.digest(), subject_digest);
+    assert_eq!(review.choose(0).subject_digest, subject_digest);
+    let response = review.choose(0);
+    review.validate_response(&response).unwrap();
+    let value = serde_json::to_value(InteractionResponse::Review { response }).unwrap();
+    let mut forged = value.clone();
+    forged["response"]["subject"] = serde_json::json!({"plan":"replacement"});
+    assert!(serde_json::from_value::<InteractionResponse>(forged).is_err());
+    assert_eq!(
+        serde_json::to_value(serde_json::from_value::<InteractionResponse>(value.clone()).unwrap())
+            .unwrap(),
+        value
+    );
+}
+
+#[test]
+fn workflow_fixture_pins_native_tree_and_revision_contract() {
+    let source: serde_json::Value =
+        serde_json::from_str(include_str!("../../fixtures/session-view/workflow.json")).unwrap();
+    let event: rustx::runtime::workflow::read_model::WorkflowSnapshot =
+        serde_json::from_value(source.clone()).unwrap();
+    assert_eq!(serde_json::to_value(event).unwrap(), source);
+}
+
+#[test]
+fn workflow_result_identity_is_bounded_history_not_model_content() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../fixtures/session-view/workflow-result-v22.json"
+    ))
+    .unwrap();
+    let mut result: rustx_transcript::tools::types::ToolExecutionResult =
+        serde_json::from_value(fixture.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&result).unwrap(), fixture);
+    assert!(
+        serde_json::to_vec(result.workflow.as_ref().unwrap())
+            .unwrap()
+            .len()
+            <= 192
+    );
+    let projected = result.model_facing_projection();
+    result.workflow = None;
+    assert_eq!(
+        result.model_facing_projection(),
+        projected,
+        "identity adds no model-visible content"
+    );
+    let maximum = rustx_transcript::runtime::workflow::WorkflowToolIdentity {
+        workflow_id: rustx_transcript::runtime::workflow::WorkflowId::parse(&"a".repeat(64))
+            .unwrap(),
+        program_digest: "a".repeat(64),
+    };
+    assert!(serde_json::to_vec(&maximum).unwrap().len() <= 192);
+}
+
+/// The Number question the cross-language fixtures are built around.
+///
+/// Its bounds pin the single admissible answer to `2^63` — an exact binary64
+/// (a power of two) whose shortest round-tripping decimal,
+/// `9223372036854776000`, is a *different* mathematical integer. That is the
+/// value a JSON number could not carry across this protocol.
+fn number_question_at_two_pow_63() -> InteractionRequest {
+    let bound = FiniteNumber::try_new(9_223_372_036_854_775_808.0).expect("2^63 is finite");
+    InteractionRequest {
+        id: InteractionId::new("interaction-number-v24"),
+        conversation_id: ConversationId::new("conv_cbeb5dbf-dec8-7a50-840e-8eadce597bba"),
+        execution: rustx_events::runtime::interaction::InteractionExecution::Attempt {
+            attempt_id: AttemptId::new("attempt-number-v24"),
+            turn: 1,
+        },
+        kind: InteractionKind::Questionnaire {
+            invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
+                call_id: crate::runtime::identity::ToolCallId::new("number-call"),
+            },
+            requester: InteractionRequester {
+                tool_id: crate::runtime::identity::ToolId::new("mcp:ledger:post_entry"),
+                tool_name: "post_entry".to_owned(),
+                origin: rustx_transcript::tools::types::ToolOrigin::Mcp {
+                    server_id: crate::runtime::identity::McpServerId::new("ledger"),
+                    source: None,
+                    annotations: None,
+                    plugin: None,
+                },
+            },
+            questionnaire: QuestionnaireSpecification {
+                questions: vec![QuestionSpecification {
+                    id: None,
+                    question: "How much?".to_owned(),
+                    header: "Amount".to_owned(),
+                    answer: AnswerSpecification::Number(NumberAnswerSpecification {
+                        minimum: Some(bound),
+                        maximum: Some(bound),
+                    }),
+                }],
+            },
+        },
+    }
+}
+
+/// The published `Number` bound survives the session view protocol exactly.
+///
+/// This is the request direction of the cross-language contract: the fixture
+/// is the byte-for-byte shape the TypeScript client is validated against in
+/// `tui/test/protocol-questionnaire-number.test.ts`, so a bound that started
+/// rounding, or a wire form that drifted back to a JSON number, fails on both
+/// sides at once.
+#[test]
+fn number_v24_shared_fixture_pins_the_exact_binary64_bound() {
+    let fixture = "tests/fixtures/session-view/questionnaire-number-v24.json";
+    let request = number_question_at_two_pow_63();
+    let expected = std::fs::read_to_string(fixture).expect("read fixture");
+    assert_eq!(
+        serde_json::to_string_pretty(&request).expect("serialize"),
+        expected.trim_end(),
+        "{fixture}: the serialized v24 Number shape drifted from the fixture \
+         the TUI mirror is validated against"
+    );
+    let decoded: InteractionRequest = serde_json::from_str(&expected).expect("deserialize");
+    assert_eq!(decoded, request, "{fixture}: fixture round-trip");
+
+    // The bound on the wire is canonical binary64 text, and it names `2^63`
+    // exactly rather than the decimal a JSON number would have printed.
+    let projected = serde_json::to_value(&request).expect("project");
+    let answer = &projected["kind"]["questionnaire"]["questions"][0]["answer"];
+    assert_eq!(answer["minimum"], serde_json::json!("43e0000000000000"));
+    assert_eq!(answer["maximum"], serde_json::json!("43e0000000000000"));
+    let InteractionKind::Questionnaire { questionnaire, .. } = &decoded.kind else {
+        panic!("Questionnaire")
+    };
+    let AnswerSpecification::Number(number) = &questionnaire.questions[0].answer else {
+        panic!("Number")
+    };
+    assert_eq!(
+        number.minimum.expect("a minimum").to_string(),
+        "9223372036854775808"
+    );
+    assert_eq!(number.minimum, number.maximum);
+}
+
+/// **The cross-language regression.** The bytes in this fixture are the bytes
+/// a JavaScript client actually wrote:
+///
+/// ```text
+/// QuestionnaireOverlay draft "9223372036854775808"
+///   -> readNumberDraft            (the exact binary64 2^63)
+///   -> finiteNumberToWire         ("43e0000000000000")
+///   -> encodeRecord / JSON.stringify
+///   -> JSONL bytes                (this fixture)
+///   -> serde_json                 (here)
+///   -> FiniteNumber(2^63)
+///   -> the authoritative range check against the published bounds
+/// ```
+///
+/// The fixture is regenerated by the TypeScript side, which asserts it is
+/// byte-identical to what `encodeRecord` produces, so this test consumes the
+/// real serialized record rather than a Rust re-implementation of it.
+#[test]
+fn a_javascript_number_answer_crosses_the_real_jsonl_boundary_intact() {
+    let fixture = "tests/fixtures/session-view/questionnaire-number-response-v24.jsonl";
+    let record = std::fs::read(fixture).expect("read fixture");
+
+    assert_eq!(record.last(), Some(&b'\n'), "{fixture}: LF-terminated");
+    let payload = &record[..record.len() - 1];
+    assert!(!payload.contains(&b'\n'), "{fixture}: exactly one record");
+    let bytes = std::str::from_utf8(payload).expect("UTF-8");
+    assert!(bytes.contains(r#""value":"43e0000000000000""#), "{bytes}");
+    assert!(!bytes.contains("9223372036854776000"), "{bytes}");
+
+    let decoded: serde_json::Value = serde_json::from_slice(payload).unwrap();
+    let interaction: InteractionRef =
+        serde_json::from_value(decoded["interaction"].clone()).unwrap();
+    let response: InteractionResponse =
+        serde_json::from_value(decoded["response"].clone()).unwrap();
+    let request = number_question_at_two_pow_63();
+    assert_eq!(interaction, request.interaction_ref());
+    let InteractionResponse::Questionnaire { response } = response else {
+        panic!("questionnaire")
+    };
+    let QuestionnaireResponse::Submitted(submission) = &response else {
+        panic!("submitted")
+    };
+    let QuestionnaireAnswer::Number(number) = &submission.answers[0].answer else {
+        panic!("number")
+    };
+
+    let two_pow_63 = FiniteNumber::try_new(9_223_372_036_854_775_808.0).expect("finite");
+    assert_eq!(number.value, two_pow_63);
+    assert_eq!(number.value.get().to_bits(), two_pow_63.get().to_bits());
+    assert_eq!(number.value.to_string(), "9223372036854775808");
+
+    let InteractionKind::Questionnaire { questionnaire, .. } = &request.kind else {
+        panic!("Questionnaire")
+    };
+    let settled =
+        rustx_events::interaction::normalize_questionnaire_response(questionnaire, &response)
+            .expect("2^63 satisfies a minimum and maximum of 2^63");
+    let QuestionnaireResponse::Submitted(settled) = settled else {
+        panic!("submitted")
+    };
+    assert_eq!(
+        settled.answers[0].answer,
+        QuestionnaireAnswer::Number(rustx_events::interaction::NumberAnswer { value: two_pow_63 })
+    );
+}

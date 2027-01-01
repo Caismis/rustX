@@ -21,7 +21,6 @@
 //! [`Durable`] is the post-mortem view: it reopens the same database the dead
 //! child owned and exposes the durable authority plus real recovery.
 
-use rustx::durable::{CanonicalStore, JournalStore, PublicationStore, RequestStore};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
@@ -31,17 +30,15 @@ use std::sync::Arc;
 
 use chrono::{DateTime, TimeZone, Utc};
 
-use crate::durable::{
-    ConversationStore, SqliteConversationStore, TRANSCRIPT_BOOTSTRAP_PAGE_LIMIT, TranscriptEntry,
-};
-use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
-use crate::message::types::MessageBlock;
 use crate::model::RequestSnapshot;
 use crate::runtime::identity::ConversationId;
 use crate::runtime::process_death::{CONTROL_ENV, GATE_ENV, GATE_NTH_ENV};
-use crate::runtime::recovery::{RecoveryReport, recover};
-use crate::runtime::types::RuntimeClock;
 use rustx::local_runtime::session::{SessionCatalog, SessionId, SessionNode};
+use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
+use rustx_session::recovery::inspection::{Attachment, recover};
+use rustx_session::{Session, TRANSCRIPT_BOOTSTRAP_PAGE_LIMIT, TranscriptEntry};
+use rustx_transcript::message::types::MessageBlock;
+use rustx_transcript::runtime::types::RuntimeClock;
 
 use super::{CHILD_TEST, ROOT_ENV, SCENARIO_ENV};
 
@@ -257,8 +254,8 @@ impl Lab {
     }
 
     pub(crate) fn durable_at(conversation: &ConversationId, path: &Path) -> Durable {
-        let store = SqliteConversationStore::open(conversation.clone(), path)
-            .expect("reopen the durable conversation");
+        let store =
+            Session::open(conversation.clone(), path).expect("reopen the durable conversation");
         Durable {
             store: Arc::new(store),
         }
@@ -294,8 +291,7 @@ impl Lab {
             };
             for conversation in entries.flatten() {
                 let id = ConversationId::new(conversation.file_name().to_str().unwrap());
-                let Ok(store) = SqliteConversationStore::open_existing(id.clone(), &database)
-                else {
+                let Ok(store) = Session::open_existing(id.clone(), &database) else {
                     continue;
                 };
                 let durable = Durable {
@@ -510,11 +506,11 @@ impl Drop for Child {
 }
 
 pub(crate) struct Durable {
-    store: Arc<SqliteConversationStore>,
+    store: Arc<Session>,
 }
 
 impl Durable {
-    pub(crate) fn store(&self) -> &dyn ConversationStore {
+    pub(crate) fn store(&self) -> &rustx_session::Session {
         self.store.as_ref()
     }
 
@@ -593,13 +589,30 @@ impl Durable {
 
     pub(crate) fn unsettled_publications(
         &self,
-    ) -> Vec<crate::publication::PublicationStreamRecord> {
+    ) -> Vec<rustx_session::stream::PublicationStreamStart> {
         self.store
             .load_unsettled_publication_streams()
             .expect("unsettled publication streams")
     }
 
-    pub(crate) fn recover(&self) -> RecoveryReport {
+    pub(crate) fn task(&self) -> Option<rustx_session::work::Task> {
+        self.store
+            .dispatch_state(None)
+            .expect("foreground task")
+            .task
+    }
+
+    pub(crate) fn attach(&self) -> Attachment {
+        let task = self.task();
+        let report =
+            rustx_session::recovery::inspection::inspect(self.store.as_ref(), &FixedClock, true)
+                .expect("attach root Host");
+        assert_eq!(self.task(), task);
+        assert!(report.committed.attempt_terminal.is_none());
+        report
+    }
+
+    pub(crate) fn recover(&self) -> Attachment {
         recover(self.store.as_ref(), &FixedClock).expect("recovery succeeds")
     }
 }

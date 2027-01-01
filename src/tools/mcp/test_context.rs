@@ -1,12 +1,12 @@
 use crate::runtime::identity::{ConversationId, ToolExecutionId};
-use crate::runtime::types::CancellationReason;
-use crate::runtime::{CancellationSignal, ExecutionCancellation};
-use crate::tools::executor::{ProgressReporter, ToolExecutionContext};
+use rustx_transcript::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
+use rustx_transcript::runtime::types::CancellationReason;
+use {crate::tools::executor::ToolExecutionContext, rustx_host::tools::ProgressReporter};
 
 pub(super) struct NoProgress;
 
 impl ProgressReporter for NoProgress {
-    fn report(&self, _progress: crate::tools::types::ToolProgress) {}
+    fn report(&self, _progress: rustx_transcript::tools::types::ToolProgress) {}
 }
 
 pub(super) fn runtime(

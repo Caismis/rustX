@@ -1,27 +1,35 @@
 use std::sync::{Arc, Mutex};
 
-use rustx::agent::{AgentCancellation, AgentExecution, AgentExecutionRequest, AttemptLifecycle};
-use rustx::durable::ConversationStore;
-use rustx::events::types::{AttemptOutcome, RuntimeEvent, RuntimeEventEnvelope};
-use rustx::events::{
+use {
+    rustx::agent::{AgentExecution, AgentExecutionRequest, AttemptLifecycle},
+    rustx_host::cancellation::AgentCancellation,
+};
+
+use rustx::runtime::identity::{AgentId, AttemptId, InteractionId, ToolCallId, ToolId};
+use rustx::tools::executor::PreflightOutcome;
+use rustx_events::interaction::{
     AnswerSpecification, InteractionSettlement, InteractionSubject, OptionAnswer,
     OptionSpecification, QuestionSpecification, QuestionnaireAnswer, QuestionnaireAnswerEntry,
     QuestionnaireResponse, QuestionnaireSpecification, QuestionnaireSubmission,
     SingleChoiceSpecification,
 };
-use rustx::message::types::{
-    AssistantContentBlock, ContentBlockIndex, MessageBlock, ToolMessageBlock, UserSource,
-};
-use rustx::model::{ModelEvent, ModelFinishReason, ModelRequest};
-use rustx::runtime::identity::{AgentId, AttemptId, InteractionId, ToolCallId, ToolId};
-use rustx::runtime::types::{CancellationReason, ConversationLifecycle};
-use rustx::runtime::{
+use rustx_events::runtime::interaction::{
     InteractionKind, InteractionOutcome, InteractionRequest, InteractionResponse,
 };
-use rustx::tools::executor::PreflightOutcome;
-use rustx::tools::types::{ToolCall, ToolCallStart, ToolExecutionStatus, ToolResultContent};
+use rustx_events::types::{AttemptOutcome, RuntimeEvent, RuntimeEventEnvelope};
+use rustx_transcript::message::types::{
+    AssistantContentBlock, ContentBlockIndex, MessageBlock, ToolMessageBlock, UserSource,
+};
+use rustx_transcript::runtime::types::{CancellationReason, ConversationLifecycle};
+use rustx_transcript::tools::types::{
+    ToolCall, ToolCallStart, ToolExecutionStatus, ToolResultContent,
+};
 use serde_json::{Value, json};
 use tokio::sync::watch;
+use {
+    rustx_model::event::ModelEvent, rustx_model::types::ModelRequest,
+    rustx_transcript::model::finish::ModelFinishReason,
+};
 
 use crate::runtime::interaction::{InteractionCoordinator, InteractionObserver};
 use crate::scripted_suites::{common, support};
@@ -120,7 +128,7 @@ fn streamed_turn(call: &ToolCall) -> Vec<FakeStep> {
             arguments_delta: fragment,
         }));
     }
-    let completed = crate::model::adapter::proposal::accept_tool_call_arguments(&start, &assembled);
+    let completed = rustx_host::adapter::proposal::accept_tool_call_arguments(&start, &assembled);
     assert_eq!(
         &completed, call,
         "stream assembly preserves the exact fixture"
@@ -161,7 +169,10 @@ impl InteractionObserver for QuestionnaireObserver {
     fn on_pending(
         &self,
         source: &std::sync::Arc<rustx::runtime::interaction::PendingInteractionSource>,
-        _audit: Option<&(RuntimeEventEnvelope, rustx::durable::TranscriptCursor)>,
+        _audit: Option<&(
+            RuntimeEventEnvelope,
+            rustx_transcript::durable::canonical::TranscriptCursor,
+        )>,
         _proof: &crate::runtime::interaction::PendingHeadProof,
     ) {
         let request = source.request();
@@ -173,7 +184,10 @@ impl InteractionObserver for QuestionnaireObserver {
         &self,
         interaction_id: &InteractionId,
         outcome: &InteractionOutcome,
-        _audit: Option<&(RuntimeEventEnvelope, rustx::durable::TranscriptCursor)>,
+        _audit: Option<&(
+            RuntimeEventEnvelope,
+            rustx_transcript::durable::canonical::TranscriptCursor,
+        )>,
         _proof: &crate::runtime::interaction::PendingHeadProof,
     ) {
         self.settled
@@ -188,11 +202,11 @@ fn interaction_fixture(
 ) -> (Arc<InteractionCoordinator>, Arc<QuestionnaireObserver>) {
     let lifecycle = ConversationLifecycle::new();
     assert!(lifecycle.activate());
-    let store: Arc<dyn ConversationStore> = fixture.store.clone();
+    let store: Arc<rustx_session::Session> = fixture.store.clone();
     let coordinator = Arc::new(InteractionCoordinator::new(
         fixture.runtime.conversation_id().clone(),
         lifecycle,
-        rustx::durable::interaction_audit_capability(store),
+        store,
     ));
     let observer = Arc::new(QuestionnaireObserver {
         published: watch::channel(Vec::new()).0,
@@ -212,10 +226,10 @@ async fn run(
         common::capability_lease(fixture.ordinary_registry.clone(), &fixture.runtime).await;
     let model_snapshot = support::attempt_model(model.clone(), "questionnaire-fixture");
     let context = rustx::context::ContextRuntime::for_attempt(
-        Arc::new(rustx::context::DefaultTokenEstimator),
+        Arc::new(rustx_host::tokens::DefaultTokenEstimator),
         Some(rustx::context::AgentStatusEngine::default()),
         &model_snapshot,
-        rustx::model::ModelTimeoutPolicy::default(),
+        rustx_model::deadline::ModelTimeoutPolicy::default(),
         support::default_monotonic_clock(),
     )
     .expect("context runtime");
@@ -223,7 +237,7 @@ async fn run(
         agent_id: AgentId::new("agent-questionnaire"),
         conversation_id: fixture.runtime.conversation_id().clone(),
         attempt_id: AttemptId::new("attempt-questionnaire"),
-        conversation: rustx::conversation::ConversationState::from_messages(vec![
+        conversation: rustx_session::working_set::WorkingSet::from_messages(vec![
             MessageBlock::User(support::fake::inbound_message(
                 "message-questionnaire",
                 "Ask which homepage style to use.",
@@ -308,7 +322,7 @@ async fn answer_published_questionnaire(
     };
     assert_eq!(
         invocation_id,
-        &rustx::tools::types::ToolInvocationId::Agent {
+        &rustx_transcript::tools::types::ToolInvocationId::Agent {
             call_id: ToolCallId::new(expected_call_id),
         }
     );
@@ -473,7 +487,7 @@ async fn rejected_ask_user_feedback_reaches_next_request_before_scripted_correct
         );
         assert!(
             failed.result.model_facing_projection().byte_len()
-                <= rustx::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES
+                <= rustx_transcript::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES
         );
         assert_eq!(coordinator.pending_count(), 0);
         assert!(

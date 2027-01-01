@@ -47,15 +47,22 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::catalog::{
-    CatalogModelView, CredentialEnvironment, CredentialSource, ModelCapabilities, ModelCatalogView,
-    ModelCompat, ModelProfileId, ModelProfileView, ModelRef, ProviderId, ResolvedCredential,
-};
-use crate::model::invocation::{
-    ModelBindingRegistry, ModelInvocationError, RequestParams, ResolvedModelInvocation,
-};
 use crate::model::session::{AttemptSummaryModel, SessionModelConfig};
-use crate::model::types::ModelProtocol;
+use rustx_declarations::model::protocol::ModelProtocol;
+use {
+    crate::model::catalog::{
+        CatalogModelView, CredentialEnvironment, CredentialSource, ModelCatalogView,
+        ModelProfileView, ResolvedCredential,
+    },
+    rustx_declarations::model::catalog::{ModelProfileId, ModelRef, ProviderId},
+    rustx_model::capabilities::{ModelCapabilities, ModelCompat},
+};
+use {
+    crate::model::invocation::{
+        ModelBindingRegistry, ModelInvocationError, ResolvedModelInvocation,
+    },
+    rustx_declarations::model::request_params::RequestParams,
+};
 
 /// The immutable provider binding data one adapter is constructed from.
 ///
@@ -265,7 +272,7 @@ impl FrozenModelSpec {
             crate::model::session::auxiliary_selection(registry.catalog().catalog(), configured)?;
         let summary = FrozenSummaryModel(Box::new(registry.freeze_with_layer(
             &selection,
-            crate::model::invocation::RequestParamsLayer::AuxiliaryOverrides,
+            rustx_declarations::model::request_params::RequestParamsLayer::AuxiliaryOverrides,
         )?));
         Ok(Self {
             configured: configured.clone(),
@@ -409,7 +416,7 @@ fn resolve_frozen_credential(
             .map(ResolvedCredential::new)
             .ok_or_else(|| {
                 ModelInvocationError::Catalog(
-                    crate::model::catalog::ModelCatalogError::MissingEnvironmentCredential {
+                    rustx_declarations::model::catalog::ModelCatalogError::MissingEnvironmentCredential {
                         provider: binding.provider.clone(),
                         variable: name.clone(),
                     },
@@ -421,10 +428,13 @@ fn resolve_frozen_credential(
 #[cfg(test)]
 mod tests {
     use super::FrozenModelSpec;
-    use crate::model::catalog::{MapCredentialEnvironment, ModelCatalog, ModelRef};
     use crate::model::invocation::ModelBindingRegistry;
     use crate::model::session::SessionModelConfig;
-    use crate::model::types::ModelProtocol;
+    use rustx_declarations::model::protocol::ModelProtocol;
+    use {
+        crate::model::catalog::{MapCredentialEnvironment, ModelCatalog},
+        rustx_declarations::model::catalog::ModelRef,
+    };
 
     const M1: &str = r#"[providers.local]
 protocol = "openai_chat_completions"
@@ -573,7 +583,9 @@ request_params = '{"reasoning_effort":"none","stop":[null]}'
 request_params = '{"reasoning_effort":"high"}'
 "#;
         let mut configured = config();
-        configured.profile = Some(crate::model::catalog::ModelProfileId::new("fast"));
+        configured.profile = Some(rustx_declarations::model::catalog::ModelProfileId::new(
+            "fast",
+        ));
         let frozen = FrozenModelSpec::freeze(&registry(PROFILED), &configured).expect("freeze");
         let decoded: FrozenModelSpec =
             serde_json::from_slice(&serde_json::to_vec(&frozen).expect("encode")).expect("decode");

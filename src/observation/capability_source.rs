@@ -1,11 +1,14 @@
 //! Borrowed read evidence for one immutable native capability generation.
-//! Preparation owns bounded display headers; original definitions stay in the registry.
-use crate::capabilities::{CapabilityAvailability, CapabilitySnapshot};
+//! First display read owns bounded display headers; original definitions stay in the registry.
 use crate::runtime::identity::{CapabilityRevision, SkillId, SkillVersionId, ToolId};
-use crate::tools::types::{ToolExecutionPolicy, ToolOrigin, ToolReplayPolicy};
+use rustx_transcript::tools::types::{ToolExecutionPolicy, ToolOrigin, ToolReplayPolicy};
 use serde::ser::{SerializeSeq, SerializeStruct};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, OnceLock};
+use {
+    crate::capabilities::CapabilitySnapshot,
+    rustx_declarations::capabilities::availability::CapabilityAvailability,
+};
 
 mod prepared;
 pub(crate) use prepared::PreparedCapabilityHead;
@@ -101,7 +104,11 @@ impl CapabilityReadSource {
             },
         }
     }
-    pub(crate) fn prepare(&self) {
+    #[cfg(test)]
+    pub(crate) fn header_loaded(&self) -> bool {
+        self.prepared.get().is_some()
+    }
+    pub(crate) fn prepared_head(&self) -> &PreparedCapabilityHead {
         self.prepared.get_or_init(|| {
             fn header<T: Serialize, U: serde::de::DeserializeOwned>(
                 domain: &str,
@@ -153,7 +160,7 @@ impl CapabilityReadSource {
                 self.snapshot.available_tools().definition_refs().len(),
                 &mut frontiers,
             );
-            let skills: Vec<RuntimeClientSkill> = header(
+            let skills: Vec<ViewSkill> = header(
                 "capabilities.skills",
                 self.skill_views(),
                 self.snapshot.model_skill_entries().len(),
@@ -175,19 +182,10 @@ impl CapabilityReadSource {
                 },
                 frontiers,
             )
-        });
+        })
     }
     pub(crate) fn header(&self) -> CapabilityView {
-        self.prepared
-            .get()
-            .expect("capability header prepared outside Projection")
-            .header()
-    }
-    pub(crate) fn frontiers(&self) -> Vec<super::cut::CollectionFrontier> {
-        self.prepared_head().frontiers()
-    }
-    pub(crate) fn prepared_head(&self) -> PreparedCapabilityHead {
-        self.prepared.get().expect("source prepared").clone()
+        self.prepared_head().header()
     }
     fn skill_view(&self, ordinal: usize) -> Option<SkillReadView<'_>> {
         let (entry, binding) = self.snapshot.model_skill(ordinal)?;
@@ -211,7 +209,7 @@ impl CapabilityReadSource {
 #[derive(Serialize)]
 #[serde(untagged)]
 pub(crate) enum CapabilityRowReadView<'a> {
-    Tool(&'a crate::tools::types::ToolDefinition),
+    Tool(&'a rustx_transcript::tools::types::ToolDefinition),
     Skill(SkillReadView<'a>),
     Source(SourceReadView<'a>),
 }
@@ -224,34 +222,34 @@ impl schemars::JsonSchema for CapabilityRowReadView<'_> {
         #[serde(untagged)]
         #[allow(dead_code)]
         enum Row {
-            Tool(RuntimeClientTool),
-            Skill(RuntimeClientSkill),
+            Tool(ViewTool),
+            Skill(ViewSkill),
             Source(CapabilitySourceView),
         }
         generator.subschema_for::<Row>()
     }
 }
 fn source_view<'a>(
-    source: &'a crate::capabilities::ToolSourceId,
-    state: &crate::capabilities::CapabilitySourceState,
+    source: &'a rustx_declarations::capabilities::source::ToolSourceId,
+    state: &rustx_declarations::capabilities::availability::CapabilitySourceState,
 ) -> SourceReadView<'a> {
     SourceReadView {
         source: match source {
-            crate::capabilities::ToolSourceId::ManagedPython(package) => {
+            rustx_declarations::capabilities::source::ToolSourceId::ManagedPython(package) => {
                 SourceDescriptor::ManagedPython { package }
             }
-            crate::capabilities::ToolSourceId::Mcp(server_id) => {
+            rustx_declarations::capabilities::source::ToolSourceId::Mcp(server_id) => {
                 SourceDescriptor::Mcp { server_id }
             }
         },
         state: match state {
-            crate::capabilities::CapabilitySourceState::Unprepared => {
+            rustx_declarations::capabilities::availability::CapabilitySourceState::Unprepared => {
                 crate::observation::capability_source::CapabilitySourceStateView::Unprepared
             }
-            crate::capabilities::CapabilitySourceState::Ready => {
+            rustx_declarations::capabilities::availability::CapabilitySourceState::Ready => {
                 crate::observation::capability_source::CapabilitySourceStateView::Ready
             }
-            crate::capabilities::CapabilitySourceState::Unavailable { .. } => {
+            rustx_declarations::capabilities::availability::CapabilitySourceState::Unavailable { .. } => {
                 crate::observation::capability_source::CapabilitySourceStateView::Unavailable
             }
         },
@@ -353,18 +351,18 @@ pub struct CapabilityView {
     pub revision: CapabilityRevision,
     /// The active Tool catalog in registry order.
     #[serde(default)]
-    pub tools: Vec<RuntimeClientTool>,
+    pub tools: Vec<ViewTool>,
     /// The complete available Tool catalog, including inactive Tools. The
     /// active set above is an explicit subset; availability never implies
     /// model activation.
     #[serde(default)]
-    pub available_tools: Vec<RuntimeClientTool>,
+    pub available_tools: Vec<ViewTool>,
     /// The deterministic model-visible Skill catalog ordered by Skill name.
     /// Skills hidden by `disable-model-invocation` remain runtime-owned but
     /// are omitted here. Every entry includes the canonical absolute host
     /// path of its `SKILL.md`.
     #[serde(default)]
-    pub skills: Vec<RuntimeClientSkill>,
+    pub skills: Vec<ViewSkill>,
     /// The typed availability of every evaluated optional capability
     /// source, in deterministic source-identity order (Issue #81).
     #[serde(default)]
@@ -419,8 +417,8 @@ struct ToolPreview<'a> {
     replay_policy: &'a ToolReplayPolicy,
     origin: &'a ToolOrigin,
 }
-impl<'a> From<&'a crate::tools::types::ToolDefinition> for ToolPreview<'a> {
-    fn from(tool: &'a crate::tools::types::ToolDefinition) -> Self {
+impl<'a> From<&'a rustx_transcript::tools::types::ToolDefinition> for ToolPreview<'a> {
+    fn from(tool: &'a rustx_transcript::tools::types::ToolDefinition) -> Self {
         Self {
             id: &tool.id,
             name: &tool.name,
@@ -435,7 +433,7 @@ impl<'a> From<&'a crate::tools::types::ToolDefinition> for ToolPreview<'a> {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
-pub struct RuntimeClientTool {
+pub struct ViewTool {
     /// The canonical tool identity.
     pub id: ToolId,
     /// The stable model-facing tool name.
@@ -459,7 +457,7 @@ pub struct RuntimeClientTool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
-pub struct RuntimeClientSkill {
+pub struct ViewSkill {
     /// The validated standard Skill identity.
     pub id: SkillId,
     /// The immutable Skill version identity.
@@ -480,17 +478,22 @@ pub struct RuntimeClientSkill {
 mod tests {
     #[test]
     fn completed_source_projection_preserves_native_availability() {
-        let source = crate::capabilities::ToolSourceId::Mcp(
+        let source = rustx_declarations::capabilities::source::ToolSourceId::Mcp(
             crate::runtime::identity::McpServerId::new("optional"),
         );
         for (state, expected) in [
             (
-                crate::capabilities::CapabilitySourceState::Unprepared,
+                rustx_declarations::capabilities::availability::CapabilitySourceState::Unprepared,
                 "unprepared",
             ),
-            (crate::capabilities::CapabilitySourceState::Ready, "ready"),
             (
-                crate::capabilities::CapabilitySourceState::unavailable("private failure"),
+                rustx_declarations::capabilities::availability::CapabilitySourceState::Ready,
+                "ready",
+            ),
+            (
+                rustx_declarations::capabilities::availability::CapabilitySourceState::unavailable(
+                    "private failure",
+                ),
                 "unavailable",
             ),
         ] {

@@ -2,18 +2,19 @@ use super::registration::input_schema;
 use super::support::{failed_result, render_list};
 use crate::local_runtime::fleet::{self, BoardRead, FleetAuthority, MemberPost};
 use crate::local_runtime::session_runtime_manager::{SpawnRequest, SpawnReview};
-use crate::runtime::ApprovalMode;
 use crate::runtime::identity::{AttemptId, ConversationId, ToolId};
 use crate::runtime::local_storage::ProductRoot;
-use crate::tools::executor::{
-    ToolExecutionContext, ToolExecutionHandle, ToolExecutor, ToolRegistry,
-};
-use crate::tools::types::{
+use rustx_declarations::runtime::permission::mode::ExecutionPermissionMode as ApprovalMode;
+use rustx_transcript::tools::types::{
     ToolDefinition, ToolExecutionPolicy, ToolInvocation, ToolInvocationId, ToolOrigin,
     ToolReplayPolicy,
 };
 use schemars::JsonSchema;
 use std::sync::Arc;
+use {
+    crate::tools::executor::{ToolExecutionContext, ToolExecutor, ToolRegistry},
+    rustx_host::tools::ToolExecutionHandle,
+};
 
 mod management;
 use management::Manage;
@@ -61,21 +62,19 @@ pub(crate) struct FleetTools {
 }
 
 impl FleetTools {
-    pub(crate) fn capture(
+    pub(crate) fn new(
         binding: &FleetBinding,
         conversation: &ConversationId,
         attempt: &AttemptId,
-    ) -> Result<Option<Self>, String> {
-        let Some(grant) = fleet::authority(&binding.root, &binding.session, conversation)? else {
-            return Ok(None);
-        };
-        Ok(Some(Self {
+        grant: FleetAuthority,
+    ) -> Self {
+        Self {
             proposal: None,
             binding: binding.clone(),
             conversation: conversation.clone(),
             attempt: attempt.clone(),
             grant,
-        }))
+        }
     }
 
     pub(crate) async fn review_spawn(
@@ -271,7 +270,7 @@ impl ToolExecutor for FleetTools {
             cancellation,
         )
     }
-    fn progress_capability(&self) -> crate::tools::deadline::ToolProgressCapability {
-        crate::tools::deadline::ToolProgressCapability::None
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::None
     }
 }

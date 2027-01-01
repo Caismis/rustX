@@ -1,9 +1,9 @@
 import {interactionBody} from '../../../protocol/app-server/interaction.ts';
-import type { RuntimeClientInteractionHeader } from '../../../protocol/app-server/v108.ts';
+import type { ViewInteractionHeader } from '../../../protocol/app-server/v109.ts';
 import type { RoutedInteraction } from '../protocol/app-server.ts';
 /** A missing native body is a deferred display row, never an empty request. */
-export type DisplayInteraction = RoutedInteraction | RuntimeClientInteractionHeader;
-export function displayInteraction(header: RuntimeClientInteractionHeader): DisplayInteraction {
+export type DisplayInteraction = RoutedInteraction | ViewInteractionHeader;
+export function displayInteraction(header: ViewInteractionHeader): DisplayInteraction {
   return interactionBody(header) ?? header;
 }
 export function hasInteractionBody(value: DisplayInteraction): value is RoutedInteraction {

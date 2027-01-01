@@ -109,7 +109,7 @@ impl LaunchRequest {
                 .model
                 .as_ref()
                 .map(|model| {
-                    crate::model::catalog::ModelRef::parse(model)
+                    rustx_declarations::model::catalog::ModelRef::parse(model)
                         .map(crate::model::session::SessionModelConfig::of)
                 })
                 .transpose()

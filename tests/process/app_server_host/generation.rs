@@ -6,7 +6,6 @@ use nix::{
 };
 use rustx::app_server::host_upload::{MAX_CHUNK_BYTES, canonical_digest};
 use rustx::runtime::identity::SessionId;
-use rustx::tools::{ManagedOutputContinuation, limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES};
 use rustx_execution_protocol::{
     Bootstrap, BootstrapEndpoint, ClientReply, ClientRequest, ControlHelloReply, DataHelloReply,
     PeerHello,
@@ -26,6 +25,10 @@ use tokio::{
     io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
     net::{UnixListener, UnixStream},
     sync::{oneshot, watch},
+};
+use {
+    rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES,
+    rustx_transcript::tools::types::ManagedOutputContinuation,
 };
 
 struct Launch {
@@ -642,7 +645,6 @@ async fn admit_replacement_session(peer: &mut Peer, runtime: &Path, workspace: &
                 session_resources: None,
             },
             input_references: None,
-            submission: false,
             dynamic_tools: rustx::app_server::protocol::DynamicTools::default(),
         })
         .await
@@ -825,7 +827,6 @@ async fn create_host_session(
         .rpc(Method::SessionCreate {
             input_references: None,
             dynamic_tools: dynamic_tools.to_vec().into(),
-            submission: false,
             settings: SessionPersistentState {
                 session_config: None,
                 session_resources: None,
@@ -953,7 +954,7 @@ async fn crash_during_output(cut: CrashCut) {
         let target = peer.follow(thread.clone()).await;
         let MethodResult::TurnInputAccepted { turn_id, .. } = peer
             .rpc(Method::TurnStart {
-                target,
+                target: target.input_target(),
                 input_id: "host-publication-at-generation-cut".into(),
                 content: vec![UserInputBlock::Text(TextBlock {
                     text: "shared host request".into(),
@@ -1121,7 +1122,7 @@ async fn crash_during_output(cut: CrashCut) {
             .acquire_session(&session, Some(&node))
             .await
             .unwrap();
-        let store = SqliteConversationStore::open_existing(thread.clone(), &access.database_path).unwrap();
+        let store = Session::open_existing(thread.clone(), &access.database_path).unwrap();
         let canonical = store.load_canonical().unwrap();
         let tools = canonical
             .iter()

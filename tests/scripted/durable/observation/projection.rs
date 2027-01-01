@@ -1,21 +1,19 @@
-use crate::durable::observation::EnvelopeNativeObservation;
-use crate::durable::sqlite::test_support::*;
-use crate::durable::sqlite::*;
-use crate::durable::{
-    CanonicalStore, JournalStore, ObservationStore, ProjectionStore, RequestStore,
-};
-use crate::durable::{ConversationStore, ConversationStoreError, InboxStore};
+use rustx_session::observation::EnvelopeNativeObservation;
+use rustx_session::sqlite::test_support::*;
+use rustx_session::sqlite::*;
+
 use chrono::Utc;
 use rusqlite::Connection;
-use rustx_durable::store::observation::RequestFieldSource;
-use rustx_types::events::types::RuntimeEvent;
-use rustx_types::runtime::identity::AttemptId;
+use rustx_events::types::RuntimeEvent;
+use rustx_identity::AttemptId;
+use rustx_session::StoreError;
+use rustx_session::observation::RequestFieldSource;
 pub(crate) fn projection_receipt_witness(
-    receipt: &crate::durable::projection::ProjectionCommitReceipt,
-) -> &crate::durable::observation::ObservationEventWitness {
+    receipt: &rustx_session::projection::ProjectionCommitReceipt,
+) -> &rustx_session::observation::ObservationEventWitness {
     let batch = receipt.completed.observation.native_batch().unwrap();
     assert_eq!(batch.read_cut.read.journal, receipt.completed.sequence);
-    let crate::durable::observation::NativeObservationTransition::Single(witness) =
+    let rustx_session::observation::NativeObservationTransition::Single(witness) =
         &batch.transition
     else {
         panic!("original completion must carry one native witness");
@@ -26,6 +24,7 @@ pub(crate) fn projection_receipt_witness(
 #[test]
 fn compaction_marker_keeps_its_original_transcript_boundary_as_history_grows() {
     let store = store();
+    store.observe_commits();
     store
         .initialize(&[user_message("anchor-original", "original C")])
         .unwrap();
@@ -66,10 +65,10 @@ fn compaction_marker_keeps_its_original_transcript_boundary_as_history_grows() {
             .get(),
         later_cursor
     );
-    let page = crate::runtime_client::projection_history::page(
+    let page = crate::session_view::projection_history::page(
         &store,
         later.completed.sequence,
-        rustx_types::context::checkpoint::ProjectionActivationId::default(),
+        rustx_model::context::checkpoint::ProjectionActivationId::default(),
         16,
     )
     .unwrap();
@@ -78,13 +77,9 @@ fn compaction_marker_keeps_its_original_transcript_boundary_as_history_grows() {
         .next_activation
         .expect("escaped detail needs a second page");
     assert_eq!(cursor, receipt.checkpoint.activation.activation);
-    let next = crate::runtime_client::projection_history::page(
-        &store,
-        later.completed.sequence,
-        cursor,
-        16,
-    )
-    .unwrap();
+    let next =
+        crate::session_view::projection_history::page(&store, later.completed.sequence, cursor, 16)
+            .unwrap();
     assert_eq!(next.records.len(), 1);
     assert_eq!(
         next.records[0].activation_id,
@@ -94,7 +89,7 @@ fn compaction_marker_keeps_its_original_transcript_boundary_as_history_grows() {
     assert_eq!(next.next_activation, None);
 }
 #[test]
-fn activation_descriptor_read_keeps_the_append_validation_certificate() {
+fn activation_descriptor_is_stable_across_later_appends() {
     let store = store();
     store
         .initialize(&[user_message("descriptor-original", "original C")])
@@ -109,7 +104,6 @@ fn activation_descriptor_read_keeps_the_append_validation_certificate() {
     store
         .append_canonical(&user_message("descriptor-a", "A"))
         .unwrap();
-    append_validation::take_work();
     let head = reader
         .observation_projection_activation(activation)
         .unwrap();
@@ -118,7 +112,6 @@ fn activation_descriptor_read_keeps_the_append_validation_certificate() {
     store
         .append_canonical(&user_message("descriptor-b", "B"))
         .unwrap();
-    assert_eq!(append_validation::take_work(), (0, 1));
 }
 #[test]
 fn inherited_compaction_marker_uses_the_destination_transcript_boundary() {
@@ -142,7 +135,7 @@ fn inherited_compaction_marker_uses_the_destination_transcript_boundary() {
         ),
     ] {
         source
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 source.conversation_id(),
                 id,
                 Some(attempt.clone()),
@@ -165,13 +158,14 @@ fn inherited_compaction_marker_uses_the_destination_transcript_boundary() {
             .get()
     );
     checkpoint.activation.destination_installation = Some(
-        rustx_types::runtime::identity::LineageInstallationId::new("installed-anchor"),
+        rustx_identity::LineageInstallationId::new("installed-anchor"),
     );
-    checkpoint.candidate.read_cut.journal = crate::context::resources::JournalFrontier(0);
-    checkpoint.candidate.read_cut.transcript = crate::durable::TranscriptCursor::new(0);
+    checkpoint.candidate.read_cut.journal = rustx_model::context::resources::JournalFrontier(0);
+    checkpoint.candidate.read_cut.transcript =
+        rustx_transcript::durable::canonical::TranscriptCursor::new(0);
     checkpoint.fingerprint = checkpoint.candidate.fingerprint();
-    let destination = SqliteConversationStore::in_memory(source.conversation_id().clone()).unwrap();
-    let seed = crate::durable::LineageSeed::history(vec![
+    let destination = Session::in_memory(source.conversation_id().clone()).unwrap();
+    let seed = rustx_session::LineageSeed::history(vec![
         original,
         user_message("later-inherited-anchor", "later C"),
     ])
@@ -180,7 +174,7 @@ fn inherited_compaction_marker_uses_the_destination_transcript_boundary() {
     destination.initialize_lineage(&seed).unwrap();
     let head = destination
         .observation_projection_activation(
-            rustx_types::context::checkpoint::ProjectionActivationId(1),
+            rustx_model::context::checkpoint::ProjectionActivationId(1),
         )
         .unwrap();
     assert_eq!(head.transcript_anchor.get(), 1);
@@ -244,6 +238,7 @@ pub(crate) fn assert_completion_covering_work(connection: &Connection) {
 #[test]
 fn t08_t12_t19_t20_projection_head_reads_only_finite_original_activation_evidence() {
     let store = store();
+    store.observe_commits();
     let original = user_message("finite-head-original", "immutable C");
     store.initialize(std::slice::from_ref(&original)).unwrap();
     let receipt = store
@@ -292,6 +287,7 @@ fn t08_t12_t19_t20_projection_head_reads_only_finite_original_activation_evidenc
 #[test]
 fn t10_t12_t19_projection_display_holes_and_tamper_do_not_change_native_checkpoint_commit() {
     let store = store();
+    store.observe_commits();
     store
         .initialize(&[user_message("header-fault-original", "original")])
         .unwrap();
@@ -303,7 +299,7 @@ fn t10_t12_t19_projection_display_holes_and_tamper_do_not_change_native_checkpoi
     assert!(witness.source_unavailable && witness.occupancy.is_none());
     assert!(matches!(
         store.observation_projection_head(receipt.completed.sequence),
-        Err(ConversationStoreError::Storage(_))
+        Err(StoreError::Storage(_))
     ));
     assert_eq!(
         store.projection_head().unwrap().unwrap(),
@@ -377,6 +373,7 @@ fn t10_t12_t19_projection_display_holes_and_tamper_do_not_change_native_checkpoi
 #[test]
 fn t10_t12_t19_uncertain_projection_receipt_retains_the_original_publication_cut() {
     let store = store();
+    store.observe_commits();
     store
         .initialize(&[user_message("recovery-original", "original")])
         .unwrap();
@@ -397,7 +394,7 @@ fn t10_t12_t19_uncertain_projection_receipt_retains_the_original_publication_cut
         .append_canonical(&user_message("later-recovery-input", "later immutable C"))
         .unwrap();
     store
-        .append_event(envelope(
+        .append_fixture_event(envelope(
             store.conversation_id(),
             "later-j",
             Some(AttemptId::new("later-execution")),
@@ -426,7 +423,7 @@ fn t10_t12_t19_uncertain_projection_receipt_retains_the_original_publication_cut
         .lock()
         .unwrap()
         .execute(
-            "UPDATE entries SET record=json_remove(record,'$.publication') WHERE context=3 AND event_operation_id=?1",
+            "UPDATE entries SET record=json_remove(record,'$.read_cut') WHERE context=3 AND event_operation_id=?1",
             [operation.as_str()],
         )
         .unwrap();
@@ -441,10 +438,11 @@ fn t10_t12_t19_uncertain_projection_receipt_retains_the_original_publication_cut
 #[test]
 fn t10_t19_projection_publication_evidence_fault_preserves_confirmed_native_receipt() {
     let store = store();
+    store.observe_commits();
     store
         .initialize(&[user_message("publication-fault", "original")])
         .unwrap();
-    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER refuse_original_publication BEFORE UPDATE OF record ON entries WHEN NEW.context=3 AND NEW.record->'$.publication' IS NOT OLD.record->'$.publication' BEGIN SELECT RAISE(FAIL,'optional original publication'); END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER refuse_original_publication AFTER INSERT ON entries WHEN NEW.context=3 BEGIN UPDATE entries SET record=json_remove(record,'$.read_cut') WHERE id=NEW.id; END;").unwrap();
     let input = observation_projection_input(&store, "publication-evidence-fault");
     let operation = input.operation_id.clone();
     let fingerprint = input.candidate.fingerprint();
@@ -489,15 +487,13 @@ fn t10_t19_projection_publication_evidence_fault_preserves_confirmed_native_rece
     assert!(recovered.completed.observation.is_some());
 }
 
-pub(crate) fn original_provenance_fixture() -> (
-    SqliteConversationStore,
-    crate::durable::projection::ProjectionCommitReceipt,
-) {
+pub(crate) fn original_provenance_fixture()
+-> (Session, rustx_session::projection::ProjectionCommitReceipt) {
     let store = store();
     let original = user_message(&"retired🙂".repeat(8000), "retired original");
     let retained = user_message(&"retained🙂".repeat(7000), "retained original");
     store.initialize(&[original, retained]).unwrap();
-    let candidate = crate::durable::sqlite::test_support::checkpoint_fixture(
+    let candidate = rustx_session::sqlite::test_support::checkpoint_fixture(
         &store,
         "long-provenance",
         1,
@@ -505,20 +501,13 @@ pub(crate) fn original_provenance_fixture() -> (
     );
     let receipt = store
         .commit_projection(
-            crate::durable::sqlite::test_support::checkpoint_commit_fixture(
-                &store, candidate, None,
-            ),
+            rustx_session::sqlite::test_support::checkpoint_commit_fixture(&store, candidate, None),
         )
         .unwrap();
     (store, receipt)
 }
 pub(crate) fn collect_provenance_windows(
-    mut read: impl FnMut(
-        u64,
-    ) -> Result<
-        crate::durable::observation::ObservationValueChunk,
-        ConversationStoreError,
-    >,
+    mut read: impl FnMut(u64) -> Result<rustx_session::observation::ObservationValueChunk, StoreError>,
 ) -> serde_json::Value {
     let mut bytes = Vec::new();
     let mut offset = 0;
@@ -544,11 +533,12 @@ pub(crate) fn collect_provenance_windows(
 }
 #[test]
 fn t08_t12_t19_long_original_provenance_keeps_finite_request_headers_and_exact_ranges() {
-    use crate::durable::observation::trace::TraceInputProvenance;
+    use rustx_session::observation::trace::TraceInputProvenance;
     let (store, receipt) = original_provenance_fixture();
     let original = store.load_canonical().unwrap();
     let mut snapshot = test_request_snapshot(store.load_head().unwrap().revision, invocation());
     freeze_test_input(&store, &mut snapshot, &[]);
+    store.open_request_turn(&snapshot).unwrap();
     let started = store
         .commit_model_turn_start(&[], &snapshot, Utc::now())
         .unwrap()
@@ -567,7 +557,7 @@ fn t08_t12_t19_long_original_provenance_keeps_finite_request_headers_and_exact_r
         assert!(serde_json::to_vec(&field.value).unwrap().len() <= 16_384);
         assert!(field.value["provenance_source"].is_object());
         let provenance: TraceInputProvenance =
-            crate::durable::observation::bounded::decode_domain_value(
+            rustx_session::observation::bounded::decode_domain_value(
                 field.value["provenance"].clone(),
             )
             .unwrap();
@@ -577,7 +567,7 @@ fn t08_t12_t19_long_original_provenance_keeps_finite_request_headers_and_exact_r
             } => {
                 assert_eq!(
                     sources,
-                    [] as [rustx_types::model::projected::CanonicalMessageRef; 0]
+                    [] as [rustx_model::projected::CanonicalMessageRef; 0]
                 );
                 assert!(truncated);
             }
@@ -608,15 +598,13 @@ fn t08_t12_t19_long_original_provenance_keeps_finite_request_headers_and_exact_r
         } else {
             &value["source"]
         };
-        let expected = rustx_types::model::projected::CanonicalMessageRef::of(
+        let expected = rustx_model::projected::CanonicalMessageRef::of(
             store.conversation_id(),
             &original[ordinal],
         );
         assert_eq!(
-            serde_json::from_value::<rustx_types::model::projected::CanonicalMessageRef>(
-                source.clone()
-            )
-            .unwrap(),
+            serde_json::from_value::<rustx_model::projected::CanonicalMessageRef>(source.clone())
+                .unwrap(),
             expected
         );
     }

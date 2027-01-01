@@ -1,42 +1,40 @@
 use super::publish_model_turn_start_events;
-use crate::agent::cancellation::AgentCancellation;
 use crate::agent::execution::start::RequestObservationIdentity;
 use crate::agent::execution::test_fixtures::*;
 use crate::agent::execution::test_sync::StartBoundaryPause;
 use crate::agent::execution::{AgentExecution, AgentExecutionRequest};
-use crate::context::{ContextRuntime, ObservedAnchor};
-use crate::conversation::ConversationState;
-use crate::durable::CanonicalStore;
-use crate::durable::ConversationStore;
-use crate::durable::JournalStore;
-use crate::durable::RequestStore;
-use crate::durable::{ModelTurnStartCommit, ModelTurnStartCommitDisposition};
-use crate::events::types::{AttemptOutcome, RuntimeEvent, RuntimeEventEnvelope};
-use crate::message::types::{ContextKind, InboundKind, MessageBlock, UserContentBlock, UserSource};
-use crate::model::event::ModelEvent;
-use crate::model::finish::ModelFinishReason;
+use rustx_host::cancellation::AgentCancellation;
+use rustx_session::working_set::WorkingSet;
+use {crate::context::ContextRuntime, rustx_host::tokens::ObservedAnchor};
+
 use crate::runtime::identity::{AttemptId, ConversationId, EventId, MessageId, RequestId, TurnId};
 use crate::runtime::inbound::InitialTurnTrigger;
-use crate::runtime::types::CancellationReason;
 use crate::scripted_suites::common::{capability_lease, tool_runtime, tool_runtime_with_store};
 use crate::scripted_suites::support::fake::inbound_message;
 use crate::tools::executor::ToolRegistry;
 use futures_util::future::BoxFuture;
+use rustx_events::types::{AttemptOutcome, RuntimeEvent, RuntimeEventEnvelope};
+use rustx_model::event::ModelEvent;
+use rustx_session::ModelTurnStartCommit;
+use rustx_transcript::message::types::{
+    ContextKind, InboundKind, MessageBlock, UserContentBlock, UserSource,
+};
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::runtime::types::CancellationReason;
 use std::sync::Arc;
 use tokio::sync::watch;
 
-fn observer_start_commit(disposition: ModelTurnStartCommitDisposition) -> ModelTurnStartCommit {
+fn observer_start_commit() -> ModelTurnStartCommit {
     let attempt_id = AttemptId::new("observer-attempt");
     let turn = TurnId::new("1");
     let request_id = RequestId::new("observer-request");
     let message_id = MessageId::new("observer-status");
     let timestamp = chrono::DateTime::from_timestamp(0, 0).expect("timestamp");
-    let emission = crate::message::types::ContributionEmission {
+    let emission = rustx_transcript::message::types::ContributionEmission {
         key: "active_actionable".to_owned(),
         fingerprint: "observer-fingerprint".to_owned(),
     };
     ModelTurnStartCommit {
-        verified_snapshot: None,
         status_sources: Vec::new(),
         context_receipts: Vec::new(),
         started: RuntimeEventEnvelope {
@@ -49,8 +47,8 @@ fn observer_start_commit(disposition: ModelTurnStartCommitDisposition) -> ModelT
             turn_id: Some(turn.clone()),
             timestamp,
             event: RuntimeEvent::ModelRequestStarted {
-                owner: crate::model::ModelRequestOwner::Agent {
-                    identity: crate::model::RequestIdentity {
+                owner: rustx_model::snapshot::ModelRequestOwner::Agent {
+                    identity: rustx_model::snapshot::RequestIdentity {
                         attempt_id: attempt_id.clone(),
                         turn: turn.clone(),
                         retry_number: 0,
@@ -79,19 +77,20 @@ fn observer_start_commit(disposition: ModelTurnStartCommitDisposition) -> ModelT
                 logical_step_origin: 1,
             },
         }],
-        disposition,
     }
 }
 
 #[test]
-fn idempotent_start_receipt_does_not_republish_live_facts() {
+fn start_receipt_publishes_committed_facts_in_sequence() {
     let observer = RecordingObserver::default();
     let attempt_id = AttemptId::new("observer-attempt");
-    let first = observer_start_commit(ModelTurnStartCommitDisposition::NewlyCommitted);
-    let replay = observer_start_commit(ModelTurnStartCommitDisposition::IdempotentReplay);
+    let first = observer_start_commit();
 
-    publish_model_turn_start_events(Some(&observer), &attempt_id, &first);
-    publish_model_turn_start_events(Some(&observer), &attempt_id, &replay);
+    let delivery = super::super::Delivery {
+        live: None,
+        capture: Some(&observer),
+    };
+    publish_model_turn_start_events(delivery, &attempt_id, &first);
 
     let expected = first
         .events()
@@ -122,20 +121,15 @@ async fn fleet_steering_selects_first_delegation_and_only_humans_get_grants() {
         execution.turn = 1;
         let mailbox = tool_runtime.mailbox();
         let fleet = |key: &str| {
-            let draft = crate::durable::inbox::InboundDraft {
+            let draft = rustx_session::inbox::InboundDraft {
                 message_id: None,
                 source: UserSource::Fleet,
-                kind: crate::message::InboundKind::Message,
+                kind: rustx_transcript::message::types::InboundKind::Message,
                 content: inbound_message("post", key, UserSource::Fleet).content,
                 timestamp: chrono::Utc::now(),
                 correlation: Some(format!("fleet:team:run:{key}:member")),
             };
-            execution
-                .store
-                .accept_fleet(draft, None)
-                .unwrap()
-                .0
-                .message_id
+            execution.store.accept_fleet(draft).unwrap().message_id
         };
         let first = fleet("first");
         let mut human = None;
@@ -202,7 +196,7 @@ async fn edited_inbound_rejects_stale_start_and_preserves_post_tool_opportunity(
     execution.stage_step(mailbox.select_steering_batch().unwrap().unwrap());
     execution.pending_post_tool_batch =
         Some(crate::agent::execution::tools::PendingPostToolBatch {
-            opportunity: crate::context::PostToolBatchOpportunity {},
+            opportunity: rustx_model::context::contribution::PostToolBatchOpportunity {},
             transcript_anchor: None,
         });
     let Ok(prepared) = Box::pin(execution.prepare_model_turn(0)).await else {
@@ -210,7 +204,7 @@ async fn edited_inbound_rejects_stale_start_and_preserves_post_tool_opportunity(
     };
     mailbox
         .edit_pending(
-            &crate::durable::PendingInboundRef {
+            &rustx_session::PendingInboundRef {
                 sequence,
                 revision: 0,
             },
@@ -218,20 +212,16 @@ async fn edited_inbound_rejects_stale_start_and_preserves_post_tool_opportunity(
             None,
         )
         .unwrap();
-    let mut ordinal = 0;
-    assert!(matches!(
-        execution.start_actual_model_request(prepared, &mut ordinal),
-        Ok(None)
-    ));
-    assert_eq!(ordinal, 0);
+    assert!(matches!(execution.start_model_turn(prepared), Ok(None)));
+    assert!(execution.logical_step.current_input.is_none());
     assert_eq!(request_snapshot_history(execution.store.as_ref()).len(), 0);
     assert!(execution.pending_post_tool_batch.is_some());
 }
 
 #[tokio::test]
 async fn a_measurement_does_not_survive_a_changed_provider_continuation() {
-    use crate::context::ProviderObservedInput;
     use crate::scripted_suites::support::model::scripted_continuation;
+    use rustx_host::tokens::ProviderObservedInput;
 
     let adapter = Arc::new(ScriptedAdapter::new(Vec::new()));
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
@@ -257,8 +247,8 @@ async fn a_measurement_does_not_survive_a_changed_provider_continuation() {
     execution.measurements.observed = Some(ProviderObservedInput {
         input_tokens: 1_234,
         anchor: ObservedAnchor::of_selected(
-            crate::conversation::SurfaceRevision::new(0),
-            &crate::model::SelectedModelInput::default(),
+            rustx_session::working_set::SurfaceRevision::new(0),
+            &rustx_model::selected_input::SelectedModelInput::default(),
             "",
             &[],
         ),
@@ -289,13 +279,13 @@ async fn provider_is_not_invoked_before_durable_request_start_commit() {
         usage: None,
     }]]));
     let store = Arc::new(
-        crate::durable::SqliteConversationStore::in_memory(ConversationId::new(
+        rustx_session::Session::in_memory(ConversationId::new(
             "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
         ))
         .expect("in-memory store"),
     );
     store.arm_request_start_fault_script([
-        crate::durable::sqlite::RequestStartFaultOperation::BeforeContextAppend,
+        rustx_session::sqlite::RequestStartFaultOperation::BeforeContextAppend,
     ]);
     let tool_runtime = tool_runtime_with_store(
         "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
@@ -360,9 +350,11 @@ fn counting_context_request(
                 count_for_contributor.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Ok(vec![crate::context::ContextProposal::UserMessage(
                     crate::context::UserMessageProposal {
-                        content: vec![UserContentBlock::Text(crate::message::content::TextBlock {
-                            text: "proposal exists before start".to_owned(),
-                        })],
+                        content: vec![UserContentBlock::Text(
+                            rustx_transcript::message::content::TextBlock {
+                                text: "proposal exists before start".to_owned(),
+                            },
+                        )],
                     },
                 )])
             }),
@@ -370,11 +362,11 @@ fn counting_context_request(
         .expect("register test contributor");
     let request = request(adapter);
     let runtime = ContextRuntime::for_attempt_with_assembly(
-        Arc::new(crate::context::DefaultTokenEstimator),
+        Arc::new(rustx_host::tokens::DefaultTokenEstimator),
         Some(crate::context::AgentStatusEngine::default()),
         assembly,
         &request.model,
-        crate::model::ModelTimeoutPolicy::default(),
+        rustx_model::deadline::ModelTimeoutPolicy::default(),
         crate::scripted_suites::support::default_monotonic_clock(),
     )
     .expect("valid context runtime");
@@ -426,7 +418,7 @@ async fn cancellation_before_start_arbitration_commits_nothing() {
     );
     assert!(matches!(
         result.outcome,
-        crate::events::types::AttemptOutcome::Cancelled {
+        rustx_events::types::AttemptOutcome::Cancelled {
             reason: CancellationReason::UserRequested
         }
     ));
@@ -454,7 +446,7 @@ async fn cancellation_before_start_arbitration_commits_nothing() {
     );
     assert_eq!(
         result.conversation.revision(),
-        crate::conversation::SurfaceRevision::INITIAL
+        rustx_session::working_set::SurfaceRevision::INITIAL
     );
     assert!(
         result.messages().is_empty(),
@@ -475,7 +467,7 @@ async fn cancellation_before_model_start_publishes_no_agent_status() {
     }]]));
     let mut request = request(&adapter);
     let inbound = inbound_message("fresh-1", "fresh input", UserSource::Human);
-    request.conversation = ConversationState::from_messages(vec![MessageBlock::User(inbound)])
+    request.conversation = WorkingSet::from_messages(vec![MessageBlock::User(inbound)])
         .expect("canonical inbound history");
     request.initial_turn_trigger = InitialTurnTrigger::FreshInbound(
         crate::runtime::inbound::FreshInboundTurn::new(vec![MessageId::new("fresh-1")])
@@ -608,7 +600,7 @@ async fn start_commit_wins_the_arbitration_race_against_cancellation() {
     assert!(
         matches!(
             result.outcome,
-            crate::events::types::AttemptOutcome::Cancelled {
+            rustx_events::types::AttemptOutcome::Cancelled {
                 reason: CancellationReason::UserRequested
             }
         ),
@@ -645,9 +637,11 @@ impl crate::context::ContextContributor for StaticContributor {
         Box::pin(async {
             Ok(vec![crate::context::ContextProposal::UserMessage(
                 crate::context::UserMessageProposal {
-                    content: vec![UserContentBlock::Text(crate::message::content::TextBlock {
-                        text: "staged context".to_owned(),
-                    })],
+                    content: vec![UserContentBlock::Text(
+                        rustx_transcript::message::content::TextBlock {
+                            text: "staged context".to_owned(),
+                        },
+                    )],
                 },
             )])
         })
@@ -662,13 +656,13 @@ async fn failed_start_commit_after_context_append_rolls_back_everything() {
         usage: None,
     }]]));
     let store = Arc::new(
-        crate::durable::SqliteConversationStore::in_memory(ConversationId::new(
+        rustx_session::Session::in_memory(ConversationId::new(
             "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
         ))
         .expect("store"),
     );
     store.arm_request_start_fault_script([
-        crate::durable::sqlite::RequestStartFaultOperation::AfterContextAppend,
+        rustx_session::sqlite::RequestStartFaultOperation::AfterContextAppend,
     ]);
     let mut assembly = crate::context::ContextAssembly::new();
     assembly
@@ -680,11 +674,11 @@ async fn failed_start_commit_after_context_append_rolls_back_everything() {
         .expect("register static contributor");
     let request = request(&adapter);
     let runtime = ContextRuntime::for_attempt_with_assembly(
-        Arc::new(crate::context::DefaultTokenEstimator),
+        Arc::new(rustx_host::tokens::DefaultTokenEstimator),
         Some(crate::context::AgentStatusEngine::default()),
         assembly,
         &request.model,
-        crate::model::ModelTimeoutPolicy::default(),
+        rustx_model::deadline::ModelTimeoutPolicy::default(),
         crate::scripted_suites::support::default_monotonic_clock(),
     )
     .expect("valid context runtime");
@@ -712,7 +706,7 @@ async fn failed_start_commit_after_context_append_rolls_back_everything() {
     assert!(
         matches!(
             &result.outcome,
-            crate::events::types::AttemptOutcome::Failed { error }
+            rustx_events::types::AttemptOutcome::Failed { error }
                 if format!("{error:?}").contains("request start could not be committed durably")
         ),
         "the attempt settles with the honest durable-store failure: {:?}",
@@ -735,7 +729,7 @@ async fn failed_start_commit_after_context_append_rolls_back_everything() {
     assert!(
         !journal.iter().any(|envelope| matches!(
             envelope.event,
-            crate::events::types::RuntimeEvent::ModelRequestStarted { .. }
+            rustx_events::types::RuntimeEvent::ModelRequestStarted { .. }
         )),
         "no request-start fact exists"
     );
@@ -754,7 +748,7 @@ async fn failed_start_commit_after_context_append_rolls_back_everything() {
     assert!(
         matches!(
             journal.last().map(|envelope| &envelope.event),
-            Some(crate::events::types::RuntimeEvent::AttemptFailed { .. })
+            Some(rustx_events::types::RuntimeEvent::AttemptFailed { .. })
         ),
         "the attempt settles with the durable failure terminal"
     );
@@ -788,7 +782,7 @@ async fn inert_and_attached_lifecycles_share_the_start_boundary() {
         let tool_runtime = tool_runtime_with_store(
             "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
             Some(Arc::new(
-                crate::durable::SqliteConversationStore::in_memory(ConversationId::new(
+                rustx_session::Session::in_memory(ConversationId::new(
                     "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
                 ))
                 .expect("store"),
@@ -831,7 +825,7 @@ async fn inert_and_attached_lifecycles_share_the_start_boundary() {
         assert!(
             matches!(
                 result.outcome,
-                crate::events::types::AttemptOutcome::Cancelled {
+                rustx_events::types::AttemptOutcome::Cancelled {
                     reason: CancellationReason::UserRequested
                 }
             ),
@@ -864,7 +858,7 @@ async fn issue383_noop_and_absent_extensions_share_the_cancellation_boundary() {
     for composed in [false, true] {
         let adapter = Arc::new(ScriptedAdapter::new(vec![]));
         let store = Arc::new(
-            crate::durable::SqliteConversationStore::in_memory(ConversationId::new(
+            rustx_session::Session::in_memory(ConversationId::new(
                 "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
             ))
             .unwrap(),
@@ -929,7 +923,7 @@ async fn issue383_noop_and_absent_extensions_share_the_cancellation_boundary() {
 
 fn native_probe_runtime(
     probe: impl IntoIterator<Item = crate::extensions::probe::ProbeConfig>,
-    store: Arc<crate::durable::SqliteConversationStore>,
+    store: Arc<rustx_session::Session>,
 ) -> (
     tempfile::TempDir,
     crate::tools::runtime::ConversationToolRuntime,
@@ -940,9 +934,9 @@ fn native_probe_runtime(
     composition.test_contributors.extend(probe);
     let runtime = crate::tools::runtime::ConversationToolRuntime::from_config(
         store.conversation_id().clone(),
-        crate::tools::runtime::ConversationRuntimeConfig {
-            durable_binding: Some(crate::durable::ConversationStoreBinding::new(store)),
-            ..crate::tools::runtime::ConversationRuntimeConfig::new(
+        crate::tools::runtime::ToolRuntimeConfig {
+            durable_binding: Some(store),
+            ..crate::tools::runtime::ToolRuntimeConfig::new(
                 dir.path().join("workspace"),
                 dir.path().join("artifacts"),
             )
@@ -960,7 +954,7 @@ async fn issue383_native_preparation_cancellation_commits_nothing() {
         usage: None,
     }]]));
     let store = Arc::new(
-        crate::durable::SqliteConversationStore::in_memory(ConversationId::new(
+        rustx_session::Session::in_memory(ConversationId::new(
             "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
         ))
         .unwrap(),
@@ -1038,7 +1032,7 @@ async fn issue383_native_preparation_cancellation_commits_nothing() {
 async fn issue383_native_start_wins_and_receipts_remain_truthful() {
     let adapter = Arc::new(ParkedUntilCancelledAdapter::default());
     let store = Arc::new(
-        crate::durable::SqliteConversationStore::in_memory(ConversationId::new(
+        rustx_session::Session::in_memory(ConversationId::new(
             "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
         ))
         .unwrap(),
@@ -1126,7 +1120,7 @@ async fn issue383_native_start_wins_and_receipts_remain_truthful() {
 }
 
 fn assert_context_observation_order(
-    store: &dyn ConversationStore,
+    store: &rustx_session::Session,
     message_id: &MessageId,
     emitted_sequence: u64,
 ) {
@@ -1160,12 +1154,12 @@ fn assert_context_observation_order(
 #[tokio::test]
 async fn issue383_native_start_transaction_failure_rolls_back_receipts() {
     for fault in [
-        crate::durable::sqlite::RequestStartFaultOperation::AfterContextAppend,
-        crate::durable::sqlite::RequestStartFaultOperation::AfterContributionEventInsert,
+        rustx_session::sqlite::RequestStartFaultOperation::AfterContextAppend,
+        rustx_session::sqlite::RequestStartFaultOperation::AfterContributionEventInsert,
     ] {
         let adapter = Arc::new(ScriptedAdapter::new(vec![]));
         let store = Arc::new(
-            crate::durable::SqliteConversationStore::in_memory(ConversationId::new(
+            rustx_session::Session::in_memory(ConversationId::new(
                 "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
             ))
             .unwrap(),
@@ -1251,14 +1245,14 @@ async fn midnight_before_start_reassembles_time_without_consuming_a_request() {
     let clock = Arc::new(Clock(std::sync::atomic::AtomicBool::new(false)));
     let request = request(&adapter);
     let runtime = ContextRuntime::for_attempt_with_assembly(
-        Arc::new(crate::context::DefaultTokenEstimator),
+        Arc::new(rustx_host::tokens::DefaultTokenEstimator),
         Some(crate::context::AgentStatusEngine::new(
             crate::context::AgentStatusConfig::default(),
             clock.clone(),
         )),
         crate::context::ContextAssembly::with_overflowing_optional_failures(),
         &request.model,
-        crate::model::ModelTimeoutPolicy::default(),
+        rustx_model::deadline::ModelTimeoutPolicy::default(),
         crate::scripted_suites::support::default_monotonic_clock(),
     )
     .unwrap();

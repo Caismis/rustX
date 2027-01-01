@@ -9,17 +9,18 @@ use crate::runtime::identity::{AgentId, ConversationId, ToolExecutionId};
 use crate::runtime::inbound::ConversationInboundMailbox;
 use crate::runtime::local_storage::ConversationAccess;
 use crate::runtime::subagent::{child_conversation_allocation_path, session_store_path};
-use crate::runtime::types::{CancellationReason, ConversationLifecycle};
 use crate::tools::artifacts::ArtifactStore;
-use crate::tools::background::{
-    BackgroundDurabilityFailureSink, BackgroundResources, ConversationBackgroundRegistry,
-};
 use crate::tools::managed_output::ManagedToolOutput;
 use crate::tools::workspace::Workspace;
+use rustx_transcript::runtime::types::{CancellationReason, ConversationLifecycle};
+use {
+    crate::tools::background::{BackgroundResources, ConversationBackgroundRegistry},
+    rustx_transcript::tools::background::BackgroundDurabilityFailureSink,
+};
 
 pub(super) struct TerminalGrants {
-    pub(super) approval: crate::runtime::types::ApprovalMode,
-    pub(super) roles: std::collections::BTreeSet<crate::runtime::subagent::SubagentName>,
+    pub(super) approval: rustx_declarations::runtime::permission::mode::ExecutionPermissionMode,
+    pub(super) roles: std::collections::BTreeSet<rustx_events::runtime::subagent::SubagentName>,
 }
 
 pub(super) struct JobSupervision {
@@ -31,14 +32,14 @@ impl SubagentRegistry {
     pub(crate) fn publish_terminal_grants(
         &self,
         resources: &crate::runtime::RuntimeResourceSnapshot,
-        approval: crate::runtime::types::ApprovalMode,
+        approval: rustx_declarations::runtime::permission::mode::ExecutionPermissionMode,
     ) {
         let roles = resources
             .subagents()
             .definitions()
             .filter_map(|definition| {
                 let profile = resources.resolved_agent(definition.name())?;
-                (profile.terminal == crate::tools::types::TerminalPolicy::Background)
+                (profile.terminal == rustx_transcript::tools::types::TerminalPolicy::Background)
                     .then(|| definition.name().clone())
             })
             .collect();
@@ -55,8 +56,8 @@ impl SubagentRegistry {
         let grants = self.terminal_grants.clone();
         let role = spec.resolved.agent.clone();
         let approval = spec.approval_mode;
-        let background =
-            spec.resolved.selection.terminal == crate::tools::types::TerminalPolicy::Background;
+        let background = spec.resolved.selection.terminal
+            == rustx_transcript::tools::types::TerminalPolicy::Background;
         Arc::new(move || {
             background
                 && grants
@@ -127,7 +128,7 @@ impl SubagentRegistry {
             child_conversation_allocation_path(root.root(), &plan.session_id, conversation);
         let access = Arc::new(ConversationAccess::existing(root, &allocation)?);
         let database = access.confined(&session_store_path(root.root(), &plan.session_id))?;
-        let store = crate::durable::SqliteConversationStore::recover_existing(
+        let store = rustx_session::Session::recover_existing(
             conversation.clone(),
             &database,
             access.clone(),
@@ -143,7 +144,7 @@ impl SubagentRegistry {
             .map_err(io::Error::other)?
             .with_workspace_root(workspace.root())
             .with_lifecycle(Some(access));
-        let mailbox = ConversationInboundMailbox::over_store(Arc::new(store));
+        let mailbox = ConversationInboundMailbox::for_session(Arc::new(store));
         let owner = ConversationBackgroundRegistry::new(
             conversation.clone(),
             BackgroundResources {
@@ -152,7 +153,6 @@ impl SubagentRegistry {
                 artifacts,
                 tool_output,
                 clock: self.config.clock.clone(),
-                event_sink: None,
             },
         );
         owner
@@ -218,9 +218,9 @@ impl SubagentRegistry {
         }
         settled
             && owner.job_list().is_ok_and(|jobs| {
-                jobs.jobs
-                    .iter()
-                    .all(|job| job.status != crate::tools::background::JobStatus::OutcomeUnknown)
+                jobs.jobs.iter().all(|job| {
+                    job.status != rustx_transcript::tools::background::JobStatus::OutcomeUnknown
+                })
             })
     }
 

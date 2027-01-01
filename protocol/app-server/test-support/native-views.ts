@@ -1,9 +1,9 @@
 import display from './display-capture.json' with {type:'json'};
 import canonical from './canonical-capture.json' with {type:'json'};
-import type { ContentRef, Notification, RuntimeClientCheckpoint } from '../v108.ts';
+import type { ContentRef, Notification, ViewCheckpoint } from '../v109.ts';
 
 type Frame = Extract<Notification,{method:'session/view'}>;
-type Checkpoint = {result:{checkpoint:RuntimeClientCheckpoint}};
+type Checkpoint = {result:{checkpoint:ViewCheckpoint}};
 type Capture = {initial:Checkpoint;expected:Checkpoint};
 
 export const streamCapture = display as unknown as Capture & {

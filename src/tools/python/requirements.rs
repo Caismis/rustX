@@ -1,6 +1,6 @@
-use super::{PythonToolError, io_error};
 use std::fs::File;
 use std::os::unix::fs::FileExt;
+use {super::io_error, rustx_declarations::tools::python::PythonToolError};
 
 fn invalid_utf8() -> PythonToolError {
     PythonToolError::InvalidPackage("the file is not valid UTF-8".into())

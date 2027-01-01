@@ -15,13 +15,7 @@ pub struct SessionTransitionResult {
     pub durability_diagnostic: Option<String>,
 }
 
-#[derive(Debug)]
-pub(crate) struct SessionStatisticsReading {
-    pub(crate) conversation_id: crate::runtime::identity::ConversationId,
-    pub(crate) statistics: crate::observation::statistics::ConversationStatistics,
-    pub(crate) occupancy: Option<crate::observation::occupancy::RuntimeClientContextOccupancy>,
-    pub(crate) read_cut: crate::observation::cut::ViewSources,
-}
+use rustx_session::observation::statistics::SessionStatisticsReading;
 
 /// Retained allocation admission. Different Conversations may be held together.
 /// Delete either wins before acquisition (explicit failure), or cannot pass
@@ -49,7 +43,7 @@ pub(crate) struct ScheduleReadPlan {
     pub(crate) controller: Arc<ProductController>,
 }
 impl ScheduleReadPlan {
-    pub(crate) fn open(self) -> Result<crate::durable::SqliteConversationStore, SessionError> {
+    pub(crate) fn open(self) -> Result<rustx_session::Session, SessionError> {
         let allocation = ConversationAccess::existing_for_catalog_read(
             self.controller,
             &self.allocation_path,
@@ -63,12 +57,9 @@ impl ScheduleReadPlan {
         .map_err(|e| SessionError::Catalog {
             detail: e.to_string(),
         })?;
-        crate::durable::SqliteConversationStore::open_existing(
-            self.conversation_id,
-            &self.database_path,
-        )
-        .map(|store| store.with_lifecycle(Arc::new(allocation)))
-        .map_err(SessionError::Store)
+        rustx_session::Session::open_existing(self.conversation_id, &self.database_path)
+            .map(|store| store.with_lifecycle(Arc::new(allocation)))
+            .map_err(SessionError::Store)
     }
 }
 
@@ -84,8 +75,8 @@ pub(crate) struct SessionReadOrigin {
     pub(crate) source_retained: u64,
     pub(crate) source_session: SessionId,
     pub(crate) source_node: SessionNodeId,
-    pub(crate) source_surface_revision: crate::conversation::SurfaceRevision,
-    pub(crate) source_locator: crate::observation::content::CanonicalContentLocator,
+    pub(crate) source_surface_revision: rustx_session::working_set::SurfaceRevision,
+    pub(crate) source_locator: rustx_observation::content::CanonicalContentLocator,
     pub(crate) side: super::session::LineageSide,
 }
 
@@ -169,15 +160,14 @@ pub(crate) struct DisplayPreviewRepairReport {
 #[derive(Clone, Debug)]
 pub struct SessionController {
     #[cfg(test)]
-    pub(crate) upload_commit_gate:
-        Arc<std::sync::Mutex<Option<Arc<crate::runtime::conversation_runtime::Gate>>>>,
+    pub(crate) upload_commit_gate: Arc<std::sync::Mutex<Option<Arc<crate::runtime::driver::Gate>>>>,
     #[cfg(test)]
-    pub(crate) upload_verify_gate:
-        Arc<std::sync::Mutex<Option<Arc<crate::runtime::conversation_runtime::Gate>>>>,
+    pub(crate) upload_verify_gate: Arc<std::sync::Mutex<Option<Arc<crate::runtime::driver::Gate>>>>,
     #[cfg(test)]
     pub(crate) copy_publication_gate:
-        Arc<std::sync::Mutex<Option<Arc<crate::runtime::conversation_runtime::Gate>>>>,
+        Arc<std::sync::Mutex<Option<Arc<crate::runtime::driver::Gate>>>>,
     pub(crate) catalog: Arc<tokio::sync::Mutex<SessionCatalog>>,
+    pub(super) authorities: Arc<super::peer::Authorities>,
     search_index: Arc<super::search::ConversationSearchIndex>,
     summary_invalidations: Arc<super::session::SessionSummaryInvalidations>,
     pub(crate) configuration_bindings: Arc<
@@ -195,15 +185,13 @@ pub struct SessionController {
     #[cfg(test)]
     pub(crate) create_preparation_wait: Arc<tokio::sync::Notify>,
     #[cfg(test)]
-    pub(crate) create_gate:
-        Arc<std::sync::Mutex<Option<Arc<crate::runtime::conversation_runtime::Gate>>>>,
+    pub(crate) create_gate: Arc<std::sync::Mutex<Option<Arc<crate::runtime::driver::Gate>>>>,
     #[cfg(test)]
-    cleanup_gate: Arc<std::sync::Mutex<Option<Arc<crate::runtime::conversation_runtime::Gate>>>>,
+    cleanup_gate: Arc<std::sync::Mutex<Option<Arc<crate::runtime::driver::Gate>>>>,
     #[cfg(test)]
-    copy_gate: Arc<std::sync::Mutex<Option<Arc<crate::runtime::conversation_runtime::Gate>>>>,
+    copy_gate: Arc<std::sync::Mutex<Option<Arc<crate::runtime::driver::Gate>>>>,
     #[cfg(test)]
-    trace_observation_read_gate:
-        Arc<std::sync::Mutex<Option<Arc<crate::runtime::conversation_runtime::Gate>>>>,
+    trace_observation_read_gate: Arc<std::sync::Mutex<Option<Arc<crate::runtime::driver::Gate>>>>,
 }
 
 mod lineage;
@@ -234,21 +222,12 @@ impl SessionController {
                     detail: e.to_string(),
                 })?,
             );
-        let mut catalog = match SessionCatalog::open_existing(controller.root())? {
+        let mut catalog = match SessionCatalog::start(&controller)? {
             Some(catalog) => catalog,
             None => SessionCatalog::empty(&controller)?,
         };
         catalog.retain_lifecycle(controller);
         catalog.recover_private_sessions()?;
-        for id in catalog.persisted_session_ids() {
-            match catalog.activity_subject(&id).and_then(|time| match time {
-                Some(time) => catalog.publish_activity(&id, time).map(|_| ()),
-                None => Ok(()),
-            }) {
-                Ok(()) => {}
-                Err(error) => tracing::warn!(%id, %error, "Session activity repair failed"),
-            }
-        }
         Ok(Self::new(catalog))
     }
     pub(crate) fn new(catalog: SessionCatalog) -> Self {
@@ -258,6 +237,7 @@ impl SessionController {
             catalog.live_index_handle(),
         ));
         Self {
+            authorities: Arc::new(super::peer::Authorities::new(&catalog)),
             summary_invalidations,
             search_index,
             #[cfg(test)]
@@ -284,16 +264,13 @@ impl SessionController {
         }
     }
     #[cfg(test)]
-    pub(crate) fn install_delete_cleanup_gate(
-        &self,
-        gate: Arc<crate::runtime::conversation_runtime::Gate>,
-    ) {
+    pub(crate) fn install_delete_cleanup_gate(&self, gate: Arc<crate::runtime::driver::Gate>) {
         *self.cleanup_gate.lock().unwrap() = Some(gate);
     }
     #[cfg(test)]
     pub(crate) fn install_trace_observation_read_gate(
         &self,
-        gate: Arc<crate::runtime::conversation_runtime::Gate>,
+        gate: Arc<crate::runtime::driver::Gate>,
     ) {
         *self.trace_observation_read_gate.lock().unwrap() = Some(gate);
     }
@@ -329,15 +306,10 @@ impl SessionController {
             SessionCreationId::Allocate,
             None,
             || Ok(()),
-            |_| {},
         )
         .await
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "Session preparation retains its identity, configuration and Client binding through catalog publication"
-    )]
     pub(crate) async fn create_session_for(
         &self,
         settings: SessionPersistentState,
@@ -346,7 +318,6 @@ impl SessionController {
         session: SessionCreationId,
         hook_scope: Option<super::session_runtime_manager::SessionExecutionScope>,
         admit: impl FnOnce() -> Result<(), SessionError>,
-        published: impl FnOnce(&SessionTransitionResult),
     ) -> Result<SessionTransitionResult, SessionError> {
         if !settings.cwd.is_absolute() {
             return Err(SessionError::Catalog {
@@ -444,7 +415,6 @@ impl SessionController {
             editor_content: None,
             durability_diagnostic,
         };
-        published(&result);
         Ok(result)
     }
     /// Acquire the preparation owner. In test builds, notify the wait observer

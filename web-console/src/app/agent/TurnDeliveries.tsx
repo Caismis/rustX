@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ViewSources, RuntimeClientDeliveryHead } from '../../../../protocol/app-server/v108';
+import type { ViewSources, ViewDeliveryHead } from '../../../../protocol/app-server/v109';
 import { deliveryHead, deliveryItemKey, deliveryPage, readDeliveryMetadata } from '../../../../protocol/app-server/delivery-observation';
 import { canActivateHistory } from '../../bindings/projection';
 import { latestTurnDeliveries, type DeliveryBatch } from '../../bindings/present';
@@ -15,7 +15,7 @@ export function TurnDeliveries({ batches, conversationId }: { batches: readonly 
   return <NativeTurnDeliveries batches={batches} conversationId={conversationId}/>;
 }
 type LoadedBatch = { position: string; messageIdentity?: string | null } & ({ deliveries: NonNullable<DeliveryBatch['deliveries']>; head?: never }
-  | { head: Omit<RuntimeClientDeliveryHead, 'items'> & { items: RuntimeClientDeliveryHead['items'][number][] }; deliveries?: never });
+  | { head: Omit<ViewDeliveryHead, 'items'> & { items: ViewDeliveryHead['items'][number][] }; deliveries?: never });
 function NativeTurnDeliveries({ batches, conversationId }: { batches: readonly DeliveryBatch[]; conversationId: string }) {
   const source = useObservationSource(), tx = useTranslation();
   const history = source && 'historyCut' in source ? source.historyCut : source?.historyFrozen ? source.history?.source_cut ?? undefined : undefined;
@@ -29,7 +29,7 @@ function NativeTurnDeliveries({ batches, conversationId }: { batches: readonly D
   }, [identity, source?.client, active]);
   const loaded = state?.identity === identity ? state : undefined, shown: readonly LoadedBatch[] = loaded?.batches ?? batches;
   const sourceCid = source && 'target' in source ? source.cut()?.conversation_id : source && 'historyCut' in source ? source.historyCut?.read.conversation_id : source?.cut()?.conversation_id;
-  const page = async (head: RuntimeClientDeliveryHead, offset: number, cut: ViewSources | undefined, current: () => boolean) => {
+  const page = async (head: ViewDeliveryHead, offset: number, cut: ViewSources | undefined, current: () => boolean) => {
     if (!source) throw new Error('Native delivery source is unavailable.');
     const { reader, cut: selected } = committedSource(source, history, cut);
     const page = await reader.page(selected, head.domain, offset, current, 8);

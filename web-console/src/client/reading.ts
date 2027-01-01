@@ -1,6 +1,6 @@
 import { HISTORY_PAGE_SIZE, TURN_PAGE_SIZE, sameReadCut, readTranscriptPages, transcriptHydrated, installTranscriptWindow, refreshTranscript, replaceTranscript, transcriptCoverageTarget, transcriptPresentation, transcriptRepairs, repairTranscript, turnKey, turnPageCount, type TranscriptCache, type TurnSelection } from './transcript';
 import { isPlainMessageKind } from '../../../protocol/app-server/message-kind';
-import type { ConversationWindowAt, ObservedTurn, ObservedTurnPage } from '../../../protocol/app-server/v108';
+import type { ConversationWindowAt, ObservedTurn, ObservedTurnPage } from '../../../protocol/app-server/v109';
 import type { ColdReads, ColdReadPort } from './cold-reads';
 import type { SessionLifecycles } from './session-lifecycle/system';
 import type { ClientView, ConnectionRequest, OutlinePagingIntent, SessionView } from './contracts';

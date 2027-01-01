@@ -292,7 +292,7 @@ async fn installed_file_tools(bash_mib: usize, delay: std::time::Duration) {
         let begin = Instant::now();
         let MethodResult::TurnInputAccepted { turn_id, .. } = peer.rpc(Method::TurnStart {
             input_id: uuid::Uuid::new_v4().to_string(),
-            target,
+            target: target.input_target(),
             content: vec![UserInputBlock::Text(TextBlock { text: "Operate on the bounded file windows".into() })],
         }).await else {
             panic!("tool turn admitted");

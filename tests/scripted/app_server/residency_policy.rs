@@ -1,6 +1,6 @@
 use super::*;
 use crate::app_server::host::{HostAdmissionError, ServerLifecycle};
-use crate::runtime::monotonic::ManualMonotonicClock;
+use rustx_transcript::runtime::monotonic::ManualMonotonicClock;
 
 async fn policy(count: usize, limit: usize) -> (Fixture, Arc<ManualMonotonicClock>) {
     let clock = Arc::new(ManualMonotonicClock::new());
@@ -394,7 +394,7 @@ async fn accepted_inbound_before_attempt_admission_prevents_idle_claim() {
         while native.idle_epoch().is_err() {
             tokio::task::yield_now().await;
         }
-        let gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
+        let gate = Arc::new(crate::runtime::driver::Gate::default());
         native.install_admission_gate(gate.clone());
         let guard = gate.arm_scoped();
         a.client().submit_inbound(input("request-A")).await.unwrap();
@@ -506,7 +506,7 @@ async fn goal_fixture() -> (
     Fixture,
     Arc<ManualMonotonicClock>,
     Arc<ManagedRuntime>,
-    ConversationRuntime,
+    SessionDriver,
 ) {
     let (f, clock) = policy(2, 2).await;
     std::fs::write(f.workspaces[0].join("rustx.toml"), "[agent]\n").unwrap();
@@ -521,7 +521,7 @@ async fn goal_fixture() -> (
 #[tokio::test]
 async fn active_goal_owns_residency_until_a_durable_phase_transition() {
     bounded(async {
-        use crate::goal::{GoalControl, GoalMutation};
+        use rustx_events::goal_lifecycle::{GoalControl, GoalMutation};
         for mutation in [
             GoalMutation::Pause,
             GoalMutation::Block {
@@ -537,11 +537,11 @@ async fn active_goal_owns_residency_until_a_durable_phase_transition() {
                 })
                 .unwrap();
             let created = goal.current.unwrap();
-            assert_eq!(created.phase, crate::goal::GoalPhase::Active);
+            assert_eq!(created.phase, rustx_transcript::goal::GoalPhase::Active);
             assert!(!native.has_current_attempt());
             assert_eq!(
                 native.idle_epoch(),
-                Err(crate::runtime::conversation_runtime::IdleBusyReason::AutonomousExtension)
+                Err(crate::runtime::driver::IdleBusyReason::AutonomousExtension)
             );
             f.manager.reap_idle();
             clock.advance(1000);
@@ -558,7 +558,7 @@ async fn active_goal_owns_residency_until_a_durable_phase_transition() {
                 .unwrap();
             assert_ne!(
                 view.current.unwrap().phase,
-                crate::goal::GoalPhase::Active,
+                rustx_transcript::goal::GoalPhase::Active,
                 "the durable transition is the only thing that released ownership"
             );
             assert!(native.idle_epoch().is_ok());
@@ -587,13 +587,13 @@ async fn a_reopened_active_goal_owns_residency_until_it_is_paused() {
     bounded(async {
         let (f, clock, a, native) = goal_fixture().await;
         native
-            .control_goal(crate::goal::GoalControl::Create {
+            .control_goal(rustx_events::goal_lifecycle::GoalControl::Create {
                 objective: "persisted goal".into(),
                 budget: 2,
             })
             .unwrap();
         let paused = native
-            .control_goal(crate::goal::GoalControl::Mutate {
+            .control_goal(rustx_events::goal_lifecycle::GoalControl::Mutate {
                 expected: native
                     .goal_view()
                     .unwrap()
@@ -601,12 +601,12 @@ async fn a_reopened_active_goal_owns_residency_until_it_is_paused() {
                     .current
                     .unwrap()
                     .reference,
-                mutation: crate::goal::GoalMutation::Pause,
+                mutation: rustx_events::goal_lifecycle::GoalMutation::Pause,
             })
             .unwrap();
         assert_eq!(
             paused.current.unwrap().phase,
-            crate::goal::GoalPhase::Paused
+            rustx_transcript::goal::GoalPhase::Paused
         );
         f.manager.unload(a.conversation_id()).await.unwrap();
 
@@ -614,21 +614,21 @@ async fn a_reopened_active_goal_owns_residency_until_it_is_paused() {
         let runtime = recovered.inspect_runtime().unwrap();
         let view = runtime.goal_view().unwrap().unwrap();
         let goal = view.current.unwrap();
-        assert_eq!(goal.phase, crate::goal::GoalPhase::Paused);
+        assert_eq!(goal.phase, rustx_transcript::goal::GoalPhase::Paused);
         while runtime.idle_epoch().is_err() {
             tokio::task::yield_now().await;
         }
         let resumed = runtime
-            .control_goal(crate::goal::GoalControl::Mutate {
+            .control_goal(rustx_events::goal_lifecycle::GoalControl::Mutate {
                 expected: goal.reference,
-                mutation: crate::goal::GoalMutation::Resume,
+                mutation: rustx_events::goal_lifecycle::GoalMutation::Resume,
             })
             .unwrap();
         let resumed = resumed.current.unwrap();
-        assert_eq!(resumed.phase, crate::goal::GoalPhase::Active);
+        assert_eq!(resumed.phase, rustx_transcript::goal::GoalPhase::Active);
         assert_eq!(
             runtime.idle_epoch(),
-            Err(crate::runtime::conversation_runtime::IdleBusyReason::AutonomousExtension)
+            Err(crate::runtime::driver::IdleBusyReason::AutonomousExtension)
         );
         f.manager.reap_idle();
         clock.advance(1000);
@@ -638,9 +638,9 @@ async fn a_reopened_active_goal_owns_residency_until_it_is_paused() {
             ResidencyState::Loaded
         );
         runtime
-            .control_goal(crate::goal::GoalControl::Mutate {
+            .control_goal(rustx_events::goal_lifecycle::GoalControl::Mutate {
                 expected: resumed.reference,
-                mutation: crate::goal::GoalMutation::Pause,
+                mutation: rustx_events::goal_lifecycle::GoalMutation::Pause,
             })
             .unwrap();
         while runtime.idle_epoch().is_err() {
@@ -662,7 +662,7 @@ async fn a_reopened_active_goal_owns_residency_until_it_is_paused() {
 #[tokio::test]
 async fn goal_resume_and_idle_claim_have_both_winner_orders() {
     bounded(async {
-        use crate::goal::{GoalControl, GoalMutation};
+        use rustx_events::goal_lifecycle::{GoalControl, GoalMutation};
         for resume_wins in [true, false] {
             let (f, _, a, native) = goal_fixture().await;
             let goal = native
@@ -688,7 +688,7 @@ async fn goal_resume_and_idle_claim_have_both_winner_orders() {
                 let view = native.control_goal(resume).unwrap();
                 assert_eq!(
                     view.current.unwrap().phase,
-                    crate::goal::GoalPhase::Active,
+                    rustx_transcript::goal::GoalPhase::Active,
                     "resume alone restores continuation eligibility"
                 );
                 assert!(!native.has_current_attempt());
@@ -785,7 +785,7 @@ async fn host_request_and_runtime_lease_commit_before_drain_as_one_admission() {
         let a = f.load(0).await.unwrap().unwrap();
         let probe = f.manager.probe(a.conversation_id());
         probe.before_operation.arm();
-        let gap = Arc::new(crate::runtime::conversation_runtime::Gate::default());
+        let gap = Arc::new(crate::runtime::driver::Gate::default());
         let parked = gap.arm_scoped();
         let host = f.host.clone();
         let gate = gap.clone();

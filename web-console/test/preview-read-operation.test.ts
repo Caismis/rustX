@@ -13,7 +13,7 @@ const roots: string[] = [];
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 const identity = '00000000-0000-4000-8000-000000000001';
 const reference = { scope: { conversation_id: 'conv_00000000-0000-7000-8000-000000000001', device: '1', inode: '2' }, path: 'part.stl', name: 'part.stl', description: null, mime_type: 'application/octet-stream' };
-const read = { target: { session_id: 'ses_00000000-0000-7000-8000-000000000001', conversation_id: reference.scope.conversation_id, runtime_incarnation: '1', attachment_id: 'attachment' }, locator: { type: 'by_message_id' as const, message_id: 'canonical-result' }, delivery_index: 0 };
+const read = { target: { node_id: 'node_00000000-0000-7000-8000-000000000001', session_id: 'ses_00000000-0000-7000-8000-000000000001', conversation_id: reference.scope.conversation_id, runtime_incarnation: '1', attachment_id: 'attachment' }, locator: { type: 'by_message_id' as const, message_id: 'canonical-result' }, delivery_index: 0 };
 class Socket extends EventTarget {
   static current: Socket;
   sent: Record<string, any>[] = [];

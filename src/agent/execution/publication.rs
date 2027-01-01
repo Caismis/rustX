@@ -1,120 +1,58 @@
 use super::terminal::{CanonicalCommitError, TerminalCommitState};
 use super::{AgentExecution, DurableFailureKind};
-use crate::durable::TranscriptCursor;
-use crate::durable::observation::NativeObservationBatch;
-use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
-use crate::message::types::{AssistantMessageBlock, MessageBlock};
-use crate::model::event::ModelEvent;
-use crate::publication::{
-    PublicationCoalescer, PublicationFrame, PublicationPayload, PublicationStreamStart,
-};
 use crate::runtime::identity::{EventId, MessageId, PublicationStreamId, TurnId};
-use crate::runtime::types::RuntimeError;
 use chrono::Utc;
+use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
+use rustx_host::coalescer::PublicationCoalescer;
+use rustx_model::event::ModelEvent;
+use rustx_session::stream::{PublicationPayload, PublicationStreamStart};
+use rustx_transcript::durable::canonical::TranscriptCursor;
+use rustx_transcript::message::types::MessageBlock;
+use rustx_transcript::runtime::types::RuntimeError;
 
 pub(super) struct OpenPublication {
     pub(super) persist_deadline: Option<u64>,
     pub(super) start: PublicationStreamStart,
     pub(super) coalescer: PublicationCoalescer,
-    terminal_committed: bool,
     pub(super) provider_completion: Option<RuntimeEventEnvelope>,
 }
 
 impl AgentExecution<'_> {
-    pub(super) fn commit_assistant_message(
-        &mut self,
-        message_id: &MessageId,
-        content: Vec<crate::message::types::AssistantContentBlock>,
-        start_tools: &[crate::runtime::identity::ToolCallId],
-        pre_hooks: Option<&crate::durable::hooks::HookOccurrence>,
-        stop_hooks: Option<&crate::durable::hooks::HookOccurrence>,
-    ) -> Result<Option<bool>, CanonicalCommitError> {
-        let block = MessageBlock::Assistant(AssistantMessageBlock {
-            aborted: false,
-            id: message_id.clone(),
-            content,
-        });
-        if self
-            .publication
-            .as_ref()
-            .is_some_and(|publication| publication.provider_completion.is_some())
-        {
-            return self.commit_model_output(block, start_tools, pre_hooks, stop_hooks);
-        }
-        if self.workflow_output.is_none() {
-            return Err(CanonicalCommitError::Durable(
-                crate::durable::ConversationStoreError::PublicationViolation(
-                    "ordinary model output requires its atomic completion boundary".into(),
-                ),
-            ));
-        }
-        let Some(publication) = self.publication.as_ref() else {
-            return Err(CanonicalCommitError::Durable(
-                crate::durable::ConversationStoreError::PublicationViolation(format!(
-                    "Assistant message {message_id} has no open publication stream"
-                )),
-            ));
-        };
-        let stream_id = publication.start.stream_id.clone();
-        let prepared = self.conversation.prepare_owned_commit(block)?;
-        let event =
-            Self::canonical_event(prepared.message()).expect("an Assistant commit has its event");
-        let (persisted, receipt) = self
-            .store
-            .commit_canonical_publication(
-                &stream_id,
-                prepared.message(),
-                self.event_envelope(event),
-            )
-            .map_err(CanonicalCommitError::Durable)?;
-        self.publication = None;
-        self.install_observed_canonical(prepared, &receipt);
-        self.record_persisted_event(persisted);
-        Ok(None)
-    }
-
     pub(super) fn install_observed_canonical(
         &mut self,
-        prepared: crate::conversation::PreparedCanonicalCommit,
-        receipt: &crate::durable::TranscriptCommitReceipt,
+        prepared: rustx_session::working_set::PreparedCanonicalCommit,
+        receipt: &rustx_session::TranscriptCommitReceipt,
     ) {
-        let id = self.conversation.install_prepared(prepared);
-        if let Some(observer) = self.observer {
+        #[cfg(test)]
+        let id = prepared.message_id().clone();
+        self.conversation.install_prepared(prepared);
+        #[cfg(not(test))]
+        let _ = receipt;
+        #[cfg(test)]
+        if let Some(observer) = self.delivery.capture {
             let installed = self
                 .conversation
-                .ledger()
                 .get(&id)
                 .expect("installed canonical fact");
             observer.observe_committed(&self.request.attempt_id, installed, receipt);
         }
     }
 
-    pub(super) fn commit_tool_result_batch(
+    pub(super) fn publish_tools(
         &mut self,
-        blocks: Vec<MessageBlock>,
+        round: rustx_session::ToolRound,
         todos: Option<crate::tools::todo::TodoBatch>,
-        hooks: crate::durable::hooks::ToolBatchHooks,
-        handover: crate::durable::ToolRoundHandover,
+        hooks: rustx_session::hooks::ToolBatchHooks,
     ) -> Result<Option<TranscriptCursor>, CanonicalCommitError> {
-        let prepared = self.conversation.prepare_owned_batch(blocks)?;
-        let envelopes = prepared
-            .messages()
+        let blocks = round
+            .outputs
             .iter()
-            .map(|block| {
-                Self::canonical_event(block)
-                    .map(|event| self.event_envelope(event))
-                    .ok_or_else(|| {
-                        CanonicalCommitError::Durable(
-                            crate::durable::ConversationStoreError::InvalidReference(
-                                "a ToolResult batch contains a non-tool message".to_owned(),
-                            ),
-                        )
-                    })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|output| MessageBlock::Tool(output.message.clone()))
+            .collect();
+        let prepared = self.conversation.prepare_owned_batch(blocks)?;
         let (persisted_events, receipts) = self
             .store
-            .commit_tool_result_batch(prepared.messages(), &envelopes, hooks, Some(handover))
+            .settle_tools(round, hooks)
             .map_err(CanonicalCommitError::Durable)?;
         let mut batch_anchor: Option<TranscriptCursor> = None;
         let mut todo_messages = Vec::new();
@@ -126,15 +64,14 @@ impl AgentExecution<'_> {
             batch_anchor = batch_anchor.max(receipt.transcript_cursor);
         }
         for event in persisted_events {
-            self.record_persisted_event(event);
+            self.record_persisted_event(&event);
         }
         if let Some(todos) = todos {
-            todos.settle(todo_messages.iter().map(|id| {
-                self.conversation
-                    .ledger()
-                    .get(id)
-                    .expect("committed tool result")
-            }));
+            todos.settle(
+                todo_messages
+                    .iter()
+                    .map(|id| self.conversation.get(id).expect("committed tool result")),
+            );
         }
         Ok(batch_anchor)
     }
@@ -159,14 +96,17 @@ impl AgentExecution<'_> {
             self.publication_policy,
             std::sync::Arc::clone(&self.monotonic_clock),
         );
-        if let Some(observer) = self.observer {
-            observer.observe_publication_opened(&self.request.attempt_id, &start);
+        if let Some(live) = self.delivery.live {
+            live.observe_publication_opened(&self.request.attempt_id, &start);
+        }
+        #[cfg(test)]
+        if let Some(capture) = self.delivery.capture {
+            capture.observe_publication_opened(&self.request.attempt_id, &start);
         }
         self.publication = Some(OpenPublication {
             start,
             coalescer,
             persist_deadline: None,
-            terminal_committed: false,
             provider_completion: None,
         });
     }
@@ -235,19 +175,20 @@ impl AgentExecution<'_> {
         };
         let now = self.monotonic_clock.now_millis();
         let frames = publication.coalescer.take_frames();
-        let receipts = if frames.is_empty() {
-            Vec::new()
+        let count = frames.len() as u64;
+        let output = if frames.is_empty() {
+            None
         } else {
             match self
                 .store
-                .hold_publication_frames(&publication.start, &frames)
+                .hold_publication_frames(&publication.start, frames)
             {
-                Ok((receipts, began)) => {
+                Ok((output, began)) => {
                     if began {
                         publication.persist_deadline =
                             Some(now.saturating_add(PERSIST_WITHIN_MILLIS));
                     }
-                    receipts
+                    Some(output)
                 }
                 Err(error) => {
                     self.record_publication_failure(&format!("live publication failed: {error}"));
@@ -267,17 +208,19 @@ impl AgentExecution<'_> {
             }
             publication.persist_deadline = None;
         }
-        self.release_publication(&frames, &receipts);
+        if let Some(output) = output {
+            self.release_publication(count, &output);
+        }
     }
 
-    pub(super) fn commit_publication_terminal(&mut self) -> Result<(), RuntimeError> {
+    pub(super) fn finish_unaccepted_request(&mut self) -> Result<(), RuntimeError> {
         if let Some(completion) = self
             .publication
             .as_mut()
             .and_then(|publication| publication.provider_completion.take())
         {
-            match self.store.append_event(completion) {
-                Ok(persisted) => self.record_persisted_event(persisted),
+            match self.store.settle_request(completion) {
+                Ok(persisted) => self.record_persisted_event(&persisted),
                 Err(error) => {
                     let message = format!("provider completion could not be committed: {error}");
                     self.durable_failure_kind = Some(DurableFailureKind::EventJournal);
@@ -286,45 +229,35 @@ impl AgentExecution<'_> {
                 }
             }
         }
+        self.release_unaccepted_frames()
+    }
+
+    fn release_unaccepted_frames(&mut self) -> Result<(), RuntimeError> {
         let Some(publication) = self.publication.as_mut() else {
             return Ok(());
         };
-        if publication.terminal_committed {
-            return Ok(());
-        }
-        let start = publication.start.clone();
         let frames = publication.coalescer.take_terminal_frames();
-        let receipts = match self.store.commit_publication_terminal(&start, &frames) {
-            Ok(receipts) => receipts,
-            Err(error) => {
-                let message =
-                    format!("the publication terminal could not be committed durably: {error}");
-                self.record_publication_failure(&message);
-                return Err(RuntimeError::DurableStore { message });
-            }
-        };
-        if let Some(publication) = self.publication.as_mut() {
-            publication.terminal_committed = true;
-        }
-        self.release_publication(&frames, &receipts);
+        let count = frames.len() as u64;
+        let (output, _) = self
+            .store
+            .hold_publication_frames(&publication.start, frames)
+            .map_err(|e| RuntimeError::DurableStore {
+                message: e.to_string(),
+            })?;
+        self.release_publication(count, &output);
         Ok(())
     }
 
-    fn release_publication(
-        &self,
-        frames: &[PublicationFrame],
-        receipts: &[crate::publication::PublicationFrameReceipt],
-    ) {
-        let Some(observer) = self.observer else {
-            return;
-        };
-        assert_eq!(
-            frames.len(),
-            receipts.len(),
-            "one native receipt per staged Frame"
-        );
-        for (frame, receipt) in frames.iter().zip(receipts) {
-            observer.observe_publication(&self.request.attempt_id, frame, receipt);
+    fn release_publication(&self, count: u64, output: &rustx_session::stream::ReleasedOutput) {
+        for sequence in output.revision() - count..output.revision() {
+            let frame = output.frame(sequence).expect("released publication frame");
+            if let Some(live) = self.delivery.live {
+                live.observe_publication(&self.request.attempt_id, frame, output);
+            }
+            #[cfg(test)]
+            if let Some(capture) = self.delivery.capture {
+                capture.observe_publication(&self.request.attempt_id, frame, output);
+            }
         }
     }
 
@@ -334,7 +267,7 @@ impl AgentExecution<'_> {
             if !frames.is_empty()
                 && let Err(error) = self
                     .store
-                    .hold_publication_frames(&publication.start, &frames)
+                    .hold_publication_frames(&publication.start, frames)
             {
                 self.record_publication_failure(&format!("live publication failed: {error}"));
             }
@@ -347,7 +280,7 @@ impl AgentExecution<'_> {
 
     pub(super) fn settle_interrupted_output(
         &mut self,
-        failure: Option<RuntimeEventEnvelope>,
+        failure: Option<rustx_session::stream::FailedRequest>,
     ) -> Result<(), RuntimeError> {
         if self.durable_failure.is_none()
             && self
@@ -355,34 +288,35 @@ impl AgentExecution<'_> {
                 .as_ref()
                 .is_some_and(|publication| publication.provider_completion.is_some())
         {
-            self.commit_publication_terminal()?;
+            self.finish_unaccepted_request()?;
         }
-        let Some(publication) = self.publication.as_ref() else {
-            if let Some(failure) = failure {
-                self.emit_envelope(failure);
-            }
+        let start = self
+            .publication
+            .as_ref()
+            .map(|publication| publication.start.clone());
+        if start.is_none() && failure.is_none() {
             return Ok(());
-        };
-        let start = publication.start.clone();
+        }
         let timestamp = failure
             .as_ref()
-            .map_or_else(Utc::now, |event| event.timestamp);
-        let (aborted, failed_request) = match self
-            .store
-            .settle_interrupted_publication(&start, timestamp, failure)
-        {
-            Ok(settlement) => settlement,
-            Err(error) => {
-                let message = format!("could not settle interrupted Assistant output: {error}");
-                self.record_publication_failure(&message);
-                self.publication_settlement_failed = true;
-                self.logical_step.terminal_commit_state = TerminalCommitState::Blocked;
-                return Err(RuntimeError::DurableStore { message });
-            }
-        };
+            .map_or_else(Utc::now, |failed| failed.failure.timestamp);
+        let (aborted, failed_request) =
+            match self
+                .store
+                .settle_interrupted_publication(start.as_ref(), timestamp, failure)
+            {
+                Ok(settlement) => settlement,
+                Err(error) => {
+                    let message = format!("could not settle interrupted Assistant output: {error}");
+                    self.record_publication_failure(&message);
+                    self.publication_settlement_failed = true;
+                    self.logical_step.terminal_commit_state = TerminalCommitState::Blocked;
+                    return Err(RuntimeError::DurableStore { message });
+                }
+            };
         self.publication.take();
-        if let Some(event) = failed_request {
-            self.record_persisted_event(event);
+        if let Some(failed) = &failed_request {
+            self.record_persisted_event(&failed.failure);
         }
         if let Some(aborted) = aborted {
             let prepared = self
@@ -390,11 +324,72 @@ impl AgentExecution<'_> {
                 .prepare_owned_commit(aborted.message)
                 .expect("the durable aborted Assistant owns a new message identity");
             self.install_observed_canonical(prepared, &aborted.receipt);
-            self.record_persisted_event(aborted.event);
-        } else if let Some(observer) = self.observer {
-            observer.observe_publication_discarded(&start);
+            self.record_persisted_event(&aborted.event);
+        } else if let Some(start) = start {
+            self.discard_output(&start);
+        }
+        if let Some(retry) = failed_request.and_then(|request| request.retry) {
+            self.record_persisted_event(&retry);
         }
         Ok(())
+    }
+
+    pub(super) fn correct_workflow_output(&mut self) -> Result<(), super::terminal::Terminal> {
+        use super::terminal::Terminal;
+        use rustx_events::types::AttemptFailure;
+        self.release_unaccepted_frames()
+            .map_err(|error| Terminal::Failed {
+                failure: AttemptFailure::Runtime { error },
+            })?;
+        let publication = self.publication.as_mut().expect("workflow output");
+        let completion = publication
+            .provider_completion
+            .take()
+            .expect("plain workflow answer");
+        let (provider, turn) = self
+            .store
+            .correct_workflow_output(&publication.start, completion)
+            .map_err(|error| self.durable_failure_terminal("commit workflow correction", &error))?;
+        self.record_persisted_event(&provider);
+        let Some(turn) = turn else {
+            return Err(Terminal::Failed {
+                failure: AttemptFailure::Runtime {
+                    error: RuntimeError::MissingWorkflowOutput,
+                },
+            });
+        };
+        self.record_persisted_event(&turn);
+        self.discard_output(&self.publication.as_ref().expect("workflow output").start);
+        self.publication = None;
+        Ok(())
+    }
+
+    pub(super) fn finish_workflow_turn(&mut self) {
+        if self.durable_failure.is_some() {
+            return;
+        }
+        let publication = self
+            .publication
+            .as_ref()
+            .expect("workflow turn owns its output");
+        match self.store.finish_workflow_turn(&publication.start) {
+            Ok(committed) => {
+                let publication = self.publication.take().expect("completed workflow output");
+                self.record_persisted_event(&committed);
+                self.discard_output(&publication.start);
+            }
+            Err(error) => self.record_event_failure(&error),
+        }
+    }
+
+    fn discard_output(&self, start: &PublicationStreamStart) {
+        if let Some(live) = self.delivery.live {
+            live.observe_publication_discarded(start);
+        }
+        #[cfg(test)]
+        if let Some(capture) = self.delivery.capture {
+            capture.observe_publication_discarded(start);
+        }
     }
 
     fn record_publication_failure(&mut self, message: &str) {
@@ -445,57 +440,42 @@ impl AgentExecution<'_> {
         }
     }
 
-    pub(super) fn record_persisted_event(&self, envelope: RuntimeEventEnvelope) {
-        let event = envelope.event;
-        if let Some(observer) = self.observer {
-            observer.observe_event(
-                &self.request.attempt_id,
-                &event,
-                envelope.sequence,
-                envelope.tool_occurrence.as_ref(),
-                envelope
-                    .observation
-                    .as_ref()
-                    .and_then(|ephemeral| ephemeral.get::<NativeObservationBatch>()),
+    pub(super) fn record_persisted_event(&self, envelope: &RuntimeEventEnvelope) {
+        self.delivery
+            .committed_event(&self.request.attempt_id, envelope);
+    }
+
+    pub(super) fn record_step(
+        &mut self,
+        receipt: Result<RuntimeEventEnvelope, rustx_session::StoreError>,
+    ) {
+        match receipt {
+            Ok(committed) => self.record_persisted_event(&committed),
+            Err(error) => self.record_event_failure(&error),
+        }
+    }
+
+    pub(super) fn advance_turn(&mut self, step: rustx_session::TurnStep) {
+        if self.durable_failure.is_none() {
+            self.record_step(
+                self.store
+                    .advance_turn(&self.request.attempt_id, self.turn, step),
             );
         }
     }
 
-    pub(super) fn emit_envelope(&mut self, envelope: RuntimeEventEnvelope) {
-        if let Err(error) = self.append_shared(envelope) {
-            self.record_event_failure(&error);
+    pub(super) fn start_tool_effect(&self, step: rustx_session::TurnStep) -> Result<(), String> {
+        if let Some(error) = &self.durable_failure {
+            return Err(error.clone());
         }
-    }
-
-    pub(super) fn emit(&mut self, event: RuntimeEvent) {
-        self.emit_envelope(self.event_envelope(event));
-    }
-
-    pub(super) fn emit_shared(&self, event: RuntimeEvent) -> Result<(), String> {
-        self.append_shared(self.event_envelope(event))
+        let committed = self
+            .store
+            .advance_turn(&self.request.attempt_id, self.turn, step)
             .map_err(|error| {
                 format!("runtime event could not be persisted before publication: {error}")
-            })
-    }
-
-    fn append_shared(
-        &self,
-        envelope: RuntimeEventEnvelope,
-    ) -> Result<(), crate::durable::ConversationStoreError> {
-        debug_assert!(
-            !self.terminal_emitted,
-            "no runtime events may follow the terminal event"
-        );
-        if self.durable_failure.is_some() {
-            return Ok(());
-        }
-        match self.store.append_event(envelope) {
-            Ok(envelope) => {
-                self.record_persisted_event(envelope);
-                Ok(())
-            }
-            Err(error) => Err(error),
-        }
+            })?;
+        self.record_persisted_event(&committed);
+        Ok(())
     }
 }
 

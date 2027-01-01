@@ -113,7 +113,7 @@ uses its own contract. A text read page keeps the independent 50 KiB and
 
 For N bytes of settled text with a continuation, the Client writes N and
 reads N for the transfer. The Server writes N and reads the stored file
-twice on both revisions. Digest input counts follow each full traversal in the [writer](../../../crates/rustx-durable/src/artifacts/seal.rs),
+twice on both revisions. Digest input counts follow each full traversal in the [writer](https://github.com/Caismis/rustX/blob/3a113c37c0440be6462c20708b6bb1dde6f42c93/crates/rustx-durable/src/artifacts/seal.rs),
 [Client](../../../crates/execution-client/src/bash_capture.rs) and
 [publication path](../../../src/tools/capture.rs).
 

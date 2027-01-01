@@ -1,6 +1,6 @@
 use super::*;
 use crate::runtime::workflow::WorkflowProgram;
-use rustx_types::runtime::workflow::WorkflowId;
+use rustx_transcript::runtime::workflow::WorkflowId;
 use serde_json::json;
 
 fn file() -> WorkflowFileDocument {
@@ -98,7 +98,8 @@ fn workflow_timeout_round_trips_through_yaml_and_exact_rpc_text() {
         ("86400", 86_400_000),
     ] {
         let mut document = file();
-        document.definition.timeout_seconds = rustx_types::Seconds::from_millis(millis);
+        document.definition.timeout_seconds =
+            rustx_execution_protocol::Seconds::from_millis(millis);
         let program = WorkflowProgram::compile(
             WorkflowId::parse("timed").unwrap(),
             document.definition.clone(),

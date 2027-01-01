@@ -4,8 +4,8 @@ use super::*;
 #[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue459_attempt_admitted_before_mixed_publication_stays_frozen() {
-    use crate::model::catalog::ModelRef;
     use crate::model::session::SessionModelConfig;
+    use rustx_declarations::model::catalog::ModelRef;
     use serde_json::json;
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(Some("read"), 1).await;
@@ -123,17 +123,15 @@ async fn issue459_attempt_admitted_before_mixed_publication_stays_frozen() {
 }
 
 struct Issue459Observations {
-    _attachment: crate::runtime_client::RuntimeAttachment,
-    subscription: crate::runtime_client::ViewSubscription,
+    _attachment: crate::session_view::RuntimeAttachment,
+    subscription: crate::session_view::ViewSubscription,
     conversation_id: crate::runtime::identity::ConversationId,
 }
 
 impl Issue459Observations {
     fn open(fixture: &Fixture, id: &crate::local_runtime::session::SessionId) -> Self {
         let host = fixture.manager.configuration_host(id).unwrap();
-        let (attachment, _) = host
-            .attach_read_only(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-            .unwrap();
+        let attachment = host.attach_read_only().unwrap();
         let (snapshot, cursor) = host
             .checkpoint()
             .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
@@ -152,7 +150,7 @@ impl Issue459Observations {
         resources: crate::runtime::identity::RuntimeResourceRevision,
     ) {
         loop {
-            let crate::runtime_client::ViewDelivery::View(view) = self.subscription.next().await
+            let crate::session_view::ViewDelivery::View(view) = self.subscription.next().await
             else {
                 panic!("observation stream ended")
             };
@@ -280,7 +278,7 @@ async fn issue459_publication_selection_race(selection_first: bool) {
                 .set_model(&id, issue459_pinned(Some("fast")))
                 .await,
             Err(ModelSelectionError::Model(
-                crate::runtime::conversation_runtime::ModelUpdateError::InvalidConfiguration(..)
+                crate::runtime::driver::ModelUpdateError::InvalidConfiguration(..)
             ))
         ));
         assert_eq!(retained(), before);
@@ -323,7 +321,7 @@ async fn issue459_publication_selection_race(selection_first: bool) {
                 .set_model(&id, issue459_pinned(Some("fast")))
                 .await,
             Err(ModelSelectionError::Model(
-                crate::runtime::conversation_runtime::ModelUpdateError::InvalidConfiguration(..)
+                crate::runtime::driver::ModelUpdateError::InvalidConfiguration(..)
             ))
         ));
         assert_eq!(runtime.model_view(), view);
@@ -399,9 +397,7 @@ async fn issue459_pin_fast(fixture: &Fixture) {
     applied(fixture, 0).await;
 }
 
-fn issue459_profile_ids(
-    runtime: &crate::runtime::conversation_runtime::ConversationRuntime,
-) -> Vec<String> {
+fn issue459_profile_ids(runtime: &crate::runtime::driver::SessionDriver) -> Vec<String> {
     runtime
         .model_catalog()
         .models
@@ -802,18 +798,16 @@ async fn issue459_older_candidates_and_overtaken_generations_never_restore_autho
 #[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue459_mixed_generations_keep_the_summary_policy_and_clients_agree() {
-    use crate::model::catalog::ModelRef;
-    use crate::model::invocation::RequestParams;
     use crate::model::session::{AuxiliaryModelPolicy, AuxiliaryModelView, SessionModelConfig};
+    use rustx_declarations::model::catalog::ModelRef;
+    use rustx_declarations::model::request_params::RequestParams;
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(None, 1).await;
         let id = fixture.sessions[0].id.clone();
         fixture.manager.load(&id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
         let host = fixture.manager.configuration_host(&id).unwrap();
-        let (client, _) = host
-            .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-            .unwrap();
+        let client = host.attach().unwrap();
         issue459_pin_fast(&fixture).await;
         let summary_on = |model: &str| AuxiliaryModelPolicy::Explicit {
             model: ModelRef::parse(model).unwrap(),
@@ -840,18 +834,15 @@ async fn issue459_mixed_generations_keep_the_summary_policy_and_clients_agree() 
                 let view = runtime.model_view();
                 let application = manager.configuration_application(&id).unwrap();
                 let Err(ModelSelectionError::Model(
-                    crate::runtime::conversation_runtime::ModelUpdateError::InvalidConfiguration(
-                        diagnostic,
-                    ),
+                    crate::runtime::driver::ModelUpdateError::InvalidConfiguration(diagnostic),
                 )) = manager.set_model(&id, config.clone()).await
                 else {
                     panic!("session/setModel admitted {config:?}")
                 };
                 let model = super::super::protocol::read_native_model_result(
                     client,
-                    client.model_get().unwrap(),
-                )
-                .await;
+                    &client.model_get().unwrap(),
+                );
                 assert!(diagnostic.contains(subject), "{diagnostic}");
                 assert_eq!(model, view);
                 assert_eq!(runtime.model_view(), view);
@@ -928,9 +919,7 @@ async fn issue459_mixed_generations_keep_the_summary_policy_and_clients_agree() 
             .find(|position| catalog.model_at(*position).unwrap().model.as_str() == "local/a")
             .unwrap();
         let Err(ModelSelectionError::Model(
-            crate::runtime::conversation_runtime::ModelUpdateError::InvalidConfiguration(
-                diagnostic,
-            ),
+            crate::runtime::driver::ModelUpdateError::InvalidConfiguration(diagnostic),
         )) = fixture
             .manager
             .select_catalog_model(

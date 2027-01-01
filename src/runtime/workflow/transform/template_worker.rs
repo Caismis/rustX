@@ -4,11 +4,11 @@
 //! Only this worker compiles/evaluates source. The server performs parser-only
 //! syntax admission, retains bounded input/output, and awaits physical reaping.
 use super::{BTreeMap, MAX_VALUE_BYTES, Value, WorkflowRunError, WorkflowValue, runtime};
-use crate::runtime::cancellation::ExecutionCancellation;
 use rustx_process_supervisor::process_runner::{
     ProcessOutcomeIntent, RunnerBackedProcessRunner, RunnerTestControl, SupervisedCommandSpec,
     SupervisedProcessRunner,
 };
+use rustx_transcript::runtime::cancellation::ExecutionCancellation;
 use std::{io::Read, path::PathBuf, time::Duration};
 
 const WALL_LIMIT: Duration = Duration::from_secs(2);

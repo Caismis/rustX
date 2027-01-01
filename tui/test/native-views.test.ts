@@ -1,7 +1,7 @@
 import { harness, nextRequest } from './support/app-server-harness.ts';
 import { snapshot, userMessage } from './support/fixtures.ts';
 import { mergeTranscriptPage } from '../src/presentation/projection.ts';
-import type { RuntimeClientTranscriptPage } from '../../protocol/app-server/v108.ts';
+import type { ViewTranscriptPage } from '../../protocol/app-server/v109.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {nativeViews, streamCapture} from '../../protocol/app-server/test-support/native-views.ts';
@@ -30,6 +30,31 @@ for (const {name,initial,expected,views} of nativeViews) {
   });
 }
 
+test("committed user, tool and assistant messages render before the transcript page catches up", () => {
+  const roles = new Set<string>();
+  for (const { expected } of nativeViews) {
+    const checkpoint = expected.result.checkpoint;
+    const snapshot = checkpointSnapshot(checkpoint);
+    const through = snapshot.transcript.source_cut?.read.transcript;
+    if (through == null) continue;
+    const state = replaceFromSnapshot(snapshot, checkpoint.cursor);
+    for (const descriptor of snapshot.message_descriptors) {
+      const cursor = descriptor.transcript_cursor;
+      if (cursor == null || BigInt(cursor) <= BigInt(through)) continue;
+      const message = snapshot.messages.find(m => m.id === descriptor.identity);
+      assert.ok(message);
+      roles.add(message.role);
+      const rows = state.transcript.filter(row => row.kind === "committed" && row.messageId === message.id);
+      assert.equal(rows.length, 1);
+      const [row] = rows;
+      assert.ok(row?.kind === "committed" && row.nativeFactsPending);
+      assert.equal(row.cursor, cursor);
+      assert.deepEqual(row.message, message);
+    }
+  }
+  assert.deepEqual([...roles].sort(), ["assistant", "tool", "user"]);
+});
+
 test('a committed assistant replaces its live row before history catches up', () => {
   const [live, settled] = streamCapture.views.map(frame => frame.params.view);
   assert.ok(live && settled);
@@ -51,7 +76,7 @@ test('a committed assistant replaces its live row before history catches up', ()
 });
 
 test('paging through a full history leaves the live row visible and evicted history reachable', () => {
-  const page = (first: number): RuntimeClientTranscriptPage => ({
+  const page = (first: number): ViewTranscriptPage => ({
     entries: Array.from({ length: 16 }, (_, index) => {
       const cursor = String(first + index);
       return { cursor, item: { type: 'message', message: userMessage(cursor, 'older') } };

@@ -9,7 +9,7 @@ const act = async (fn: () => void | Promise<void>) => { await fn(); flushSync(()
 import { Profiler } from 'react';
 import { Server, snapshot } from '../fixture';
 import { ConversationLive } from '../../src/app/agent/ConversationLive';
-import type { MessageBlock, RuntimeClientSnapshot } from '../../../protocol/app-server/v108';
+import type { MessageBlock, ViewSnapshot } from '../../../protocol/app-server/v109';
 
 (window as any).run420 = async () => {
   const browserFrame = window.requestAnimationFrame.bind(window);
@@ -50,7 +50,7 @@ import type { MessageBlock, RuntimeClientSnapshot } from '../../../protocol/app-
     scroll.set!.call(el, value);
   } });
   await act(async () => { resize(); flush(); });
-  const emit = async (next: RuntimeClientSnapshot) => {
+  const emit = async (next: ViewSnapshot) => {
     for (const block of next.attempt?.in_flight?.blocks ?? []) {
       if (block.type === 'text' || block.type === 'reasoning' || block.type === 'refusal') liveBodies.set(block.block_index, block.text);
       else if (block.type === 'tool_call') liveBodies.set(block.block_index, block.arguments);
@@ -65,7 +65,7 @@ import type { MessageBlock, RuntimeClientSnapshot } from '../../../protocol/app-
     });
   };
   const attempt_id = 'attempt-A', message_id = 'answer';
-  let next: RuntimeClientSnapshot = { ...s.snapshots.get('A')!, attempt: { attempt_id, phase: { type: 'running' }, turn: 0, in_flight: { message_id, blocks: [] } } };
+  let next: ViewSnapshot = { ...s.snapshots.get('A')!, attempt: { attempt_id, phase: { type: 'running' }, turn: 0, in_flight: { message_id, blocks: [] } } };
   await emit(next);
   const reasoning = { type: 'reasoning' as const, block_index: 1, text: 'Reasoning before the long response.' };
   next = { ...next, attempt: { ...next.attempt!, in_flight: { message_id, blocks: [reasoning] } } };

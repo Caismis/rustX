@@ -10,7 +10,7 @@
 //! ```text
 //! Rust conformance test
 //!   -> ProviderEmulator::start("scenario")   uv run fake-provider --port 0
-//!   -> LocalConversationRuntime::compose     catalog baseUrl = emulator
+//!   -> LocalSessionDriver::compose     catalog baseUrl = emulator
 //!   -> real adapter -> real HTTP/SSE ------> the Python process
 //!   -> await_gate / release_gate / requests  the control API
 //!   -> finish()                              assert the scenario report

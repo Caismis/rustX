@@ -6,10 +6,10 @@ import { act, cleanup, render, fireEvent } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
 import { Server } from './fixture';
 import { ConversationLive } from '../src/app/agent/ConversationLive';
-import type { RuntimeClientSnapshot } from '../../protocol/app-server/v108';
+import type { ViewSnapshot } from '../../protocol/app-server/v109';
 const servers: Server[] = [];
 afterEach(() => { cleanup(); for (const s of servers) s.client.disconnect(); servers.length = 0; });
-function streaming(text = ''): RuntimeClientSnapshot {
+function streaming(text = ''): ViewSnapshot {
   return {...snapshot(),attempt:{attempt_id:'a',turn:0,phase:{type:'running'},in_flight:{
     message_id:'m',request_id:'request',blocks:[
       {type:'reasoning',block_index:0,text:'reasoning stays expanded'},

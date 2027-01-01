@@ -9,10 +9,11 @@ use rustx_execution_protocol::skills::{
 use rustx_execution_server::{LocalConnection, WriteOutcomeUnknown};
 
 use super::{LocalExecutionEndpoint, UserSkillLease, skill_sync};
-use crate::plugins::{
-    PluginCacheKey, PluginDescriptor, PluginRef, PluginRelease, PluginSourceScope,
+use rustx_transcript::runtime::cancellation::CancellationSignal;
+use {
+    crate::plugins::{PluginCacheKey, PluginDescriptor},
+    rustx_declarations::plugins::{PluginRef, PluginRelease, PluginSourceScope},
 };
-use crate::runtime::CancellationSignal;
 
 #[derive(Debug)]
 pub(crate) struct RetainedPlugin {
@@ -36,7 +37,7 @@ impl LocalExecutionEndpoint {
     pub(crate) fn import_plugin_installation(
         self: &Arc<Self>,
         source: &crate::local_runtime::plugin_management::directory::ImportSource,
-        binding: &crate::plugins::PluginBindingKey,
+        binding: &rustx_declarations::plugins::PluginBindingKey,
         authority: &str,
     ) -> Result<Vec<PathBuf>, crate::local_runtime::configuration::settings::SettingsError> {
         use crate::local_runtime::plugin_management::directory::{deadline, source_io};
@@ -241,7 +242,7 @@ fn begin(
         authority: authority.to_owned(),
     };
     loop {
-        crate::package_io::check_cancelled(signal)?;
+        rustx_packages::package_io::check_cancelled(signal)?;
         if Instant::now() >= deadline {
             return Err(io::ErrorKind::TimedOut.into());
         }
@@ -332,7 +333,7 @@ fn retain_or_copy(
             denied_paths
         }
     };
-    crate::package_io::check_cancelled(signal)?;
+    rustx_packages::package_io::check_cancelled(signal)?;
     let publish = Request::PublishPlugin {
         name: reference.name.clone(),
         version: match &reference.release {

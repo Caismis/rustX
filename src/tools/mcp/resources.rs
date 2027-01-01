@@ -7,7 +7,7 @@ use rmcp::model::{
 };
 
 use crate::tools::executor::ToolExecutionContext;
-use crate::tools::types::{
+use rustx_transcript::tools::types::{
     ToolCancellationPhase, ToolExecutionResult, ToolExecutionStatus, ToolResultContent,
 };
 
@@ -238,7 +238,7 @@ fn translate_resource_response(
 fn original_page(
     page: &impl serde::Serialize,
     context: &ToolExecutionContext<'_>,
-) -> Result<crate::message::content::FileReference, String> {
+) -> Result<rustx_transcript::message::content::FileReference, String> {
     let mut file =
         crate::tools::artifacts::result_json(context.artifacts, "mcp-resource.json", |writer| {
             serde_json::to_writer(writer, page).map_err(std::io::Error::other)
@@ -250,9 +250,9 @@ fn original_page(
 
 fn programmatic_page(
     page: &impl serde::Serialize,
-) -> Result<crate::tools::invocation::ProgrammaticResultContent, String> {
+) -> Result<rustx_transcript::tools::invocation::ProgrammaticResultContent, String> {
     Ok(
-        crate::tools::invocation::ProgrammaticResultContent::Complete {
+        rustx_transcript::tools::invocation::ProgrammaticResultContent::Complete {
             structured_content: Some(
                 serde_json::to_value(page).map_err(|error| error.to_string())?,
             ),
@@ -267,9 +267,9 @@ fn project_page(
     context: &ToolExecutionContext<'_>,
     started: Instant,
 ) -> Result<ToolExecutionResult, String> {
-    use crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES;
     use crate::tools::output::{TextPreviewCapture, ToolOutputWriter};
-    use crate::tools::types::{ManagedOutputContinuation, TruncationState};
+    use rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES;
+    use rustx_transcript::tools::types::{ManagedOutputContinuation, TruncationState};
     let mut result = mcp_empty_terminal(ToolExecutionStatus::Success, started);
     if let Some(output) = context.programmatic_output {
         output.publish(None, programmatic_page(page)?);
@@ -286,7 +286,7 @@ fn project_page(
     let (preview, truncated) = capture.finish();
     if truncated {
         result.content.push(ToolResultContent::Text(
-            crate::message::content::TextBlock { text: preview },
+            rustx_transcript::message::content::TextBlock { text: preview },
         ));
         result.truncation = Some(TruncationState {
             truncated: true,
@@ -443,7 +443,7 @@ fn translate_resource_page(
                 return Ok(result);
             }
         };
-        files.push(crate::message::content::FileReference {
+        files.push(rustx_transcript::message::content::FileReference {
             artifact_id,
             name: Some(uri.clone()),
             mime_type: mime_type.clone(),

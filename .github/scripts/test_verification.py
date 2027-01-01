@@ -436,7 +436,7 @@ class Gate(unittest.TestCase):
         self.assertIn("superseded", v.gate(planned, passing(planned), "old", "new")[0])
 
     def test_an_extracted_crate_change_selects_the_rust_surface(self):
-        planned = v.plan("pull_request", modified("crates/rustx-durable/src/lib.rs"))
+        planned = v.plan("pull_request", modified("crates/rustx-session/src/lib.rs"))
         self.assertIn("rust", planned["surfaces"])
         self.assertTrue(planned["run"]["rust-contracts"])
 

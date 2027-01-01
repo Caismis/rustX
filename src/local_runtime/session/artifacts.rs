@@ -2,12 +2,12 @@ use super::{
     Arc, BTreeMap, ConversationId, LineageReadCut, LineageSeed, MessageBlock, Path, SessionCatalog,
     SessionError, UserContentBlock,
 };
-use crate::message::types::AssistantContentBlock;
 use crate::runtime::ArtifactId;
 use crate::tools::ArtifactStore;
-use crate::tools::ToolResultContent;
+use rustx_transcript::message::types::AssistantContentBlock;
+use rustx_transcript::tools::types::ToolResultContent;
 
-use crate::tools::{capture, types::ManagedOutputContinuation};
+use {crate::tools::capture, rustx_transcript::tools::types::ManagedOutputContinuation};
 
 fn bash_capture(message: &MessageBlock) -> Option<(&Path, bool)> {
     let MessageBlock::Tool(tool) = message else {
@@ -76,11 +76,11 @@ fn references(
 }
 
 fn projected_references(
-    checkpoints: &mut [crate::durable::projection::ProjectionCheckpoint],
+    checkpoints: &mut [rustx_session::projection::ProjectionCheckpoint],
     mut visit: impl FnMut(&mut ArtifactId) -> CopyResult,
 ) -> CopyResult {
-    use crate::context::checkpoint::CheckpointMessage;
-    use crate::model::projected::ProjectedMessage;
+    use rustx_model::context::checkpoint::CheckpointMessage;
+    use rustx_model::projected::ProjectedMessage;
     for checkpoint in checkpoints {
         checkpoint.candidate.items.remap(
             |item| -> CopyResult {
@@ -166,6 +166,7 @@ impl SessionCatalog {
             .values()
             .find(|session| {
                 session
+                    .tree
                     .nodes
                     .values()
                     .any(|node| node.conversation_id == source.conversation_id)
@@ -210,7 +211,7 @@ pub(super) fn materialize(
         let destination =
             ArtifactStore::new(conversation.clone(), root)?.with_lifecycle(Some(access));
         let mut canonical = seed.canonical().to_vec();
-        let mut projections = crate::durable::projection::LineageProjections::default();
+        let mut projections = rustx_session::projection::LineageProjections::default();
         let index = copy_index()?;
         let mut reports = seed.child_reports().clone();
         index_references(&index, seed, &mut canonical)?;
@@ -242,18 +243,20 @@ pub(super) fn materialize(
             let mut checkpoint = checkpoint?;
             projected_references(std::slice::from_mut(&mut checkpoint), &mut remap)?;
             checkpoint.candidate.prefix_coverage = None;
-            let remap = |reference: &mut crate::model::projected::CanonicalMessageRef| -> Result<(),Box<dyn std::error::Error>> {
+            let remap = |reference: &mut rustx_model::projected::CanonicalMessageRef| -> Result<(),Box<dyn std::error::Error>> {
                 let message = messages.get(&reference.message_id).ok_or("missing destination-owned Original after artifact copy")?;
-                *reference = crate::model::projected::CanonicalMessageRef::of(conversation,message);
+                *reference = rustx_model::projected::CanonicalMessageRef::of(conversation,message);
                 Ok(())
             };
             checkpoint.candidate.items.remap(
                 |item| -> CopyResult {
                     match &mut item.message {
-                        crate::context::checkpoint::CheckpointMessage::Original(reference) => {
+                        rustx_model::context::checkpoint::CheckpointMessage::Original(
+                            reference,
+                        ) => {
                             remap(reference)?;
                         }
-                        crate::context::checkpoint::CheckpointMessage::Derived(derived) => {
+                        rustx_model::context::checkpoint::CheckpointMessage::Derived(derived) => {
                             derived.sources.remap(remap, Into::into)?;
                             derived.checkpoint_sources.remap(
                                 |source| -> Result<(), Box<dyn std::error::Error>> {
@@ -281,18 +284,16 @@ pub(super) fn materialize(
             );
             projections.push(&checkpoint)?;
         }
-        Ok(
-            LineageSeed::replayed(canonical, seed.surface_history().to_vec())?
-                .with_completed_responses(seed.completed_responses().to_vec())?
-                .with_turns(seed.turns().to_vec())?
-                .with_adopted_batches(seed.adopted_batches().to_vec())?
-                .with_projections(projections)?
-                .with_addresses(seed.addresses())
-                .with_inbound_receipts(seed.inbound_receipts())?
-                .with_child_reports(&reports)?
-                .with_code_mode_history(seed.code_mode_history())?
-                .with_raw_tool_arguments(seed.raw_tool_arguments().to_vec())?,
-        )
+        Ok(LineageSeed::history(canonical)
+            .with_completed_responses(seed.completed_responses().to_vec())?
+            .with_turns(seed.turns().to_vec())?
+            .with_adopted_batches(seed.adopted_batches().to_vec())?
+            .with_projections(projections)?
+            .with_addresses(seed.addresses())
+            .with_inbound_receipts(seed.inbound_receipts())?
+            .with_child_reports(&reports)?
+            .with_code_mode_history(seed.code_mode_history())?
+            .with_raw_tool_arguments(seed.raw_tool_arguments().to_vec())?)
     };
     copy().map_err(|e| SessionError::Io {
         path: root.into(),

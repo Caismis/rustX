@@ -13,7 +13,7 @@ commits related changes in one transaction. Its
 checks saved and current policy before replay. The comparison here concerns
 behavior. The benchmarks run rustX on both sides.
 
-The [SQLite mutation hook](../../../crates/rustx-durable/src/sqlite/mutations.rs)
+The [SQLite mutation hook](https://github.com/Caismis/rustX/blob/3a113c37c0440be6462c20708b6bb1dde6f42c93/crates/rustx-durable/src/sqlite/mutations.rs)
 reads one layout for each of three tables at installation. The previous
 owners made seven layout queries. The same transaction now reads the schema
 versions and checks triggers. A conversation update decodes the coordinates
@@ -22,7 +22,7 @@ invalidate independently. Changing a response outside a loaded prefix can
 leave that prefix reusable. Rewriting an identity can invalidate an append
 proof even if no viewer has reached it.
 
-[History selection](../../../crates/rustx-durable/src/sqlite/projection.rs)
+[History selection](https://github.com/Caismis/rustX/blob/3a113c37c0440be6462c20708b6bb1dde6f42c93/crates/rustx-durable/src/sqlite/projection.rs)
 checks the committed completion or inherited installation against the
 checkpoint header. The primary and auxiliary readers share this check.
 An auxiliary reader can stop before a pending tool batch. Its shorter
@@ -47,7 +47,7 @@ headers, completion lookups and decoded activation bodies, in that order.
 The first read also checks the checkpoint's source cut and its successor.
 Rewinding the journal or ledger still invalidates a warm selection.
 
-The [fixed turn test](../../../crates/rustx-durable/src/sqlite/turn_write_work_tests.rs)
+The [fixed turn test](https://github.com/Caismis/rustX/blob/3a113c37c0440be6462c20708b6bb1dde6f42c93/crates/rustx-durable/src/sqlite/turn_write_work_tests.rs)
 warms eight turns and measures the ninth. Each model request now makes two fewer
 queries for the latest activation and reads the conversation record once.
 A second transaction still checks its own checkpoint. All changed SQL

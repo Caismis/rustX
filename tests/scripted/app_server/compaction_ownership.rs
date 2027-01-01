@@ -2,7 +2,7 @@ use super::*;
 
 async fn fail_summary_confirmation(
     f: &Fixture,
-    live: &ConversationRuntime,
+    live: &SessionDriver,
     gates: crate::runtime::auxiliary::executor::AuxiliaryWriteTestGates,
 ) {
     f.gates[1].release();
@@ -100,7 +100,7 @@ async fn auxiliary_failure_orders_coordinator_mutation(
     });
     f.gates[1].wait_entered().await;
     let writer = live.hold_auxiliary_settlement_for_test();
-    let gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
+    let gate = Arc::new(crate::runtime::driver::Gate::default());
     let release = mutation_first.then(|| gate.arm_scoped());
     live.install_durability_mutation_probe(
         (!model_selection).then(|| gate.clone()),
@@ -199,7 +199,7 @@ async fn auxiliary_failure_and_model_selection_have_one_commit_order() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn catalog_observer_is_registered_before_activation_and_never_competes_after_load() {
     bounded(async {
-        use crate::runtime::conversation_runtime::Gate;
+        use crate::runtime::driver::Gate;
 
         let f = Fixture::with_session_count(None, 1).await;
         let id = f.id(0).await;
@@ -235,10 +235,7 @@ async fn catalog_observer_is_registered_before_activation_and_never_competes_aft
         let compaction = authority
             .admit_compaction_transfer(None, None)
             .expect("post-Loaded observer startup owns no semantic admission boundary");
-        assert!(matches!(
-            compaction.await.unwrap(),
-            crate::runtime_client::types::RuntimeClientResult::ContextCompactionSkipped
-        ));
+        assert!(compaction.await.unwrap().is_none());
         assert_eq!(
             events(&runtime)
                 .iter()
@@ -271,13 +268,13 @@ async fn native_compaction_transfer_releases_its_lease_before_reply_or_waiter_lo
                 client
                     .start_native_tail_operation(move |_| async move {
                         let native = authority.admit_compaction_transfer(None, None)?;
-                        let tail: NativeOperationTail = Box::pin(async move {
+                        let tail = async move {
                             let _ = entered_tx.send(());
                             release_rx.await.unwrap();
                             let result = native.await;
                             let _ = finished_tx.send(());
                             result
-                        });
+                        };
                         Ok(tail)
                     })
                     .unwrap(),
@@ -311,10 +308,7 @@ async fn native_compaction_transfer_releases_its_lease_before_reply_or_waiter_lo
             release_tx.send(()).unwrap();
             finished_rx.await.unwrap();
             if let Some(reply) = reply {
-                assert!(matches!(
-                    reply.await.unwrap().unwrap(),
-                    crate::runtime_client::types::RuntimeClientResult::ContextCompactionSkipped
-                ));
+                assert!(reply.await.unwrap().unwrap().is_none());
             }
             assert_eq!(f.provider.request_bodies(), [] as [std::string::String; 0]);
             f.close().await;
@@ -332,16 +326,18 @@ impl Drop for ReleaseHeaders {
     }
 }
 
+type CompactionReply =
+    Result<Option<crate::observation::head::ViewCompaction>, crate::session_view::ViewError>;
 struct ParkedCompactionReply {
-    reply: tokio::sync::oneshot::Receiver<NativeOperationReply>,
+    reply: tokio::sync::oneshot::Receiver<CompactionReply>,
     admitted: tokio::sync::oneshot::Receiver<()>,
-    completed: tokio::sync::oneshot::Receiver<NativeOperationReply>,
+    completed: tokio::sync::oneshot::Receiver<CompactionReply>,
     release: tokio::sync::oneshot::Sender<()>,
 }
 
 fn park_transferred_reply(
-    client: &ManagedRuntimeClient,
-    attachment: &crate::runtime_client::attachment::RuntimeAttachment,
+    client: &ManagedView,
+    attachment: &crate::session_view::attachment::RuntimeAttachment,
 ) -> ParkedCompactionReply {
     let authority = attachment.operation_authority().unwrap();
     let (admitted_tx, admitted) = tokio::sync::oneshot::channel();
@@ -350,13 +346,13 @@ fn park_transferred_reply(
     let reply = client
         .start_native_tail_operation(move |_| async move {
             let native = authority.admit_compaction_transfer(None, None)?;
-            let tail: NativeOperationTail = Box::pin(async move {
+            let tail = async move {
                 let _ = admitted_tx.send(());
                 let result = native.await;
                 let _ = completed_tx.send(result.clone());
                 let _ = released.await;
                 result
-            });
+            };
             Ok(tail)
         })
         .unwrap();
@@ -368,7 +364,7 @@ fn park_transferred_reply(
     }
 }
 
-async fn complete_history_turn(runtime: &ConversationRuntime) {
+async fn complete_history_turn(runtime: &SessionDriver) {
     let settled = runtime.settlement_signal();
     let notification = settled.notified();
     tokio::pin!(notification);
@@ -389,7 +385,7 @@ async fn complete_history_turn(runtime: &ConversationRuntime) {
     }
 }
 
-fn journal(runtime: &ConversationRuntime) -> Vec<crate::events::types::RuntimeEventEnvelope> {
+fn journal(runtime: &SessionDriver) -> Vec<rustx_events::types::RuntimeEventEnvelope> {
     runtime
         .tool_runtime()
         .durable_store()
@@ -398,21 +394,16 @@ fn journal(runtime: &ConversationRuntime) -> Vec<crate::events::types::RuntimeEv
         .events
 }
 
-fn compaction_receipt(
-    result: NativeOperationReply,
-) -> crate::observation::head::RuntimeClientCompactionView {
-    let crate::runtime_client::types::RuntimeClientResult::ContextCompacted {
-        compaction: Some(receipt),
-    } = result.unwrap()
-    else {
+fn compaction_receipt(result: CompactionReply) -> crate::observation::head::ViewCompaction {
+    let Some(receipt) = result.unwrap() else {
         panic!("native success retains the invocation's complete receipt");
     };
     receipt
 }
 
 fn assert_compaction_snapshot(
-    client: &ManagedRuntimeClient,
-    expected: Option<&crate::observation::head::RuntimeClientCompactionView>,
+    client: &ManagedView,
+    expected: Option<&crate::observation::head::ViewCompaction>,
     count: u64,
 ) {
     let context = client.checkpoint().unwrap().snapshot.context;
@@ -422,14 +413,14 @@ fn assert_compaction_snapshot(
 }
 
 fn assert_one_summary_chain(
-    journal: &[crate::events::types::RuntimeEventEnvelope],
+    journal: &[rustx_events::types::RuntimeEventEnvelope],
     completed: bool,
     checkpoint_committed: bool,
 ) -> crate::runtime::identity::CompactionOperationId {
-    use crate::model::auxiliary::{
+    use rustx_model::auxiliary::{
         AuxiliaryBusinessSource, AuxiliaryCallOutcome, AuxiliaryUsageCompleteness,
     };
-    use crate::model::snapshot::ModelRequestOwner;
+    use rustx_model::snapshot::ModelRequestOwner;
 
     let facts: Vec<_> = journal
         .iter()
@@ -518,7 +509,7 @@ fn assert_one_summary_chain(
         } if !completed => {
             assert_eq!(terminal_owner, owner);
             assert_eq!(terminal_id, request_id);
-            assert_eq!(error.kind, crate::model::error::ModelErrorKind::Cancelled);
+            assert_eq!(error.kind, rustx_model::error::ModelErrorKind::Cancelled);
             assert!(usage.is_none());
         }
         event => panic!("wrong physical terminal: {event:?}"),
@@ -864,7 +855,7 @@ async fn parked_completed_compaction_reply_does_not_retain_the_deleted_allocatio
         );
         release.send(()).unwrap();
         let receipt = compaction_receipt(reply.await.unwrap());
-        let crate::runtime::conversation_runtime::ManualCompactionOutcome::Compacted {
+        let crate::runtime::driver::ManualCompactionOutcome::Compacted {
             operation_id,
             generation,
             checkpoint_id,
@@ -909,10 +900,7 @@ async fn completed_retirement_releases_store_before_result_and_deletion() {
         assert!(
             matches!(
                 receipt,
-                crate::runtime::conversation_runtime::ManualCompactionOutcome::Compacted {
-                    generation: 1,
-                    ..
-                }
+                crate::runtime::driver::ManualCompactionOutcome::Compacted { generation: 1, .. }
             ),
             "business compaction completes while its reaper is still parked"
         );

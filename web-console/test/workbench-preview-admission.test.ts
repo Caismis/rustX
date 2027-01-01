@@ -52,7 +52,7 @@ it('workspace and delivered Office share one Host derivation slot through physic
   try {
     await entered.promise; abort.abort();
     await expect(f.host.workbench(f.scope, call)).rejects.toThrow('capacity');
-    await expect(f.host.previewDocument(f.scope, { target: { session_id: 's', conversation_id: 'c', attachment_id: 'a', runtime_incarnation: 'r' }, source: { kind: 'artifact', artifact_id: 'a' }, extension: 'docx' })).rejects.toThrow('capacity');
+    await expect(f.host.previewDocument(f.scope, { target: { node_id: 'node_00000000-0000-7000-8000-000000000001', session_id: 's', conversation_id: 'c', attachment_id: 'a', runtime_incarnation: 'r' }, source: { kind: 'artifact', artifact_id: 'a' }, extension: 'docx' })).rejects.toThrow('capacity');
     expect(boundary.derive).toHaveBeenCalledOnce(); retire.resolve(); await rejected;
     boundary.derive.mockRejectedValueOnce(new OfficeSettlementError());
     await expect(f.host.workbench(f.scope, call)).rejects.toMatchObject({ kind: 'converter_settlement_unknown' });

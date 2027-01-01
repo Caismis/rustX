@@ -4,9 +4,9 @@ use std::sync::OnceLock;
 use rustx_code_mode_protocol::{MAX_STORE_CHARS, MAX_STORE_VALUE_CHARS, StoreChanges};
 use serde_json::Value;
 
-use crate::message::content::TextBlock;
-use crate::tools::deadline::ToolCancellationCause;
-use crate::tools::types::{
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::tools::deadline::ToolCancellationCause;
+use rustx_transcript::tools::types::{
     ToolCancellationPhase, ToolExecutionResult, ToolExecutionStatus, ToolResultContent,
 };
 
@@ -140,9 +140,9 @@ fn entry_chars(key: &str, value: &Value) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::types::CancellationReason;
-    use crate::tools::deadline::ToolDeadlineKind;
-    use crate::tools::invocation::terminal;
+    use rustx_host::tools::terminal;
+    use rustx_transcript::runtime::types::CancellationReason;
+    use rustx_transcript::tools::deadline::ToolDeadlineKind;
     use serde_json::json;
 
     fn write(key: &str, value: Value) -> StoreChanges {

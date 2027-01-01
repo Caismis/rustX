@@ -1,10 +1,10 @@
 use super::*;
-use rustx::durable::presentation::{FactQuery, FactScope};
-use rustx::local_runtime::LocalConversationRuntime;
-use rustx::runtime_client::attachment::RuntimeAttachment;
-use rustx::runtime_client::host::ViewDelivery;
-use rustx::runtime_client::types::{RequestId, RuntimeClientRequest, RuntimeClientResult};
-use rustx::runtime_client::{RUNTIME_CLIENT_PROTOCOL_VERSION, RuntimeClientCursor};
+use rustx::local_runtime::LocalSessionDriver;
+use rustx::session_view::ViewCursor;
+use rustx::session_view::attachment::RuntimeAttachment;
+use rustx::session_view::host::ViewDelivery;
+
+use rustx_session::presentation::{FactQuery, FactScope};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -15,15 +15,15 @@ struct Display {
     settled: usize,
     first_content: Option<Instant>,
     text: BTreeMap<(String, String), String>,
-    ended: BTreeMap<String, RuntimeClientOutcome>,
+    ended: BTreeMap<String, ViewOutcome>,
 
     checkpoint_terminal_sightings: usize,
     tool_results: Vec<serde_json::Value>,
-    outcomes: Vec<RuntimeClientOutcome>,
+    outcomes: Vec<ViewOutcome>,
 }
 
 impl Display {
-    fn terminal(&mut self, id: &str, outcome: &RuntimeClientOutcome) {
+    fn terminal(&mut self, id: &str, outcome: &ViewOutcome) {
         if let Some(previous) = self.ended.get(id) {
             assert_eq!(previous, outcome);
             return;
@@ -33,7 +33,7 @@ impl Display {
         self.settled += 1;
     }
 
-    fn checkpoint_terminal(&mut self, id: &str, outcome: &RuntimeClientOutcome) {
+    fn checkpoint_terminal(&mut self, id: &str, outcome: &ViewOutcome) {
         self.checkpoint_terminal_sightings += 1;
         self.terminal(id, outcome);
     }
@@ -48,10 +48,10 @@ impl Display {
     }
     fn descriptor(
         &mut self,
-        descriptor: &rustx::observation::transcript::RuntimeClientMessageDescriptor,
+        descriptor: &rustx::observation::transcript::ViewMessageDescriptor,
         attachment: &RuntimeAttachment,
     ) {
-        use rustx::observation::content::{
+        use rustx_observation::content::{
             CanonicalContentComponent, ContentRepresentation, ContentSource,
         };
         if descriptor.role != "assistant" {
@@ -79,10 +79,10 @@ impl Display {
     }
     fn checkpoint(
         &mut self,
-        checkpoint: &rustx::runtime_client::checkpoint::RuntimeClientCheckpoint,
+        checkpoint: &rustx::session_view::checkpoint::ViewCheckpoint,
         attachment: &RuntimeAttachment,
     ) {
-        use rustx::runtime_client::snapshot::InFlightBlock;
+        use rustx::session_view::snapshot::InFlightBlock;
         self.tool_results = checkpoint
             .snapshot
             .messages
@@ -124,7 +124,7 @@ impl Display {
                     }
                 }
             }
-            if let RuntimeClientAttemptPhase::Settled { outcome } = &attempt.phase {
+            if let ViewAttemptPhase::Settled { outcome } = &attempt.phase {
                 self.checkpoint_terminal(attempt.attempt_id.as_ref().unwrap().as_str(), outcome);
             }
         }
@@ -133,22 +133,13 @@ impl Display {
 
 fn read_content(
     attachment: &RuntimeAttachment,
-    reference: &rustx::observation::content::ContentRef,
+    reference: &rustx_observation::content::ContentRef,
     mut offset: u64,
 ) -> Vec<u8> {
     use base64::Engine as _;
     let mut bytes = Vec::new();
     while offset < reference.readable_end {
-        let response = attachment.handle_request(RuntimeClientRequest::ContentRead {
-            id: RequestId::new(1),
-            content_ref: reference.clone(),
-            offset,
-            max_bytes: 65536,
-        });
-        assert!(response.error.is_none(), "{response:?}");
-        let Some(RuntimeClientResult::ContentChunk { chunk }) = response.result else {
-            panic!("content chunk");
-        };
+        let chunk = attachment.content_read(reference, offset, 65536).unwrap();
         assert_eq!(chunk.content_ref, *reference);
         assert_eq!(chunk.offset, offset);
         assert!(chunk.end_offset > offset && chunk.end_offset <= reference.readable_end);
@@ -184,14 +175,14 @@ fn hydrate_display_value(
     for binding in bindings.iter().filter(|binding| binding.deferred) {
         let bytes = read_content(attachment, &binding.content_ref, 0);
         let full = match binding.content_ref.representation {
-            rustx::observation::content::ContentRepresentation::Utf8Text => {
+            rustx_observation::content::ContentRepresentation::Utf8Text => {
                 serde_json::Value::String(String::from_utf8(bytes).unwrap())
             }
-            rustx::observation::content::ContentRepresentation::CanonicalJsonV1
-            | rustx::observation::content::ContentRepresentation::RawJsonUtf8 => {
+            rustx_observation::content::ContentRepresentation::CanonicalJsonV1
+            | rustx_observation::content::ContentRepresentation::RawJsonUtf8 => {
                 serde_json::from_slice(&bytes).unwrap()
             }
-            rustx::observation::content::ContentRepresentation::BinaryBytes => {
+            rustx_observation::content::ContentRepresentation::BinaryBytes => {
                 panic!("binary payload is outside these text/tool fixtures")
             }
         };
@@ -250,8 +241,8 @@ fn display_prefix_rejects_mutation_and_does_not_retime_unchanged_content() {
 #[test]
 fn terminal_sightings_must_agree_for_one_attempt() {
     let mut display = Display::default();
-    let outcome = RuntimeClientOutcome::Completed {
-        finish_reason: rustx::model::ModelFinishReason::Stop,
+    let outcome = ViewOutcome::Completed {
+        finish_reason: rustx_transcript::model::finish::ModelFinishReason::Stop,
         finish_reason_deferred: false,
         finish_reason_source: None,
     };
@@ -262,7 +253,7 @@ fn terminal_sightings_must_agree_for_one_attempt() {
     assert_eq!(display.checkpoint_terminal_sightings, 2);
     assert!(
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            display.checkpoint_terminal("attempt", &RuntimeClientOutcome::TimedOut);
+            display.checkpoint_terminal("attempt", &ViewOutcome::TimedOut);
         }))
         .is_err()
     );
@@ -271,11 +262,11 @@ fn terminal_sightings_must_agree_for_one_attempt() {
 
 struct NativeDriver {
     root: tempfile::TempDir,
-    runtime: LocalConversationRuntime,
-    store: Arc<SqliteConversationStore>,
+    runtime: LocalSessionDriver,
+    store: Arc<Session>,
     database: PathBuf,
     attachment: Arc<RuntimeAttachment>,
-    initial_cursor: RuntimeClientCursor,
+    initial_cursor: ViewCursor,
     display: Arc<std::sync::Mutex<Display>>,
     progress: tokio::sync::watch::Receiver<usize>,
     relay: Option<tokio::task::JoinHandle<()>>,
@@ -321,11 +312,8 @@ impl NativeDriver {
             .join("sessions")
             .join(sessions[0].as_str())
             .join("store.sqlite");
-        let store = Arc::new(SqliteConversationStore::open_existing(cid, &database).unwrap());
-        let (attachment, _) = runtime
-            .host()
-            .attach(RUNTIME_CLIENT_PROTOCOL_VERSION)
-            .unwrap();
+        let store = Arc::new(Session::open_existing(cid, &database).unwrap());
+        let attachment = runtime.host().attach().unwrap();
         let attachment = Arc::new(attachment);
         let initial_cursor = attachment.checkpoint().unwrap().cursor;
         let display = Arc::new(std::sync::Mutex::new(Display {
@@ -386,7 +374,7 @@ impl NativeDriver {
         assert!(checkpoint.snapshot.durability_failure.is_none());
         assert!(matches!(
             checkpoint.snapshot.attempt.as_ref().unwrap().phase,
-            RuntimeClientAttemptPhase::Settled { .. }
+            ViewAttemptPhase::Settled { .. }
         ));
         let subscription = self.attachment.subscribe_view(self.initial_cursor).unwrap();
         let ViewDelivery::View(view) = subscription.try_next() else {
@@ -399,15 +387,9 @@ impl NativeDriver {
         loop {
             let response =
                 self.attachment
-                    .handle_request(RuntimeClientRequest::CheckpointPageGet {
-                        id: RequestId::new(2),
-                        cut: checkpoint.read_cut.clone(),
-                        domain: "messages".into(),
-                        offset,
-                        limit: 32,
-                    });
-            assert!(response.error.is_none(), "{response:?}");
-            let Some(RuntimeClientResult::CheckpointPage { page }) = response.result else {
+                    .checkpoint_page(&checkpoint.read_cut, "messages", offset, 32);
+            assert!(response.is_ok(), "{response:?}");
+            let Ok(page) = response else {
                 panic!("historical checkpoint page");
             };
             assert_eq!(page.read_cut, checkpoint.read_cut);
@@ -580,9 +562,9 @@ pub(super) async fn measure(mode: &str) {
         if mode == "live-subscriber" {
             let outcome = display.outcomes.last().unwrap();
             assert!(if case == "cancel" {
-                matches!(outcome, RuntimeClientOutcome::Cancelled { .. })
+                matches!(outcome, ViewOutcome::Cancelled { .. })
             } else {
-                matches!(outcome, RuntimeClientOutcome::Completed { .. })
+                matches!(outcome, ViewOutcome::Completed { .. })
             });
             if case == "tool" {
                 assert_ne!(display.tool_results, [] as [serde_json::Value; 0]);
@@ -634,12 +616,12 @@ pub(super) async fn measure(mode: &str) {
         assert!(if case == "cancel" {
             matches!(
                 terminal.event,
-                rustx::events::types::RuntimeEvent::AttemptCancelled { .. }
+                rustx_events::types::RuntimeEvent::AttemptCancelled { .. }
             )
         } else {
             matches!(
                 terminal.event,
-                rustx::events::types::RuntimeEvent::AttemptCompleted { .. }
+                rustx_events::types::RuntimeEvent::AttemptCompleted { .. }
             )
         });
     }
@@ -674,12 +656,14 @@ pub(super) async fn measure(mode: &str) {
         for message in &history_messages {
             if let MessageBlock::Assistant(assistant) = message {
                 for (index, block) in assistant.content.iter().enumerate() {
-                    if let rustx::message::types::AssistantContentBlock::Text(text) = block {
+                    if let rustx_transcript::message::types::AssistantContentBlock::Text(text) =
+                        block
+                    {
                         let key = (
                             assistant.id.to_string(),
                             format!(
                                 "{:?}",
-                                rustx::message::types::ContentBlockIndex::new(
+                                rustx_transcript::message::types::ContentBlockIndex::new(
                                     u32::try_from(index).unwrap()
                                 )
                             ),
@@ -702,7 +686,9 @@ pub(super) async fn measure(mode: &str) {
         })
         .flat_map(|m| m.content.iter())
         .filter_map(|b| match b {
-            rustx::message::types::AssistantContentBlock::Text(t) => Some(t.text.as_str()),
+            rustx_transcript::message::types::AssistantContentBlock::Text(t) => {
+                Some(t.text.as_str())
+            }
             _ => None,
         })
         .collect();
@@ -718,7 +704,7 @@ pub(super) async fn measure(mode: &str) {
     };
     assert_eq!(text, expected);
     let verified_requests = verify_requests(
-        driver.store.clone(),
+        &driver.store,
         &case,
         &workspace,
         "emulator",
@@ -751,7 +737,7 @@ pub(super) async fn measure(mode: &str) {
     let closed_footprint = footprint(&root_path);
     lifecycle_sample(&mut lifecycle, "after_driver_drop", lifecycle_began);
     let began = Instant::now();
-    drop(SqliteConversationStore::open(cid.clone(), &database).unwrap());
+    drop(Session::open(cid.clone(), &database).unwrap());
     let final_writer_close_us = began.elapsed().as_micros();
     let checkpoint_footprint = footprint(&root_path);
     let wal = std::path::PathBuf::from(format!("{}-wal", database.display()));
@@ -761,10 +747,10 @@ pub(super) async fn measure(mode: &str) {
     }
     lifecycle_sample(&mut lifecycle, "after_final_writer_close", lifecycle_began);
     let began = Instant::now();
-    let reopened = Arc::new(SqliteConversationStore::open_existing(cid, &database).unwrap());
+    let reopened = Arc::new(Session::open_existing(cid, &database).unwrap());
     assert_eq!(reopened.load_canonical().unwrap(), history_messages);
     let reopened_requests = verify_requests(
-        reopened.clone(),
+        &reopened,
         &case,
         &workspace,
         "emulator",
@@ -791,7 +777,7 @@ pub(super) async fn measure(mode: &str) {
             "case":case,
             "protocol":APP_SERVER_PROTOCOL_VERSION,"history":history,"measured":measured,
             "requests":expected_requests,"open_us":open_us,"samples":samples,
-            "initial_process":initial,"lifecycle":lifecycle,"workload_version":3,"model_time":request_oracle::MODEL_TIME,"measurement_version":4,"observer_mode":mode,"observer_surface":"LocalConversationRuntime/Runtime Client","late_snapshot":late_snapshot,"observer_validation":observer_validation,
+            "initial_process":initial,"lifecycle":lifecycle,"workload_version":3,"model_time":request_oracle::MODEL_TIME,"measurement_version":4,"observer_mode":mode,"observer_surface":"LocalSessionDriver/session view","late_snapshot":late_snapshot,"observer_validation":observer_validation,
             "workspace":workspace,"wire_requests":requests,"live_requests":verified_requests,
             "reopened_requests":reopened_requests,"canonical":history_messages,
             "oracle_version":2,"verified_live_requests":verified_live_requests,

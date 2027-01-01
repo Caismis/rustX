@@ -1,0 +1,28 @@
+[package]
+name = "rustx-packages"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+
+[dependencies]
+ignore = "0.4.33"
+nix = { version = "0.31.3", features = ["signal", "process", "fs"] }
+rustx-bounded-file = { path = "../rustx-bounded-file" }
+rustx-confined-fs = { path = "../confined-fs" }
+rustx-execution-protocol = { path = "../execution-protocol" }
+rustx-identity = { path = "../rustx-identity" }
+rustx-transcript = { path = "../rustx-transcript" }
+schemars = { version = "1", features = ["chrono04"] }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
+serde_yaml_ng = "0.10.0"
+sha2 = "0.10"
+tempfile = "3"
+
+[features]
+test-fixtures = ["rustx-transcript/test-fixtures"]
+
+[lints]
+workspace = true

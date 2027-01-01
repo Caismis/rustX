@@ -3,12 +3,12 @@
 //! before the ready registry commit; only that commit permits a usable receipt.
 use super::{SessionCatalog, SessionError, SessionId};
 use crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint;
-use crate::message::content::UploadedFileRef;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use rustx_execution_protocol::{
     DecimalU64, EnvironmentId, MAX_RAW_CHUNK_BYTES, TreeMutation,
     machine::{DirectoryIdentity, valid_upload_batch_id},
 };
+use rustx_transcript::message::content::UploadedFileRef;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -111,7 +111,7 @@ pub struct UploadReceipt {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum UserInputBlock {
-    Text(crate::message::content::TextBlock),
+    Text(rustx_transcript::message::content::TextBlock),
     Upload(UploadReceipt),
 }
 
@@ -513,7 +513,7 @@ impl UploadRegistry {
         &self,
         session: &SessionId,
         receipts: &[UploadReceipt],
-    ) -> io::Result<Vec<crate::message::types::UserContentBlock>> {
+    ) -> io::Result<Vec<rustx_transcript::message::types::UserContentBlock>> {
         let mut total = 0usize;
         receipts
             .iter()
@@ -532,9 +532,7 @@ impl UploadRegistry {
                 total = total
                     .checked_add(entry.admitted_bytes)
                     .ok_or_else(|| invalid("user input upload size overflow"))?;
-                Ok(crate::message::types::UserContentBlock::UploadedFile(
-                    reference,
-                ))
+                Ok(rustx_transcript::message::types::UserContentBlock::UploadedFile(reference))
             })
             .collect()
     }
@@ -566,9 +564,9 @@ impl UploadRegistry {
     pub(crate) fn editor_input(
         &self,
         session: &SessionId,
-        content: &[crate::message::types::UserContentBlock],
+        content: &[rustx_transcript::message::types::UserContentBlock],
     ) -> io::Result<Vec<UserInputBlock>> {
-        use crate::message::types::UserContentBlock;
+        use rustx_transcript::message::types::UserContentBlock;
         content
             .iter()
             .map(|block| match block {
@@ -722,35 +720,34 @@ impl UploadRegistry {
 #[derive(Debug, Clone)]
 pub(crate) struct SessionUploadResolver {
     catalog: PathBuf,
-    conversation: Option<crate::runtime::identity::ConversationId>,
-    session: Option<SessionId>,
+    session: SessionId,
 }
 impl SessionUploadResolver {
     pub(crate) fn for_session(root: &Path, session: SessionId) -> Self {
         Self {
             catalog: root.join("sessions/catalog.json"),
-            conversation: None,
-            session: Some(session),
-        }
-    }
-    pub(crate) fn new(root: &Path, conversation: crate::runtime::identity::ConversationId) -> Self {
-        Self {
-            catalog: root.join("sessions/catalog.json"),
-            conversation: Some(conversation),
-            session: None,
+            session,
         }
     }
 }
-impl crate::model::uploads::UploadProjectionResolver for SessionUploadResolver {
+impl rustx_model::uploads::UploadProjectionResolver for SessionUploadResolver {
     fn resolve(
         &self,
-        messages: &[crate::model::input::ModelInputMessage],
-    ) -> Result<crate::model::uploads::UploadProjection, String> {
-        use crate::message::types::UserContentBlock;
+        messages: &[rustx_model::input::ModelInputMessage],
+    ) -> Result<rustx_model::uploads::UploadProjection, String> {
+        use rustx_transcript::message::types::UserContentBlock;
+        #[derive(Deserialize)]
+        struct Directory {
+            sessions: std::collections::BTreeMap<SessionId, Uploads>,
+        }
+        #[derive(Deserialize)]
+        struct Uploads {
+            uploads: UploadRegistry,
+        }
         let references = messages
             .iter()
             .filter_map(|m| match m.view() {
-                crate::model::projected::ModelMessageView::User(content) => Some(content),
+                rustx_model::projected::ModelMessageView::User(content) => Some(content),
                 _ => None,
             })
             .flat_map(|content| content.iter())
@@ -760,22 +757,15 @@ impl crate::model::uploads::UploadProjectionResolver for SessionUploadResolver {
             })
             .collect::<BTreeSet<_>>();
         if references.is_empty() {
-            return Ok(crate::model::uploads::UploadProjection::default());
+            return Ok(rustx_model::uploads::UploadProjection::default());
         }
-        let document: super::CatalogDocument =
-            serde_json::from_reader(File::open(&self.catalog).map_err(|e| e.to_string())?)
-                .map_err(|e| e.to_string())?;
+        let document: Directory = serde_json::from_reader(std::io::BufReader::new(
+            File::open(&self.catalog).map_err(|e| e.to_string())?,
+        ))
+        .map_err(|e| e.to_string())?;
         let session = document
             .sessions
-            .values()
-            .find(|s| {
-                if let Some(id) = &self.session {
-                    return &s.id == id;
-                }
-                s.nodes
-                    .values()
-                    .any(|n| Some(&n.conversation_id) == self.conversation.as_ref())
-            })
+            .get(&self.session)
             .ok_or("upload Session is unavailable")?;
         session.uploads.validate().map_err(|e| e.to_string())?;
         let files = references
@@ -785,13 +775,13 @@ impl crate::model::uploads::UploadProjectionResolver for SessionUploadResolver {
                     .uploads
                     .resolve(reference)
                     .map_err(|e| e.to_string())?;
-                Ok(crate::model::uploads::ResolvedUpload {
+                Ok(rustx_model::uploads::ResolvedUpload {
                     file: reference.clone(),
                     path,
                 })
             })
             .collect::<Result<_, String>>()?;
-        Ok(crate::model::uploads::UploadProjection { files })
+        Ok(rustx_model::uploads::UploadProjection { files })
     }
 }
 

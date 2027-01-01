@@ -4,7 +4,7 @@ import { Profiler } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Server, snapshot, previewCheckpoint } from './fixture';
 import { ConversationLive } from '../src/app/agent/ConversationLive';
-import type { RuntimeClientSnapshot } from '../../protocol/app-server/v108';
+import type { ViewSnapshot } from '../../protocol/app-server/v109';
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 it('fixed 420 long response measurement', async () => {
@@ -38,7 +38,7 @@ it('fixed 420 long response measurement', async () => {
     return { x: 0, y, top: y, bottom: y + 200, width: 500, height: 200, left: 0, right: 500, toJSON() {} };
   });
   await act(async () => { resize(); flush(); });
-  const emit = async (next: RuntimeClientSnapshot) => {
+  const emit = async (next: ViewSnapshot) => {
     for (const block of next.attempt?.in_flight?.blocks ?? []) {
       if (block.type === 'text' || block.type === 'reasoning' || block.type === 'refusal') liveBodies.set(block.block_index, block.text);
       else if (block.type === 'tool_call') liveBodies.set(block.block_index, block.arguments);
@@ -53,7 +53,7 @@ it('fixed 420 long response measurement', async () => {
     });
   };
   const attempt_id = 'attempt-A', message_id = 'answer';
-  let next: RuntimeClientSnapshot = { ...snapshot(), attempt: { attempt_id, phase: { type: 'running' }, turn: 0, in_flight: { message_id, blocks: [] } } };
+  let next: ViewSnapshot = { ...snapshot(), attempt: { attempt_id, phase: { type: 'running' }, turn: 0, in_flight: { message_id, blocks: [] } } };
   await emit(next);
   const reasoning = { type: 'reasoning' as const, block_index: 1, text: 'Reasoning before the long response.' };
   next = { ...next, attempt: { ...next.attempt!, in_flight: { message_id, blocks: [reasoning] } } };

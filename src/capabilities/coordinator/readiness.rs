@@ -462,7 +462,7 @@ impl CapabilityCoordinator {
 fn source_definitions<'a>(
     snapshot: &'a super::CapabilitySnapshot,
     source: &ToolSourceId,
-) -> Vec<&'a crate::tools::types::ToolDefinition> {
+) -> Vec<&'a rustx_transcript::tools::types::ToolDefinition> {
     snapshot
         .available_tools()
         .registrations()
@@ -545,7 +545,7 @@ fn live_plugin_aliases(
     };
     let mut table = crate::tools::mcp::PluginAliasTable::new();
     for registration in previous {
-        if let crate::tools::types::ToolOrigin::Mcp {
+        if let rustx_transcript::tools::types::ToolOrigin::Mcp {
             plugin: Some(plugin),
             ..
         } = &registration.definition.origin

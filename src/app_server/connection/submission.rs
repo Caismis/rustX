@@ -1,6 +1,6 @@
 use super::{
     AppServerConnection, ErrorData, JsonRpcVersion, Method, MethodResult, Prepared, Reply, Request,
-    Response, Success, catalog, domain, failure, host_error,
+    Response, Success, domain, failure, host_error,
 };
 use crate::app_server::{RequestLane, rpc_error::session_error};
 impl AppServerConnection {
@@ -59,7 +59,7 @@ impl AppServerConnection {
                 Ok(()) => Response::Success(Box::new(Success {
                     jsonrpc: JsonRpcVersion::V2,
                     id,
-                    result: MethodResult::SubmissionIntentAccepted {},
+                    result: MethodResult::InitializationRetryAccepted {},
                 })),
                 Err(error) => failure(Some(id), error),
             };
@@ -72,89 +72,92 @@ impl AppServerConnection {
             })
         })))
     }
+}
 
-    pub(super) fn prepare_submitted_creation(
-        &self,
-        request: &Request,
-        association: &super::super::admission::Association,
-    ) -> Option<Prepared> {
-        let Method::SessionCreate {
-            settings,
-            submission: true,
-            input_references,
-            dynamic_tools,
-        } = &request.call
-        else {
-            return None;
-        };
-        let id = &request.id;
-        if let Err(error) = self.admitted() {
-            return Some(Prepared::ready(Reply::plain(failure(
-                Some(id.clone()),
-                error,
-            ))));
-        }
-        let receipt = crate::local_runtime::composition::SubmissionIntent::now();
-        let manager = self.host.manager().clone();
-        let settings = settings.clone();
-        let input_references = input_references.clone();
-        let dynamic_tools = dynamic_tools.clone();
-        let admitted = self.host.admit_request(RequestLane::Metadata, |owner| {
-            let sessions = self.sessions.clone();
-            let connection = self.clone();
-            let (send, receive) = tokio::sync::oneshot::channel();
-            let association = association.clone();
-            tokio::spawn(async move {
-                let _owner = owner;
-                let _association = association;
-                connection.observe_repair_workspace(&settings.cwd);
-                let result = async {
-                    let dynamic_tools = connection.resolve_tools(dynamic_tools).await?;
-                    let settings = connection
-                        .initial_settings(settings, input_references)
-                        .await?;
-                    drop(connection);
-                    let result = manager
-                        .create_session_submitted(settings, dynamic_tools, receipt)
-                        .await
-                        .map_err(session_error)?;
-                    catalog::transition(result, &sessions, &manager).await
-                }
-                .await;
-                let _ = send.send(result);
-            });
-            receive
-        });
-        let receiver = match admitted {
-            Ok(receiver) => receiver,
-            Err(error) => {
-                return Some(Prepared::ready(Reply::plain(failure(
-                    Some(id.clone()),
-                    host_error(error),
-                ))));
-            }
-        };
-        let id = id.clone();
-        let association = association.clone();
-        Some(Prepared::Pending(Box::pin(async move {
-            let result = receiver
-                .await
-                .unwrap_or_else(|_| Err(domain(ErrorData::OperationFailed)));
-            let response = match result {
-                Ok(result) => Response::Success(Box::new(Success {
-                    jsonrpc: JsonRpcVersion::V2,
-                    id,
-                    result,
-                })),
-                Err(error) => failure(Some(id), error),
-            };
-            Some(Reply {
-                response,
-                publication: None,
-                association: Some(association),
-                may_have_committed: true,
-                registration: None,
-            })
-        })))
+use crate::app_server::protocol::{RpcError, SessionInputTarget};
+use crate::app_server::rpc_error::manager_error;
+use crate::local_runtime::session_controller::SessionController;
+
+pub(super) async fn lookup(
+    sessions: &SessionController,
+    target: SessionInputTarget,
+    input_id: String,
+) -> Result<MethodResult, RpcError> {
+    use rustx_session::Session;
+    let correlation = rustx_session::inbox::input_correlation(&input_id)
+        .ok_or_else(|| domain(ErrorData::InvalidParams))?;
+    let access = sessions
+        .acquire_read(&target.session_id, Some(&target.node_id))
+        .await
+        .map_err(session_error)?;
+    if access.conversation_id != target.conversation_id {
+        return Err(domain(ErrorData::StaleAttachment));
+    }
+    tokio::task::spawn_blocking(move || {
+        let store = Session::open_existing(access.conversation_id, &access.database_path)?
+            .with_lifecycle(access.allocation);
+        let (acceptance, gate) = store.lookup_submission(&correlation)?;
+        Ok::<_, rustx_session::StoreError>(MethodResult::InboundSubmission { acceptance, gate })
+    })
+    .await
+    .map_err(|_| domain(ErrorData::OperationFailed))?
+    .map_err(|_| domain(ErrorData::OperationFailed))
+}
+
+pub(super) async fn submit(
+    manager: crate::local_runtime::session_runtime_manager::SessionRuntimeManager,
+    method: Method,
+) -> Result<MethodResult, RpcError> {
+    use crate::local_runtime::session_runtime_manager::submission::SubmissionError;
+    use crate::session_view::host::{InputMode, InputReceipt};
+    let (target, content, input_id, mode) = match method {
+        Method::TurnStart {
+            target,
+            content,
+            input_id,
+        } => (target, content, input_id, InputMode::Start),
+        Method::TurnSteer {
+            target,
+            content,
+            expected_turn_id,
+            input_id,
+        } => (
+            target,
+            content,
+            input_id,
+            InputMode::Steer(expected_turn_id),
+        ),
+        Method::InboundQueue {
+            target,
+            content,
+            input_id,
+        } => (target, content, input_id, InputMode::Queue),
+        _ => unreachable!("input methods"),
+    };
+    match manager.submit_input(target, content, input_id, mode).await {
+        Ok(InputReceipt::Queued(accepted)) => Ok(MethodResult::InboundAccepted {
+            message_id: accepted.message_id,
+            inbound_sequence: accepted.inbound_sequence,
+        }),
+        Ok(InputReceipt::Turn {
+            accepted,
+            turn_id,
+            started,
+        }) => Ok(MethodResult::TurnInputAccepted {
+            turn_id,
+            disposition: if started {
+                crate::app_server::protocol::TurnInputDisposition::Started
+            } else {
+                crate::app_server::protocol::TurnInputDisposition::Steered
+            },
+            message_id: accepted.message_id,
+            inbound_sequence: accepted.inbound_sequence,
+        }),
+        Err(error) => Err(match error {
+            SubmissionError::InvalidInputId => domain(ErrorData::InvalidParams),
+            SubmissionError::StaleSelection => domain(ErrorData::StaleAttachment),
+            SubmissionError::Session(error) => session_error(error),
+            SubmissionError::Runtime(error) => manager_error(error),
+        }),
     }
 }

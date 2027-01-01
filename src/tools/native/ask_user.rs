@@ -3,22 +3,28 @@ use std::fmt::Write as _;
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::events::{
+use crate::runtime::interaction::QuestionnaireFacts;
+use crate::tools::native::registration::{NativeToolRegistration, input_schema};
+use crate::tools::native::support::{cancelled_result, failed_result, success_json};
+use rustx_events::interaction::{
     AnswerSpecification, InteractionRequester, MultiChoiceSpecification, OptionSpecification,
     QuestionSpecification, QuestionnaireAnswer, QuestionnaireResponse, QuestionnaireSpecification,
     SingleChoiceSpecification, TextAnswerSpecification, normalize_questionnaire_response,
     validate_questionnaire,
 };
-use crate::runtime::interaction::QuestionnaireFacts;
-use crate::runtime::{InteractionOutcome, InteractionResponse};
-use crate::tools::deadline::ToolProgressCapability;
-use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
-use crate::tools::invocation::{ProgrammaticOutput, ProgrammaticResultContent};
-use crate::tools::native::registration::{NativeToolRegistration, input_schema};
-use crate::tools::native::support::{cancelled_result, failed_result, success_json};
-use crate::tools::types::{
+use rustx_events::runtime::interaction::{InteractionOutcome, InteractionResponse};
+use rustx_transcript::tools::deadline::ToolProgressCapability;
+use rustx_transcript::tools::types::{
     ToolDefinition, ToolExecutionPolicy, ToolExecutionResult, ToolInvocation, ToolOrigin,
     ToolReplayPolicy,
+};
+use {
+    crate::tools::executor::{ToolExecutionContext, ToolExecutor},
+    rustx_host::tools::ToolExecutionHandle,
+};
+use {
+    crate::tools::invocation::ProgrammaticOutput,
+    rustx_transcript::tools::invocation::ProgrammaticResultContent,
 };
 
 /// The canonical model-facing name of the native questionnaire tool.
@@ -27,7 +33,7 @@ pub const ASK_USER_NAME: &str = crate::tools::executor::ASK_USER_TOOL_NAME;
 const MAX_ARGUMENT_DIAGNOSTIC_BYTES: usize = 1024;
 
 fn invalid_arguments(detail: impl std::fmt::Display) -> String {
-    crate::tools::limits::bound_utf8_text(
+    rustx_transcript::tools::limits::bound_utf8_text(
         format!("invalid {ASK_USER_NAME} arguments: {detail}"),
         MAX_ARGUMENT_DIAGNOSTIC_BYTES,
     )
@@ -253,11 +259,9 @@ impl ToolExecutor for AskUserExecutor {
                     })
                     .await;
                 match outcome {
-                    Ok(InteractionOutcome::DeadlineExpired { .. }) => {
-                        crate::tools::invocation::terminal(
-                            crate::tools::types::ToolExecutionStatus::TimedOut,
-                        )
-                    }
+                    Ok(InteractionOutcome::DeadlineExpired { .. }) => rustx_host::tools::terminal(
+                        rustx_transcript::tools::types::ToolExecutionStatus::TimedOut,
+                    ),
                     Ok(InteractionOutcome::Responded {
                         response: InteractionResponse::Questionnaire { response },
                     }) => {
@@ -349,13 +353,13 @@ fn questionnaire_result(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::events::{
+    use crate::runtime::identity::ToolId;
+    use crate::tools::executor::{PreflightOutcome, ToolRegistry};
+    use rustx_events::interaction::{
         CustomAnswer, OptionAnswer, OptionsAnswer, QuestionnaireAnswerEntry,
         QuestionnaireSubmission, TextAnswer,
     };
-    use crate::runtime::identity::ToolId;
-    use crate::tools::executor::{PreflightOutcome, ToolRegistry};
-    use crate::tools::types::{ToolCall, ToolExecutionStatus, ToolResultContent};
+    use rustx_transcript::tools::types::{ToolCall, ToolExecutionStatus, ToolResultContent};
     use serde_json::json;
 
     fn option(label: &str) -> serde_json::Value {

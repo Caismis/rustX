@@ -464,8 +464,8 @@ for (const departure of ['drawer', 'User Settings', 'Workspace Settings'] as con
   const editor = page.getByRole('textbox', { name: 'Message', exact: true });
   await editor.fill('Only this C Send arms its pending preparation');
   await page.getByRole('button', { name: 'Send', exact: true }).click();
-  await expect.poll(() => page.evaluate(() => window.sessionFixture.requests().filter(request => request.method === 'session/submissionIntent').map(request => request.params))).toEqual([{ session_id: 'C', node_id: 'node-C' }]);
-  expect((await page.evaluate(() => window.sessionFixture.requests())).filter(request => request.method.startsWith('turn/'))).toEqual([]);
+  await expect.poll(() => page.evaluate(() => window.sessionFixture.requests().filter(request => request.method === 'turn/start').map(request => request.params.target))).toEqual([{ session_id: 'C', node_id: 'node-C',conversation_id:'conversation-C' }]);
+  expect((await page.evaluate(() => window.sessionFixture.requests())).filter(request => request.method.startsWith('turn/'))).toHaveLength(1);
   await page.evaluate(() => window.sessionFixture.settleAttach(true, 'C'));
   await expect.poll(() => page.evaluate(() => window.sessionFixture.requests().filter(request => request.method === 'turn/start').length)).toBe(1);
   await page.evaluate(() => window.sessionFixture.settleInput());
@@ -478,7 +478,7 @@ for (const departure of ['drawer', 'User Settings', 'Workspace Settings'] as con
   const inputs = requests.filter(request => request.method === 'turn/start');
   expect(inputs.map(request => request.params.target)).toEqual([expect.objectContaining({ session_id: 'C', conversation_id: 'conversation-C' }), expect.objectContaining({ session_id: 'C', conversation_id: 'conversation-C' })]);
   expect(inputs.map(request => request.params.content)).toEqual([[{ type: 'text', text: 'Only this C Send arms its pending preparation' }], [{ type: 'text', text: 'C remains usable after its first acceptance' }]]);
-  expect(requests.filter(request => request.method === 'session/submissionIntent')).toHaveLength(1);
+  expect(requests.filter(request => request.method === 'turn/start')).toHaveLength(2);
   expect(requests.filter(request => request.method === 'thread/resume' && request.params.threadId === 'conversation-C')).toHaveLength(1);
   const after = await page.evaluate(() => window.sessionFixture.navigationFacts());
   expect(after.claims.map(target => target.session_id)).toEqual(['C']);
@@ -486,7 +486,7 @@ for (const departure of ['drawer', 'User Settings', 'Workspace Settings'] as con
   await page.evaluate(() => window.sessionFixture.settleInput());
 });
 
-const nativeMutations = (requests: import('../../../protocol/app-server/v108').Request[]) => requests.filter(request => [
+const nativeMutations = (requests: import('../../../protocol/app-server/v109').Request[]) => requests.filter(request => [
   'thread/start', 'thread/resume', 'thread/fork', 'thread/archive', 'thread/unarchive', 'thread/name/set',
   'session/detach', 'session/switchNode', 'session/unload',
   'turn/start', 'turn/steer', 'turn/interrupt', 'inbound/queue', 'inbound/edit', 'inbound/remove',
@@ -577,7 +577,7 @@ for (const outcome of ['escape', 'backdrop', 'toggle', 'newer', 'success', 'fail
     await editor.fill('Destination remains usable');
   }
 
-  expect((await page.evaluate(() => window.sessionFixture.requests())).filter(request => request.method === 'session/submissionIntent')).toEqual([]);
+  expect((await page.evaluate(() => window.sessionFixture.requests())).filter(request => request.method === 'turn/start')).toEqual([]);
 });
 
 test('a stale retained attachment permits only a local draft before authoritative reconciliation', async ({ page }) => {
@@ -602,7 +602,7 @@ test('a stale retained attachment permits only a local draft before authoritativ
   expect(after.views.B.authoritative).toBe(true);
   expect(after.views.A.target).toBeUndefined();
   expect(after.views.B.target).toEqual(before.views.B.target);
-  expect((await page.evaluate(() => window.sessionFixture.requests())).filter(request => request.method === 'session/submissionIntent' || request.method.startsWith('turn/'))).toEqual([]);
+  expect((await page.evaluate(() => window.sessionFixture.requests())).filter(request => request.method.startsWith('turn/'))).toEqual([]);
   await expect(page.locator('[data-harness-frame]')).not.toHaveAttribute('data-sidebar-overlay');
 });
 
@@ -671,7 +671,7 @@ for (const scenario of ['global', 'workspace', 'global-refusal', 'workspace-refu
     await expect(page.getByRole('alert').filter({ hasText: 'Navigation fixture rejected' })).toHaveCount(0);
   } else await editor.fill('Settings leaves the selected destination editor usable');
   if (desktop) await expect(page.getByRole('button', { name: 'Collapse Sidebar', exact: true })).toBeVisible();
-  expect((await page.evaluate(() => window.sessionFixture.requests())).filter(request => request.method === 'session/submissionIntent')).toEqual([]);
+  expect((await page.evaluate(() => window.sessionFixture.requests())).filter(request => request.method === 'turn/start')).toEqual([]);
 });
 
 for (const width of [390, 1440]) for (const destination of ['A', 'B']) test(`idle Settings preserves completed ${destination} navigation at ${width}px`, async ({ page }) => {

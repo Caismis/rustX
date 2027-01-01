@@ -1,9 +1,9 @@
 /**
  * The cross-language `Number` wire contract, proven on the real bytes.
  *
- * The fixtures under `tests/fixtures/runtime-client/` are the shared contract
+ * The fixtures under `tests/fixtures/session-view/` are the shared contract
  * between this client and the Rust runtime. Two of them pin the `Number`
- * domain, and `tests/scripted/runtime_client/protocol.rs` asserts the other
+ * domain, and `tests/scripted/session_view/protocol.rs` asserts the other
  * half of each:
  *
  * ```text
@@ -47,11 +47,11 @@ import { QuestionnaireOverlay } from "../src/ui/components/questionnaire.ts";
 import { plainText } from "../src/ui/theme.ts";
 
 const REQUEST_FIXTURE = new URL(
-  "../../tests/fixtures/runtime-client/questionnaire-number-v24.json",
+  "../../tests/fixtures/session-view/questionnaire-number-v24.json",
   import.meta.url,
 );
 const RESPONSE_FIXTURE = new URL(
-  "../../tests/fixtures/runtime-client/questionnaire-number-response-v24.jsonl",
+  "../../tests/fixtures/session-view/questionnaire-number-response-v24.jsonl",
   import.meta.url,
 );
 
@@ -142,7 +142,7 @@ describe("the cross-language Number wire contract", () => {
       record,
       expected,
       "the bytes this client writes drifted from the fixture the Rust runtime " +
-        "decodes in tests/scripted/runtime_client/protocol.rs",
+        "decodes in tests/scripted/session_view/protocol.rs",
     );
     const bytes = record.toString("utf8");
     assert.ok(bytes.includes('"value":"43e0000000000000"'), bytes);

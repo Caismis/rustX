@@ -9,7 +9,7 @@ import { connectRemote, openEmptySession, openWorkspaceSettings, openSettingsPag
 import { wireProbe } from './wire-probe';
 
 import { sameTarget } from '../../../protocol/app-server/attachment-identity';
-import type { Notification, RuntimeClientOutcome } from '../../../protocol/app-server/v108';
+import type { Notification, ViewOutcome } from '../../../protocol/app-server/v109';
 
 function gate() { let resolve!: () => void; const promise = new Promise<void>(done => { resolve = done; }); return { promise, resolve }; }
 
@@ -142,7 +142,7 @@ test('Harness New Conversation, permission, model, native process and Models con
     wire.releaseHeld();
     const target = await wire.attachedTarget(created.id);
     const attempts = new Set<string>();
-    const completed = new Promise<RuntimeClientOutcome>((resolve, reject) => {
+    const completed = new Promise<ViewOutcome>((resolve, reject) => {
       observeRetirement = () => reject(new Error('Browser transport retired before Attempt settlement.'));
       observeNotification = notification => {
         if (notification.method === 'session/closed' && sameTarget(notification.params.target, target)) {

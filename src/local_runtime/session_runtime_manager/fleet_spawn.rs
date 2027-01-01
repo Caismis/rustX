@@ -4,12 +4,15 @@ use crate::local_runtime::{
     fleet::{FleetAuthority, FleetMember, SpawnOrigin, spawn},
     session::{SessionPersistentState, SpawnEnvironment, SpawnSettings},
 };
-use crate::runtime::{ApprovalMode, local_storage::ProductRoot};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use uuid::Uuid;
+use {
+    crate::runtime::local_storage::ProductRoot,
+    rustx_declarations::runtime::permission::mode::ExecutionPermissionMode as ApprovalMode,
+};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -339,7 +342,7 @@ impl FleetManager {
                 fingerprint: resolved.fingerprint.clone(),
             };
             let result = manager
-                .create_session_inner(state, vec![], None, None, Some(creation))
+                .create_session_inner(state, vec![], None, Some(creation))
                 .await
                 .map_err(|e| e.to_string())?;
             (result.session.id, result.session.active_conversation_id)

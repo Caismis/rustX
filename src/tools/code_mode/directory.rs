@@ -3,18 +3,23 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 use rustx_code_mode_protocol::HostError;
-use rustx_types::tools::invocation::{McpIcon, ProgrammaticToolDisplay};
+use rustx_transcript::tools::invocation::{McpIcon, ProgrammaticToolDisplay};
 use serde_json::Value;
 use tokio::sync::Semaphore;
 
-use crate::capabilities::ToolSourceId;
-use crate::capabilities::selection::{SourceExposure, SourcePolicyDocument, SourceToolSelection};
-use crate::durable::SqliteConversationStore;
-use crate::runtime::cancellation::ExecutionCancellation;
-use crate::tools::executor::{ToolRegistration, WORKFLOW_OUTPUT_TOOL_NAME};
 use crate::tools::mcp::catalog_store::{self, CatalogPublication, McpCatalogSnapshot};
 use crate::tools::mcp::{self, McpRuntimeBinding, McpServerBinding, source_server_id};
-use crate::tools::types::ToolOrigin;
+use rustx_declarations::capabilities::selection::{
+    SourceExposure, SourcePolicyDocument, SourceToolSelection,
+};
+use rustx_declarations::capabilities::source::ToolSourceId;
+use rustx_session::Session;
+use rustx_transcript::runtime::cancellation::ExecutionCancellation;
+use rustx_transcript::tools::types::ToolOrigin;
+use {
+    crate::tools::executor::ToolRegistration,
+    rustx_transcript::runtime::workflow::WORKFLOW_OUTPUT_TOOL_NAME,
+};
 
 mod discovery;
 mod guidance;
@@ -32,7 +37,7 @@ pub(crate) struct Directory {
     sources: Vec<Source>,
     slots: Arc<Semaphore>,
     collaboration: Option<crate::capabilities::Collaboration>,
-    agent_store: Option<Arc<SqliteConversationStore>>,
+    agent_store: Option<Arc<Session>>,
 }
 
 struct Source {
@@ -121,9 +126,9 @@ type GrantRef<'a> = (
 fn permitted_policy(
     policy: &SourcePolicyDocument,
     binding: &McpServerBinding,
-    mode: crate::runtime::ApprovalMode,
+    mode: rustx_declarations::runtime::permission::mode::ExecutionPermissionMode,
 ) -> Option<SourcePolicyDocument> {
-    use crate::runtime::permission::ResourcePermissionValue::Deny;
+    use rustx_declarations::runtime::permission::resource::ResourcePermissionValue::Deny;
     if binding.paused {
         return None;
     }
@@ -169,7 +174,7 @@ fn permitted_policy(
 fn pending_grants(
     snapshot: &crate::capabilities::CapabilitySnapshot,
 ) -> impl Iterator<Item = GrantRef<'_>> + '_ {
-    use crate::capabilities::selection::{RouteStatus, SourceDemand};
+    use rustx_declarations::capabilities::selection::{RouteStatus, SourceDemand};
     snapshot
         .resolved_profile()
         .into_iter()
@@ -254,7 +259,7 @@ impl Directory {
         self
     }
 
-    pub(crate) fn retain_agent_catalogs(&mut self, store: Arc<SqliteConversationStore>) {
+    pub(crate) fn retain_agent_catalogs(&mut self, store: Arc<Session>) {
         self.agent_store = Some(store);
     }
 
@@ -403,9 +408,8 @@ impl Directory {
             return Self::acquire_catalog(&self.slots, &grant.runtime, cancellation).await;
         };
         let source = grant.id.to_string();
-        let unavailable = |error: crate::durable::ConversationStoreError| {
-            diagnostic("catalog_unavailable", error.to_string())
-        };
+        let unavailable =
+            |error: rustx_session::StoreError| diagnostic("catalog_unavailable", error.to_string());
         if let Some(encoded) = store.agent_catalog(&source).map_err(unavailable)? {
             let discovery = serde_json::from_str(&encoded)
                 .map_err(|error| diagnostic("catalog_unavailable", error.to_string()))?;
@@ -517,7 +521,7 @@ impl Tool {
     }
 
     fn prepared_names(
-        definition: &crate::tools::types::ToolDefinition,
+        definition: &rustx_transcript::tools::types::ToolDefinition,
     ) -> Option<(String, String)> {
         if super::is_wrapper(definition)
             || definition.name == WORKFLOW_OUTPUT_TOOL_NAME
@@ -531,7 +535,7 @@ impl Tool {
         if definition
             .id
             .as_str()
-            .starts_with(crate::runtime::workflow::WORKFLOW_TOOL_ID_PREFIX)
+            .starts_with(rustx_transcript::runtime::workflow::WORKFLOW_TOOL_ID_PREFIX)
         {
             return Some(("workflow".into(), format!("workflow__{}", definition.name)));
         }

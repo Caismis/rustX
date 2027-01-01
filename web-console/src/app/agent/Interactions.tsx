@@ -3,7 +3,7 @@ import { useCallback, useState } from 'react';
 import type { AppServerClient } from '../../client/app-server';
 import type { ClientView, SessionView } from '../../client/contracts';
 import { interactionKey } from '../../client/contracts';
-import type { Fleet, FleetCardResult, InteractionKind, RoutedInteraction, RuntimeClientInteractionHeader, RuntimeClientApprovalSummary } from '../../../../protocol/app-server/v108';
+import type { Fleet, FleetCardResult, InteractionKind, RoutedInteraction, ViewInteractionHeader, ViewApprovalSummary } from '../../../../protocol/app-server/v109';
 import { sessionDisplayTitle } from '../../bindings/session-title';
 import { CODE_MODE_TOOL_ID } from '../../../../protocol/app-server/code-mode';
 import { json } from '../../bindings/projection';
@@ -14,7 +14,7 @@ import { questionPanelKey, useQuestionPanels } from './QuestionPanels';
 import { Button } from '@/components/ui/button';
 type Props = { client: AppServerClient; state: ClientView; view: SessionView };
 
-type Header = RuntimeClientInteractionHeader;
+type Header = ViewInteractionHeader;
 type ApprovalPage = Awaited<ReturnType<AppServerClient['nextApprovalPage']>>;
 
 function panelKeys(item: Header, body?: RoutedInteraction) {
@@ -223,10 +223,10 @@ function FleetSpawnPreview({ client, input }: { client: AppServerClient; input: 
     <div>{tx('interactions:fleet-spawn.outgoing')} · {review.outgoing.map(member).join(', ') || tx('interactions:fleet-spawn.none')}</div>
   </div>;
 }
-type ApprovalRequest = Extract<InteractionKind, { type: 'approval' }> | RuntimeClientApprovalSummary;
+type ApprovalRequest = Extract<InteractionKind, { type: 'approval' }> | ViewApprovalSummary;
 function Approval({ client, header, approval, disabled, status, respond, error, retry, page, offset, selectPage }: {
   page?: ApprovalPage; offset: number; selectPage: (offset: number) => void;
-  client: AppServerClient; header: RuntimeClientInteractionHeader; approval: ApprovalRequest;
+  client: AppServerClient; header: ViewInteractionHeader; approval: ApprovalRequest;
   disabled: boolean; status: string; respond: (decision: 'allow' | 'deny') => void; error?: string; retry: () => void;
 }) {
   const tx = useTranslation();

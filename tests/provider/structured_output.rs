@@ -1,10 +1,16 @@
-use rustx::model::structured::{PreparedResponseSchema, ResponseSchema, StructuredOutputStrategy};
-use rustx::model::{
-    AnthropicAdapterConfig, AnthropicMessagesAdapter, ModelAdapter, ModelErrorKind, ModelEvent,
-    ModelProtocol, ModelRequest, OpenAiAdapterConfig, OpenAiChatCompletionsAdapter,
-    OpenAiResponsesAdapter,
-};
+use rustx_model::structured::{PreparedResponseSchema, ResponseSchema, StructuredOutputStrategy};
 use serde_json::{Value, json};
+use {
+    rustx_declarations::model::protocol::ModelProtocol,
+    rustx_host::adapter::ModelAdapter,
+    rustx_host::adapter::anthropic::AnthropicMessagesAdapter,
+    rustx_host::adapter::openai::{OpenAiChatCompletionsAdapter, OpenAiResponsesAdapter},
+    rustx_model::error::ModelErrorKind,
+    rustx_model::event::ModelEvent,
+    rustx_model::types::ModelRequest,
+    rustx_provider::anthropic::config::AnthropicAdapterConfig,
+    rustx_provider::openai::config::OpenAiAdapterConfig,
+};
 
 const PROTOCOLS: [ModelProtocol; 3] = [
     ModelProtocol::OpenAiChatCompletions,
@@ -250,7 +256,7 @@ async fn structured_strategy_must_match_frozen_effective_capability() {
             assert_eq!(error.kind, ModelErrorKind::Unsupported);
             assert_eq!(
                 error.retry_disposition,
-                rustx::model::ModelRetryDisposition::Never
+                rustx_model::error::ModelRetryDisposition::Never
             );
         }
         assert_eq!(server.attempt_count(), 0);
@@ -289,7 +295,7 @@ async fn provider_rejection_of_native_format_never_falls_back_or_retries() {
         ));
         assert_eq!(
             error.retry_disposition,
-            rustx::model::ModelRetryDisposition::Never
+            rustx_model::error::ModelRetryDisposition::Never
         );
         assert_eq!(
             server.attempt_count(),
@@ -374,7 +380,7 @@ async fn responses_text_wrapper_rejection_requires_runtime_ownership_over_http_a
             assert_eq!(error.kind, kind);
             assert_eq!(
                 error.retry_disposition,
-                rustx::model::ModelRetryDisposition::Never
+                rustx_model::error::ModelRetryDisposition::Never
             );
             assert_eq!(server.attempt_count(), index as u64 + 1);
         }
@@ -413,7 +419,7 @@ async fn assert_format_error(
         if expected == ModelErrorKind::NativeFormatUnsupported {
             assert_eq!(
                 error.retry_disposition,
-                rustx::model::ModelRetryDisposition::Never,
+                rustx_model::error::ModelRetryDisposition::Never,
                 "{diagnostic}"
             );
         }

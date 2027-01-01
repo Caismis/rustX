@@ -3,22 +3,20 @@ use super::step::LogicalStep;
 #[cfg(test)]
 use super::test_sync;
 use super::{AgentExecution, AgentExecutionRequest, AgentExecutionRuntimePolicy};
-use crate::agent::cancellation::AgentCancellation;
 use crate::agent::lifecycle::AttemptLifecycle;
-use crate::agent::observer::AgentExecutionObserver;
-use crate::agent::state::ExecutionStateMachine;
 use crate::capabilities::AttemptCapabilityLease;
 use crate::context::ContextRuntime;
-use crate::durable::{ConversationStore, ConversationStoreError};
-#[cfg(target_os = "linux")]
-#[cfg(test)]
-use crate::model::deadline::ModelTimeoutPolicy;
-use crate::model::generation::GenerationSafetyPolicy;
-use crate::publication::CoalescePolicy;
-#[cfg(test)]
-use crate::runtime::MonotonicClock;
 use crate::runtime::inbound::MailboxError;
 use crate::tools::runtime::ConversationToolRuntime;
+use rustx_host::cancellation::AgentCancellation;
+use rustx_host::coalescer::CoalescePolicy;
+#[cfg(target_os = "linux")]
+#[cfg(test)]
+use rustx_model::deadline::ModelTimeoutPolicy;
+use rustx_model::generation::GenerationSafetyPolicy;
+use rustx_session::StoreError;
+#[cfg(test)]
+use rustx_transcript::runtime::monotonic::MonotonicClock;
 
 /// The runtime generation-safety policy of one attempt, resolved once from
 /// the attempt's frozen model invocation.
@@ -33,56 +31,43 @@ fn frozen_generation_policy(request: &AgentExecutionRequest) -> GenerationSafety
 }
 
 impl<'a> AgentExecution<'a> {
-    /// Creates an attempt execution over the given adapter, the owned attempt
-    /// capability lease, the cancellation signal, the mandatory M4 context
-    /// runtime, the explicitly admitted runtime execution policy, and the
-    /// conversation tool runtime.
-    ///
-    /// The attempt capability lease is moved into the execution and pins the
-    /// immutable capability snapshot (revision, `ToolRegistry` handle, Skill
-    /// catalog, environment identities, and the effective `ToolEnvironment`)
-    /// for the complete lifetime of this attempt: every model/tool cycle
-    /// inside the attempt uses exactly that snapshot and never re-discovers
-    /// Skills. Constructor failure drops the owned lease, and successful
-    /// execution settlement drops it with the consumed execution. The
-    /// execution cannot be constructed without a lease — there is no
-    /// capability-free constructor.
-    ///
-    /// The conversation tool runtime binds the conversation identity, the
-    /// canonical inbound mailbox, and the background registry together:
-    /// the attempt must belong to the same conversation, otherwise the
-    /// execution is rejected structurally. The loop drains exactly
-    /// `tool_runtime.mailbox()` at every safe boundary, so background
-    /// terminal notifications always enter the mailbox the Agent Loop
-    /// drains.
-    ///
-    /// The runtime policy is required: the composition owner must supply the
-    /// same admitted [`AgentExecutionRuntimePolicy`] to the primary execution
-    /// boundary that it supplied to the provider-backed summarizer. This
-    /// constructor never creates a policy or monotonic clock of its own.
-    ///
-    /// The context runtime is required: there is exactly one normal
-    /// execution model — canonical history is always projected through the
-    /// context engine. A pending `FreshInbound` turn offers the optional
-    /// Agent Status opportunity; disabled or empty modules simply contribute
-    /// no status message. There is no no-context mode.
-    ///
-    /// The [`AttemptLifecycle`] is required for the same reason: the loop
-    /// always evaluates exactly one pre-step policy and always runs exactly
-    /// one tool-result observation pass, so no code path branches on whether
-    /// a seam is attached.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`MailboxError::ConversationMismatch`] when the request's
-    /// conversation differs from the conversation tool runtime's
-    /// conversation (and therefore its canonical mailbox).
+    #[cfg(test)]
     pub(crate) fn new(
         request: AgentExecutionRequest,
         capability: AttemptCapabilityLease,
         cancellation: &'a AgentCancellation,
         runtime_policy: AgentExecutionRuntimePolicy,
         context_runtime: ContextRuntime,
+        tool_runtime: &'a ConversationToolRuntime,
+        lifecycle: AttemptLifecycle,
+    ) -> Result<Self, MailboxError> {
+        let store = tool_runtime.durable_store();
+        if !store.is_initialized().map_err(MailboxError::Durable)? {
+            store
+                .initialize(&request.conversation.active_messages())
+                .map_err(MailboxError::Durable)?;
+        }
+        let task = rustx_session::claim::Ready::begin(request.attempt_id.clone(), vec![]);
+        Self::from_task(
+            task,
+            request,
+            capability,
+            cancellation,
+            runtime_policy,
+            context_runtime,
+            tool_runtime,
+            lifecycle,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    pub(crate) fn from_task(
+        task: rustx_session::claim::Ready,
+        mut request: AgentExecutionRequest,
+        capability: AttemptCapabilityLease,
+        cancellation: &'a AgentCancellation,
+        runtime_policy: AgentExecutionRuntimePolicy,
+        mut context_runtime: ContextRuntime,
         tool_runtime: &'a ConversationToolRuntime,
         lifecycle: AttemptLifecycle,
     ) -> Result<Self, MailboxError> {
@@ -93,38 +78,9 @@ impl<'a> AgentExecution<'a> {
             });
         }
         let store = tool_runtime.durable_store();
-        Self::new_bound(
-            request,
-            capability,
-            cancellation,
-            context_runtime,
-            runtime_policy,
-            tool_runtime,
-            store,
-            lifecycle,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-    fn new_bound(
-        mut request: AgentExecutionRequest,
-        capability: AttemptCapabilityLease,
-        cancellation: &'a AgentCancellation,
-        mut context_runtime: ContextRuntime,
-        runtime_policy: AgentExecutionRuntimePolicy,
-        tool_runtime: &'a ConversationToolRuntime,
-        store: std::sync::Arc<dyn ConversationStore>,
-        lifecycle: AttemptLifecycle,
-    ) -> Result<Self, MailboxError> {
-        if tool_runtime.conversation_id() != &request.conversation_id {
-            return Err(MailboxError::ConversationMismatch {
-                expected: request.conversation_id.clone(),
-                actual: tool_runtime.conversation_id().clone(),
-            });
-        }
         if store.conversation_id() != &request.conversation_id {
             return Err(MailboxError::Durable(
-                crate::durable::ConversationStoreError::ConversationIdMismatch {
+                rustx_session::StoreError::ConversationIdMismatch {
                     stored: store.conversation_id().clone(),
                     requested: request.conversation_id.clone(),
                 },
@@ -146,9 +102,7 @@ impl<'a> AgentExecution<'a> {
                     store.clone(),
                     runtime_policy.monotonic_clock.clone(),
                 )
-                .map_err(|error| {
-                    MailboxError::Durable(ConversationStoreError::Storage(error.message))
-                })?;
+                .map_err(|error| MailboxError::Durable(StoreError::Storage(error.message)))?;
                 context_runtime.summarizer.bind_backend(
                     std::sync::Arc::new(backend),
                     context_runtime.resource_revision.get(),
@@ -167,7 +121,7 @@ impl<'a> AgentExecution<'a> {
                 lifecycle,
             )
             .map_err(|error| {
-                MailboxError::Durable(ConversationStoreError::InvalidReference(error.to_string()))
+                MailboxError::Durable(StoreError::InvalidReference(error.to_string()))
             })?;
         if snapshot.conversation_id() != tool_runtime.conversation_id()
             || snapshot.workspace_root() != tool_runtime.workspace().root()
@@ -180,19 +134,10 @@ impl<'a> AgentExecution<'a> {
             });
         }
         let mut conversation = core::mem::take(&mut request.conversation);
-        if !store
-            .is_initialized()
-            .map_err(|error| MailboxError::Durable(error.clone()))?
-        {
-            store
-                .initialize(&conversation.ledger().audit_records())
-                .map_err(MailboxError::Durable)?;
-        }
         conversation.bind_bodies(store.canonical_bodies());
         Ok(Self {
             permission_task: None,
             committed_permission_task_message: runtime_policy.permission_task_message,
-            recovered_permission_task_message: runtime_policy.recovered_permission_task_message,
             conversation,
             generation_policy: frozen_generation_policy(&request),
             request,
@@ -200,7 +145,6 @@ impl<'a> AgentExecution<'a> {
             cancellation,
             tool_runtime,
             store,
-            state: ExecutionStateMachine::new(),
             durable_failure: None,
             durable_failure_kind: None,
             pending_continuation: None,
@@ -214,14 +158,14 @@ impl<'a> AgentExecution<'a> {
             goal_executor: None,
             schedule_authorization: std::sync::Mutex::new(None),
             pending_post_tool_batch: None,
-            stop_boundary: None,
+            stop_boundary: task.stop.map(|stop| *stop),
             context_runtime,
             asynchronous: runtime_policy.asynchronous,
             subagent_context: runtime_policy.subagent_context,
             workspace_changes: runtime_policy.workspace_changes,
-            workflow_output: runtime_policy.workflow_output,
+            role: runtime_policy.role,
             workflow_output_feedback: None,
-            malformed_tool_batches: 0,
+            malformed_tool_batches: task.malformed_batches,
             lifecycle,
             logical_step: LogicalStep::begin(None),
             compaction_control: super::compaction::CompactionControl::default(),
@@ -236,35 +180,31 @@ impl<'a> AgentExecution<'a> {
             tool_deadline_policy: runtime_policy.tool_deadline_policy,
             publication: None,
             publication_settlement_failed: false,
-            observer: None,
+            delivery: super::Delivery::default(),
             #[cfg(test)]
             pauses: test_sync::ExecutionPauses::default(),
-            turn: 0,
+            turn: task.closed_turn,
             terminal_emitted: false,
-            next_turn_started: false,
-            resume_tool_batch: None,
+            entry:task.action,
             precommitted_terminal: None,
-            permission_reminder: crate::runtime::permission::PermissionReminderState::for_admission(
+            permission_reminder: rustx_transcript::runtime::permission::reminder::PermissionReminderState::for_admission(
                 runtime_policy.approval_mode,
                 runtime_policy.last_permission_reminder_mode,
             ),
         })
     }
 
-    pub(crate) fn bind_goal_executor(&mut self, reference: crate::goal::GoalRef) {
+    pub(crate) fn bind_goal_executor(&mut self, reference: rustx_transcript::goal::GoalRef) {
         self.goal_executor = Some(reference);
     }
 
-    /// Attaches the live observation seam.
-    ///
-    /// The observer is read-only: it observes emitted runtime facts,
-    /// committed canonical messages, and composed Agent Status at their
-    /// commit linearization points, and it never influences execution. It
-    /// must be attached before [`AgentExecution::run`] to observe the whole
-    /// attempt; attaching is optional, and the durable Event Journal remains
-    /// available for historical reads regardless.
-    pub fn observe(&mut self, observer: &'a dyn AgentExecutionObserver) {
-        self.observer = Some(observer);
+    pub(crate) fn bind_live(&mut self, live: &'a super::RuntimeObserver) {
+        self.delivery.live = Some(live);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn observe(&mut self, capture: &'a dyn crate::agent::ExecutionCapture) {
+        self.delivery.capture = Some(capture);
     }
 
     #[cfg(test)]

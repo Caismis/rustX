@@ -1,6 +1,5 @@
 use super::super::activity::SubagentExecutionProfile;
 use super::super::catalog::NamedAgentDefinitionDigest;
-use super::super::catalog::{AgentTaskName, SubagentName};
 use super::super::input::{ActivationContext, ActivationTask};
 use super::super::ipc::DelegationFrame;
 use super::super::process::StagedChild;
@@ -8,10 +7,11 @@ use super::super::resolver::SubagentExecutionProfileDigest;
 use super::SubagentRegistry;
 use super::SubagentTerminalMode;
 use super::agents;
-use crate::runtime::cancellation::CancellationSignal;
 use crate::runtime::identity::AgentId;
 use crate::runtime::identity::ConversationId;
 use crate::runtime::identity::SubagentId;
+use rustx_events::runtime::subagent::{AgentTaskName, SubagentName};
+use rustx_transcript::runtime::cancellation::CancellationSignal;
 use std::sync::Arc;
 use std::sync::PoisonError;
 
@@ -56,22 +56,22 @@ pub struct SubagentStartSpec {
 /// Input and provenance of exactly one finite activation, never Agent authority.
 #[derive(Debug, Clone)]
 pub struct ActivationAdmission {
-    pub attachments: Vec<crate::message::content::UploadedFileRef>,
+    pub attachments: Vec<rustx_transcript::message::content::UploadedFileRef>,
     pub task: ActivationTask,
     pub context: Option<ActivationContext>,
     pub origin: AgentActivationOrigin,
     pub terminal: SubagentTerminalMode,
     /// Caller's frozen approval mode for this Activation only (Issue #544).
-    pub approval_mode: crate::runtime::types::ApprovalMode,
+    pub approval_mode: rustx_declarations::runtime::permission::mode::ExecutionPermissionMode,
 }
 
-pub use rustx_types::runtime::subagent::AgentActivationOrigin;
+use rustx_events::runtime::subagent::AgentActivationOrigin;
 
 /// A privately prepared subagent start: everything fallible already
 /// succeeded, but nothing is published or owned yet.
 #[derive(Debug)]
 pub struct PreparedSubagent {
-    pub(crate) report_reader: crate::capabilities::selection::SourceExposure,
+    pub(crate) report_reader: rustx_declarations::capabilities::selection::SourceExposure,
     pub(super) authority: agents::DurableAgentAuthority,
     pub(super) workspace: std::path::PathBuf,
     pub(super) subagent_id: SubagentId,
@@ -569,7 +569,7 @@ impl SubagentRegistry {
         };
         Ok(PreparedSubagent {
             report_reader: permissions.map_or(
-                crate::capabilities::selection::SourceExposure::Disabled,
+                rustx_declarations::capabilities::selection::SourceExposure::Disabled,
                 |p| p.report_reader,
             ),
             authority: spec.authority.clone(),
@@ -593,7 +593,7 @@ impl SubagentRegistry {
     #[cfg(test)]
     pub(crate) fn prepared_execution_policies(
         &self,
-    ) -> Vec<super::super::InheritedExecutionPolicy> {
+    ) -> Vec<rustx_events::runtime::subagent::InheritedExecutionPolicy> {
         self.state.lock().unwrap().prepared_policies.clone()
     }
 

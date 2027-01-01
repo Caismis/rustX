@@ -4,10 +4,10 @@ import { test } from "node:test";
 import { harness, nextRequest } from "./support/app-server-harness.ts";
 import { snapshot, assistantMessage, userMessage } from "./support/fixtures.ts";
 import { replaceFromSnapshot } from "../src/presentation/projection.ts";
-import type { RuntimeClientTranscriptEntry, RuntimeClientTranscriptPage } from "../src/protocol/app-server.ts";
-const entry = (cursor: string, assistant = false): RuntimeClientTranscriptEntry => ({ cursor, item: { type: "message", message: assistant ? assistantMessage(cursor, "answer") : userMessage(cursor, "older") } });
-const window = (page: RuntimeClientTranscriptPage) => ({ cut: { conversation_id: snapshot().conversation_id, through: "100", journal: "100", transcript: "100", mutation_revision: "0" ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, page });
-const publish = (h: Awaited<ReturnType<typeof harness>>, cursor: string, transcript: RuntimeClientTranscriptPage) =>
+import type { ViewTranscriptEntry, ViewTranscriptPage } from "../src/protocol/app-server.ts";
+const entry = (cursor: string, assistant = false): ViewTranscriptEntry => ({ cursor, item: { type: "message", message: assistant ? assistantMessage(cursor, "answer") : userMessage(cursor, "older") } });
+const window = (page: ViewTranscriptPage) => ({ cut: { conversation_id: snapshot().conversation_id, through: "100", journal: "100", transcript: "100", mutation_revision: "0" ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, page });
+const publish = (h: Awaited<ReturnType<typeof harness>>, cursor: string, transcript: ViewTranscriptPage) =>
   h.transport.emit(h.target,checkpoint(snapshot({transcript}),cursor));
 
 test("new views preserve joined history, totals and presentation ownership without an extra read", async () => {

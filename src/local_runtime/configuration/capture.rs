@@ -74,7 +74,7 @@ impl UserConfigManager {
         Ok(Self {
             sources,
             runtime_root_origin: explicit,
-            resource_io: crate::runtime::CancellationSignal::new(),
+            resource_io: rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             repairs: repair::RepairLedger::default(),
             plugin_index: std::sync::Arc::default(),
             workflow_cache: super::super::workflow_resources::WorkflowCache::default(),
@@ -252,7 +252,9 @@ impl UserConfigManager {
             &previous.plugin_catalogs,
             &previous.plugin_bindings,
         ));
-        let root = crate::skills::AutomaticSkillRoot::workspace(&previous.locations.workspace);
+        let root = rustx_packages::skills::source::AutomaticSkillRoot::workspace(
+            &previous.locations.workspace,
+        );
         if revisions.get(&root.root)? != &skills.revision() {
             return None;
         }
@@ -855,7 +857,7 @@ impl UserConfigManager {
                 failure.owner(&provenance)
             }
         };
-        let model_failure = |e: crate::model::catalog::ModelCatalogError| {
+        let model_failure = |e: rustx_declarations::model::catalog::ModelCatalogError| {
             LaunchFailure::at(
                 owner(&SemanticFailure::catalog(&e)),
                 "models",
@@ -892,7 +894,7 @@ impl UserConfigManager {
         let models = model_result.map_err(model_failure)?;
         if !allow_unselected && models.model_refs().next().is_none() {
             return Err(model_failure(
-                crate::model::catalog::ModelCatalogError::EmptyCatalog,
+                rustx_declarations::model::catalog::ModelCatalogError::EmptyCatalog,
             ));
         }
         let effective = merged.clone();
@@ -956,7 +958,7 @@ impl UserConfigManager {
             Some(&locations.workspace),
             |path| match workspace_endpoint {
                 Some(endpoint) => read_bound_mcp(endpoint).map_err(|error| {
-                    crate::runtime_client::types::RuntimeClientError::InvalidRequest {
+                    crate::session_view::types::ViewError::InvalidRequest {
                         message: error.to_string(),
                     }
                 }),
@@ -1060,7 +1062,7 @@ impl UserConfigManager {
         prefetched_python: Option<crate::runtime::resources::ManagedPythonCatalog>,
         observed: &mut application::BoundSourceReads,
     ) -> Result<ProspectiveSessionConfig, LaunchFailure> {
-        crate::package_io::check_cancelled(&self.resource_io)
+        rustx_packages::package_io::check_cancelled(&self.resource_io)
             .map_err(|error| LaunchFailure::from(error.to_string()))?;
         let SourceCapture {
             definitions: mut resource_definitions,
@@ -1131,11 +1133,16 @@ impl UserConfigManager {
             workspace_endpoint.map_or(authored_workspace, |_| Some(locations.workspace.as_path()));
         let skill_sources = skill_workspace.map_or_else(
             || {
-                vec![crate::skills::AutomaticSkillRoot::user(
+                vec![rustx_packages::skills::source::AutomaticSkillRoot::user(
                     &host.home_directory,
                 )]
             },
-            |root| crate::skills::automatic_skill_roots(Some(&host.home_directory), root),
+            |root| {
+                rustx_packages::skills::source::automatic_skill_roots(
+                    Some(&host.home_directory),
+                    root,
+                )
+            },
         );
         let discovery =
             crate::skills::SkillDiscovery::with_config(crate::skills::SkillDiscoveryConfig {
@@ -1152,7 +1159,12 @@ impl UserConfigManager {
                 limit.correction()
             });
             let source = limit.map_or_else(
-                || crate::skills::AutomaticSkillRoot::workspace(&locations.workspace).root,
+                || {
+                    rustx_packages::skills::source::AutomaticSkillRoot::workspace(
+                        &locations.workspace,
+                    )
+                    .root
+                },
                 |limit| limit.marker().to_owned(),
             );
             LaunchFailure::at(Some(source), "skills", &reason, hint, error.to_string())
@@ -1369,8 +1381,10 @@ impl UserConfigManager {
                     name: skill.name.clone(),
                     location: crate::runtime::resources::ResourceLocation {
                         scope: match skill.source {
-                            crate::skills::SkillSource::User => SourceScope::User,
-                            crate::skills::SkillSource::Workspace => SourceScope::Workspace,
+                            rustx_packages::skills::source::SkillSource::User => SourceScope::User,
+                            rustx_packages::skills::source::SkillSource::Workspace => {
+                                SourceScope::Workspace
+                            }
                         },
                         path: skill.location.clone().into(),
                         shadowed: skill
@@ -1443,7 +1457,7 @@ impl UserConfigManager {
                 super::super::settings::revision(Some(&bytes)),
             );
         }
-        crate::package_io::check_cancelled(&self.resource_io)
+        rustx_packages::package_io::check_cancelled(&self.resource_io)
             .map_err(|error| LaunchFailure::from(error.to_string()))?;
         let plugin_revisions = plugin_catalogs.revisions();
         for (path, expected) in &revisions {
@@ -1523,8 +1537,8 @@ impl UserConfigManager {
             return Err("Skill decisions changed during capture; rescan to retry".into());
         }
         let skill_scope = skill_workspace.map_or_else(
-            || crate::skills::AutomaticSkillRoot::user(&host.home_directory),
-            crate::skills::AutomaticSkillRoot::workspace,
+            || rustx_packages::skills::source::AutomaticSkillRoot::user(&host.home_directory),
+            rustx_packages::skills::source::AutomaticSkillRoot::workspace,
         );
         revisions.insert(skill_scope.root, skill_revision);
         if let Some(identity) = authored_identity
@@ -1646,9 +1660,11 @@ pub(in crate::local_runtime) fn plugin_skill_packages(
                 |retained| Some(retained.root.clone()),
             )?;
             let source = match source_id.scope {
-                crate::plugins::PluginSourceScope::User => crate::skills::SkillSource::User,
-                crate::plugins::PluginSourceScope::Workspace => {
-                    crate::skills::SkillSource::Workspace
+                rustx_declarations::plugins::PluginSourceScope::User => {
+                    rustx_packages::skills::source::SkillSource::User
+                }
+                rustx_declarations::plugins::PluginSourceScope::Workspace => {
+                    rustx_packages::skills::source::SkillSource::Workspace
                 }
             };
             Some((plugin, root, source))
@@ -1717,9 +1733,9 @@ fn unavailable(path: &Path, detail: String) -> LaunchFailure {
     )
 }
 
-fn client_detail(error: crate::runtime_client::types::RuntimeClientError) -> String {
+fn client_detail(error: crate::session_view::types::ViewError) -> String {
     match error {
-        crate::runtime_client::types::RuntimeClientError::InvalidRequest { message } => message,
+        crate::session_view::types::ViewError::InvalidRequest { message } => message,
         other => format!("{other:?}"),
     }
 }
@@ -2046,9 +2062,10 @@ fn plugin_binding_revision(
 }
 
 pub(in crate::local_runtime) struct MetadataAdmission {
-    pub(in crate::local_runtime) definitions: Vec<crate::tools::types::ToolDefinition>,
+    pub(in crate::local_runtime) definitions: Vec<rustx_transcript::tools::types::ToolDefinition>,
     pub(in crate::local_runtime) catalog: crate::capabilities::AvailableToolCatalog,
-    pub(in crate::local_runtime) availability: crate::capabilities::CapabilityAvailability,
+    pub(in crate::local_runtime) availability:
+        rustx_declarations::capabilities::availability::CapabilityAvailability,
     pub(in crate::local_runtime) native_leaves:
         std::collections::BTreeSet<crate::runtime::identity::ToolId>,
 }
@@ -2069,7 +2086,9 @@ impl MetadataAdmission {
         );
         let native_leaves = native_metadata
             .iter()
-            .filter(|(_, policy)| *policy == crate::tools::deadline::ForegroundPolicy::Leaf)
+            .filter(|(_, policy)| {
+                *policy == rustx_transcript::tools::deadline::ForegroundPolicy::Leaf
+            })
             .map(|(definition, _)| definition.id.clone())
             .collect();
         let mut definitions: Vec<_> = native_metadata
@@ -2088,9 +2107,9 @@ impl MetadataAdmission {
             .keys()
             .chain(plugin_mcp_servers.keys())
             .cloned()
-            .map(crate::capabilities::ToolSourceId::Mcp)
+            .map(rustx_declarations::capabilities::source::ToolSourceId::Mcp)
             .chain(managed_python.packages().keys().cloned())
-            .map(|id| (id, crate::capabilities::CapabilitySourceState::Unprepared))
+            .map(|id| (id, rustx_declarations::capabilities::availability::CapabilitySourceState::Unprepared))
             .collect();
         Self {
             catalog: crate::capabilities::AvailableToolCatalog::metadata(definitions.clone()),

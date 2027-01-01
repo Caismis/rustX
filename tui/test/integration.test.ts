@@ -344,10 +344,11 @@ it('early TUI startup waits for live MCP discovery before its first provider req
     await gate.waitForDiscovery(attaching);
     assert.equal(attached, false, 'attachment waits for the selected live catalog');
     assert.deepEqual(await startupWait(() => provider.requests(), t.signal), [], 'no provider request may cross the held startup gate');
-    await startupWait(() => activeHost.submissionIntent(connecting.sessionId, nodeId), t.signal);
+    const target = {session_id:connecting.sessionId,node_id:nodeId,conversation_id:connecting.conversationId!};
+    const sending = activeHost.client.call('turn/start',{target,inputId:crypto.randomUUID(),content:[{type:'text',text:'mcp startup from the TUI'}]},'turn_input_accepted');
     gate.release();
     const session = await startupWait(() => attaching, t.signal);
-    await startupWait(() => session.submitInbound([{ type: 'text', text: 'mcp startup from the TUI' }]), t.signal);
+    await startupWait(() => sending, t.signal);
     await startupWait(() => provider.awaitGate('startup-request'), t.signal);
     const requests = await startupWait(() => provider.requests(), t.signal);
     assert.equal(requests.length, 1);

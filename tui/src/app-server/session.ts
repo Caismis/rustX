@@ -1,3 +1,4 @@
+import { inputTarget } from '../../../protocol/app-server/attachment-identity.ts';
 import { LiveText } from '../../../protocol/app-server/live-text.ts';
 import { materializeApplication } from '../../../protocol/app-server/application-observation.ts';
 import { UncertainOutcomeError, AppServerRequestError } from './client.ts';
@@ -17,14 +18,14 @@ import {
   type ResultType,
   type ResultOf,
   type GoalControl,
-  type RuntimeClientGoalView,
+  type ViewGoal,
   type InteractionRef,
   type InteractionResponse,
   type ModelCatalogView,
   type Notification,
-  type RuntimeClientJob,
+  type ViewJob,
 
-  type RuntimeClientAgent,
+  type ViewAgent,
   type SessionModelConfig,
   type SessionModelView,
   type SessionNodeId,
@@ -44,7 +45,7 @@ import type { PresentationState } from "../presentation/state.ts";
 import { AppServerClient, isUncertainOutcome } from "./client.ts";
 import { requestEffect } from "../../../protocol/app-server/method-policy.ts";
 import { sameTarget } from "../../../protocol/app-server/attachment-identity.ts";
-import type { Request1, RuntimeClientCheckpoint } from "../../../protocol/app-server/v108.ts";
+import type { Request1, ViewCheckpoint } from "../../../protocol/app-server/v109.ts";
 import { SessionReaders, TRANSCRIPT_PROJECTION_PAGE_LIMIT } from "./session-readers.ts";
 
 interface SkillOriginsRead {
@@ -79,6 +80,7 @@ export class AppServerSession {
   /** Advanced whenever authoritative ownership of this projection changes. */
   #epoch = 0;
   #released = false;
+  #switching = false;
   #serverClosed = false;
   #modelMutationInFlight = false;
   /** Local evidence about unanswered requests, never authoritative Session state. */
@@ -86,11 +88,11 @@ export class AppServerSession {
   /** Serializes repairs so two resyncs cannot interleave their installs. */
   #repair: Promise<void> | undefined;
   #observation: ViewSubscription;
-  #checkpoint?: RuntimeClientCheckpoint;
+  #checkpoint?: ViewCheckpoint;
   get observationPhase() { return this.#observation.phase; }
   /** Cancellation needs the live attachment, not an observed execution baseline. */
   get cancellationReady() { return !this.#released && !this.#serverClosed; }
-  get controlReady() { return this.cancellationReady && this.#observation.phase === 'following'; }
+  get controlReady() { return !this.#switching && this.cancellationReady && this.#observation.phase === 'following'; }
   get checkpoint() { return this.#checkpoint; }
 
   #assertControlReady(): void {
@@ -216,7 +218,7 @@ export class AppServerSession {
         threadId = selected.active_conversation_id; nodeId = selected.active_node;
       }
     }
-    let attached: Extract<import('../../../protocol/app-server/v108.ts').MethodResult,{type:'attached'}>;
+    let attached: Extract<import('../../../protocol/app-server/v109.ts').MethodResult,{type:'attached'}>;
     try {
       attached = await client.call('thread/resume', {threadId}, 'attached');
     } catch (error) {
@@ -233,7 +235,7 @@ export class AppServerSession {
     const sameAttachment=previous && client.authorityId!==undefined && client.authorityId===previous.#client.authorityId
       && previous.#target.session_id===attached.target.session_id && previous.#target.conversation_id===attached.target.conversation_id
       && previous.#target.runtime_incarnation===attached.target.runtime_incarnation ? previous : undefined;
-    let checkpoint: RuntimeClientCheckpoint;
+    let checkpoint: ViewCheckpoint;
     try {
       checkpoint = (await client.call('session/checkpoint', { target: attached.target, trace_records: [] }, 'checkpoint')).checkpoint;
       validateRootCheckpoint(attached.target, checkpoint);
@@ -408,7 +410,7 @@ export class AppServerSession {
 
   async startTurn(content: UserInputBlock[]): Promise<void> {
     this.#assertControlReady();
-    await this.#call("turn/start", { target: this.#target, content, inputId: crypto.randomUUID() }, "turn_input_accepted");
+    await this.#call("turn/start", { target: inputTarget(this.#target), content, inputId: crypto.randomUUID() }, "turn_input_accepted");
   }
 
   /** Explicitly queue a separate turn. */
@@ -417,7 +419,7 @@ export class AppServerSession {
   ): Promise<{ messageId: string; sequence: string }> {
     const accepted = await this.#call(
       "inbound/queue",
-      { target: this.#target, content, inputId: crypto.randomUUID() },
+      { target: inputTarget(this.#target), content, inputId: crypto.randomUUID() },
       "inbound_accepted",
     );
     return {
@@ -431,7 +433,7 @@ export class AppServerSession {
     this.#assertControlReady();
     const expectedTurnId = this.#state.attempt?.attemptId;
     if (!expectedTurnId) throw Error('No exact active Turn is available.');
-    await this.#call("turn/steer", { target: this.#target, content, expectedTurnId, inputId: crypto.randomUUID() }, "turn_input_accepted");
+    await this.#call("turn/steer", { target: inputTarget(this.#target), content, expectedTurnId, inputId: crypto.randomUUID() }, "turn_input_accepted");
   }
 
   async steerPending(expected: import("../protocol/app-server.ts").MethodParams<"inbound/remove">["expected"], expectedTurnId: string): Promise<void> {
@@ -526,7 +528,7 @@ export class AppServerSession {
     if (!deferred.length) return undefined;
     return `Binding ${this.#state.modelStatus?.binding_revision ?? 'unavailable'}: deferred model/profile choices at native positions ${deferred.map(item => item.offset).join(', ')}. Read /observation model_catalog.models; /model-position selects native defaults at the displayed binding revision.`;
   }
-  #modelCatalogPage?: import('../../../protocol/app-server/v108.ts').CheckpointPage;
+  #modelCatalogPage?: import('../../../protocol/app-server/v109.ts').CheckpointPage;
   get nextModelOffset() { return this.#modelCatalogPage?.next_offset == null ? undefined : Number(this.#modelCatalogPage.next_offset); }
   /** Runs one manual idle compaction to its committed or skipped result. */
   async compactContext(instructions?: string): Promise<NonNullable<ResultOf<'context_compacted'>['compaction']> | undefined> {
@@ -543,18 +545,18 @@ export class AppServerSession {
   }
 
   /** Reads or mutates the root Goal through its native owner. */
-  async goal(control: GoalControl): Promise<RuntimeClientGoalView> {
+  async goal(control: GoalControl): Promise<ViewGoal> {
     if (control.action !== 'show') await this.#call('goal/control',{target:this.#target,control},'goal_mutation');
     const {page}=await this.#call('goal/control',{target:this.#target,control:{action:'show'}},'domain_page');
-    return domainValue<RuntimeClientGoalView>(page,this.#reads.domainReader());
+    return domainValue<ViewGoal>(page,this.#reads.domainReader());
   }
 
-  #configurationCut?:import('../../../protocol/app-server/v108.ts').BoundedSessionApplication;
+  #configurationCut?:import('../../../protocol/app-server/v109.ts').BoundedSessionApplication;
   #configurationRead?:Promise<void>;
   #configurationObservationError?:string;
   get configurationObservationError(){return this.#configurationObservationError;}
   get deferredConfiguration(){return this.#configurationRead?this.#configurationCut:undefined;}
-  #observeConfiguration(cut:import('../../../protocol/app-server/v108.ts').BoundedSessionApplication) {
+  #observeConfiguration(cut:import('../../../protocol/app-server/v109.ts').BoundedSessionApplication) {
     if(this.#configurationCut && BigInt(cut.version)<=BigInt(this.#configurationCut.version))return;
     this.#configurationCut=cut;
     if(cut.inline){this.#configurationObservationError=undefined;this.#installConfiguration(cut.inline);return;}
@@ -632,7 +634,7 @@ export class AppServerSession {
    * a NoOp acknowledgement cannot settle an earlier unanswered request.
    */
   /** Selects native catalog defaults by finite ordinals at the displayed source revision. */
-  async modelSelect(choice:import('../../../protocol/app-server/v108.ts').CatalogModelSelection) {
+  async modelSelect(choice:import('../../../protocol/app-server/v109.ts').CatalogModelSelection) {
     if(!Number.isSafeInteger(choice.model_position)||choice.model_position<0 ||choice.profile_position!=null&&(!Number.isSafeInteger(choice.profile_position)||choice.profile_position<0))throw new Error('Invalid native model selection ordinal.');
     if(this.#released||this.#serverClosed)throw new Error('Session attachment is unavailable.');
     if(this.#modelMutationInFlight)throw new Error('A model selection request is still in flight; wait for its response or connection recovery.');
@@ -706,9 +708,9 @@ export class AppServerSession {
     return result;
   }
 
-  async jobStatus(jobId: ToolExecutionId): Promise<RuntimeClientJob> {
+  async jobStatus(jobId: ToolExecutionId): Promise<ViewJob> {
     const {page}=await this.#call('job/status',{target:this.#target,job_id:jobId},'domain_page');
-    return domainValue<RuntimeClientJob>(page,this.#reads.domainReader());
+    return domainValue<ViewJob>(page,this.#reads.domainReader());
   }
 
   async listJobs(activeOnly = false, cursor?: string) {
@@ -718,29 +720,29 @@ export class AppServerSession {
     return page;
   }
 
-  async waitJob(jobId: ToolExecutionId): Promise<RuntimeClientJob> {
+  async waitJob(jobId: ToolExecutionId): Promise<ViewJob> {
     await this.#call("job/wait", { target: this.#target, job_id: jobId }, "job_outcome");
     return this.jobStatus(jobId);
   }
 
   /** One native bounded Agent viewport; continuations retain its exact cut. */
-  async agentPage(offset = 0, previous?: import('../../../protocol/app-server/v108.ts').CheckpointPage) {
+  async agentPage(offset = 0, previous?: import('../../../protocol/app-server/v109.ts').CheckpointPage) {
     const epoch=this.#epoch;
     const page=previous
       ? await this.#reads.domainReader().page(previous,offset)
       : (await this.#call('agent/list',{target:this.#target},'domain_page')).page;
     if(this.#released||epoch!==this.#epoch)throw new Error('Agent viewport was replaced.');
-    const agents=await domainItems<RuntimeClientAgent>(page,this.#reads.domainReader());
+    const agents=await domainItems<ViewAgent>(page,this.#reads.domainReader());
     if(this.#released||epoch!==this.#epoch)throw new Error('Agent viewport was replaced.');
     return {page,agents};
   }
 
-  async agentStatus(agentId: AgentId): Promise<RuntimeClientAgent> {
+  async agentStatus(agentId: AgentId): Promise<ViewAgent> {
     const {page}=await this.#call('agent/status',{target:this.#target,agent_id:agentId},'domain_page');
-    return domainValue<RuntimeClientAgent>(page,this.#reads.domainReader());
+    return domainValue<ViewAgent>(page,this.#reads.domainReader());
   }
 
-  async sendMessage(agentId: AgentId, message: string, attachments: import("../../../protocol/app-server/v108.js").UploadReceipt[] = []) {
+  async sendMessage(agentId: AgentId, message: string, attachments: import("../../../protocol/app-server/v109.js").UploadReceipt[] = []) {
     return this.#call("agent/sendMessage", { target: this.#target, agent_id: agentId, message, attachments }, "agent_message");
   }
 
@@ -868,8 +870,19 @@ export class AppServerSession {
   }
 
   async switchNode(nodeId: string): Promise<SessionView> {
-    this.#retire();
-    return (await this.#call("session/switchNode", { target: this.#target, node_id: nodeId }, "session")).session;
+    if (this.#switching || !this.cancellationReady) throw new Error("Session is switching or closed. Switch request not sent.");
+    if (this.#observation.phase !== "following") this.#retire();
+    this.#switching = true;
+    try {
+      const { session } = await this.#call("session/switchNode", { target: this.#target, node_id: nodeId }, "session");
+      this.#retire();
+      return session;
+    } catch (error) {
+      if (!(error instanceof AppServerRequestError && error.kind === "invalid_state")) this.#retire();
+      throw error;
+    } finally {
+      this.#switching = false;
+    }
   }
 
 

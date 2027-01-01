@@ -1,5 +1,5 @@
 use super::*;
-use rustx::durable::{CanonicalStore, JournalStore};
+
 use serde_json::json;
 use std::time::Instant;
 
@@ -56,21 +56,23 @@ fn assistant_text(history_messages: &[MessageBlock]) -> String {
         })
         .flat_map(|m| m.content.iter())
         .filter_map(|b| match b {
-            rustx::message::types::AssistantContentBlock::Text(t) => Some(t.text.as_str()),
+            rustx_transcript::message::types::AssistantContentBlock::Text(t) => {
+                Some(t.text.as_str())
+            }
             _ => None,
         })
         .collect()
 }
 
 fn verify_requests(
-    store: Arc<SqliteConversationStore>,
+    store: &Session,
     case: &str,
     workspace: &std::path::Path,
     provider: &str,
     endpoint: &str,
     requests: &[serde_json::Value],
 ) -> Vec<serde_json::Value> {
-    use rustx::durable::presentation::{FactQuery, FactScope};
+    use rustx_session::presentation::{FactQuery, FactScope};
     let starts = store
         .read_presentation_events(&FactQuery {
             scope: FactScope::All,
@@ -166,7 +168,7 @@ async fn runtime_benchmark_oracle_smoke_matches_composed_tool_contract() {
     driver.submit("benchmark turn 0000");
     let (events, outcome) = driver.settle().await;
     assert!(
-        matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+        matches!(outcome, ViewOutcome::Completed { .. }),
         "{outcome:?}"
     );
     assert!(events.has_tool_result());
@@ -175,7 +177,7 @@ async fn runtime_benchmark_oracle_smoke_matches_composed_tool_contract() {
     let history_messages = driver.canonical_history();
     assert_eq!(assistant_text(&history_messages), NOTE_MARKER);
     let verified_requests = verify_requests(
-        driver.store.clone(),
+        &driver.store,
         "tool",
         &workspace,
         "emulator",
@@ -192,11 +194,11 @@ async fn runtime_benchmark_oracle_smoke_matches_composed_tool_contract() {
     driver.root.disable_cleanup(true);
     let _cleanup = CleanupDir(root_path);
     drop(driver);
-    drop(SqliteConversationStore::open(cid.clone(), &database).unwrap());
-    let reopened = Arc::new(SqliteConversationStore::open_existing(cid, &database).unwrap());
+    drop(Session::open(cid.clone(), &database).unwrap());
+    let reopened = Arc::new(Session::open_existing(cid, &database).unwrap());
     assert_eq!(reopened.load_canonical().unwrap(), history_messages);
     let reopened_requests = verify_requests(
-        reopened, "tool", &workspace, "emulator", &endpoint, &requests,
+        &reopened, "tool", &workspace, "emulator", &endpoint, &requests,
     );
     assert_eq!(
         reopened_requests, verified_requests,
@@ -297,10 +299,10 @@ async fn measure_runtime() {
             .await;
         let settled_us = began.elapsed().as_micros();
         if case == "cancel" {
-            assert!(matches!(outcome, RuntimeClientOutcome::Cancelled { .. }));
+            assert!(matches!(outcome, ViewOutcome::Cancelled { .. }));
         } else {
             assert!(
-                matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+                matches!(outcome, ViewOutcome::Completed { .. }),
                 "{outcome:?}"
             );
         }
@@ -331,7 +333,7 @@ async fn measure_runtime() {
     };
     assert_eq!(text, expected);
     let verified_requests = verify_requests(
-        driver.store.clone(),
+        &driver.store,
         &case,
         &workspace,
         "emulator",
@@ -357,7 +359,7 @@ async fn measure_runtime() {
     let closed_footprint = footprint(&root_path);
     lifecycle_sample(&mut lifecycle, "after_driver_drop", lifecycle_began);
     let began = Instant::now();
-    drop(SqliteConversationStore::open(cid.clone(), &database).unwrap());
+    drop(Session::open(cid.clone(), &database).unwrap());
     let final_writer_close_us = began.elapsed().as_micros();
     let checkpoint_footprint = footprint(&root_path);
     let wal = std::path::PathBuf::from(format!("{}-wal", database.display()));
@@ -367,15 +369,10 @@ async fn measure_runtime() {
     }
     lifecycle_sample(&mut lifecycle, "after_final_writer_close", lifecycle_began);
     let began = Instant::now();
-    let reopened = Arc::new(SqliteConversationStore::open_existing(cid, &database).unwrap());
+    let reopened = Arc::new(Session::open_existing(cid, &database).unwrap());
     assert_eq!(reopened.load_canonical().unwrap(), history_messages);
     let reopened_requests = verify_requests(
-        reopened.clone(),
-        &case,
-        &workspace,
-        "emulator",
-        &endpoint,
-        &requests,
+        &reopened, &case, &workspace, "emulator", &endpoint, &requests,
     );
     assert_eq!(
         reopened_requests, verified_requests,
@@ -425,8 +422,8 @@ fn measure_cold_canonical_append() {
 }
 
 fn canonical_append_measurement(cold: bool) {
-    use rustx::message::types::{InboundKind, UserMessageBlock, UserSource};
     use rustx::runtime::identity::{ConversationId, MessageId};
+    use rustx_transcript::message::types::{InboundKind, UserMessageBlock, UserSource};
     let history: usize = std::env::var("RUSTX_BENCH_HISTORY")
         .expect("history size")
         .parse()
@@ -439,7 +436,7 @@ fn canonical_append_measurement(cold: bool) {
     let began = Instant::now();
     let mut lifecycle = Vec::new();
     lifecycle_sample(&mut lifecycle, "before_initialization", began);
-    let store = SqliteConversationStore::open(cid.clone(), &database).unwrap();
+    let store = Session::open(cid.clone(), &database).unwrap();
     let message = |index: usize| {
         MessageBlock::User(UserMessageBlock {
             id: MessageId::new(format!("msg_018f0000-0000-7000-8000-{index:012x}")),
@@ -462,7 +459,7 @@ fn canonical_append_measurement(cold: bool) {
         let message = message(index);
         if cold {
             drop(store.take());
-            store = Some(SqliteConversationStore::open(cid.clone(), &database).unwrap());
+            store = Some(Session::open(cid.clone(), &database).unwrap());
         }
         let before = cold.then(process_sample);
         let start = Instant::now();
@@ -477,7 +474,7 @@ fn canonical_append_measurement(cold: bool) {
     drop(store);
     lifecycle_sample(&mut lifecycle, "after_close", began);
     let closed_footprint = footprint(root.path());
-    let reopened = SqliteConversationStore::open_existing(cid, &database).unwrap();
+    let reopened = Session::open_existing(cid, &database).unwrap();
     assert_eq!(
         reopened.load_canonical().unwrap(),
         (0..history + 32).map(message).collect::<Vec<_>>()

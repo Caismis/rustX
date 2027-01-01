@@ -1,8 +1,11 @@
 use super::{LocalExecutionEndpoint, SettingsError, SourceTarget, bound_discovery, digest};
 use crate::local_runtime::{configuration::UserConfigManager, settings::SourceDirectory};
-use crate::skills::{SkillDiagnostic, SkillDiscoveryOutcome, SkillPackage, SkillSource};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use {
+    crate::skills::{SkillDiagnostic, SkillDiscoveryOutcome, SkillPackage},
+    rustx_packages::skills::source::SkillSource,
+};
 
 pub(super) struct Decision {
     pub(super) paused: bool,

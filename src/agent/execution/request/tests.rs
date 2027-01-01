@@ -1,21 +1,20 @@
-use crate::agent::cancellation::AgentCancellation;
 use crate::agent::execution::AgentExecution;
 use crate::agent::execution::test_fixtures::*;
 use crate::context::ContextRuntime;
-use crate::conversation::ConversationState;
-use crate::durable::JournalStore;
-use crate::durable::RequestStore;
-use crate::events::types::AttemptOutcome;
-use crate::message::types::{MessageBlock, UserContentBlock, UserSource};
-use crate::model::event::ModelEvent;
-use crate::model::finish::ModelFinishReason;
+use rustx_host::cancellation::AgentCancellation;
+use rustx_session::working_set::WorkingSet;
+
 use crate::runtime::identity::{AttemptId, ConversationId};
-use crate::runtime::types::CancellationReason;
 use crate::scripted_suites::common::{capability_lease, tool_runtime, tool_runtime_with_store};
 use crate::scripted_suites::support::audit::runtime_feedback;
 use crate::scripted_suites::support::fake::inbound_message;
 use crate::tools::executor::ToolRegistry;
 use futures_util::future::BoxFuture;
+use rustx_events::types::AttemptOutcome;
+use rustx_model::event::ModelEvent;
+use rustx_transcript::message::types::{MessageBlock, UserContentBlock, UserSource};
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::runtime::types::CancellationReason;
 use std::sync::Arc;
 use tokio::sync::watch;
 
@@ -38,9 +37,11 @@ impl crate::context::ContextContributor for CountingContext {
             Ok(if self.add_message {
                 vec![crate::context::ContextProposal::UserMessage(
                     crate::context::UserMessageProposal {
-                        content: vec![UserContentBlock::Text(crate::message::content::TextBlock {
-                            text: "accepted staged context".to_owned(),
-                        })],
+                        content: vec![UserContentBlock::Text(
+                            rustx_transcript::message::content::TextBlock {
+                                text: "accepted staged context".to_owned(),
+                            },
+                        )],
                     },
                 )]
             } else {
@@ -64,7 +65,7 @@ async fn failed_summary_attempt(
         historical_messages,
         staged_message,
         hard_input_limit,
-        crate::context::ContextErrorKind::SummaryFailed,
+        rustx_model::context::error::ContextErrorKind::SummaryFailed,
     )
     .await
 }
@@ -73,7 +74,7 @@ async fn failed_summary_attempt_with_kind(
     historical_messages: usize,
     staged_message: bool,
     hard_input_limit: u64,
-    failure_kind: crate::context::ContextErrorKind,
+    failure_kind: rustx_model::context::error::ContextErrorKind,
 ) -> (
     crate::scripted_suites::common::DurableExecutionAudit,
     Arc<ScriptedAdapter>,
@@ -95,7 +96,7 @@ async fn failed_summary_attempt_with_feedback(
     historical_messages: usize,
     staged_message: bool,
     hard_input_limit: u64,
-    failure_kind: crate::context::ContextErrorKind,
+    failure_kind: rustx_model::context::error::ContextErrorKind,
     feedback: Option<String>,
     successful_summary: bool,
 ) -> (
@@ -104,9 +105,13 @@ async fn failed_summary_attempt_with_feedback(
     Arc<crate::scripted_suites::support::context::FakeContextSummarizer>,
     Arc<std::sync::atomic::AtomicUsize>,
 ) {
-    use crate::context::{CompactionBudgets, ContextConfig, ContextEngine, ContextError};
     use crate::scripted_suites::support::context::{
         FakeContextSummarizer, FakeSummaryStep, ScriptedEstimator,
+    };
+    use {
+        crate::context::ContextEngine,
+        rustx_model::context::engine::{CompactionBudgets, ContextConfig},
+        rustx_model::context::error::ContextError,
     };
 
     let adapter = Arc::new(ScriptedAdapter::new(vec![workflow_output_turn(
@@ -157,7 +162,7 @@ async fn failed_summary_attempt_with_feedback(
         hard_input_limit + 1,
         1,
     );
-    request.conversation = ConversationState::from_messages(
+    request.conversation = WorkingSet::from_messages(
         (0..historical_messages)
             .map(|index| {
                 MessageBlock::User(inbound_message(
@@ -234,13 +239,16 @@ async fn native_summary_manifest_rollback() {
 
 #[allow(clippy::too_many_lines)]
 async fn native_summary_case(count: usize, reject: Option<&str>) {
-    use crate::context::{CompactionBudgets, ContextConfig, ContextEngine};
-    use crate::durable::SqliteConversationStore;
-    use crate::message::types::ContentBlockIndex;
     use crate::scripted_suites::support::{
         attempt_model_with_window,
         context::ScriptedEstimator,
         fake::{FakeStep, fake_model},
+    };
+    use rustx_session::Session;
+    use rustx_transcript::message::types::ContentBlockIndex;
+    use {
+        crate::context::ContextEngine,
+        rustx_model::context::engine::{CompactionBudgets, ContextConfig},
     };
     let adapter = Arc::new(ScriptedAdapter::new(vec![workflow_output_turn(
         &[],
@@ -257,7 +265,7 @@ async fn native_summary_case(count: usize, reject: Option<&str>) {
     let summary = attempt_model_with_window(model.clone(), "summary-test", 10_000_000, 1024);
     let summarizer = Arc::new(crate::context::ModelBackedSummarizer::new(
         summary.summary_invocation().clone(),
-        crate::model::ModelTimeoutPolicy::default(),
+        rustx_model::deadline::ModelTimeoutPolicy::default(),
         crate::scripted_suites::support::default_monotonic_clock(),
     ));
     let engine = ContextEngine::new(
@@ -278,12 +286,12 @@ async fn native_summary_case(count: usize, reject: Option<&str>) {
     let mut request = request(&adapter);
     request.model = attempt_model_with_window(adapter.clone(), "compaction-test", 1001, 1);
     let history: Vec<_> = provenance_history().into_iter().take(count).collect();
-    request.conversation = ConversationState::from_messages(history.clone()).unwrap();
+    request.conversation = WorkingSet::from_messages(history.clone()).unwrap();
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let id = request.conversation_id.clone();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("conversation.sqlite");
-    let store = Arc::new(SqliteConversationStore::open(id.clone(), &path).unwrap());
+    let store = Arc::new(Session::open(id.clone(), &path).unwrap());
     if let Some(event) = reject {
         store.lock().unwrap().execute_batch(&format!(
             "CREATE TRIGGER fail_manifest AFTER INSERT ON entries WHEN NEW.event_kind='{event}' BEGIN SELECT RAISE(ABORT,'manifest publication failed'); END;"
@@ -318,16 +326,16 @@ async fn native_summary_case(count: usize, reject: Option<&str>) {
     assert_eq!(adapter.requests().len(), usize::from(reject.is_none()));
     drop(result);
     drop(tools);
-    let store = SqliteConversationStore::open_existing(id, &path).unwrap();
+    let store = Session::open_existing(id, &path).unwrap();
     verify_native_manifest(&store, &history, reject, &adapter.requests());
 }
 
-fn assert_no_summary_pages(store: &crate::durable::SqliteConversationStore) {
+fn assert_no_summary_pages(store: &rustx_session::Session) {
     let pages: i64 = store
         .lock()
         .unwrap()
         .query_row(
-            "SELECT count(*) FROM document_revisions WHERE kind='summary_sources'",
+            "SELECT count(*) FROM documents WHERE kind='summary_sources'",
             [],
             |row| row.get(0),
         )
@@ -336,14 +344,13 @@ fn assert_no_summary_pages(store: &crate::durable::SqliteConversationStore) {
 }
 
 fn verify_native_manifest(
-    store: &crate::durable::SqliteConversationStore,
+    store: &rustx_session::Session,
     history: &[MessageBlock],
     reject: Option<&str>,
-    primary: &[crate::model::ModelRequest],
+    primary: &[rustx_model::types::ModelRequest],
 ) {
-    use crate::durable::ProjectionStore;
-    use crate::events::types::RuntimeEvent;
-    use crate::model::auxiliary::{
+    use rustx_events::types::RuntimeEvent;
+    use rustx_model::auxiliary::{
         AuxiliaryCallOutcome, AuxiliaryInputEvidence, AuxiliarySourceManifest,
         AuxiliarySourceRange, AuxiliarySourceRole,
     };
@@ -440,12 +447,14 @@ fn verify_native_manifest(
 }
 
 async fn assert_large_provenance_compacts(mandatory: bool) {
-    use crate::context::{
-        CompactionBudgets, ContextConfig, ContextEngine, DefaultTokenEstimator, TokenEstimator,
-    };
     use crate::runtime::identity::{ToolCallId, ToolId};
     use crate::scripted_suites::support::context::{FakeContextSummarizer, FakeSummaryStep};
-    use crate::tools::types::ToolCall;
+    use rustx_transcript::tools::types::ToolCall;
+    use {
+        crate::context::ContextEngine,
+        rustx_host::tokens::{DefaultTokenEstimator, TokenEstimator},
+        rustx_model::context::engine::{CompactionBudgets, ContextConfig},
+    };
 
     let call = ToolCall {
         id: ToolCallId::new("provenance-call"),
@@ -493,7 +502,7 @@ async fn assert_large_provenance_compacts(mandatory: bool) {
         hard_input_limit + 1,
         1,
     );
-    request.conversation = ConversationState::from_messages(history).unwrap();
+    request.conversation = WorkingSet::from_messages(history).unwrap();
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let tool_runtime = tool_runtime("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
     let lease = capability_lease(tools, &tool_runtime).await.into_lease();
@@ -529,7 +538,7 @@ async fn assert_large_provenance_compacts(mandatory: bool) {
             .iter()
             .filter(|event| matches!(
                 event,
-                crate::events::types::RuntimeEvent::CompactionCompleted { .. }
+                rustx_events::types::RuntimeEvent::CompactionCompleted { .. }
             ))
             .count(),
         1
@@ -558,11 +567,11 @@ async fn optional_summary_failure_reuses_the_once_accepted_staged_context() {
     assert_eq!(invocations.load(Ordering::SeqCst), 1);
     assert_eq!(
         result.projections,
-        [] as [crate::durable::projection::ProjectionCheckpoint; 0]
+        [] as [rustx_session::projection::ProjectionCheckpoint; 0]
     );
     assert!(result.event_history.iter().any(|event| matches!(
         event,
-        crate::events::types::RuntimeEvent::CompactionFailed { .. }
+        rustx_events::types::RuntimeEvent::CompactionFailed { .. }
     )));
     assert!(adapter.requests()[0].messages.iter().any(|message| {
         message.as_canonical().is_some_and(|message| match message {
@@ -580,11 +589,11 @@ async fn summary_failure_cannot_bypass_mandatory_primary_admission() {
     assert_eq!(invocations.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert_eq!(
         result.projections,
-        [] as [crate::durable::projection::ProjectionCheckpoint; 0]
+        [] as [rustx_session::projection::ProjectionCheckpoint; 0]
     );
     assert!(result.event_history.iter().any(|event| matches!(
         event,
-        crate::events::types::RuntimeEvent::CompactionFailed { .. }
+        rustx_events::types::RuntimeEvent::CompactionFailed { .. }
     )));
 }
 
@@ -597,7 +606,7 @@ async fn complete_staged_pressure_is_mandatory_before_the_first_compaction() {
     assert_eq!(invocations.load(Ordering::SeqCst), 1);
     assert_eq!(
         result.projections,
-        [] as [crate::durable::projection::ProjectionCheckpoint; 0]
+        [] as [rustx_session::projection::ProjectionCheckpoint; 0]
     );
     assert_eq!(
         result
@@ -605,7 +614,7 @@ async fn complete_staged_pressure_is_mandatory_before_the_first_compaction() {
             .iter()
             .filter(|event| matches!(
                 event,
-                crate::events::types::RuntimeEvent::CompactionStarted { .. }
+                rustx_events::types::RuntimeEvent::CompactionStarted { .. }
             ))
             .count(),
         1
@@ -614,8 +623,8 @@ async fn complete_staged_pressure_is_mandatory_before_the_first_compaction() {
 
 #[tokio::test]
 async fn a_failed_optional_summary_does_not_reject_exact_hard_limit_equality() {
-    use crate::context::TokenEstimator;
     use crate::scripted_suites::support::context::ScriptedEstimator;
+    use rustx_host::tokens::TokenEstimator;
 
     let hard_input_limit = 200;
     let (result, adapter, summarizer, _) = failed_summary_attempt(4, false, hard_input_limit).await;
@@ -627,17 +636,17 @@ async fn a_failed_optional_summary_does_not_reject_exact_hard_limit_equality() {
     );
     assert_eq!(summarizer.requests().len(), 1);
     assert!(result.event_history.iter().any(|event| matches!(event,
-        crate::events::types::RuntimeEvent::CompactionFailed { error, .. }
+        rustx_events::types::RuntimeEvent::CompactionFailed { error, .. }
             if error.contains("summary service unavailable"))));
     assert_eq!(
         result.projections,
-        [] as [crate::durable::projection::ProjectionCheckpoint; 0]
+        [] as [rustx_session::projection::ProjectionCheckpoint; 0]
     );
 }
 
 #[tokio::test]
 async fn optional_compaction_cannot_continue_after_cancellation_or_durable_failure() {
-    use crate::context::ContextErrorKind;
+    use rustx_model::context::error::ContextErrorKind;
     for kind in [
         ContextErrorKind::Cancelled,
         ContextErrorKind::AuxiliaryDurabilityFailed,
@@ -648,13 +657,13 @@ async fn optional_compaction_cannot_continue_after_cancellation_or_durable_failu
         assert_eq!(adapter.request_count(), 0, "{kind:?}");
         assert_eq!(
             result.projections,
-            [] as [crate::durable::projection::ProjectionCheckpoint; 0]
+            [] as [rustx_session::projection::ProjectionCheckpoint; 0]
         );
         if kind == ContextErrorKind::Cancelled {
             assert!(matches!(result.outcome, AttemptOutcome::Cancelled { .. }));
             assert!(!result.event_history.iter().any(|event| matches!(
                 event,
-                crate::events::types::RuntimeEvent::CompactionFailed { .. }
+                rustx_events::types::RuntimeEvent::CompactionFailed { .. }
             )));
             assert_eq!(
                 result
@@ -662,14 +671,14 @@ async fn optional_compaction_cannot_continue_after_cancellation_or_durable_failu
                     .iter()
                     .filter(|event| matches!(
                         event,
-                        crate::events::types::RuntimeEvent::CompactionCancelled { .. }
+                        rustx_events::types::RuntimeEvent::CompactionCancelled { .. }
                     ))
                     .count(),
                 1
             );
             assert!(matches!(
                 result.event_history.last(),
-                Some(crate::events::types::RuntimeEvent::AttemptCancelled { .. })
+                Some(rustx_events::types::RuntimeEvent::AttemptCancelled { .. })
             ));
         } else {
             assert!(matches!(result.outcome, AttemptOutcome::Failed { .. }));
@@ -679,7 +688,7 @@ async fn optional_compaction_cannot_continue_after_cancellation_or_durable_failu
 
 #[tokio::test]
 async fn optional_planning_failure_and_exhausted_summary_can_preserve_a_fitting_request() {
-    use crate::context::ContextErrorKind;
+    use rustx_model::context::error::ContextErrorKind;
     for kind in [
         ContextErrorKind::SummaryOutputExhausted,
         ContextErrorKind::CannotFit,
@@ -696,7 +705,7 @@ async fn optional_planning_failure_and_exhausted_summary_can_preserve_a_fitting_
         assert_eq!(adapter.request_count(), 1, "{kind:?}");
         assert_eq!(
             result.projections,
-            [] as [crate::durable::projection::ProjectionCheckpoint; 0]
+            [] as [rustx_session::projection::ProjectionCheckpoint; 0]
         );
     }
 }
@@ -713,15 +722,15 @@ async fn proactive_pressure_without_eligible_history_keeps_the_fitting_staged_re
     assert_eq!(invocations.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert_eq!(
         result.projections,
-        [] as [crate::durable::projection::ProjectionCheckpoint; 0]
+        [] as [rustx_session::projection::ProjectionCheckpoint; 0]
     );
     assert!(result.event_history.iter().any(|event| matches!(
         event,
-        crate::events::types::RuntimeEvent::CompactionSkipped { .. }
+        rustx_events::types::RuntimeEvent::CompactionSkipped { .. }
     )));
     assert!(!result.event_history.iter().any(|event| matches!(
         event,
-        crate::events::types::RuntimeEvent::CompactionFailed { .. }
+        rustx_events::types::RuntimeEvent::CompactionFailed { .. }
     )));
 }
 
@@ -732,7 +741,7 @@ async fn proactive_pressure_prices_frozen_request_only_feedback() {
         2,
         false,
         160,
-        crate::context::ContextErrorKind::SummaryFailed,
+        rustx_model::context::error::ContextErrorKind::SummaryFailed,
         Some(feedback.clone()),
         false,
     )
@@ -760,7 +769,7 @@ async fn proactive_pressure_prices_frozen_request_only_feedback() {
             2,
             false,
             160,
-            crate::context::ContextErrorKind::SummaryFailed,
+            rustx_model::context::error::ContextErrorKind::SummaryFailed,
             None,
             false,
         )
@@ -782,7 +791,7 @@ async fn fixed_request_only_feedback_cannot_activate_an_inadmissible_checkpoint(
         2,
         false,
         110,
-        crate::context::ContextErrorKind::SummaryFailed,
+        rustx_model::context::error::ContextErrorKind::SummaryFailed,
         Some("x".repeat(512)),
         true,
     )
@@ -802,9 +811,12 @@ async fn fixed_request_only_feedback_cannot_activate_an_inadmissible_checkpoint(
 
 #[tokio::test]
 async fn workflow_output_tool_is_priced_before_checkpoint_activation() {
-    use crate::context::{CompactionBudgets, ContextConfig, ContextEngine};
     use crate::scripted_suites::support::context::{
         FakeContextSummarizer, FakeSummaryStep, ScriptedEstimator,
+    };
+    use {
+        crate::context::ContextEngine,
+        rustx_model::context::engine::{CompactionBudgets, ContextConfig},
     };
 
     let adapter = Arc::new(ScriptedAdapter::new(vec![workflow_output_turn(
@@ -836,9 +848,11 @@ async fn workflow_output_tool_is_priced_before_checkpoint_activation() {
         111,
         1,
     );
-    request.conversation = ConversationState::from_messages(vec![MessageBlock::User(
-        inbound_message("workflow-history", "old history", UserSource::Human),
-    )])
+    request.conversation = WorkingSet::from_messages(vec![MessageBlock::User(inbound_message(
+        "workflow-history",
+        "old history",
+        UserSource::Human,
+    ))])
     .unwrap();
     let latch = Arc::new(
         crate::runtime::workflow::WorkflowOutputLatch::new(serde_json::json!({
@@ -848,7 +862,9 @@ async fn workflow_output_tool_is_priced_before_checkpoint_activation() {
         .unwrap(),
     );
     let mut policy = crate::scripted_suites::support::default_execution_policy();
-    policy.workflow_output = Some(latch);
+    policy.role = crate::runtime::ConversationRole::WorkflowAgentRun {
+        output: Some(latch),
+    };
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let tool_runtime = tool_runtime("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
     let lease = capability_lease(ToolRegistry::new(), &tool_runtime)
@@ -883,10 +899,13 @@ async fn workflow_output_tool_is_priced_before_checkpoint_activation() {
 
 #[tokio::test]
 async fn overflow_recovery_keeps_request_only_feedback_in_the_compaction_fit() {
-    use crate::context::{CompactionBudgets, ContextConfig, ContextEngine};
-    use crate::model::{ModelError, ModelErrorKind, ModelRetryDisposition};
     use crate::scripted_suites::support::context::{
         FakeContextSummarizer, FakeSummaryStep, ScriptedEstimator,
+    };
+    use rustx_model::error::{ModelError, ModelErrorKind, ModelRetryDisposition};
+    use {
+        crate::context::ContextEngine,
+        rustx_model::context::engine::{CompactionBudgets, ContextConfig},
     };
 
     let adapter = Arc::new(ScriptedAdapter::new(vec![vec![
@@ -930,9 +949,11 @@ async fn overflow_recovery_keeps_request_only_feedback_in_the_compaction_fit() {
         201,
         1,
     );
-    request.conversation = ConversationState::from_messages(vec![MessageBlock::User(
-        inbound_message("overflow-history", "old history", UserSource::Human),
-    )])
+    request.conversation = WorkingSet::from_messages(vec![MessageBlock::User(inbound_message(
+        "overflow-history",
+        "old history",
+        UserSource::Human,
+    ))])
     .unwrap();
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let tool_runtime = tool_runtime("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
@@ -1001,9 +1022,11 @@ impl crate::context::ContextContributor for AwaitingContributor {
                 .expect("contributor release channel stays open");
             Ok(vec![crate::context::ContextProposal::UserMessage(
                 crate::context::UserMessageProposal {
-                    content: vec![UserContentBlock::Text(crate::message::content::TextBlock {
-                        text: "awaited proposal".to_owned(),
-                    })],
+                    content: vec![UserContentBlock::Text(
+                        rustx_transcript::message::content::TextBlock {
+                            text: "awaited proposal".to_owned(),
+                        },
+                    )],
                 },
             )])
         })
@@ -1013,12 +1036,14 @@ impl crate::context::ContextContributor for AwaitingContributor {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[allow(clippy::too_many_lines)]
 async fn complete_context_assembly_precedes_any_compaction_activation() {
-    use crate::context::{
-        CompactionBudgets, ContextConfig, ContextEngine, ContextError, ContextErrorKind,
-    };
-    use crate::events::types::RuntimeEvent;
     use crate::scripted_suites::support::context::{
         FakeContextSummarizer, FakeSummaryStep, ScriptedEstimator,
+    };
+    use rustx_events::types::RuntimeEvent;
+    use {
+        crate::context::ContextEngine,
+        rustx_model::context::engine::{CompactionBudgets, ContextConfig},
+        rustx_model::context::error::{ContextError, ContextErrorKind},
     };
 
     let adapter = Arc::new(ScriptedAdapter::new(vec![workflow_output_turn(
@@ -1069,7 +1094,7 @@ async fn complete_context_assembly_precedes_any_compaction_activation() {
         111,
         1,
     );
-    request.conversation = ConversationState::from_messages(
+    request.conversation = WorkingSet::from_messages(
         (0..3)
             .map(|index| {
                 MessageBlock::User(inbound_message(
@@ -1127,12 +1152,15 @@ async fn complete_context_assembly_precedes_any_compaction_activation() {
     reason = "exercise native Summary settlement and live observation in one ordered scenario"
 )]
 async fn accepted_chunk_is_published_live_before_later_cancellation() {
-    use crate::context::{CompactionBudgets, ContextConfig, ContextEngine};
-    use crate::events::types::RuntimeEvent;
-    use crate::message::types::ContentBlockIndex;
     use crate::scripted_suites::support::{
         context::ScriptedEstimator,
         fake::{FakeStep, fake_model},
+    };
+    use rustx_events::types::RuntimeEvent;
+    use rustx_transcript::message::types::ContentBlockIndex;
+    use {
+        crate::context::ContextEngine,
+        rustx_model::context::engine::{CompactionBudgets, ContextConfig},
     };
 
     let adapter = Arc::new(ScriptedAdapter::new(vec![workflow_output_turn(
@@ -1165,7 +1193,7 @@ async fn accepted_chunk_is_published_live_before_later_cancellation() {
     .clone();
     let summarizer = Arc::new(crate::context::ModelBackedSummarizer::new(
         summary_invocation.clone(),
-        crate::model::ModelTimeoutPolicy::default(),
+        rustx_model::deadline::ModelTimeoutPolicy::default(),
         crate::scripted_suites::support::default_monotonic_clock(),
     ));
     let engine = ContextEngine::new(
@@ -1184,7 +1212,7 @@ async fn accepted_chunk_is_published_live_before_later_cancellation() {
         111,
         1,
     );
-    request.conversation = ConversationState::from_messages(
+    request.conversation = WorkingSet::from_messages(
         (0..2)
             .map(|index| {
                 MessageBlock::User(inbound_message(
@@ -1196,10 +1224,9 @@ async fn accepted_chunk_is_published_live_before_later_cancellation() {
             .collect::<Vec<_>>(),
     )
     .unwrap();
-    let selected: crate::model::SelectedModelInput = request
+    let selected: rustx_model::selected_input::SelectedModelInput = request
         .conversation
-        .ledger()
-        .audit_records()
+        .active_messages()
         .into_iter()
         .map(Into::into)
         .collect::<Vec<_>>()
@@ -1310,11 +1337,11 @@ async fn cancellation_during_awaited_context_assembly_commits_nothing() {
         .expect("register awaited contributor");
     let request = request(&adapter);
     let runtime = ContextRuntime::for_attempt_with_assembly(
-        Arc::new(crate::context::DefaultTokenEstimator),
+        Arc::new(rustx_host::tokens::DefaultTokenEstimator),
         Some(crate::context::AgentStatusEngine::default()),
         assembly,
         &request.model,
-        crate::model::ModelTimeoutPolicy::default(),
+        rustx_model::deadline::ModelTimeoutPolicy::default(),
         crate::scripted_suites::support::default_monotonic_clock(),
     )
     .expect("valid context runtime");
@@ -1354,7 +1381,7 @@ async fn cancellation_during_awaited_context_assembly_commits_nothing() {
     );
     assert!(matches!(
         result.outcome,
-        crate::events::types::AttemptOutcome::Cancelled {
+        rustx_events::types::AttemptOutcome::Cancelled {
             reason: CancellationReason::UserRequested
         }
     ));
@@ -1364,19 +1391,19 @@ async fn cancellation_during_awaited_context_assembly_commits_nothing() {
     );
     assert_eq!(
         result.conversation.revision(),
-        crate::conversation::SurfaceRevision::INITIAL
+        rustx_session::working_set::SurfaceRevision::INITIAL
     );
     assert_eq!(
         result.messages(),
-        [] as [crate::message::types::MessageBlock; 0]
+        [] as [rustx_transcript::message::types::MessageBlock; 0]
     );
     assert_eq!(adapter.request_count(), 0);
 }
 
 mod scale {
     use super::*;
-    use crate::durable::CanonicalStore;
-    use crate::durable::sqlite::request::snapshot::take_request_input_reconstructions;
+
+    use rustx_session::sqlite::request::snapshot::take_request_input_reconstructions;
 
     #[tokio::test]
     async fn full_agent_plain_text_append_reuses_native_input_at_100_300_1000() {
@@ -1386,7 +1413,7 @@ mod scale {
                 workflow_output_turn(&[], Some("new original response")),
             ]));
             let store = Arc::new(
-                crate::durable::SqliteConversationStore::in_memory(ConversationId::new(
+                rustx_session::Session::in_memory(ConversationId::new(
                     "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
                 ))
                 .unwrap(),
@@ -1405,7 +1432,7 @@ mod scale {
                 })
                 .collect();
             let mut first = request(&adapter);
-            first.conversation = ConversationState::from_messages(canonical.clone()).unwrap();
+            first.conversation = WorkingSet::from_messages(canonical.clone()).unwrap();
             let lease = capability_lease(ToolRegistry::new(), &tool_runtime)
                 .await
                 .into_lease();
@@ -1436,9 +1463,9 @@ mod scale {
             let lease = capability_lease(ToolRegistry::new(), &tool_runtime)
                 .await
                 .into_lease();
-            crate::model::selected_input::take_preparation_visits();
-            crate::model::selected_input::take_materialized_items();
-            crate::model::selected_input::take_hash_work();
+            rustx_model::selected_input::take_preparation_visits();
+            rustx_model::selected_input::take_materialized_items();
+            rustx_model::selected_input::take_hash_work();
             take_request_input_reconstructions();
             let execution = AgentExecution::new(
                 second,
@@ -1451,9 +1478,9 @@ mod scale {
             )
             .unwrap();
             let result = execution.run().await;
-            let visits = crate::model::selected_input::take_preparation_visits();
-            let materialized = crate::model::selected_input::take_materialized_items();
-            let hashes = crate::model::selected_input::take_hash_work();
+            let visits = rustx_model::selected_input::take_preparation_visits();
+            let materialized = rustx_model::selected_input::take_materialized_items();
+            let hashes = rustx_model::selected_input::take_hash_work();
             let reconstruction = take_request_input_reconstructions();
             assert!(
                 matches!(result.outcome, AttemptOutcome::Completed { .. }),
@@ -1484,21 +1511,20 @@ mod scale {
 }
 
 fn assert_full_agent_input_oracle(
-    store: &crate::durable::SqliteConversationStore,
+    store: &rustx_session::Session,
     adapter: &Arc<ScriptedAdapter>,
     canonical: &[MessageBlock],
     delta: &MessageBlock,
     count: usize,
 ) {
-    use crate::durable::ObservationStore;
-    use crate::events::types::RuntimeEvent;
     use crate::observation::trace::TraceRequestInputRelation;
+    use rustx_events::types::RuntimeEvent;
 
     let requests = adapter.requests();
     let actual = requests.last().unwrap();
     assert_eq!(
         actual.messages.range(0..count).to_vec(),
-        crate::model::input::canonical_input(canonical)
+        rustx_model::input::canonical_input(canonical)
     );
     assert!(
         actual
@@ -1560,9 +1586,12 @@ fn reminder_compaction_runtime(
     hard_input_limit: u64,
     invocations: Arc<std::sync::atomic::AtomicUsize>,
 ) -> ContextRuntime {
-    use crate::context::{CompactionBudgets, ContextConfig, ContextEngine};
     use crate::scripted_suites::support::context::{
         FakeContextSummarizer, FakeSummaryStep, ScriptedEstimator,
+    };
+    use {
+        crate::context::ContextEngine,
+        rustx_model::context::engine::{CompactionBudgets, ContextConfig},
     };
     let mut assembly = crate::context::ContextAssembly::new();
     assembly
@@ -1617,7 +1646,7 @@ async fn automatic_compaction_reminder_case(
         hard_input_limit + 1,
         1,
     );
-    first.conversation = ConversationState::from_messages(
+    first.conversation = WorkingSet::from_messages(
         (0..if mandatory { 13 } else { 11 })
             .map(|index| {
                 MessageBlock::User(inbound_message(
@@ -1793,7 +1822,7 @@ async fn automatic_compaction_reminder_case(
             .iter()
             .all(|request| request.effective_system_prompt == requests[0].effective_system_prompt)
     );
-    let reminder_count = |request: &crate::model::ModelRequest| {
+    let reminder_count = |request: &rustx_model::types::ModelRequest| {
         request
             .messages
             .iter()
@@ -1846,32 +1875,34 @@ async fn automatic_compaction_reuses_already_staged_native_reminder() {
 
 #[tokio::test]
 async fn prospective_compaction_reminder_is_priced_before_checkpoint_activation() {
-    use crate::context::TokenEstimator;
     use crate::scripted_suites::support::context::ScriptedEstimator;
+    use rustx_host::tokens::TokenEstimator;
 
     let estimator = ScriptedEstimator::new(50, 10, 0);
     let minimum_candidate = vec![
         crate::context::planning::minimum_summary(),
-        crate::model::ModelInputMessage::Canonical(MessageBlock::User(inbound_message(
+        rustx_model::input::ModelInputMessage::Canonical(MessageBlock::User(inbound_message(
             "prospective-staged",
             "accepted staged context",
             UserSource::Human,
         ))),
     ];
     let hard_input_limit = estimator.estimate_input(&minimum_candidate, "", &[]);
-    let reminder = crate::runtime::permission::permission_reminder_text(
-        crate::runtime::ApprovalMode::FullAccess,
+    let reminder = rustx_transcript::runtime::permission::reminder::permission_reminder_text(
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
     );
     let mut with_reminder = minimum_candidate.clone();
-    with_reminder.push(crate::model::ModelInputMessage::Canonical(
-        MessageBlock::User(crate::message::types::UserMessageBlock {
+    with_reminder.push(rustx_model::input::ModelInputMessage::Canonical(
+        MessageBlock::User(rustx_transcript::message::types::UserMessageBlock {
             id: crate::runtime::identity::MessageId::new("prospective-native-reminder"),
-            content: vec![UserContentBlock::Text(crate::message::content::TextBlock {
-                text: format!("<system-reminder>\n{reminder}\n</system-reminder>"),
-            })],
+            content: vec![UserContentBlock::Text(
+                rustx_transcript::message::content::TextBlock {
+                    text: format!("<system-reminder>\n{reminder}\n</system-reminder>"),
+                },
+            )],
             source: UserSource::Runtime,
-            kind: crate::message::types::InboundKind::Context(
-                crate::message::types::ContextKind::NativeEnvironment,
+            kind: rustx_transcript::message::types::InboundKind::Context(
+                rustx_transcript::message::types::ContextKind::NativeEnvironment,
             ),
             timestamp: None,
         }),
@@ -1881,7 +1912,7 @@ async fn prospective_compaction_reminder_is_priced_before_checkpoint_activation(
         3,
         true,
         hard_input_limit,
-        crate::context::ContextErrorKind::SummaryFailed,
+        rustx_model::context::error::ContextErrorKind::SummaryFailed,
         None,
         true,
     )

@@ -2,14 +2,20 @@ use super::{ApplyUnit, Fixture, UnitApplication, applied, bounded};
 use crate::local_runtime::configuration::settings::SourceTarget;
 use crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint;
 use crate::local_runtime::session_runtime_manager::RetainedPlugin;
-use crate::plugins::{PluginCacheKey, PluginRef, PluginRelease, force_local_plugin_refresh};
-use crate::runtime::{CancellationSignal, RuntimeResourceSnapshot};
 use rustx_execution_protocol::skills::PLUGIN_DATA;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
+use {
+    crate::plugins::{PluginCacheKey, force_local_plugin_refresh},
+    rustx_declarations::plugins::{PluginRef, PluginRelease},
+};
+use {
+    crate::runtime::RuntimeResourceSnapshot,
+    rustx_transcript::runtime::cancellation::CancellationSignal,
+};
 
 const SCRIPT: &str = r"#!/usr/bin/env python3
 import json
@@ -139,8 +145,8 @@ async fn prepare_plugin(fixture: &Fixture) -> crate::runtime::workflow::Invocati
     crate::runtime::workflow::InvocationResources::prepare(
         runtime.capability(),
         &resources,
-        &crate::runtime::workflow::WorkflowId::parse("inspect_plugin").unwrap(),
-        crate::runtime::ApprovalMode::FullAccess,
+        &rustx_transcript::runtime::workflow::WorkflowId::parse("inspect_plugin").unwrap(),
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
         &CancellationSignal::new(),
     )
     .await
@@ -184,12 +190,12 @@ async fn invoke(
     fixture: &Fixture,
     resources: &RuntimeResourceSnapshot,
     arguments: serde_json::Value,
-) -> crate::tools::types::ToolExecutionResult {
-    use crate::tools::executor::{ProgressReporter, ToolExecutionContext};
-    use crate::tools::types::{ToolInvocation, ToolInvocationId, ToolInvocationMode};
+) -> rustx_transcript::tools::types::ToolExecutionResult {
+    use rustx_transcript::tools::types::{ToolInvocation, ToolInvocationId, ToolInvocationMode};
+    use {crate::tools::executor::ToolExecutionContext, rustx_host::tools::ProgressReporter};
     struct Silent;
     impl ProgressReporter for Silent {
-        fn report(&self, _: crate::tools::types::ToolProgress) {}
+        fn report(&self, _: rustx_transcript::tools::types::ToolProgress) {}
     }
     let runtime = fixture
         .manager
@@ -207,9 +213,9 @@ async fn invoke(
     let context = ToolExecutionContext::new(
         tools.conversation_id(),
         None,
-        crate::runtime::ExecutionCancellation::detached(
+        rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
             CancellationSignal::new(),
-            crate::runtime::types::CancellationReason::UserRequested,
+            rustx_transcript::runtime::types::CancellationReason::UserRequested,
         ),
         tools.workspace(),
         &Silent,
@@ -424,11 +430,11 @@ async fn plug641_p3_version_and_force_move_directory_and_adopted_binding() {
         let current = Box::pin(invoke(&fixture, &forced, serde_json::json!({}))).await;
         assert!(matches!(
             old.status,
-            crate::tools::types::ToolExecutionStatus::Failed { .. }
+            rustx_transcript::tools::types::ToolExecutionStatus::Failed { .. }
         ));
         assert_eq!(
             current.status,
-            crate::tools::types::ToolExecutionStatus::Success
+            rustx_transcript::tools::types::ToolExecutionStatus::Success
         );
         assert_eq!(
             std::fs::read_to_string(data.join("calls")).unwrap(),
@@ -701,7 +707,7 @@ async fn plug641_p3_uncertain_disconnect_never_replays_call() {
         assert!(
             matches!(
                 result.status,
-                crate::tools::types::ToolExecutionStatus::OutcomeUnknown { .. }
+                rustx_transcript::tools::types::ToolExecutionStatus::OutcomeUnknown { .. }
             ),
             "{result:?}"
         );
@@ -790,7 +796,7 @@ exec "$bin/client" "$@"
         let result = Box::pin(invoke(&fixture, &snapshot, serde_json::json!({}))).await;
         assert_eq!(
             result.status,
-            crate::tools::types::ToolExecutionStatus::Success,
+            rustx_transcript::tools::types::ToolExecutionStatus::Success,
             "{result:?}"
         );
         assert!(

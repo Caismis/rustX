@@ -71,6 +71,7 @@
     "method": "context/compact",
     "params": {
       "target": {
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
         "session_id": "ses_00000000-0000-7000-8000-000000000001",
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "runtime_incarnation": "9007199254740993",
@@ -138,18 +139,6 @@
   },
   {
     "jsonrpc": "2.0",
-    "id": "first-submission-create",
-    "method": "thread/start",
-    "params": {
-      "dynamicTools": [],
-      "settings": {
-        "cwd": "/workspace"
-      },
-      "submission": true
-    }
-  },
-  {
-    "jsonrpc": "2.0",
     "id": "explicit-initialization-retry",
     "method": "session/retryInitialization",
     "params": {
@@ -168,18 +157,28 @@
   },
   {
     "jsonrpc": "2.0",
-    "id": "first-submission-before-attachment",
-    "method": "session/submissionIntent",
-    "params": {
-      "session_id": "ses_00000000-0000-7000-8000-000000000001",
-      "node_id": "node_00000000-0000-7000-8000-000000000001"
+    "id": "explicit-node-initialization-retry",
+    "result": {
+      "type": "initialization_retry_accepted"
     }
   },
   {
     "jsonrpc": "2.0",
-    "id": "first-submission-before-attachment",
-    "result": {
-      "type": "submission_intent_accepted"
+    "id": "send-before-attachment",
+    "method": "turn/start",
+    "params": {
+      "target": {
+        "session_id": "ses_00000000-0000-7000-8000-000000000001",
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
+        "conversation_id": "conv_00000000-0000-7000-8000-000000000001"
+      },
+      "inputId": "send-before-attachment",
+      "content": [
+        {
+          "type": "text",
+          "text": "Hello"
+        }
+      ]
     }
   },
   {
@@ -265,7 +264,7 @@
     "id": "initialize-fixture",
     "method": "initialize",
     "params": {
-      "protocol_version": 108,
+      "protocol_version": 109,
       "client": {
         "name": "fixture-client",
         "version": "1"
@@ -283,7 +282,7 @@
     "result": {
       "type": "initialized",
       "authority_id": "fixture-app-server-authority",
-      "protocol_version": 108,
+      "protocol_version": 109,
       "capabilities": {
         "upload_policy": {
           "max_concurrent_transfers": 2,
@@ -351,6 +350,7 @@
     "params": {
       "registration_id": "registration_fixture",
       "target": {
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
         "session_id": "ses_00000000-0000-7000-8000-000000000001",
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "runtime_incarnation": "9007199254740993",
@@ -641,6 +641,7 @@
     "method": "session/closed",
     "params": {
       "target": {
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
         "session_id": "ses_00000000-0000-7000-8000-000000000001",
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "runtime_incarnation": "9007199254740993",
@@ -663,7 +664,7 @@
         "active_conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "node_count": 1
       },
-      "idle_history": true
+      "idle_history_generation": "1"
     }
   },
   {
@@ -738,6 +739,7 @@
     "method": "artifact/read",
     "params": {
       "target": {
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
         "session_id": "ses_00000000-0000-7000-8000-000000000001",
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "runtime_incarnation": "9007199254740993",
@@ -752,6 +754,7 @@
     "method": "session/uploadStatus",
     "params": {
       "target": {
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
         "session_id": "ses_00000000-0000-7000-8000-000000000001",
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "runtime_incarnation": "9007199254740993",
@@ -766,6 +769,7 @@
     "method": "session/uploadPrepare",
     "params": {
       "target": {
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
         "session_id": "ses_00000000-0000-7000-8000-000000000001",
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "runtime_incarnation": "9007199254740993",
@@ -786,6 +790,7 @@
     "method": "session/subscribe",
     "params": {
       "target": {
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
         "session_id": "ses_00000000-0000-7000-8000-000000000001",
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "runtime_incarnation": "9007199254740993",
@@ -800,6 +805,7 @@
     "method": "session/trace",
     "params": {
       "target": {
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
         "session_id": "ses_00000000-0000-7000-8000-000000000001",
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "runtime_incarnation": "9007199254740993",
@@ -816,6 +822,7 @@
     "method": "fs/readToolFile",
     "params": {
       "target": {
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
         "session_id": "ses_00000000-0000-7000-8000-000000000001",
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "runtime_incarnation": "9007199254740993",
@@ -843,6 +850,7 @@
     "method": "session/traceLocateTool",
     "params": {
       "target": {
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
         "session_id": "ses_00000000-0000-7000-8000-000000000001",
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "runtime_incarnation": "9007199254740993",
@@ -887,6 +895,7 @@
     "method": "agent/traceLocateTool",
     "params": {
       "target": {
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
         "session_id": "ses_00000000-0000-7000-8000-000000000001",
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "runtime_incarnation": "9007199254740993",
@@ -942,6 +951,7 @@
     "method": "session/setModel",
     "params": {
       "target": {
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
         "session_id": "ses_00000000-0000-7000-8000-000000000001",
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "runtime_incarnation": "9007199254740993",
@@ -967,6 +977,7 @@
     "method": "session/selectModel",
     "params": {
       "target": {
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
         "session_id": "ses_00000000-0000-7000-8000-000000000001",
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "runtime_incarnation": "9007199254740993",
@@ -996,6 +1007,7 @@
     "method": "conversation/changes",
     "params": {
       "target": {
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
         "session_id": "ses_00000000-0000-7000-8000-000000000001",
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "runtime_incarnation": "9007199254740993",
@@ -1011,6 +1023,7 @@
     "method": "conversation/changeDiff",
     "params": {
       "target": {
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
         "session_id": "ses_00000000-0000-7000-8000-000000000001",
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "runtime_incarnation": "9007199254740993",
@@ -1023,8 +1036,19 @@
   {
     "jsonrpc": "2.0",
     "id": "exact-u64",
+    "method": "session/forkReceipt",
+    "params": {
+      "session_id": "ses_00000000-0000-7000-8000-000000000001",
+      "correlation": "d18e994c-ec7c-4918-b6ed-fe7ad0340c91"
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "exact-u64",
     "method": "thread/fork",
     "params": {
+      "numbered_title": false,
+      "correlation": "d18e994c-ec7c-4918-b6ed-fe7ad0340c91",
       "session_id": "ses_00000000-0000-7000-8000-000000000001",
       "node_id": null,
       "surface_revision": "9007199254740993",
@@ -1038,14 +1062,30 @@
   {
     "jsonrpc": "2.0",
     "id": "exact-u64",
-    "method": "session/messageBoundary",
+    "method": "session/branchReceipt",
     "params": {
       "session_id": "ses_00000000-0000-7000-8000-000000000001",
-      "node_id": "node_01942a9d-1800-7000-8000-000000000002",
+      "correlation": "retry-1"
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "exact-u64",
+    "method": "session/submitBranch",
+    "params": {
+      "target": {
+        "session_id": "ses_00000000-0000-7000-8000-000000000001",
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
+        "conversation_id": "conv_00000000-0000-7000-8000-000000000001"
+      },
+      "ownership_generation": "1",
+      "surface_revision": null,
       "boundary": {
         "type": "by_ledger_position",
         "position": 128
-      }
+      },
+      "correlation": "retry-1",
+      "replacement": "Revised"
     }
   },
   {
@@ -1065,6 +1105,7 @@
     "method": "inbound/edit",
     "params": {
       "target": {
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
         "session_id": "ses_00000000-0000-7000-8000-000000000001",
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "runtime_incarnation": "9007199254740993",
@@ -1084,6 +1125,7 @@
     "method": "inbound/remove",
     "params": {
       "target": {
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
         "session_id": "ses_00000000-0000-7000-8000-000000000001",
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "runtime_incarnation": "9007199254740993",
@@ -1101,6 +1143,7 @@
     "method": "inbound/steer",
     "params": {
       "target": {
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
         "session_id": "ses_00000000-0000-7000-8000-000000000001",
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "runtime_incarnation": "9007199254740993",
@@ -1122,6 +1165,7 @@
     "method": "inbound/steer",
     "params": {
       "target": {
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
         "session_id": "ses_00000000-0000-7000-8000-000000000001",
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "runtime_incarnation": "9007199254740993",
@@ -1140,6 +1184,7 @@
     "method": "job/supervised",
     "params": {
       "target": {
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
         "session_id": "ses_00000000-0000-7000-8000-000000000001",
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "runtime_incarnation": "9007199254740993",
@@ -1154,6 +1199,7 @@
     "method": "job/output",
     "params": {
       "target": {
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
         "session_id": "ses_00000000-0000-7000-8000-000000000001",
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "runtime_incarnation": "9007199254740993",
@@ -1170,6 +1216,7 @@
     "method": "job/kill",
     "params": {
       "target": {
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
         "session_id": "ses_00000000-0000-7000-8000-000000000001",
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "runtime_incarnation": "9007199254740993",
@@ -1185,6 +1232,7 @@
     "method": "agent/statistics",
     "params": {
       "target": {
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
         "session_id": "ses_00000000-0000-7000-8000-000000000001",
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "runtime_incarnation": "9007199254740993",
@@ -1199,6 +1247,7 @@
     "method": "agent/trace",
     "params": {
       "target": {
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
         "session_id": "ses_00000000-0000-7000-8000-000000000001",
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "runtime_incarnation": "9007199254740993",
@@ -1216,6 +1265,7 @@
     "method": "agent/traceDetail",
     "params": {
       "target": {
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
         "session_id": "ses_00000000-0000-7000-8000-000000000001",
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "runtime_incarnation": "9007199254740993",
@@ -1231,6 +1281,7 @@
     "method": "agent/transcript",
     "params": {
       "target": {
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
         "session_id": "ses_00000000-0000-7000-8000-000000000001",
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "runtime_incarnation": "9007199254740993",
@@ -1251,6 +1302,7 @@
     "method": "agent/turns",
     "params": {
       "target": {
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
         "session_id": "ses_00000000-0000-7000-8000-000000000001",
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "runtime_incarnation": "9007199254740993",
@@ -1267,6 +1319,7 @@
     "method": "goal/control",
     "params": {
       "target": {
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
         "session_id": "ses_00000000-0000-7000-8000-000000000001",
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "runtime_incarnation": "9007199254740993",
@@ -1582,6 +1635,7 @@
     "params": {
       "registration_id": "registration_fixture",
       "target": {
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
         "session_id": "ses_00000000-0000-7000-8000-000000000001",
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "runtime_incarnation": "9007199254740993",
@@ -6456,6 +6510,7 @@
     "method": "session/traceLocateWorkflow",
     "params": {
       "target": {
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
         "session_id": "ses_00000000-0000-7000-8000-000000000001",
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "runtime_incarnation": "9007199254740993",
@@ -6477,6 +6532,7 @@
     "method": "agent/traceLocateWorkflow",
     "params": {
       "target": {
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
         "session_id": "ses_00000000-0000-7000-8000-000000000001",
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "runtime_incarnation": "9007199254740993",
@@ -6507,6 +6563,7 @@
     "method": "conversation/workflowRunSnapshotHeader",
     "params": {
       "target": {
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
         "session_id": "ses_00000000-0000-7000-8000-000000000001",
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "runtime_incarnation": "9007199254740993",
@@ -6563,6 +6620,7 @@
     "method": "conversation/workflowRunSnapshotChunk",
     "params": {
       "target": {
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
         "session_id": "ses_00000000-0000-7000-8000-000000000001",
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "runtime_incarnation": "9007199254740993",
@@ -6665,6 +6723,7 @@
     "method": "conversation/workflowTraceNode",
     "params": {
       "target": {
+        "node_id": "node_00000000-0000-7000-8000-000000000001",
         "session_id": "ses_00000000-0000-7000-8000-000000000001",
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "runtime_incarnation": "9007199254740993",

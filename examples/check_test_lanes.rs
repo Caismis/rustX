@@ -82,8 +82,8 @@ const REQUIREMENTS: &[Requirement] = &[
     Requirement::new(
         Profile::Full,
         Platform::Linux,
-        "rustx-conversation:doc",
-        "ConversationState",
+        "rustx-session:doc",
+        "working_set::WorkingSet",
     ),
     Requirement::new(
         Profile::Full,
@@ -94,13 +94,13 @@ const REQUIREMENTS: &[Requirement] = &[
     Requirement::new(
         Profile::Full,
         Platform::Linux,
-        "rustx-types:doc",
+        "rustx-transcript:doc",
         "message::types::AgentStatusGenerationMetadata",
     ),
     Requirement::new(
         Profile::Full,
         Platform::Linux,
-        "rustx-types:doc",
+        "rustx-transcript:doc",
         "message::types::CompactionSummaryMetadata",
     ),
     Requirement::new(

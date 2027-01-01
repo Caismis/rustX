@@ -36,7 +36,7 @@ pub struct ArchiveDownloadDescriptor {
 }
 enum Download {
     Archive(Box<SessionArchiveCut>),
-    Artifact(rustx_durable::artifacts::ArtifactReadHandle),
+    Artifact(rustx_session::artifacts::ArtifactReadHandle),
 }
 struct Prepared {
     _permit: tokio::sync::OwnedSemaphorePermit,
@@ -97,7 +97,7 @@ pub(crate) async fn prepare(
 
 pub(crate) async fn prepare_artifact(
     host: &AppServerHost,
-    file: rustx_durable::artifacts::ArtifactReadHandle,
+    file: rustx_session::artifacts::ArtifactReadHandle,
     name: &str,
 ) -> Result<ArchiveDownloadDescriptor, SessionArchivePrepareError> {
     let permit = host

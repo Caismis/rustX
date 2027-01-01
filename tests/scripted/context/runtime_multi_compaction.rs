@@ -3,34 +3,39 @@ use super::super::{common, support};
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustx::context::{AgentStatusClock, AgentStatusConfig, AgentStatusEngine, AgentStatusModuleId};
-use rustx::message::content::TextBlock;
-use rustx::message::types::{
+use rustx::model::session::{AuxiliaryModelPolicy, SessionModelConfig, SessionModelState};
+use rustx::model::snapshot::RequestSnapshot;
+use rustx::session_view::{
+    RuntimeAttachment, ViewCursor, ViewDelivery, ViewError, ViewHost, ViewSubscription,
+};
+use rustx::tools::executor::ToolRegistry;
+use rustx_declarations::model::catalog::ModelRef;
+use rustx_model::types::ModelRequest;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
     AssistantContentBlock, ContentBlockIndex, ContextKind, InboundKind, MessageBlock,
     UserContentBlock,
 };
-use rustx::model::catalog::ModelRef;
-use rustx::model::session::{AuxiliaryModelPolicy, SessionModelConfig, SessionModelState};
-use rustx::model::snapshot::RequestSnapshot;
-use rustx::model::types::ModelRequest;
-use rustx::model::{
-    ModelAdapter, ModelError, ModelErrorKind, ModelEvent, ModelFinishReason, ModelProtocol,
-    RequestParams,
-};
-use rustx::runtime::continuation::{AnthropicContinuation, ProviderContinuationState};
-use rustx::runtime_client::types::{RequestId, RuntimeClientRequest};
-use rustx::runtime_client::{
-    RUNTIME_CLIENT_PROTOCOL_VERSION, RuntimeAttachment, RuntimeClientCursor, RuntimeClientError,
-    RuntimeClientHost, ViewDelivery, ViewSubscription,
-};
-use rustx::tools::executor::ToolRegistry;
+use rustx_transcript::runtime::continuation::{AnthropicContinuation, ProviderContinuationState};
 use support::fake::{
     FakeModel, FakeStep, FakeTool, ScriptedCall, model_release, success_result, tool_call_events,
 };
 use support::model::{
     FixtureModel, ScriptedAdapterFactory, fixture_registry, scripted_session_model,
 };
-use support::runtime_client_fixture::RuntimeClientFixture;
+use support::session_view_fixture::ViewFixture;
+use {
+    rustx::context::{AgentStatusClock, AgentStatusConfig, AgentStatusEngine},
+    rustx_transcript::message::types::AgentStatusModuleId,
+};
+use {
+    rustx_declarations::model::protocol::ModelProtocol,
+    rustx_declarations::model::request_params::RequestParams,
+    rustx_host::adapter::ModelAdapter,
+    rustx_model::error::{ModelError, ModelErrorKind},
+    rustx_model::event::ModelEvent,
+    rustx_transcript::model::finish::ModelFinishReason,
+};
 
 const LIVENESS: Duration = Duration::from_mins(2);
 
@@ -51,11 +56,11 @@ fn counting_status_engine(seam: rustx::context::AgentStatusTestSeam) -> AgentSta
 }
 
 use rustx::runtime::identity::AttemptId;
-use rustx::runtime_client::checkpoint::RuntimeClientCheckpoint;
+use rustx::session_view::checkpoint::ViewCheckpoint;
 async fn completed(
     subscription: &ViewSubscription,
     previous: Option<AttemptId>,
-) -> Arc<RuntimeClientCheckpoint> {
+) -> Arc<ViewCheckpoint> {
     tokio::time::timeout(LIVENESS, async {
         loop {
             let ViewDelivery::View(view) = subscription.next().await else {
@@ -63,13 +68,12 @@ async fn completed(
             };
             if let Some(attempt) = &view.snapshot.attempt
                 && attempt.attempt_id != previous
-                && let rustx::runtime_client::RuntimeClientAttemptPhase::Settled { outcome } =
-                    &attempt.phase
+                && let rustx::session_view::ViewAttemptPhase::Settled { outcome } = &attempt.phase
             {
                 assert!(
                     matches!(
                         outcome,
-                        rustx::runtime_client::event::RuntimeClientOutcome::Completed { .. }
+                        rustx::session_view::event::ViewOutcome::Completed { .. }
                     ),
                     "{outcome:?}"
                 );
@@ -80,7 +84,7 @@ async fn completed(
     .await
     .expect("attempt completion")
 }
-fn compaction(view: &RuntimeClientCheckpoint) -> (String, u64) {
+fn compaction(view: &ViewCheckpoint) -> (String, u64) {
     (
         view.snapshot
             .attempt
@@ -102,31 +106,23 @@ fn compaction(view: &RuntimeClientCheckpoint) -> (String, u64) {
 
 fn canonical_keys(
     attachment: &RuntimeAttachment,
-    checkpoint: &rustx::runtime_client::checkpoint::RuntimeClientCheckpoint,
+    checkpoint: &rustx::session_view::checkpoint::ViewCheckpoint,
 ) -> Vec<rustx::runtime::identity::MessageId> {
     let mut keys = Vec::new();
     let mut offset = 0;
     loop {
-        let response = attachment.handle_request(RuntimeClientRequest::CheckpointPageGet {
-            id: RequestId::new(900),
-            cut: checkpoint.read_cut.clone(),
-            domain: "messages".into(),
-            offset,
-            limit: 4,
-        });
-        let Some(rustx::runtime_client::RuntimeClientResult::CheckpointPage { page }) =
-            response.result
-        else {
-            panic!("same-cut canonical directory: {:?}", response.error)
+        let response = attachment.checkpoint_page(&checkpoint.read_cut, "messages", offset, 4);
+        let Ok(page) = response else {
+            panic!("same-cut canonical directory: {:?}", response.err())
         };
         assert_eq!(page.read_cut, checkpoint.read_cut);
         assert_eq!(page.domain, "messages");
         assert!(page.items.len() <= 4);
-        assert!(rustx::observation::bounded::bounded_bytes(&page, 786_432).is_some());
+        assert!(rustx_observation::bounded::bounded_bytes(&page, 786_432).is_some());
         for item in page.items {
             assert_eq!(item.offset, keys.len() as u64);
             assert_eq!(item.identity, format!("ledger:{}", item.offset + 1));
-            let message: MessageBlock = rustx::observation::structural_json::decode(
+            let message: MessageBlock = rustx_observation::structural_json::decode(
                 item.value
                     .expect("the finite fixture message is materialized"),
             )
@@ -194,7 +190,7 @@ fn overflow_turn() -> Vec<FakeStep> {
             error: ModelError {
                 kind: ModelErrorKind::ContextWindowExceeded,
                 message: "context window exceeded".to_owned(),
-                retry_disposition: rustx::model::error::ModelRetryDisposition::Never,
+                retry_disposition: rustx_model::error::ModelRetryDisposition::Never,
                 retry_after_ms: None,
                 provider_code: None,
                 context_overflow: None,
@@ -206,38 +202,27 @@ fn overflow_turn() -> Vec<FakeStep> {
     ]
 }
 
-fn attach(host: &RuntimeClientHost) -> (RuntimeAttachment, ViewSubscription) {
-    let attachment = host
-        .attach(RUNTIME_CLIENT_PROTOCOL_VERSION)
-        .expect("attach")
-        .0;
+fn attach(host: &ViewHost) -> (RuntimeAttachment, ViewSubscription) {
+    let attachment = host.attach().expect("attach");
     let subscription = attachment
-        .subscribe_view(RuntimeClientCursor::new(0))
+        .subscribe_view(ViewCursor::new(0))
         .expect("subscribe");
     (attachment, subscription)
 }
 
-async fn submit(attachment: &RuntimeAttachment, id: u64, value: &str) -> Option<AttemptId> {
+async fn submit(attachment: &RuntimeAttachment, value: &str) -> Option<AttemptId> {
     let previous = attachment
         .checkpoint()
         .unwrap()
         .snapshot
         .attempt
         .and_then(|a| a.attempt_id);
-    let response = attachment
-        .handle_request_async(RuntimeClientRequest::SubmitInbound {
-            id: RequestId::new(id),
-            content: text(value),
-        })
-        .await;
-    assert!(
-        response.error.is_none(),
-        "submit must be accepted: {response:?}"
-    );
+    let response = attachment.submit_inbound(text(value)).await;
+    assert!(response.is_ok(), "submit must be accepted: {response:?}");
     previous
 }
 
-async fn await_request_history_len(host: &RuntimeClientHost, expected: usize) {
+async fn await_request_history_len(host: &ViewHost, expected: usize) {
     tokio::time::timeout(LIVENESS, async {
         loop {
             let count = common::request_snapshots(&host.request_history()).len();
@@ -246,9 +231,9 @@ async fn await_request_history_len(host: &RuntimeClientHost, expected: usize) {
             }
             if let Ok(checkpoint) = host.checkpoint()
                 && let Some(attempt) = &checkpoint.snapshot.attempt
-                && let rustx::runtime_client::snapshot::RuntimeClientAttemptPhase::Settled { outcome } = &attempt.phase
+                && let rustx::session_view::snapshot::ViewAttemptPhase::Settled { outcome } = &attempt.phase
             {
-                assert!(matches!(outcome, rustx::runtime_client::event::RuntimeClientOutcome::Completed { .. }),
+                assert!(matches!(outcome, rustx::session_view::event::ViewOutcome::Completed { .. }),
                     "attempt settled before {expected} request snapshots: {outcome:?} (found {count}); compaction={:?}", checkpoint.snapshot.context.compaction_error);
             }
             tokio::task::yield_now().await;
@@ -258,10 +243,7 @@ async fn await_request_history_len(host: &RuntimeClientHost, expected: usize) {
     .expect("request history transfer must settle");
 }
 
-async fn await_ledger(
-    host: &RuntimeClientHost,
-    store: &dyn rustx::durable::ConversationStore,
-) -> Vec<MessageBlock> {
+async fn await_ledger(host: &ViewHost, store: &rustx_session::Session) -> Vec<MessageBlock> {
     tokio::time::timeout(LIVENESS, async {
         loop {
             if host.host_ledger().is_some() {
@@ -276,7 +258,7 @@ async fn await_ledger(
     .expect("the runtime must re-own the conversation state after settlement")
 }
 
-fn reconstruct_at(host: &RuntimeClientHost, index: usize) -> (RequestSnapshot, ModelRequest) {
+fn reconstruct_at(host: &ViewHost, index: usize) -> (RequestSnapshot, ModelRequest) {
     let history = host.request_history();
     let snapshot = common::request_snapshots(&history)[index].clone();
     let request = host
@@ -285,11 +267,11 @@ fn reconstruct_at(host: &RuntimeClientHost, index: usize) -> (RequestSnapshot, M
     (snapshot, request)
 }
 
-fn request_wire(messages: &rustx::model::SelectedModelInput) -> String {
+fn request_wire(messages: &rustx_model::selected_input::SelectedModelInput) -> String {
     serde_json::to_string(
         &messages
             .iter()
-            .map(rustx::model::ModelInputMessage::view)
+            .map(rustx_model::input::ModelInputMessage::view)
             .collect::<Vec<_>>(),
     )
     .unwrap()
@@ -299,20 +281,23 @@ fn wire<T: serde::Serialize>(messages: &T) -> String {
     serde_json::to_string(messages).expect("canonical messages serialize")
 }
 
-fn projection_count(store: &dyn rustx::durable::ConversationStore) -> usize {
+fn projection_count(store: &rustx_session::Session) -> usize {
     store
-        .projection_timeline(rustx::context::checkpoint::ProjectionActivationId(0), 64)
+        .projection_timeline(
+            rustx_model::context::checkpoint::ProjectionActivationId(0),
+            64,
+        )
         .unwrap()
         .len()
 }
 
-fn mixed_compaction_summaries(messages: &rustx::model::SelectedModelInput) -> usize {
+fn mixed_compaction_summaries(messages: &rustx_model::selected_input::SelectedModelInput) -> usize {
     messages
         .iter()
         .filter(|message| {
             matches!(
                 message,
-                rustx::model::ModelInputMessage::Derived(derived) if derived.transformations.contains(&rustx::model::projected::SemanticTransformation::Summary)
+                rustx_model::input::ModelInputMessage::Derived(derived) if derived.transformations.contains(&rustx_model::projected::SemanticTransformation::Summary)
             )
         })
         .count()
@@ -331,16 +316,19 @@ fn is_agent_status(message: &MessageBlock) -> bool {
 
 fn is_permission_reminder(message: &MessageBlock) -> bool {
     matches!(message, MessageBlock::User(user)
-    if user.source == rustx::message::types::UserSource::Runtime
+    if user.source == rustx_transcript::message::types::UserSource::Runtime
         && user.kind == InboundKind::Context(ContextKind::NativeEnvironment)
         && user.content == vec![UserContentBlock::Text(TextBlock {
             text: format!("<system-reminder>\n{}\n</system-reminder>",
-                rustx::runtime::permission::permission_reminder_text(
-                    rustx::runtime::ApprovalMode::FullAccess)),
+                rustx_transcript::runtime::permission::reminder::permission_reminder_text(
+                    rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess)),
         })])
 }
 
-fn assert_tool_units_complete(messages: &rustx::model::SelectedModelInput, context: &str) {
+fn assert_tool_units_complete(
+    messages: &rustx_model::selected_input::SelectedModelInput,
+    context: &str,
+) {
     let mut calls: Vec<String> = Vec::new();
     let mut results: Vec<String> = Vec::new();
     for message in messages {
@@ -427,7 +415,7 @@ async fn repeated_proactive_compaction_preserves_canonical_evidence_through_the_
     .expect("the session model resolves");
 
     let status_seam = rustx::context::AgentStatusTestSeam::new();
-    let fixture = RuntimeClientFixture::builder("conv_1778c31f-3925-7199-9ba6-e52366afec4a")
+    let fixture = ViewFixture::builder("conv_1778c31f-3925-7199-9ba6-e52366afec4a")
         .session_model(session_model)
         .status_engine(counting_status_engine(status_seam.clone()))
         .build()
@@ -435,18 +423,18 @@ async fn repeated_proactive_compaction_preserves_canonical_evidence_through_the_
     let host = &fixture.host;
     let (attachment, subscription) = attach(host);
 
-    let previous = submit(&attachment, 1, "turn one").await;
+    let previous = submit(&attachment, "turn one").await;
     completed(&subscription, previous).await;
     await_request_history_len(host, 1).await;
     let (_, r1_early) = reconstruct_at(host, 0);
 
-    let previous = submit(&attachment, 2, "turn two").await;
+    let previous = submit(&attachment, "turn two").await;
     let events_two = completed(&subscription, previous).await;
     await_request_history_len(host, 2).await;
     let (_, r1_mid) = reconstruct_at(host, 0);
     let (_, r2_mid) = reconstruct_at(host, 1);
 
-    let previous = submit(&attachment, 3, "turn three").await;
+    let previous = submit(&attachment, "turn three").await;
     let events_three = completed(&subscription, previous).await;
     await_request_history_len(host, 3).await;
 
@@ -461,7 +449,7 @@ async fn repeated_proactive_compaction_preserves_canonical_evidence_through_the_
     for summary_request in [&requests[1], &requests[3]] {
         assert_eq!(
             summary_request.tools,
-            [] as [crate::tools::types::ModelToolDefinition; 0]
+            [] as [rustx_transcript::tools::types::ModelToolDefinition; 0]
         );
         let format = summary_request
             .response_schema
@@ -571,9 +559,9 @@ async fn repeated_proactive_compaction_preserves_canonical_evidence_through_the_
         assert_eq!(metadata.compaction_generation(), generation as u64);
         if generation > 0 {
             assert!(
-                metadata
-                    .time_reasons()
-                    .contains(&rustx_types::context::status::TimeReminderReason::AfterCompaction)
+                metadata.time_reasons().contains(
+                    &rustx_transcript::context::status::TimeReminderReason::AfterCompaction
+                )
             );
         }
     }
@@ -710,7 +698,7 @@ async fn repeated_overflow_compaction_invalidates_continuation_once_and_retires_
         success_result("TOOL-RESULT-OK"),
     )
     .register(&mut tools);
-    let fixture = RuntimeClientFixture::builder(CONVERSATION)
+    let fixture = ViewFixture::builder(CONVERSATION)
         .tools(tools)
         .session_model(super::super::support::model::fixture_session_model(
             &[
@@ -726,15 +714,15 @@ async fn repeated_overflow_compaction_invalidates_continuation_once_and_retires_
     let host = &fixture.host;
     let (attachment, subscription) = attach(host);
 
-    let previous = submit(&attachment, 1, "turn one").await;
+    let previous = submit(&attachment, "turn one").await;
     completed(&subscription, previous).await;
     await_request_history_len(host, 1).await;
 
-    let previous = submit(&attachment, 2, "turn two").await;
+    let previous = submit(&attachment, "turn two").await;
     let second = completed(&subscription, previous).await;
     await_request_history_len(host, 4).await;
 
-    let previous = submit(&attachment, 3, "turn three").await;
+    let previous = submit(&attachment, "turn three").await;
     let third = completed(&subscription, previous).await;
     await_request_history_len(host, 6).await;
 
@@ -770,7 +758,7 @@ async fn repeated_overflow_compaction_invalidates_continuation_once_and_retires_
     for summary_request in [&requests[3], &requests[6]] {
         assert_eq!(
             summary_request.tools,
-            [] as [crate::tools::types::ModelToolDefinition; 0]
+            [] as [rustx_transcript::tools::types::ModelToolDefinition; 0]
         );
         let format = summary_request
             .response_schema
@@ -968,7 +956,7 @@ async fn compaction_and_canonical_truth_survive_client_detach_and_reattach() {
         summary_turn("SUMMARY-TWO"),
         turn_text("three".to_owned()),
     ]));
-    let fixture = RuntimeClientFixture::builder("conv_51801d0c-4654-79b4-b546-6021abd3936c")
+    let fixture = ViewFixture::builder("conv_51801d0c-4654-79b4-b546-6021abd3936c")
         .session_model(scripted_session_model(
             adapter.clone() as Arc<dyn ModelAdapter>
         ))
@@ -978,19 +966,14 @@ async fn compaction_and_canonical_truth_survive_client_detach_and_reattach() {
     let (attachment_a, subscription_a) = attach(host);
     let attachment_a_id = attachment_a.attachment_id().clone();
 
-    let previous = submit(&attachment_a, 1, &historical_output("first")).await;
+    let previous = submit(&attachment_a, &historical_output("first")).await;
     completed(&subscription_a, previous).await;
     await_request_history_len(host, 1).await;
 
     attachment_a.detach();
-    let rejected = attachment_a
-        .handle_request_async(RuntimeClientRequest::SubmitInbound {
-            id: RequestId::new(90),
-            content: text("rejected"),
-        })
-        .await;
+    let rejected = attachment_a.submit_inbound(text("rejected")).await;
     assert!(
-        matches!(rejected.error, Some(RuntimeClientError::NotAttached)),
+        matches!(rejected, Err(ViewError::NotAttached)),
         "a detached handle cannot control the runtime: {rejected:?}"
     );
 
@@ -1042,7 +1025,7 @@ async fn compaction_and_canonical_truth_survive_client_detach_and_reattach() {
     let resumed = completed(&subscription_b, None).await;
     assert_eq!(compaction(&resumed).1, 1);
     assert_eq!(resumed.snapshot.attempt, detached_snapshot.attempt);
-    let previous = submit(&attachment_b, 2, "third").await;
+    let previous = submit(&attachment_b, "third").await;
     let live = completed(&subscription_b, previous).await;
     await_request_history_len(host, 5).await;
     assert_eq!(compaction(&live).1, 2);
@@ -1154,7 +1137,7 @@ async fn session_summary_mode_freezes_the_attempt_summary_model_against_mid_atte
                 error: ModelError {
                     kind: ModelErrorKind::ContextWindowExceeded,
                     message: "context window exceeded".to_owned(),
-                    retry_disposition: rustx::model::error::ModelRetryDisposition::Never,
+                    retry_disposition: rustx_model::error::ModelRetryDisposition::Never,
                     retry_after_ms: None,
                     provider_code: None,
                     context_overflow: None,
@@ -1179,18 +1162,18 @@ async fn session_summary_mode_freezes_the_attempt_summary_model_against_mid_atte
         SessionModelConfig::of(ModelRef::parse("fixture/model-a").expect("valid reference")),
     )
     .expect("the session model resolves");
-    let fixture = RuntimeClientFixture::builder("conv_bb1d2d90-66f4-7971-9454-dbaef53034a1")
+    let fixture = ViewFixture::builder("conv_bb1d2d90-66f4-7971-9454-dbaef53034a1")
         .session_model(session_model)
         .build()
         .await;
     let host = &fixture.host;
     let (attachment, subscription) = attach(host);
 
-    let previous = submit(&attachment, 1, &historical_output("first")).await;
+    let previous = submit(&attachment, &historical_output("first")).await;
     completed(&subscription, previous).await;
     await_request_history_len(host, 1).await;
 
-    let previous = submit(&attachment, 2, "second").await;
+    let previous = submit(&attachment, "second").await;
     let mut parked = adapter.parked();
     tokio::time::timeout(LIVENESS, parked.wait_for(|parked| *parked))
         .await
@@ -1236,7 +1219,7 @@ async fn session_summary_mode_freezes_the_attempt_summary_model_against_mid_atte
         SessionModelConfig::of(ModelRef::parse("fixture/model-b").expect("valid reference"))
     );
 
-    let previous = submit(&attachment, 3, "third").await;
+    let previous = submit(&attachment, "third").await;
     completed(&subscription, previous).await;
     await_request_history_len(host, 4).await;
     let requests = adapter.requests();

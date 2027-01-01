@@ -334,7 +334,7 @@ it('a failed startup hint survives Settings while its same Home return awaits au
     await click(ui, 'Home'); await classifying;
     expect(ui.getByRole('region', { name: 'Settings' })).toBeTruthy();
     expect(hints().route).toEqual({ kind: 'session', sessionId: 'B' });
-    expect(server.requests.slice(before).filter(row => ['thread/start', 'session/submissionIntent', 'inbound/queue', 'turn/start'].includes(row.request.method))).toEqual([]);
+    expect(server.requests.slice(before).filter(row => ['thread/start', 'inbound/queue', 'turn/start'].includes(row.request.method))).toEqual([]);
   } finally {
     await act(async () => release());
   }

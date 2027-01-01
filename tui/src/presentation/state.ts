@@ -13,13 +13,13 @@ import type {
   MessageBlock,
   MessageId,
   ModelUsage,
-  RuntimeClientAttemptPhase,
-  RuntimeClientJob,
-  RuntimeClientContextView,
-  RuntimeClientCursor,
-  RuntimeClientResourcesView,
-  RuntimeClientAgent,
-  RuntimeClientTranscriptCursor,
+  ViewAttemptPhase,
+  ViewJob,
+  ViewContext,
+  ViewCursor,
+  ViewResources,
+  ViewAgent,
+  ViewTranscriptCursor,
   InteractionSettlement,
   InteractionSubject,
   SessionModelView,
@@ -34,15 +34,15 @@ export interface TranscriptCommitted {
   nativeFactsPending?: boolean;
   /** Loaded bounded native occurrence slots; independent C content and J lifecycle. */
   toolCalls?: ForegroundToolExecution[];
-  completedResponse?: import("../protocol/app-server.ts").RuntimeClientTranscriptEntry["completed_response"];
-  turnProcess?: import("../protocol/app-server.ts").RuntimeClientTranscriptEntry["turn_process"];
+  completedResponse?: import("../protocol/app-server.ts").ViewTranscriptEntry["completed_response"];
+  turnProcess?: import("../protocol/app-server.ts").ViewTranscriptEntry["turn_process"];
   kind: "committed";
   /** Stable identity for rendering. Never derived from list position. */
   key: string;
   messageId: MessageId;
   /** The committing attempt, absent for runtime-admitted commits. */
   attemptId?: AttemptId;
-  cursor: RuntimeClientTranscriptCursor;
+  cursor: ViewTranscriptCursor;
   message: MessageBlock;
 }
 
@@ -75,7 +75,7 @@ export interface StreamingMessage {
 export interface TranscriptInteractionRequested {
   kind: "interaction_requested";
   key: string;
-  cursor: RuntimeClientTranscriptCursor;
+  cursor: ViewTranscriptCursor;
   eventId: string;
   timestamp: string;
   attemptId?: string | null;
@@ -88,7 +88,7 @@ export interface TranscriptInteractionRequested {
 export interface TranscriptInteractionSettled {
   kind: "interaction_settled";
   key: string;
-  cursor: RuntimeClientTranscriptCursor;
+  cursor: ViewTranscriptCursor;
   eventId: string;
   timestamp: string;
   attemptId?: string | null;
@@ -101,14 +101,14 @@ export interface TranscriptInteractionSettled {
 export interface TranscriptConfigurationApplied {
   kind: "configuration_applied";
   key: string;
-  cursor: RuntimeClientTranscriptCursor;
+  cursor: ViewTranscriptCursor;
   change: import("../protocol/app-server.ts").ConfigurationChange;
 }
 
 /** One entry of the rendered transcript. */
 export type TranscriptEntry =
-  | { kind: "workflow_delivery"; key: string; cursor: RuntimeClientTranscriptCursor; item: Extract<import("../protocol/app-server.ts").RuntimeClientTranscriptItem, { type: "workflow_delivery" }> }
-  | { kind: "attempt_terminal"; key: string; cursor: RuntimeClientTranscriptCursor; turn: Extract<import("../protocol/app-server.ts").RuntimeClientTranscriptItem, { type: "attempt_terminal" }>["turn"] }
+  | { kind: "workflow_delivery"; key: string; cursor: ViewTranscriptCursor; item: Extract<import("../protocol/app-server.ts").ViewTranscriptItem, { type: "workflow_delivery" }> }
+  | { kind: "attempt_terminal"; key: string; cursor: ViewTranscriptCursor; turn: Extract<import("../protocol/app-server.ts").ViewTranscriptItem, { type: "attempt_terminal" }>["turn"] }
   | TranscriptCommitted
   | StreamingMessage
   | TranscriptInteractionRequested
@@ -119,7 +119,7 @@ export type TranscriptEntry =
 export interface AttemptPresentation {
   attemptId?: AttemptId;
   attemptSource?: import("../protocol/app-server.ts").AttemptIdentitySource;
-  phase: RuntimeClientAttemptPhase;
+  phase: ViewAttemptPhase;
   turn: number;
   lastUsage?: ModelUsage;
   /**
@@ -135,21 +135,21 @@ export interface AttemptPresentation {
 }
 
 export interface PresentationState {
-  statistics?: import("../protocol/app-server.ts").RuntimeClientTranscriptPage["statistics"];
-  goal: import("../protocol/app-server.ts").RuntimeClientGoalView | null;
+  statistics?: import("../protocol/app-server.ts").ViewTranscriptPage["statistics"];
+  goal: import("../protocol/app-server.ts").ViewGoal | null;
   settingsEvidence: import("../protocol/app-server.ts").SettingsEvidence;
   workflows: import("../protocol/app-server.ts").WorkflowSnapshot;
   conversationId: ConversationId;
-  cursor: RuntimeClientCursor;
+  cursor: ViewCursor;
   transcript: TranscriptEntry[];
-  transcriptNextCursor?: RuntimeClientTranscriptCursor;
+  transcriptNextCursor?: ViewTranscriptCursor;
   attempt?: AttemptPresentation;
   inbound: InboundDiagnostics;
   pendingInteractions: DisplayInteraction[];
-  deferredTranscriptEntries: import("../../../protocol/app-server/v108.ts").CheckpointPageItem[];
-  messageDescriptors: import("../../../protocol/app-server/v108.ts").RuntimeClientMessageDescriptor[];
-  jobs: RuntimeClientJob[];
-  agents: RuntimeClientAgent[];
+  deferredTranscriptEntries: import("../../../protocol/app-server/v109.ts").CheckpointPageItem[];
+  messageDescriptors: import("../../../protocol/app-server/v109.ts").ViewMessageDescriptor[];
+  jobs: ViewJob[];
+  agents: ViewAgent[];
   /**
    * Composed Agent Statuses in runtime composition order, oldest first.
    *
@@ -162,13 +162,13 @@ export interface PresentationState {
    * position in this array and never from when it arrived.
    */
   statuses: AgentStatusView[];
-  context: RuntimeClientContextView;
+  context: ViewContext;
   dismissedCompactionNotices?: readonly string[];
   capabilities: CapabilityView;
-  resources: RuntimeClientResourcesView;
-  pluginSkillOrigins?: readonly import('../../../protocol/app-server/v108.ts').SkillProvenance[];
+  resources: ViewResources;
+  pluginSkillOrigins?: readonly import('../../../protocol/app-server/v109.ts').SkillProvenance[];
   sessionModel: SessionModelView | null;
-  modelStatus: import("../../../protocol/app-server/v108.ts").RuntimeClientModelStatus | null;
+  modelStatus: import("../../../protocol/app-server/v109.ts").ViewModelStatus | null;
   effectivePlugins: import("../protocol/app-server.ts").EffectivePlugins | null;
   runtimeShutdown: boolean;
   durabilityFailure: import("../protocol/app-server.ts").RuntimeDurabilityFailure | null;

@@ -2,18 +2,24 @@
 //! Durable selection/activation proofs live with the SQLite projection owner;
 //! summary invocation and atomic transition proofs use `compaction_pipeline`.
 use super::super::support::context::ScriptedEstimator;
-use rustx::context::{
-    CompactionBudgets, CompactionConstraints, ContextConfig, ContextEngine, ContextErrorKind,
-    DefaultTokenEstimator, ObservedAnchor, ProviderObservedInput, TokenEstimator,
-};
-use rustx::conversation::SurfaceRevision;
-use rustx::message::{
-    TextBlock,
-    types::{InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource},
-};
-use rustx::model::{ModelInputMessage, input::canonical_input};
 use rustx::runtime::identity::MessageId;
+use rustx_model::input::{ModelInputMessage, canonical_input};
+use rustx_session::working_set::SurfaceRevision;
 use std::sync::Arc;
+use {
+    rustx::context::{CompactionConstraints, ContextEngine},
+    rustx_host::tokens::{
+        DefaultTokenEstimator, ObservedAnchor, ProviderObservedInput, TokenEstimator,
+    },
+    rustx_model::context::engine::{CompactionBudgets, ContextConfig},
+    rustx_model::context::error::ContextErrorKind,
+};
+use {
+    rustx_transcript::message::content::TextBlock,
+    rustx_transcript::message::types::{
+        InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
+    },
+};
 fn message(n: usize) -> MessageBlock {
     MessageBlock::User(UserMessageBlock {
         id: MessageId::new(format!("M{n}")),
@@ -47,7 +53,7 @@ async fn plan(
     input: &[ModelInputMessage],
     budgets: CompactionBudgets,
     constraints: &CompactionConstraints<'_>,
-) -> Result<usize, rustx::context::ContextError> {
+) -> Result<usize, rustx_model::context::error::ContextError> {
     crate::context::planning::summary_prefix(
         engine,
         &input.to_vec().into(),
@@ -55,7 +61,7 @@ async fn plan(
         &[],
         budgets,
         constraints,
-        &rustx::runtime::CancellationSignal::new(),
+        &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
     )
     .await
 }
@@ -132,7 +138,7 @@ async fn hard_fit_retains_the_most_content_when_recent_target_is_impossible() {
     let selected = plan(&e, &history, budgets(), &CompactionConstraints::default())
         .await
         .unwrap();
-    let candidate = |count| -> rustx::model::SelectedModelInput {
+    let candidate = |count| -> rustx_model::selected_input::SelectedModelInput {
         let mut messages = vec![crate::context::planning::minimum_summary()];
         messages.extend_from_slice(&history[count..]);
         messages.into()
@@ -175,7 +181,7 @@ async fn summary_output_tokens_do_not_change_primary_retirement() {
 
 #[tokio::test]
 async fn primary_prices_real_minimum_summary_with_protected_input() {
-    let estimator = rustx::context::ClosureTokenEstimator::new(|messages, _, _| {
+    let estimator = rustx_host::tokens::ClosureTokenEstimator::new(|messages, _, _| {
         messages
             .iter()
             .map(|message| match message {
@@ -228,7 +234,7 @@ async fn default_planner_uses_shortest_valid_summary_at_protected_input_boundary
     let ModelInputMessage::Derived(derived) = &mut empty_sections else {
         unreachable!()
     };
-    let rustx::model::projected::ProjectedMessage::User { content, .. } = &mut derived.message
+    let rustx_model::projected::ProjectedMessage::User { content, .. } = &mut derived.message
     else {
         unreachable!()
     };
@@ -288,7 +294,7 @@ async fn default_planner_uses_shortest_valid_summary_at_protected_input_boundary
 
 #[tokio::test]
 async fn arbitrary_summary_price_without_progress_witness_is_not_proven_impossible() {
-    let estimator = Arc::new(rustx::context::ClosureTokenEstimator::new(
+    let estimator = Arc::new(rustx_host::tokens::ClosureTokenEstimator::new(
         |messages, _, _| {
             if messages.iter().any(|message| {
                 matches!(message, ModelInputMessage::Derived(derived)
@@ -314,7 +320,7 @@ async fn arbitrary_summary_price_without_progress_witness_is_not_proven_impossib
     let ModelInputMessage::Derived(derived) = &mut alternative else {
         unreachable!()
     };
-    let rustx::model::projected::ProjectedMessage::User { content, .. } = &mut derived.message
+    let rustx_model::projected::ProjectedMessage::User { content, .. } = &mut derived.message
     else {
         unreachable!()
     };
@@ -490,7 +496,7 @@ async fn fit_failure_labels_fixed_input_without_treating_components_as_additive(
         &[],
         budgets(),
         &CompactionConstraints::default(),
-        &rustx::runtime::CancellationSignal::new(),
+        &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
     )
     .await
     .unwrap_err();
@@ -509,7 +515,7 @@ async fn fit_failure_labels_fixed_input_without_treating_components_as_additive(
             reserve_tokens: 0,
             keep_recent_tokens: 0,
         },
-        Arc::new(rustx::context::ClosureTokenEstimator::new(
+        Arc::new(rustx_host::tokens::ClosureTokenEstimator::new(
             |messages, _, _| {
                 if messages
                     .iter()
@@ -531,7 +537,7 @@ async fn fit_failure_labels_fixed_input_without_treating_components_as_additive(
             &[],
             budgets(),
             &CompactionConstraints::default(),
-            &rustx::runtime::CancellationSignal::new(),
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
         )
         .await
         .unwrap(),
@@ -602,18 +608,18 @@ fn estimate_does_not_create_provider_usage() {
         e.build_projection_input(SurfaceRevision::new(2), input(2).into(), &[], None, "");
     assert_eq!(
         projection.estimated_input.source,
-        rustx::runtime::types::TokenMeasurementSource::Estimated
+        rustx_transcript::runtime::types::TokenMeasurementSource::Estimated
     );
 }
 #[test]
 fn default_estimator_accepts_identity_free_typed_input() {
     let estimator = DefaultTokenEstimator;
     let original = message(1);
-    let derived = ModelInputMessage::Derived(rustx::model::projected::DerivedModelMessage {
-        message: rustx::model::projected::ProjectedMessage::from(&original),
+    let derived = ModelInputMessage::Derived(rustx_model::projected::DerivedModelMessage {
+        message: rustx_model::projected::ProjectedMessage::from(&original),
         sources: [].into(),
         checkpoint_sources: [].into(),
-        transformations: vec![rustx::model::projected::SemanticTransformation::Summary],
+        transformations: vec![rustx_model::projected::SemanticTransformation::Summary],
     });
     assert!(estimator.estimate_input(&[derived], "", &[]) > 0);
 }
@@ -623,15 +629,15 @@ async fn derived_source_mention_cannot_replace_core_fresh_inbound() {
     let original = message(2);
     let fresh =
         rustx::runtime::inbound::FreshInboundTurn::new(vec![original.id().clone()]).unwrap();
-    let derived = ModelInputMessage::Derived(rustx::model::projected::DerivedModelMessage {
-        message: rustx::model::projected::ProjectedMessage::from(&original),
-        sources: [rustx::model::projected::CanonicalMessageRef::of(
+    let derived = ModelInputMessage::Derived(rustx_model::projected::DerivedModelMessage {
+        message: rustx_model::projected::ProjectedMessage::from(&original),
+        sources: [rustx_model::projected::CanonicalMessageRef::of(
             &rustx::runtime::identity::ConversationId::generate(),
             &original,
         )]
         .into(),
         checkpoint_sources: [].into(),
-        transformations: vec![rustx::model::projected::SemanticTransformation::Summary],
+        transformations: vec![rustx_model::projected::SemanticTransformation::Summary],
     });
     let error = plan(
         &engine(1000, 0, 0),
@@ -652,7 +658,7 @@ async fn long_prefix_planning_bounds_actual_rendering_and_complete_estimator_wor
     use std::sync::atomic::{AtomicUsize, Ordering};
     let visits = Arc::new(AtomicUsize::new(0));
     let counted = visits.clone();
-    let estimator = rustx::context::ClosureTokenEstimator::new(move |messages, _, _| {
+    let estimator = rustx_host::tokens::ClosureTokenEstimator::new(move |messages, _, _| {
         counted.fetch_add(messages.len(), Ordering::SeqCst);
         messages.len() as u64
     });
@@ -701,7 +707,7 @@ async fn non_additive_planning_checks_complete_requests_and_retention_without_in
             reserve_tokens: 10,
             keep_recent_tokens: 100,
         },
-        Arc::new(rustx::context::ClosureTokenEstimator::new(
+        Arc::new(rustx_host::tokens::ClosureTokenEstimator::new(
             |messages, prompt, _| {
                 if prompt == "primary" {
                     if messages.len() == 5 { 50 } else { 500 }
@@ -733,14 +739,14 @@ async fn non_additive_planning_checks_complete_requests_and_retention_without_in
         &[],
         CompactionBudgets::new(10, 20, 30),
         &constraints,
-        &rustx::runtime::CancellationSignal::new(),
+        &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
     )
     .await
     .unwrap();
     assert_eq!(n, 3);
     let mut full = vec![crate::context::planning::minimum_summary()];
     full.extend_from_slice(&history[n..]);
-    let full = rustx::model::input::assemble_model_input(&full, &staged, None, None).unwrap();
+    let full = rustx_model::input::assemble_model_input(&full, &staged, None, None).unwrap();
     assert!(
         e.estimate_model_input(&full.into(), "primary", &[])
             <= e.admissible_input_limit(10).unwrap()
@@ -783,7 +789,7 @@ async fn detached_fragment_covers_complete_utf8_source_ranges() {
         assert_eq!(range.projection_index as usize, index);
         assert_eq!(
             range.role,
-            rustx::model::auxiliary::AuxiliarySourceRole::User
+            rustx_model::auxiliary::AuxiliarySourceRole::User
         );
         assert_eq!(range.byte_start, 0);
         assert_eq!(range.byte_end as usize, rendered.len());
@@ -799,12 +805,12 @@ async fn detached_fragment_covers_complete_utf8_source_ranges() {
 
 #[tokio::test]
 async fn complete_tool_batch_and_core_owned_boundaries_constrain_every_probe() {
-    use rustx::message::types::{
+    use rustx::runtime::identity::{ToolCallId, ToolId};
+    use rustx_transcript::message::types::{
         AssistantContentBlock, AssistantMessageBlock, ContentBlockIndex, ToolCallOccurrenceRef,
         ToolMessageBlock,
     };
-    use rustx::runtime::identity::{ToolCallId, ToolId};
-    use rustx::tools::types::{ToolCall, ToolExecutionResult};
+    use rustx_transcript::tools::types::{ToolCall, ToolExecutionResult};
     let assistant = MessageBlock::Assistant(AssistantMessageBlock {
         aborted: false,
         id: MessageId::new("calls"),
@@ -830,7 +836,7 @@ async fn complete_tool_batch_and_core_owned_boundaries_constrain_every_probe() {
             tool_call_id: ToolCallId::new(id),
             tool_id: ToolId::new("tool-read"),
             result: ToolExecutionResult {
-                status: rustx::tools::types::ToolExecutionStatus::Success,
+                status: rustx_transcript::tools::types::ToolExecutionStatus::Success,
                 content: vec![],
                 duration_ms: 0,
                 exit_code: None,
@@ -865,7 +871,7 @@ async fn complete_tool_batch_and_core_owned_boundaries_constrain_every_probe() {
                 unreachable!()
             };
             first.content.push(UserContentBlock::Image(
-                rustx::message::content::ImageReference {
+                rustx_transcript::message::content::ImageReference {
                     artifact_id: artifacts.put_bounded(&bytes).unwrap(),
                     alt: None,
                 },
@@ -876,7 +882,8 @@ async fn complete_tool_batch_and_core_owned_boundaries_constrain_every_probe() {
         let fresh =
             rustx::runtime::inbound::FreshInboundTurn::new(vec![MessageId::new("M7")]).unwrap();
         let protected = [MessageId::new("M6")];
-        let anchor = rustx::model::RequestOnlyInsertionAnchor::BeforeMessage(MessageId::new("M5"));
+        let anchor =
+            rustx_model::input::RequestOnlyInsertionAnchor::BeforeMessage(MessageId::new("M5"));
         let mut e = if with_media {
             ContextEngine::new(
                 ContextConfig {
@@ -893,12 +900,12 @@ async fn complete_tool_batch_and_core_owned_boundaries_constrain_every_probe() {
         if with_media {
             e.set_image_projection(
                 artifacts,
-                rustx::model::images::ImageRequestBudget::default(),
+                rustx_model::images::ImageRequestBudget::default(),
             );
             e.prepare_media(
                 &history.clone().into(),
                 &history.clone().into(),
-                &rustx::runtime::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
             .await
             .unwrap();
@@ -921,8 +928,9 @@ async fn complete_tool_batch_and_core_owned_boundaries_constrain_every_probe() {
                     .is_some_and(|id| id.as_str() == retained)
             }));
         }
-        let split =
-            rustx::model::RequestOnlyInsertionAnchor::BeforeMessage(MessageId::new("result-a"));
+        let split = rustx_model::input::RequestOnlyInsertionAnchor::BeforeMessage(MessageId::new(
+            "result-a",
+        ));
         assert_eq!(
             plan(
                 &e,
@@ -944,7 +952,7 @@ async fn complete_tool_batch_and_core_owned_boundaries_constrain_every_probe() {
 #[tokio::test]
 async fn n1_unsampled_only_feasible_boundary_is_not_proven_cannot_fit() {
     let history = input(129);
-    let estimator = rustx::context::ClosureTokenEstimator::new(|messages, _, _| {
+    let estimator = rustx_host::tokens::ClosureTokenEstimator::new(|messages, _, _| {
         if matches!(messages.first(), Some(ModelInputMessage::Derived(_))) && messages.len() == 128
         {
             1
@@ -1022,7 +1030,7 @@ async fn n1_default_search_matches_exhaustive_primary_request_prices() {
 
 #[tokio::test]
 async fn n1_arbitrary_non_monotone_prices_require_actual_candidate_queries() {
-    let estimator = rustx::context::ClosureTokenEstimator::new(|messages, _, _| {
+    let estimator = rustx_host::tokens::ClosureTokenEstimator::new(|messages, _, _| {
         if [29, 24, 12].contains(&messages.len()) {
             1
         } else {
@@ -1059,7 +1067,9 @@ async fn n1_generic_exhaustion_distinguishes_incomplete_search_from_infeasibilit
             reserve_tokens: 0,
             keep_recent_tokens: 0,
         },
-        Arc::new(rustx::context::ClosureTokenEstimator::new(|_, _, _| 1000)),
+        Arc::new(rustx_host::tokens::ClosureTokenEstimator::new(|_, _, _| {
+            1000
+        })),
     )
     .unwrap();
     let incomplete = plan(
@@ -1109,8 +1119,8 @@ async fn n1_default_search_bounds_actual_render_copy_and_serialization_work() {
         crate::context::summarizer::take_summary_rendered_messages();
         crate::context::summarizer::take_summary_copied_bytes();
         crate::context::planning::take_copied_bytes();
-        crate::context::tokens::take_accounted_bytes();
-        crate::context::tokens::take_estimator_calls();
+        let _ = rustx_host::tokens::take_accounted_bytes();
+        let _ = rustx_host::tokens::take_estimator_calls();
         plan(&e, &history, budgets(), &CompactionConstraints::default())
             .await
             .unwrap();
@@ -1120,11 +1130,11 @@ async fn n1_default_search_bounds_actual_render_copy_and_serialization_work() {
             0,
             "retirement search never renders the historical summary input"
         );
-        assert!(crate::context::tokens::take_estimator_calls() <= 3 * probes);
+        assert!(rustx_host::tokens::take_estimator_calls() <= 3 * probes);
         assert_eq!(crate::context::summarizer::take_summary_copied_bytes(), 0);
         assert!(crate::context::planning::take_copied_bytes() <= probes * logical_bytes);
         assert!(
-            crate::context::tokens::take_accounted_bytes()
+            rustx_host::tokens::take_accounted_bytes()
                 <= probes * (summary_bytes + 2 * logical_bytes + 100)
         );
     }
@@ -1132,17 +1142,17 @@ async fn n1_default_search_bounds_actual_render_copy_and_serialization_work() {
 
 #[tokio::test]
 async fn production_media_search_bounds_reads_renders_queries_and_copied_bytes() {
-    use rustx::message::content::{ImageReference, UploadedFileRef};
-    use rustx::model::uploads::{ResolvedUpload, UploadProjection, UploadProjectionResolver};
     use rustx::runtime::ConversationId;
     use rustx::tools::artifacts::ArtifactStore;
+    use rustx_model::uploads::{ResolvedUpload, UploadProjection, UploadProjectionResolver};
+    use rustx_transcript::message::content::{ImageReference, UploadedFileRef};
     #[derive(Debug)]
     struct Owner;
     impl UploadProjectionResolver for Owner {
         fn resolve(&self, input: &[ModelInputMessage]) -> Result<UploadProjection, String> {
             let mut refs = std::collections::BTreeSet::new();
             for m in input {
-                if let rustx::model::projected::ModelMessageView::User(c) = m.view() {
+                if let rustx_model::projected::ModelMessageView::User(c) = m.view() {
                     for b in c {
                         if let UserContentBlock::UploadedFile(f) = b {
                             refs.insert(f.clone());
@@ -1198,14 +1208,14 @@ async fn production_media_search_bounds_reads_renders_queries_and_copied_bytes()
         .unwrap();
         e.set_image_projection(
             artifacts,
-            rustx::model::images::ImageRequestBudget::default(),
+            rustx_model::images::ImageRequestBudget::default(),
         );
         e.set_upload_resolver(Arc::new(Owner));
         crate::model::media::take_work();
         e.prepare_media(
             &history.clone().into(),
             &history.clone().into(),
-            &rustx::runtime::CancellationSignal::new(),
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
         )
         .await
         .unwrap();
@@ -1217,7 +1227,7 @@ async fn production_media_search_bounds_reads_renders_queries_and_copied_bytes()
             .unwrap()
             .len();
         crate::context::summarizer::take_summary_rendered_messages();
-        crate::context::tokens::take_estimator_calls();
+        let _ = rustx_host::tokens::take_estimator_calls();
         plan(
             &e,
             &history,
@@ -1235,9 +1245,7 @@ async fn production_media_search_bounds_reads_renders_queries_and_copied_bytes()
             0,
             "media-aware retirement search does not render summary fragments"
         );
-        assert!(
-            usize::try_from(crate::context::tokens::take_estimator_calls()).unwrap() <= 3 * probes
-        );
+        assert!(usize::try_from(rustx_host::tokens::take_estimator_calls()).unwrap() <= 3 * probes);
         assert!(work.projections <= 9 * probes + 3);
         assert!(work.copied_bytes <= (9 * probes + 3) * (summary_bytes + 2 * logical_bytes));
     }

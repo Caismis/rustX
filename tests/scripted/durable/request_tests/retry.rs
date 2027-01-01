@@ -1,32 +1,26 @@
-use crate::durable::model::snapshot::RequestSnapshot;
-use crate::durable::sqlite::test_support::*;
-use crate::durable::sqlite::*;
-use crate::durable::{
-    CanonicalStore, InboxStore, JournalStore, ObservationStore, ProjectionStore, RequestStore,
-};
-use crate::durable::{ConversationStore, ConversationStoreError};
-use chrono::Utc;
-use rustx_types::events::types::RuntimeEvent;
-use rustx_types::message::content::TextBlock;
-use rustx_types::message::types::{InboundKind, MessageBlock, UserContentBlock, UserSource};
-use rustx_types::model::finish::ModelFinishReason;
-use rustx_types::model::types::ModelRequest;
-use rustx_types::runtime::identity::AttemptId;
+use rustx_session::model::snapshot::RequestSnapshot;
+use rustx_session::sqlite::test_support::*;
+use rustx_session::sqlite::*;
 
-use rustx_types::model::projected::{
+use chrono::Utc;
+use rustx_events::types::RuntimeEvent;
+use rustx_identity::AttemptId;
+use rustx_model::types::ModelRequest;
+use rustx_session::StoreError;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{InboundKind, MessageBlock, UserContentBlock, UserSource};
+use rustx_transcript::model::finish::ModelFinishReason;
+
+use rustx_model::projected::{
     CanonicalMessageRef, DerivedModelMessage, FrozenModelInput, ProjectedMessage,
     SemanticTransformation,
 };
 
-pub(super) fn adopt_retry_message(
-    store: &SqliteConversationStore,
-    message: &MessageBlock,
-    attempt: Option<&str>,
-) {
+pub(super) fn adopt_retry_message(store: &Session, message: &MessageBlock, attempt: Option<&str>) {
     let MessageBlock::User(user) = message else {
         unreachable!()
     };
-    let mut draft = crate::durable::InboundDraft {
+    let mut draft = rustx_session::InboundDraft {
         message_id: Some(user.id.clone()),
         source: user.source.clone(),
         kind: user.kind.clone(),
@@ -37,7 +31,7 @@ pub(super) fn adopt_retry_message(
     let accepted = if user.source == UserSource::Fleet {
         draft.message_id = None;
         draft.correlation = Some("fleet:team:run:post:member".into());
-        store.accept_fleet(draft, None).unwrap().0
+        store.accept_fleet(draft).unwrap()
     } else {
         store.accept_inbound(draft).unwrap()
     };
@@ -46,9 +40,9 @@ pub(super) fn adopt_retry_message(
         .unwrap();
 }
 
-pub(super) fn start_retry_attempt(store: &SqliteConversationStore, id: &str) {
+pub(super) fn start_retry_attempt(store: &Session, id: &str) {
     store
-        .append_event(envelope(
+        .append_fixture_event(envelope(
             store.conversation_id(),
             &format!("start-{id}"),
             Some(AttemptId::new(id)),
@@ -57,14 +51,15 @@ pub(super) fn start_retry_attempt(store: &SqliteConversationStore, id: &str) {
             },
         ))
         .unwrap();
+    store
+        .advance_turn(&AttemptId::new(id), 1, rustx_session::TurnStep::Start)
+        .unwrap();
 }
 
-pub(super) fn uploaded_retry_fixture(
-    id: &str,
-) -> (SqliteConversationStore, RequestSnapshot, MessageBlock) {
+pub(super) fn uploaded_retry_fixture(id: &str) -> (Session, RequestSnapshot, MessageBlock) {
     let store = store();
     let mut original = user_message(id, "Regenerate my uploaded note");
-    let file = rustx_types::message::content::UploadedFileRef {
+    let file = rustx_transcript::message::content::UploadedFileRef {
         batch_id: "original-native-batch".into(),
         name: "note.txt".into(),
     };
@@ -77,7 +72,7 @@ pub(super) fn uploaded_retry_fixture(
     adopt_retry_message(&store, &original, None);
     start_retry_attempt(&store, "attempt-1");
     let history = store.projected_history().unwrap();
-    let mut messages = vec![rustx_types::model::input::ModelInputMessage::Derived(
+    let mut messages = vec![rustx_model::input::ModelInputMessage::Derived(
         DerivedModelMessage {
             message: ProjectedMessage::from(&original),
             sources: [CanonicalMessageRef::of(store.conversation_id(), &original)].into(),
@@ -85,8 +80,8 @@ pub(super) fn uploaded_retry_fixture(
             transformations: Vec::new(),
         },
     )];
-    rustx_types::model::uploads::UploadProjection {
-        files: vec![rustx_types::model::uploads::ResolvedUpload {
+    rustx_model::uploads::UploadProjection {
+        files: vec![rustx_model::uploads::ResolvedUpload {
             file,
             path: "/original-session/uploads/note.txt".into(),
         }],
@@ -100,11 +95,11 @@ pub(super) fn uploaded_retry_fixture(
             store.conversation_id(),
             &ModelRequest {
                 prompt_fallback_authorization:
-                    crate::model::types::PromptFallbackAuthorization::default(),
+                    rustx_model::types::PromptFallbackAuthorization::default(),
                 response_schema: None,
                 response_byte_limit: None,
                 continuation_source: None,
-                images: rustx_types::model::images::ResolvedImages::new(),
+                images: rustx_model::images::ResolvedImages::new(),
                 invocation: snapshot.invocation.clone(),
                 messages: messages.into(),
                 tools: snapshot.tool_definitions.clone(),
@@ -143,18 +138,14 @@ fn uploaded_frozen_request_retains_the_exact_original_retry_boundary() {
         store
             .observation_request_retry_locator_at(through, through)
             .unwrap(),
-        Some(
-            rustx_types::observation::content::CanonicalContentLocator::ByLedgerPosition {
-                position: 1
-            }
-        )
+        Some(rustx_observation::content::CanonicalContentLocator::ByLedgerPosition { position: 1 })
     );
     let reconstructed = store
         .reconstruct_model_request(&snapshot.request_id)
         .unwrap();
     assert_eq!(
         reconstructed.messages.to_vec(),
-        [rustx_types::model::input::ModelInputMessage::Derived(
+        [rustx_model::input::ModelInputMessage::Derived(
             *derived.clone()
         )]
     );
@@ -163,10 +154,12 @@ fn uploaded_frozen_request_retains_the_exact_original_retry_boundary() {
         store.load_request_snapshot(&snapshot.request_id).unwrap(),
         snapshot
     );
-    let replay = store
-        .commit_model_turn_start(&[], &snapshot, Utc::now())
-        .unwrap();
-    assert_eq!(replay.started, committed.started);
+    assert!(
+        store
+            .commit_model_turn_start(&[], &snapshot, Utc::now())
+            .is_err()
+    );
+
     assert_eq!(store.presentation_frontier().unwrap(), through);
 }
 
@@ -181,7 +174,7 @@ fn retry_opening_source_keeps_native_frozen_input_validation() {
     input.sources.fixture_mut()[0].content_digest = "0".repeat(64);
     assert!(matches!(
         store.commit_model_turn_start(&[], &forged, Utc::now()),
-        Err(ConversationStoreError::InvalidReference(_))
+        Err(StoreError::InvalidReference(_))
     ));
     assert_eq!(store.presentation_frontier().unwrap(), before);
 }
@@ -204,15 +197,12 @@ fn uploaded_retry_deferred_identity_uses_the_same_original_anchor_as_its_locator
         store
             .observation_request_retry_locator_at(sequence, sequence)
             .unwrap(),
-        Some(
-            rustx_types::observation::content::CanonicalContentLocator::ByLedgerPosition {
-                position: 1
-            }
-        )
+        Some(rustx_observation::content::CanonicalContentLocator::ByLedgerPosition { position: 1 })
     );
     let frozen_retry_id = |position| -> String {
         store.lock().unwrap().query_row(
-            "SELECT json_extract(content,'$.retry_message_id') FROM request_documents WHERE wire_sequence=?1", [position], |row| row.get(0),
+            "SELECT m.message_id FROM request_documents d
+             JOIN conversation_entries m ON m.message_ordinal=d.retry_position WHERE d.wire_sequence=?1", [position], |row| row.get(0),
         ).unwrap()
     };
     assert_eq!(frozen_retry_id(sequence), original.id().as_str());
@@ -222,7 +212,7 @@ fn uploaded_retry_deferred_identity_uses_the_same_original_anchor_as_its_locator
         "first-upload-request-completed",
         Some(snapshot.identity.attempt_id.clone()),
         RuntimeEvent::ModelRequestCompleted {
-            owner: crate::durable::model::snapshot::ModelRequestOwner::Agent {
+            owner: rustx_model::snapshot::ModelRequestOwner::Agent {
                 identity: snapshot.identity.clone(),
             },
             request_id: snapshot.request_id.clone(),
@@ -232,12 +222,19 @@ fn uploaded_retry_deferred_identity_uses_the_same_original_anchor_as_its_locator
         },
     );
     completed.turn_id = Some(snapshot.identity.turn.clone());
-    store.append_event(completed).unwrap();
+    store.append_fixture_event(completed).unwrap();
     adopt_retry_message(
         &store,
         &user_message("later-steering", "Later question"),
         Some("attempt-1"),
     );
+    store
+        .advance_turn(
+            &snapshot.identity.attempt_id,
+            2,
+            rustx_session::TurnStep::Start,
+        )
+        .unwrap();
     let mut later = progress_request_snapshot(
         "attempt-1",
         "2",
@@ -288,7 +285,7 @@ fn retry_eligibility_uses_original_adoption_and_native_user_classification() {
         };
         user.source = match mode {
             "agent" => UserSource::Agent {
-                agent_id: rustx_types::runtime::identity::AgentId::new("parent"),
+                agent_id: rustx_identity::AgentId::new("parent"),
             },
             "external" => UserSource::ExternalSystem,
             "runtime" => UserSource::Runtime,
@@ -301,13 +298,13 @@ fn retry_eligibility_uses_original_adoption_and_native_user_classification() {
             })];
         } else if mode == "media" {
             user.content = vec![UserContentBlock::UploadedFile(
-                rustx_types::message::content::UploadedFileRef {
+                rustx_transcript::message::content::UploadedFileRef {
                     batch_id: "text-free-original".into(),
                     name: "only-file.txt".into(),
                 },
             )];
         } else if mode == "goal" {
-            user.kind = InboundKind::GoalContinuation(rustx_types::goal::GoalRef {
+            user.kind = InboundKind::GoalContinuation(rustx_transcript::goal::GoalRef {
                 id: "original-goal".into(),
                 revision: 1,
             });
@@ -360,7 +357,8 @@ fn retry_capture_ignores_optional_display_holes_and_other_attempt_steering() {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT content->>'$.retry_message_id' FROM document_revisions WHERE kind='request' AND key=?1",
+            "SELECT m.message_id FROM request_documents d
+             JOIN conversation_entries m ON m.message_ordinal=d.retry_position WHERE d.key=?1",
             [snapshot.request_id.as_str()],
             |row| row.get(0),
         )
@@ -369,17 +367,13 @@ fn retry_capture_ignores_optional_display_holes_and_other_attempt_steering() {
     let sequence = committed.started.sequence;
     assert!(
         matches!(store.observation_request_retry_at(sequence, sequence),
-        Err(ConversationStoreError::Storage(message)) if message == "native retry message header unavailable")
+        Err(StoreError::Storage(message)) if message == "native retry message header unavailable")
     );
     assert_eq!(
         store
             .observation_request_retry_locator_at(sequence, sequence)
             .unwrap(),
-        Some(
-            rustx_types::observation::content::CanonicalContentLocator::ByLedgerPosition {
-                position: 1
-            }
-        )
+        Some(rustx_observation::content::CanonicalContentLocator::ByLedgerPosition { position: 1 })
     );
     assert_eq!(store.presentation_frontier().unwrap(), sequence);
     assert_eq!(
@@ -395,12 +389,13 @@ fn retry_capture_ignores_optional_display_holes_and_other_attempt_steering() {
         0,
         "native admission never repairs the missing optional header"
     );
-    start_retry_attempt(&store, "selected-later");
     adopt_retry_message(
         &store,
         &user_message("previous-steering", "Previous Attempt only"),
         Some("attempt-1"),
     );
+    response_complete(&store, &AttemptId::new("attempt-1"));
+    start_retry_attempt(&store, "selected-later");
     store
         .append_canonical(&user_message("current-context-only", "Not adopted"))
         .unwrap();
@@ -430,14 +425,14 @@ fn a_projection_summary_without_adoption_cannot_invent_a_retry_opening() {
     store
         .initialize(&[user_message("historical-human", "Only immutable history")])
         .unwrap();
-    let candidate = crate::durable::sqlite::test_support::checkpoint_fixture(
+    let candidate = rustx_session::sqlite::test_support::checkpoint_fixture(
         &store,
         "summary-no-adoption",
         1,
         "Summary of historical input",
     );
     let input =
-        crate::durable::sqlite::test_support::checkpoint_commit_fixture(&store, candidate, None);
+        rustx_session::sqlite::test_support::checkpoint_commit_fixture(&store, candidate, None);
     store.commit_projection(input).unwrap();
     start_retry_attempt(&store, "attempt-1");
     let mut snapshot = test_request_snapshot(store.load_head().unwrap().revision, invocation());

@@ -1,7 +1,7 @@
 import { blockCss } from '../../presentation/agent/blockCss';
 import {isPlainMessageKind} from '../../../../protocol/app-server/message-kind';
 import { useId, useState, type ReactNode } from 'react';
-import type { RuntimeClientInboundReceipt, MessageBlock, RuntimeClientPeer } from '../../../../protocol/app-server/v108';
+import type { ViewInboundReceipt, MessageBlock, ViewPeer } from '../../../../protocol/app-server/v109';
 import { useTranslation } from '../../locale/react';
 import { DisclosureRow } from '../../presentation/primitives/DisclosureRow';
 import { IconAgentPresetOutline16, IconContextInjectionOutline16, IconApiOutline14, IconChevronDownOutline14, IconClockOutline16 } from '../../presentation/primitives/icons';
@@ -19,7 +19,7 @@ import { jobStateLabel } from '../../bindings/status-labels';
  * seat. Canonical source and provider role remain unchanged. */
 export const isUserBubble = (message: MessageBlock, parentAgentId?: string): message is Extract<MessageBlock, { role: 'user' }> => message.role === 'user' && isPlainMessageKind(message.kind)
   && (message.source === 'human' || parentAgentId !== undefined && typeof message.source === 'object' && 'agent' in message.source && message.source.agent.agent_id === parentAgentId);
-type Receipt = RuntimeClientInboundReceipt | null;
+type Receipt = ViewInboundReceipt | null;
 
 function TurnTrigger({ title, icon, time, children }: {
   title: string; icon: ReactNode; time?: string | null; children: ReactNode;
@@ -82,7 +82,7 @@ export function InboundDisclosure({ source, messageId, sender, label, inbound, t
 }
 
 export function PeerMessage({ peer, messageId, preview, inbound, time, children }: {
-  peer: RuntimeClientPeer; inbound?: Receipt; time?: string | null; messageId?: string | null; preview?: string; children: ReactNode;
+  peer: ViewPeer; inbound?: Receipt; time?: string | null; messageId?: string | null; preview?: string; children: ReactNode;
 }) {
   const tx = useTranslation();
   const label = tx('inbound:accepted') + ' · ' + peer.name;

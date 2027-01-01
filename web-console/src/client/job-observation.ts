@@ -1,9 +1,9 @@
 import { domainOriginalValue, domainValue } from '../../../protocol/app-server/domain-observation';
 import type { AppServerClient } from './app-server';
 import { isReadCutExpiredError } from './trace-errors';
-import type { RuntimeClientJob } from '../../../protocol/app-server/v108';
+import type { ViewJob } from '../../../protocol/app-server/v109';
 
-type State = RuntimeClientJob['state'];
+type State = ViewJob['state'];
 const order: Partial<Record<State, number>> = { starting: 0, running: 1, cancelling: 2, publishing_terminal: 3 };
 
 export function regressesJob(previous: State, next: State): boolean {
@@ -11,7 +11,7 @@ export function regressesJob(previous: State, next: State): boolean {
 }
 
 /** Keep page membership and ordering. Compare only the same native execution. */
-export function retainJobProgress(rows: RuntimeClientJob[], known: readonly RuntimeClientJob[]): RuntimeClientJob[] {
+export function retainJobProgress(rows: ViewJob[], known: readonly ViewJob[]): ViewJob[] {
   if (!known.length || !rows.length || rows === known) return rows;
   const byId = new Map(known.map(job => [job.job_id, job]));
   let result = rows;
@@ -34,14 +34,14 @@ export async function readJobPage<T>(current: () => boolean, read: (restart: boo
   }
 }
 
-export function readJob(client: AppServerClient, session: string, row: RuntimeClientJob, current: () => boolean, signal: AbortSignal) {
+export function readJob(client: AppServerClient, session: string, row: ViewJob, current: () => boolean, signal: AbortSignal) {
   const target = client.target(session);
   return readJobPage(current, async () => {
     const { page } = await client.request({ method: 'job/status', params: { target, job_id: row.job_id } }, 'domain_page', undefined, current, signal);
     if (page.domain !== `jobs.${row.job_id}` || page.read_cut.conversation_id !== target.conversation_id) throw Error('Job details source changed.');
     const reader = client.reads.domainReader(target, current);
-    const header = await domainValue<RuntimeClientJob>(page, reader);
-    const original = header.deferred_fields?.length ? await domainOriginalValue<RuntimeClientJob>(page, reader) : header;
+    const header = await domainValue<ViewJob>(page, reader);
+    const original = header.deferred_fields?.length ? await domainOriginalValue<ViewJob>(page, reader) : header;
     if (original.job_id !== row.job_id || original.handle !== row.handle) throw Error('Job identity changed.');
     client.observeJobRows(session, [original], current);
     return original;

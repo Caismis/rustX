@@ -1,15 +1,15 @@
 use super::{McpPreparationOutcome, SOURCE_PREPARATION_CONCURRENCY};
-use crate::capabilities::CapabilityPreparationError;
-use crate::capabilities::ToolSourceId;
-use crate::runtime::cancellation::CancellationSignal;
 use crate::runtime::identity::McpServerId;
-use crate::runtime::types::ConversationLifecycle;
 use crate::tools::executor::ToolRegistry;
 use crate::tools::mcp::catalog_store::{self, CatalogKey, CatalogPublication, McpCatalogSnapshot};
 use crate::tools::mcp::{
     McpInvalidationState, McpRuntimeGeneration, McpRuntimeRetirementRegistry, McpServerRuntime,
 };
 use futures_util::{StreamExt, stream};
+use rustx_declarations::capabilities::source::ToolSourceId;
+use rustx_transcript::capabilities::error::CapabilityPreparationError;
+use rustx_transcript::runtime::cancellation::CancellationSignal;
+use rustx_transcript::runtime::types::ConversationLifecycle;
 use std::future::Future;
 #[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -42,7 +42,8 @@ pub(super) struct McpPreparationResources {
     /// a caller future. Cancelling drives an already-spawned stdio process
     /// or uv unit to its physical settlement proof before the owner
     /// releases its counted lifecycle admission.
-    pub(super) preparation_cancellation: crate::runtime::cancellation::CancellationSignal,
+    pub(super) preparation_cancellation:
+        rustx_transcript::runtime::cancellation::CancellationSignal,
     pub(super) source_preparation_slots: Arc<tokio::sync::Semaphore>,
     pub(super) preparation_lifecycle: Mutex<Option<ConversationLifecycle>>,
     #[cfg(test)]
@@ -273,7 +274,9 @@ impl McpPreparationOwner {
         &self,
         server_id: &McpServerId,
         generation: McpRuntimeGeneration,
-        preparation_cancellation: Option<&crate::runtime::cancellation::CancellationSignal>,
+        preparation_cancellation: Option<
+            &rustx_transcript::runtime::cancellation::CancellationSignal,
+        >,
     ) -> McpPreparationOutcome {
         let epoch_before = self.inner.mcp_invalidation.epoch(server_id);
         let acquired = {
@@ -340,8 +343,10 @@ impl McpPreparationOwner {
         server_id: &McpServerId,
         binding: &mut crate::tools::mcp::McpServerBinding,
         workspace: &crate::tools::workspace::Workspace,
-        cancellation: &crate::runtime::cancellation::CancellationSignal,
-        preparation_cancellation: Option<&crate::runtime::cancellation::CancellationSignal>,
+        cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
+        preparation_cancellation: Option<
+            &rustx_transcript::runtime::cancellation::CancellationSignal,
+        >,
     ) {
         let hydration = crate::tools::mcp::hydrate_client_credentials(
             server_id,
@@ -392,7 +397,9 @@ impl McpPreparationOwner {
         &self,
         server_id: &McpServerId,
         binding: &crate::tools::mcp::McpServerBinding,
-        preparation_cancellation: Option<&crate::runtime::cancellation::CancellationSignal>,
+        preparation_cancellation: Option<
+            &rustx_transcript::runtime::cancellation::CancellationSignal,
+        >,
         publication: Option<CatalogPublication>,
     ) -> Result<McpRuntimeGeneration, CapabilityPreparationError> {
         let lifecycle = self.preparation_lifecycle();
@@ -495,7 +502,7 @@ impl McpPreparationOwner {
     pub(super) async fn prepare_sources<I, F, Fut, T>(
         &self,
         sources: I,
-        cancellation: &crate::runtime::cancellation::CancellationSignal,
+        cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
         prepare: F,
     ) -> Vec<Result<T, I::Item>>
     where

@@ -1,6 +1,6 @@
 use super::diagnostics::{Report, Validity};
 use super::launch::{HostEnvironment, LaunchRequest};
-use crate::runtime::workflow::WorkflowId;
+use rustx_transcript::runtime::workflow::WorkflowId;
 use serde::Serialize;
 use std::path::PathBuf;
 
@@ -8,7 +8,7 @@ use std::path::PathBuf;
 pub struct WorkflowProjection {
     pub id: WorkflowId,
     pub source: PathBuf,
-    pub timeout_seconds: rustx_types::Seconds,
+    pub timeout_seconds: rustx_execution_protocol::Seconds,
     pub requestable: bool,
     pub admission: crate::runtime::capability_inspection::WorkflowInspection,
     pub program: Option<crate::runtime::workflow::inspection::WorkflowInspection>,

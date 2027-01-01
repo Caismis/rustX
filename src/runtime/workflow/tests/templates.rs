@@ -1,4 +1,5 @@
 use super::*;
+use rustx_transcript::runtime::workflow::{WorkflowExecutionOutcome, test_body};
 
 pub(super) fn template(id: &str) -> Arc<WorkflowProgram> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

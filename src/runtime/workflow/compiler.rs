@@ -4,19 +4,24 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use super::{
-    AGENT_ROUTE_FIELD, MAX_AGENT_ROUTE_DESCRIPTION_BYTES, MAX_LOCAL_BYTES, MAX_RETRIES,
-    MAX_REVIEW_ACTIONS, MAX_RUN_ID_COMPONENT_BYTES, MAX_VALUE_BYTES, MAX_VALUE_DEPTH,
-    MAX_WORKFLOW_BYTES, RETRY_INTERVAL, REVIEW_TIMEOUT_PORT, SubagentName, WorkflowAgentOutput,
-    WorkflowAgentProgram, WorkflowAgentRoute, WorkflowBlock, WorkflowBlockProgram,
-    WorkflowCompilePolicy, WorkflowDefinition, WorkflowEdgeProgram, WorkflowId,
-    WorkflowModelErrorStrategy, WorkflowModelMessage, WorkflowModelOutput, WorkflowModelProgram,
-    WorkflowModelRole, WorkflowNodeDefinition, WorkflowNodeProgram, WorkflowPolicy, WorkflowPort,
-    WorkflowProgram, WorkflowRetry, WorkflowReturnOutput, WorkflowReviewAction,
-    WorkflowRunDefinitionSnapshot, WorkflowValue, WorkflowValueErrorStrategy, WorkflowVarType,
-    agent_value_schema, code, empty_object_schema, execution, expressions, flow,
-    is_empty_object_schema, loop_variables_schema, references, review, tool, transform,
-    valid_local_key, validate_predicate, value_schema,
+use {
+    super::{
+        AGENT_ROUTE_FIELD, MAX_AGENT_ROUTE_DESCRIPTION_BYTES, MAX_RETRIES, MAX_REVIEW_ACTIONS,
+        RETRY_INTERVAL, REVIEW_TIMEOUT_PORT, SubagentName, WorkflowAgentOutput,
+        WorkflowAgentProgram, WorkflowAgentRoute, WorkflowBlock, WorkflowBlockProgram,
+        WorkflowDefinition, WorkflowEdgeProgram, WorkflowModelErrorStrategy, WorkflowModelMessage,
+        WorkflowModelOutput, WorkflowModelProgram, WorkflowModelRole, WorkflowNodeDefinition,
+        WorkflowNodeProgram, WorkflowProgram, WorkflowRetry, WorkflowReturnOutput,
+        WorkflowReviewAction, WorkflowRunDefinitionSnapshot, WorkflowValue,
+        WorkflowValueErrorStrategy, WorkflowVarType, agent_value_schema, code, empty_object_schema,
+        execution, expressions, flow, is_empty_object_schema, loop_variables_schema, references,
+        review, tool, transform, valid_local_key, validate_predicate, value_schema,
+    },
+    rustx_transcript::runtime::workflow::{
+        MAX_LOCAL_BYTES, MAX_RUN_ID_COMPONENT_BYTES, MAX_VALUE_BYTES, MAX_WORKFLOW_BYTES,
+        WorkflowCompilePolicy, WorkflowId, WorkflowPolicy,
+    },
+    rustx_workflow::syntax::{MAX_VALUE_DEPTH, WorkflowPort},
 };
 
 #[allow(clippy::too_many_lines)]
@@ -90,7 +95,7 @@ fn compile_program(
         description: definition.description,
         exposure: document
             .exposure
-            .unwrap_or(crate::capabilities::selection::ToolExposure::Direct),
+            .unwrap_or(rustx_declarations::capabilities::selection::ToolExposure::Direct),
         tools: collect_tool_selectors(&block),
         block,
         execution_bound,
@@ -134,7 +139,7 @@ pub(super) fn validate_graph_capacity(
 
 fn collect_tool_selectors(
     block: &WorkflowBlockProgram,
-) -> BTreeSet<crate::capabilities::selection::ExactToolSelector> {
+) -> BTreeSet<rustx_declarations::capabilities::selection::ExactToolSelector> {
     let mut selectors = BTreeSet::new();
     for node in block.nodes.values() {
         match node {
@@ -343,7 +348,7 @@ fn compile_block(
                 }
                 available_after.insert(node_id.clone(), available_before.with_prefix(&node_id, &schema));
                 WorkflowNodeProgram::Tool {
-                    selector: crate::capabilities::selection::ExactToolSelector::Builtin { name: "bash".into() },
+                    selector: rustx_declarations::capabilities::selection::ExactToolSelector::Builtin { name: "bash".into() },
                     arguments: tool::WorkflowToolArguments::Code { language: *code_language, variables: variables.clone(), code: script.clone() },
                     result: tool::WorkflowToolProjection::Code { schema }, retry: *retry, on_error: on_error.clone(),
                 }
@@ -580,14 +585,14 @@ fn compile_block(
             } => {
                 let result = super::tool::typed_result(selector, result);
                 let selector = selector.lower().map_err(|error| error.at("selector"))?;
-                if let crate::capabilities::selection::ExactToolSelector::Builtin { name } = &selector
+                if let rustx_declarations::capabilities::selection::ExactToolSelector::Builtin { name } = &selector
                     && let Some(extension) = crate::capabilities::extension_provided_tool(name)
                 {
                     return Err(WorkflowCompileError::InvalidField(format!(
                         "builtin:{name} belongs to Agent Extension {extension}, not ordinary Tool selection"
                     )).at("selector"));
                 }
-                if matches!(&selector, crate::capabilities::selection::ExactToolSelector::Builtin { name } if name == crate::tools::native::BASH_TOOL_NAME) {
+                if matches!(&selector, rustx_declarations::capabilities::selection::ExactToolSelector::Builtin { name } if name == crate::tools::native::BASH_TOOL_NAME) {
                     super::fixed_bash::validate(arguments)?;
                 }
                 let input = value_schema(arguments, &available_before, &node_id, 0).map_err(|e| e.at("arguments"))?;
@@ -1451,7 +1456,7 @@ fn merge_return_schemas(returned: &[Value]) -> Result<Value, WorkflowCompileErro
 fn validate_review(
     content: &[WorkflowValue],
     actions: &[WorkflowReviewAction],
-    timeout_seconds: rustx_types::Seconds,
+    timeout_seconds: rustx_execution_protocol::Seconds,
     available: &SchemaMap,
     node: &str,
 ) -> Result<(), WorkflowCompileError> {
@@ -1464,7 +1469,7 @@ fn validate_review(
             _ => None,
         })
         .sum::<usize>();
-    let limit = crate::events::interaction::MAX_QUESTION_TEXT_CHARS;
+    let limit = rustx_events::interaction::MAX_QUESTION_TEXT_CHARS;
     if fixed_chars > limit {
         return Err(WorkflowCompileError::InvalidField(format!(
             "Human Input {node:?} content exceeds {limit} Unicode characters"
@@ -1503,12 +1508,12 @@ fn validate_review(
         }
         let title = action.title.trim();
         if title.is_empty()
-            || action.title.chars().count() > crate::events::interaction::MAX_OPTION_LABEL_CHARS
+            || action.title.chars().count() > rustx_events::interaction::MAX_OPTION_LABEL_CHARS
             || !titles.insert(title)
         {
             return Err(WorkflowCompileError::InvalidField(format!(
                 "action titles must be unique non-empty text of at most {} characters",
-                crate::events::interaction::MAX_OPTION_LABEL_CHARS
+                rustx_events::interaction::MAX_OPTION_LABEL_CHARS
             ))
             .at(format!("actions.{index}.title")));
         }
@@ -1556,7 +1561,7 @@ pub(super) fn validate_prompt(
 }
 
 fn validate_model(
-    model: &crate::model::session::DirectModelPolicy,
+    model: &rustx_declarations::model::session::DirectModelPolicy,
     messages: &[WorkflowModelMessage],
     output: &WorkflowModelOutput,
     available: &SchemaMap,
@@ -1685,7 +1690,7 @@ pub(super) fn validate_model_output(
         })?;
         validate_root_schema(schema, &format!("Model {node} output"))
             .map_err(|e| e.at("output.schema"))?;
-        crate::model::structured::ResponseSchema::new(
+        rustx_model::structured::ResponseSchema::new(
             "workflow_model".into(),
             schema.clone(),
             MAX_VALUE_BYTES,
@@ -1696,9 +1701,9 @@ pub(super) fn validate_model_output(
 }
 
 pub(super) fn validate_model_policy(
-    policy: &crate::model::session::DirectModelPolicy,
+    policy: &rustx_declarations::model::session::DirectModelPolicy,
 ) -> Result<(), WorkflowCompileError> {
-    use crate::model::session::DirectModelPolicy;
+    use rustx_declarations::model::session::DirectModelPolicy;
     let DirectModelPolicy::Explicit {
         model,
         profile,
@@ -1709,7 +1714,7 @@ pub(super) fn validate_model_policy(
         return Ok(());
     };
     if model.as_str().len() > MAX_RUN_ID_COMPONENT_BYTES
-        || crate::model::catalog::ModelRef::parse(model.as_str()).is_err()
+        || rustx_declarations::model::catalog::ModelRef::parse(model.as_str()).is_err()
     {
         return Err(WorkflowCompileError::InvalidField(
             "Model selection has an invalid or oversized identity".into(),
@@ -1718,7 +1723,7 @@ pub(super) fn validate_model_policy(
     }
     if let Some(profile) = profile
         && (profile.as_str().len() > MAX_RUN_ID_COMPONENT_BYTES
-            || crate::model::catalog::ModelProfileId::parse(profile.as_str()).is_err())
+            || rustx_declarations::model::catalog::ModelProfileId::parse(profile.as_str()).is_err())
     {
         return Err(WorkflowCompileError::InvalidField(
             "Model Profile has an invalid or oversized identity".into(),
@@ -1731,9 +1736,9 @@ pub(super) fn validate_model_policy(
         )
         .at("request_params")
     })?;
-    crate::model::invocation::validate_request_params_numbers(
+    rustx_declarations::model::request_params::validate_request_params_numbers(
         request_params,
-        crate::model::invocation::RequestParamsLayer::SessionOverrides,
+        rustx_declarations::model::request_params::RequestParamsLayer::SessionOverrides,
     )
     .map_err(|error| WorkflowCompileError::InvalidField(error.to_string()).at("request_params"))?;
     if *max_output_tokens == Some(0) {

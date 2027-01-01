@@ -64,7 +64,7 @@ impl super::Directory {
     pub(crate) async fn search(
         &self,
         args: &Value,
-        cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+        cancellation: &rustx_transcript::runtime::cancellation::ExecutionCancellation,
     ) -> Result<Value, HostError> {
         let field = |key: &str| {
             args.get(key)

@@ -1,6 +1,6 @@
 import { selectedCheckpoint, selectedSessionId } from './shell-actions';
 import { wireProbe } from './wire-probe';
-import { sameTarget } from '../../../protocol/app-server/attachment-identity';
+import { inputTarget, sameTarget } from '../../../protocol/app-server/attachment-identity';
 import { connectRemote } from './shell-actions';
 import { connectionAction, createBoundSession, returnHome, expectSettled } from './shell-actions';
 import { routeWorkspaceHost } from './workspace-host';
@@ -54,7 +54,7 @@ test('native history, rich settlement, real image previews, reconnect and native
     const attached = await remote.client.call('thread/resume', {threadId:(await remote.readSession(id)).active_conversation_id}, 'attached');
     await expect(remote.client.call('artifact/read', { target: attached.target, artifact_id: 'artifact_999' }, 'artifact_bytes')).rejects.toThrow();
     for (let i = 0; i < 34; i++) {
-      await remote.client.call('inbound/queue', { inputId:crypto.randomUUID(), target: attached.target, content: [{ type: 'text', text: `History ${i}` }] }, 'inbound_accepted');
+      await remote.client.call('inbound/queue', { inputId:crypto.randomUUID(), target: inputTarget(attached.target), content: [{ type: 'text', text: `History ${i}` }] }, 'inbound_accepted');
       await expect.poll(async () => {
         const current = await remote.client.call('session/checkpoint', { target: attached.target }, 'checkpoint');
         if (current.checkpoint.snapshot.attempt?.phase.type !== 'settled') return false;

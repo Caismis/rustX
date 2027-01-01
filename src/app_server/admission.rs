@@ -43,7 +43,6 @@ impl RequestLane {
             | Method::AgentInterrupt { .. }
             | Method::JobCancel { .. }
             | Method::SessionDetach { .. }
-            | Method::SessionSubmissionIntent { .. }
             | Method::SessionRetryInitialization { .. } => Self::Control,
             _ => Self::Ordinary,
         }
@@ -291,6 +290,9 @@ mod tests {
     fn observation() -> Method {
         Method::AgentObserve {
             target: AttachmentTarget {
+                node_id: crate::local_runtime::session::SessionNodeId::new(
+                    "node_00000000-0000-7000-8000-000000000001",
+                ),
                 session_id: crate::local_runtime::session::SessionId::new(
                     "ses_00000000-0000-7000-8000-000000000467",
                 ),
@@ -298,7 +300,7 @@ mod tests {
                     "conv_00000000-0000-7000-8000-000000000467",
                 ),
                 runtime_incarnation: serde_json::from_str("1").unwrap(),
-                attachment_id: crate::runtime_client::types::AttachmentId::new("attachment"),
+                attachment_id: crate::session_view::types::AttachmentId::new("attachment"),
             },
             agent_id: AgentId::new("agent"),
             after: None,
@@ -419,13 +421,13 @@ mod tests {
         let submission = table
             .admit(
                 &RequestId::Integer(9),
-                &Method::SessionSubmissionIntent {
+                &Method::SessionRetryInitialization {
                     session_id: crate::local_runtime::session::SessionId::new(
                         "ses_00000000-0000-7000-8000-000000000467",
                     ),
-                    node_id: crate::local_runtime::session::SessionNodeId::new(
+                    node_id: Some(crate::local_runtime::session::SessionNodeId::new(
                         "node_00000000-0000-7000-8000-000000000467",
-                    ),
+                    )),
                 },
             )
             .unwrap();

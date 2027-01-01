@@ -3,13 +3,11 @@
 use super::model_selection::{assert_authority, selection};
 use super::*;
 use crate::local_runtime::configuration::settings::SourceTarget;
-use crate::runtime::conversation_runtime::ModelUpdateError;
-use crate::runtime_client::{
-    RUNTIME_CLIENT_PROTOCOL_VERSION, RuntimeClientError, RuntimeClientRequest,
-};
+use crate::runtime::driver::ModelUpdateError;
+use crate::session_view::ViewError;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn session_owned_model_selection_rejects_runtime_client_bypass_without_divergence() {
+async fn session_owned_model_selection_rejects_session_view_bypass_without_divergence() {
     bounded(async {
         let f = Fixture::with_session_count(None, 1).await;
         let id = &f.sessions[0].id;
@@ -24,7 +22,7 @@ async fn session_owned_model_selection_rejects_runtime_client_bypass_without_div
         super::configuration::settled(&f, 0).await;
         let runtime = f.manager.configuration_runtime(id).unwrap();
         let host = f.manager.configuration_host(id).unwrap();
-        let (attachment, _) = host.attach(RUNTIME_CLIENT_PROTOCOL_VERSION).unwrap();
+        let attachment = host.attach().unwrap();
         let settings = f.manager.sessions.read_settings(id).await.unwrap();
         let catalog = std::fs::read(f.archive_root.join("sessions/catalog.json")).unwrap();
         let retained = || {
@@ -50,21 +48,12 @@ async fn session_owned_model_selection_rejects_runtime_client_bypass_without_div
         );
         assert!(matches!(
             host.model_set(selection("local/b")),
-            Err(RuntimeClientError::InvalidState { .. })
+            Err(ViewError::InvalidState { .. })
         ));
         assert!(matches!(
             attachment.model_set(selection("local/b")),
-            Err(RuntimeClientError::InvalidState { .. })
+            Err(ViewError::InvalidState { .. })
         ));
-        let response = attachment.handle_request(RuntimeClientRequest::ModelSet {
-            id: crate::runtime_client::types::RequestId::new(1),
-            config: Box::new(selection("local/b")),
-        });
-        assert!(matches!(
-            response.error,
-            Some(RuntimeClientError::InvalidState { .. })
-        ));
-        assert!(response.result.is_none());
         assert_eq!(
             f.manager.sessions.read_settings(id).await.unwrap(),
             settings

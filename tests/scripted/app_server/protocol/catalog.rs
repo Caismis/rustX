@@ -1,41 +1,39 @@
 #![allow(clippy::large_futures)]
 use super::*;
-use crate::durable::CanonicalStore;
-use crate::durable::JournalStore;
 
 #[tokio::test]
 async fn archive_preflight_failures_reach_the_protocol_without_private_diagnostics() {
-    use crate::durable::SqliteConversationStore;
     use crate::runtime::identity::{AgentId, ConversationId, SubagentId, ToolCallId};
     use crate::session_archive::SessionArchivePrepareError;
+    use rustx_session::Session;
     bounded(async {
         let f = Fixture::new().await;
         let root = crate::runtime::local_storage::ProductRoot::existing(&f.archive_root).unwrap();
         let catalog = crate::local_runtime::session::SessionCatalog::read_under_guard(&root).unwrap().unwrap();
         let session = &f.sessions[0];
-        let store = SqliteConversationStore::open(session.active_conversation_id.clone(), &catalog.database_path(&session.id)).unwrap();
+        let store = Session::open(session.active_conversation_id.clone(), &catalog.database_path(&session.id)).unwrap();
         let child = ConversationId::generate();
         let (event, authority) = crate::local_runtime::session::tests::deletion_tests::admit_agent(crate::runtime::subagent::ownership_event(
             &AgentId::new("archive-parent"),
             &session.active_conversation_id, &SubagentId::for_conversation(&session.active_conversation_id, 1),
-            &AgentId::new("archive-child"), &child, Some(&rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap()), &crate::runtime::subagent::AgentActivationOrigin::CreationTool { delivery: None, invocation_id: rustx_types::tools::types::ToolInvocationId::Agent { call_id: ToolCallId::new("archive-child-call") } },
-            &crate::runtime::subagent::SubagentName::parse("explore").unwrap(),
+            &AgentId::new("archive-child"), &child, Some(&rustx_events::runtime::subagent::AgentTaskName::parse("explore_1").unwrap()), &rustx_events::runtime::subagent::AgentActivationOrigin::CreationTool { delivery: None, invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent { call_id: ToolCallId::new("archive-child-call") } },
+            &rustx_events::runtime::subagent::SubagentName::parse("explore").unwrap(),
             serde_json::from_value::<String>(serde_json::json!("sha256:definition")).unwrap(),
             serde_json::from_value::<String>(serde_json::json!(format!("sha256:{}", "a".repeat(64)))).unwrap(),
-            crate::events::types::SubagentOwnershipKind::Normal,
+            rustx_events::types::SubagentOwnershipKind::Normal,
             &f.workspaces[0].clone(), chrono::Utc::now(),
         ));
-        store.append_agent_admission(event, &authority).unwrap();
+        store.admit_agent_fixture(event, &authority).unwrap();
         let session = &f.sessions[1];
-        let store = SqliteConversationStore::open(session.active_conversation_id.clone(), &catalog.database_path(&session.id)).unwrap();
-        let mut message = crate::message::types::UserMessageBlock {
+        let store = Session::open(session.active_conversation_id.clone(), &catalog.database_path(&session.id)).unwrap();
+        let mut message = rustx_transcript::message::types::UserMessageBlock {
             id: crate::runtime::identity::MessageId::new("archive-artifact"), content: input("authored"),
-            source: crate::message::types::UserSource::Human, kind: crate::message::types::InboundKind::default(), timestamp: None,
+            source: rustx_transcript::message::types::UserSource::Human, kind: rustx_transcript::message::types::InboundKind::default(), timestamp: None,
         };
-        message.content.push(crate::message::types::UserContentBlock::File(crate::message::content::FileReference {
+        message.content.push(rustx_transcript::message::types::UserContentBlock::File(rustx_transcript::message::content::FileReference {
             artifact_id: crate::runtime::identity::ArtifactId::new("artifact_1"), name: None, mime_type: None, description: None,
         }));
-        store.append_canonical(&crate::message::types::MessageBlock::User(message)).unwrap();
+        store.append_canonical(&rustx_transcript::message::types::MessageBlock::User(message)).unwrap();
         let connection = AppServerConnection::new(f.host.clone());
         initialize(&connection).await;
         for (index, reason) in [SessionArchivePrepareError::DescendantUnavailable, SessionArchivePrepareError::ArtifactUnavailable].into_iter().enumerate() {
@@ -53,7 +51,7 @@ async fn archive_preflight_failures_reach_the_protocol_without_private_diagnosti
             if index == 0 {
                 let session = &f.sessions[0].id;
                 std::fs::create_dir_all(catalog.allocation_path(session, &child)).unwrap();
-                SqliteConversationStore::open(child.clone(), &catalog.database_path(session)).unwrap().initialize(&[]).unwrap();
+                Session::open(child.clone(), &catalog.database_path(session)).unwrap().initialize(&[]).unwrap();
             }
         }
         assert_eq!(connection.attachment_counts(), (0, 0));
@@ -86,7 +84,7 @@ async fn session_list_searches_by_identity_name_and_projection_open_no_store() {
             "projection search name".to_owned(),
             "projection search line".to_owned(),
         ] {
-            let before = crate::durable::conversation_store_opens_on_this_thread();
+            let before = rustx_session::conversation_store_opens_on_this_thread();
             let MethodResult::Sessions { sessions, .. } = call(
                 &connection,
                 40,
@@ -100,7 +98,7 @@ async fn session_list_searches_by_identity_name_and_projection_open_no_store() {
             else {
                 panic!("list")
             };
-            let after = crate::durable::conversation_store_opens_on_this_thread();
+            let after = rustx_session::conversation_store_opens_on_this_thread();
             assert_eq!(
                 after, before,
                 "a catalog search never opens a conversation store"
@@ -255,7 +253,7 @@ async fn human_message_activity_reorders_live_catalog_without_focus_or_rename_ac
             801,
             Method::TurnStart {
                 input_id: uuid::Uuid::new_v4().to_string(),
-                target: target.clone(),
+                target: target.input_target(),
                 content: wire_text("activity moves this conversation"),
             },
         )
@@ -325,22 +323,19 @@ async fn human_message_activity_reorders_live_catalog_without_focus_or_rename_ac
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn explicit_node_switch_commits_aba_ownership_and_coalesces_exact_retirements() {
     bounded(async {
-        use crate::durable::SqliteConversationStore;
         use crate::local_runtime::session::LineageSide;
-        use crate::message::TextBlock;
-        use crate::message::types::{
+        use crate::runtime::identity::MessageId;
+        use rustx_session::Session;
+        use rustx_transcript::message::content::TextBlock;
+        use rustx_transcript::message::types::{
             InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
         };
-        use crate::runtime::identity::MessageId;
         let f = Fixture::with_session_count(None, 1).await;
         let source = &f.sessions[0];
         let controller = f.manager.session_controller();
         let access = controller.acquire_session(&source.id, None).await.unwrap();
-        let store = SqliteConversationStore::open(
-            source.active_conversation_id.clone(),
-            &access.database_path,
-        )
-        .unwrap();
+        let store =
+            Session::open(source.active_conversation_id.clone(), &access.database_path).unwrap();
         store
             .append_canonical(&MessageBlock::User(UserMessageBlock {
                 id: MessageId::new("ownership-seed"),
@@ -457,19 +452,18 @@ async fn switch_fixture(
     AttachmentTarget,
     crate::local_runtime::session::SessionSnapshot,
 ) {
-    use crate::durable::SqliteConversationStore;
     use crate::local_runtime::session::LineageSide;
-    use crate::message::TextBlock;
-    use crate::message::types::{
+    use crate::runtime::identity::MessageId;
+    use rustx_session::Session;
+    use rustx_transcript::message::content::TextBlock;
+    use rustx_transcript::message::types::{
         InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
     };
-    use crate::runtime::identity::MessageId;
     let source = &f.sessions[0];
     let controller = f.manager.session_controller();
     let access = controller.acquire_session(&source.id, None).await.unwrap();
     let store =
-        SqliteConversationStore::open(source.active_conversation_id.clone(), &access.database_path)
-            .unwrap();
+        Session::open(source.active_conversation_id.clone(), &access.database_path).unwrap();
     store
         .append_canonical(&MessageBlock::User(UserMessageBlock {
             id: MessageId::new("ownership-seed"),
@@ -559,10 +553,12 @@ async fn switch_residency_settlement_survives_failure_and_lost_acknowledgement()
                     &connection,
                     Method::TurnStart {
                         input_id: uuid::Uuid::new_v4().to_string(),
-                        target: target_a.clone(),
-                        content: vec![UserInputBlock::Text(crate::message::TextBlock {
-                            text: "must not execute".into()
-                        })],
+                        target: target_a.input_target(),
+                        content: vec![UserInputBlock::Text(
+                            rustx_transcript::message::content::TextBlock {
+                                text: "must not execute".into()
+                            }
+                        )],
                     }
                 )
                 .await,
@@ -606,6 +602,7 @@ async fn switch_residency_settlement_survives_failure_and_lost_acknowledgement()
                 8101,
                 Method::SessionRead {
                     session_id: branch.id.clone(),
+                    browse: false,
                 },
             )
             .await
@@ -728,17 +725,21 @@ async fn exact_node_read_retains_origin_and_never_selects_or_composes() {
         let MethodResult::Tree { nodes, .. } = call(&connection, 8202, Method::SessionTree { session_id: source.id.clone(), offset: 0, limit: 32 }).await else { panic!("tree") };
         assert_eq!(nodes.len(), 2);
         let MethodResult::SessionHistory { window, .. } = call(&connection, 8205, Method::SessionHistory {
-            session_id: target.session_id.clone(), node_id: Some(source.active_node.clone()), at: crate::durable::reading::ConversationWindowAt::Message { id: MessageId::new("ownership-seed"), cut: None }, limit: 1,
+            statistics: false,
+            session_id: target.session_id.clone(), node_id: Some(source.active_node.clone()), at: rustx_session::reading::ConversationWindowAt::Message { id: MessageId::new("ownership-seed"), cut: None }, limit: 1,
         }).await else { panic!("exact Message through matching peers") };
         assert_eq!(window.target_cursor.unwrap().get(), 1);
         assert!(window.target.is_none());
         assert_eq!(window.page.entries.len(), 1);
         let MethodResult::Boundaries { surface_revision, .. } = call(&connection, 8206, Method::SessionBoundaries { target: target.clone(), offset: 0, limit: 32 }).await else { panic!("cut") };
         let MethodResult::SessionTransition { session: inherited, .. } = call(&connection, 8207, Method::SessionFork {
+            numbered_title: false,
+            correlation: uuid::Uuid::new_v4().to_string(),
             session_id: source.id.clone(), node_id: Some(source.active_node.clone()), surface_revision, boundary: CanonicalContentLocator::ByMessageId {message_id:MessageId::new("ownership-seed")}, side: LineageSide::Before,
         }).await else { panic!("inherited lineage") };
         let MethodResult::SessionHistory { window, .. } = call(&connection, 8208, Method::SessionHistory {
-            session_id: inherited.id, node_id: Some(inherited.active_node), at: crate::durable::reading::ConversationWindowAt::Latest, limit: 1,
+            statistics: false,
+            session_id: inherited.id, node_id: Some(inherited.active_node), at: rustx_session::reading::ConversationWindowAt::Latest, limit: 1,
         }).await else { panic!("inherited boundary through matching peers") };
         assert_eq!(window.page.inherited_through.unwrap().get(), 0);
         call(&connection, 8203, Method::SessionDetach { target }).await;
@@ -760,7 +761,7 @@ async fn thread_identity_tools_names_archive_and_unarchive_remain_native_metadat
         let tools = vec![crate::tools::host::HostToolDefinition {
             output_schema: None,namespace:Some("business".into()),name:"lookup".into(),description:"Look up an application record".into(),permissions: None,
             input_schema:serde_json::json!({"type":"object","properties":{},"additionalProperties":false})}];
-        let MethodResult::SessionTransition {thread,session,..} = call(&first,100,Method::SessionCreate {input_references: None,dynamic_tools:tools.clone().into(),submission: false,settings:crate::local_runtime::session::SessionPersistentState {session_config: None,session_resources: None,cwd:f.workspaces[0].clone(),model:None}}).await else {panic!("Thread creation")};
+        let MethodResult::SessionTransition {thread,session,..} = call(&first,100,Method::SessionCreate {input_references: None,dynamic_tools:tools.clone().into(),settings:crate::local_runtime::session::SessionPersistentState {session_config: None,session_resources: None,cwd:f.workspaces[0].clone(),model:None}}).await else {panic!("Thread creation")};
         assert_eq!(thread.id,session.active_conversation_id); assert_eq!(thread.node_id,session.active_node); assert_eq!(thread.dynamic_tools.count,tools.len());
         let MethodResult::Attached {target:a,..}=call(&first,101,Method::SessionAttach {thread_id:thread.id.clone()}).await else {panic!("resume")};
         let MethodResult::Attached {target:b,..}=call(&second,102,Method::SessionAttach {thread_id:thread.id.clone()}).await else {panic!("shared resume")};
@@ -777,11 +778,11 @@ async fn thread_identity_tools_names_archive_and_unarchive_remain_native_metadat
         let MethodResult::Thread {thread:restored}=call(&first,108,Method::ThreadUnarchive {thread_id:thread.id.clone()}).await else {panic!("unarchive")};assert!(!restored.archived);assert_eq!(restored.name,renamed.name);assert_eq!(restored.dynamic_tools,thread.dynamic_tools);
         let MethodResult::Attached {target:next,..}=call(&first,109,Method::SessionAttach {thread_id:thread.id.clone()}).await else {panic!("resume restored Thread")};assert_ne!(next.runtime_incarnation,a.runtime_incarnation);assert_eq!(next.conversation_id,thread.id);
         {
-            use crate::tools::{host::HostToolDispatcher,ToolInvocation,ToolInvocationMode,ToolExecutionStatus};
-            use crate::runtime::{identity::{AttemptId,ToolCallId,ToolId},cancellation::{CancellationSignal,ExecutionCancellation},types::CancellationReason};
+            use {crate::tools::host::HostToolDispatcher, rustx_transcript::tools::types::{ToolInvocation, ToolInvocationMode, ToolExecutionStatus}};
+            use {crate::runtime::identity::{AttemptId, ToolCallId, ToolId}, rustx_transcript::runtime::cancellation::{CancellationSignal, ExecutionCancellation}, rustx_transcript::runtime::types::CancellationReason};
             use futures_util::FutureExt;
             let attempt=AttemptId::new("incarnation-probe");
-            let invocation=ToolInvocation {id:crate::tools::types::ToolInvocationId::Agent{call_id:ToolCallId::new("incarnation-probe")},tool_id:ToolId::new("probe"),tool_name:"lookup".into(),mode:ToolInvocationMode::Foreground,arguments:serde_json::json!({})};
+            let invocation=ToolInvocation {id:rustx_transcript::tools::types::ToolInvocationId::Agent{call_id:ToolCallId::new("incarnation-probe")},tool_id:ToolId::new("probe"),tool_name:"lookup".into(),mode:ToolInvocationMode::Foreground,arguments:serde_json::json!({})};
             let directory=tempfile::tempdir().unwrap();
             let artifacts=crate::tools::ArtifactStore::new(thread.id.clone(),directory.path()).unwrap();
             let mut operation=f.host.callbacks().call(&artifacts,&attempt,&tools[0],invocation,ExecutionCancellation::detached(CancellationSignal::new(),CancellationReason::UserRequested),None);
@@ -797,5 +798,58 @@ async fn thread_identity_tools_names_archive_and_unarchive_remain_native_metadat
         call(&second,106,Method::SessionDetach {target:b}).await;
         let controller=crate::runtime::local_storage::ProductRoot::existing(&f.archive_root).unwrap();let persisted=crate::local_runtime::session::SessionCatalog::read_under_guard(&controller).unwrap().unwrap().thread(&thread.id).unwrap();assert_eq!(persisted.id,restored.id);assert_eq!(persisted.name,restored.name);assert_eq!(persisted.archived,restored.archived);assert_eq!(persisted.dynamic_tools,tools);
         first.close(); second.close(); f.manager.unload(&thread.id).await.unwrap(); f.close().await;
+    }).await;
+}
+
+#[tokio::test]
+async fn direct_send_survives_the_waiter_and_lookup_never_loads_a_session() {
+    bounded(async {
+        let f = Fixture::new().await;
+        let active = &f.sessions[0];
+        let target = SessionInputTarget {
+            session_id: active.id.clone(),
+            node_id: active.active_node.clone(),
+            conversation_id: active.active_conversation_id.clone(),
+        };
+        let connection = AppServerConnection::new(f.host.clone());
+        initialize(&connection).await;
+        let send = |target| Method::TurnStart {
+            input_id: "detached-input".into(),
+            target,
+            content: wire_text("request-A"),
+        };
+        let lookup = || Method::InboundSubmissionLookup {
+            input_id: "detached-input".into(),
+            target: target.clone(),
+        };
+        assert!(matches!(call(&connection, 2, lookup()).await, MethodResult::InboundSubmission { acceptance: None, gate: None }));
+        assert_eq!(rejected(&connection, send(SessionInputTarget {
+            session_id: f.sessions[1].id.clone(),
+            ..target.clone()
+        })).await, ErrorData::StaleAttachment);
+        assert!(f.manager.is_empty());
+
+        let probe = f.manager.probe(&target.conversation_id);
+        probe.before_operation.arm();
+        let client = connection.clone();
+        let request = send(target.clone());
+        let waiter = tokio::spawn(async move { call(&client, 3, request).await });
+        probe.before_operation.entered().await;
+        connection.close();
+        waiter.abort();
+        probe.before_operation.release();
+        f.gates[0].wait_entered().await;
+        assert_eq!(f.provider.request_bodies().len(), 1);
+
+        let observer = AppServerConnection::new(f.host.clone());
+        initialize(&observer).await;
+        let MethodResult::InboundSubmission {acceptance:Some(receipt), ..} = call(&observer, 4, lookup()).await else {panic!("accepted input must be recoverable");};
+        f.gates[0].release();
+        f.manager.unload(&target.conversation_id).await.unwrap();
+        assert!(matches!(call(&observer, 5, lookup()).await, MethodResult::InboundSubmission {acceptance:Some(recovered), ..} if recovered == receipt));
+        assert!(f.manager.is_empty());
+        assert_eq!(f.provider.request_bodies().len(),1);
+        observer.close();
+        f.close().await;
     }).await;
 }

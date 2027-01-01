@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Header layout adapted from ui-subagent/SubagentHeaderLineage; see PROVENANCE.md. */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import type { AttachmentTarget, CheckpointPage, RuntimeClientAgent, AgentStatistics } from '../../../../protocol/app-server/v108';
+import type { AttachmentTarget, CheckpointPage, ViewAgent, AgentStatistics } from '../../../../protocol/app-server/v109';
 import type { AppServerClient } from '../../client/app-server';
 import { useClientSelector } from '../../client/selectors';
 import { useTranslation } from '../../locale/react';
@@ -21,11 +21,11 @@ import { workflowChildren } from '../../bindings/workflow-children';
 import { sameWorkflowView, useWorkflowContent } from './useWorkflowContent';
 
 type TaskLease = { once?: boolean };
-const NO_AGENTS: RuntimeClientAgent[] = [];
+const NO_AGENTS: ViewAgent[] = [];
 const WORKFLOW_ASIDE = 'workflow-child:';
 
-function workflowHeader(page: CheckpointPage, target: AttachmentTarget, id: string, activation: string): RuntimeClientAgent {
-  const header = page.items[0]?.value as unknown as RuntimeClientAgent | undefined;
+function workflowHeader(page: CheckpointPage, target: AttachmentTarget, id: string, activation: string): ViewAgent {
+  const header = page.items[0]?.value as unknown as ViewAgent | undefined;
   if (page.items.length !== 1 || page.read_cut.conversation_id !== target.conversation_id
     || page.domain !== `workflow_children.${activation}` || header?.agent_id !== id || header.activation_id !== activation) {
     throw new Error('Workflow child source changed.');
@@ -59,9 +59,9 @@ export function SubagentScope({ client, sessionId, children, openAside, onMode }
   const headerReads = useRef<{owner:string;seen:Map<string,{revision:string;lease?:object}>;flight?:object}>({owner,seen:new Map()});
   const currentOwner = useRef(owner); currentOwner.current = owner;
   if(headerReads.current.owner !== owner) { headerReads.current.owner=owner; headerReads.current.seen.clear(); }
-  const [selection, setSelection] = useState<{ owner: string; id?: string; opened: RuntimeClientAgent[]; leases?: Map<string, TaskLease>; oneShot?: Set<string>; full?: boolean }>();
-  const [observations, setObservations] = useState<{ owner: string; leases: Map<object, RuntimeClientAgent> }>();
-  const observeWorkflow = useCallback((agent: RuntimeClientAgent) => {
+  const [selection, setSelection] = useState<{ owner: string; id?: string; opened: ViewAgent[]; leases?: Map<string, TaskLease>; oneShot?: Set<string>; full?: boolean }>();
+  const [observations, setObservations] = useState<{ owner: string; leases: Map<object, ViewAgent> }>();
+  const observeWorkflow = useCallback((agent: ViewAgent) => {
     if (currentOwner.current !== owner || !scope.current()) return;
     const lease = {};
     setObservations(previous => ({ owner, leases: new Map([...(previous?.owner === owner ? previous.leases : []), [lease, agent]]) }));
@@ -83,7 +83,7 @@ export function SubagentScope({ client, sessionId, children, openAside, onMode }
   const meterInventory = [...new Map([...observedAgents, ...inventory].map(agent => [agent.agent_id, agent])).values()];
   inventoryRef.current = meterInventory;
   const navigation = useRef(0);
-  const open = (id?: string, source?: RuntimeClientAgent, inspection = false) => { navigation.current++; setSelection(previous => {
+  const open = (id?: string, source?: ViewAgent, inspection = false) => { navigation.current++; setSelection(previous => {
     const opened = previous?.owner === owner ? previous.opened : [];
     const leases=previous?.owner===owner ? previous.leases??new Map<string, TaskLease>() : new Map<string, TaskLease>();
     const oneShot = new Set(previous?.owner === owner ? previous.oneShot : []);
@@ -108,10 +108,10 @@ export function SubagentScope({ client, sessionId, children, openAside, onMode }
       if (page.domain !== `agents.${id}` || page.items.length !== 1 || page.read_cut.conversation_id !== target.conversation_id) {
         throw new Error('Agent source changed.');
       }
-      agent = await domainValue<RuntimeClientAgent>(page, client.reads.domainReader(target, current));
+      agent = await domainValue<ViewAgent>(page, client.reads.domainReader(target, current));
       if (!current()) return;
     }
-    const matches = (value: RuntimeClientAgent) => value.agent_id === id && value.child_conversation_id === activation.conversation
+    const matches = (value: ViewAgent) => value.agent_id === id && value.child_conversation_id === activation.conversation
       && value.activation_id === activation.nativeId;
     const live = inventoryRef.current.find(value => value.agent_id === id);
     if (!agent || !matches(agent) || (live && !matches(live))) throw new Error('Agent activation changed.');
@@ -144,7 +144,7 @@ export function SubagentScope({ client, sessionId, children, openAside, onMode }
       if (!inspection && page.read_cut.domain_revisions.agents !== (agentRevision ?? '0')) return;
       const value=page.items[0]?.value;
       if(page.items.length!==1 || page.read_cut.conversation_id!==target.conversation_id || !value || typeof value!=='object' || !('agent_id' in value) || value.agent_id!==source.agent_id || !('activation_id' in value) || !('child_conversation_id' in value)) throw new Error('Native Agent header source changed.');
-      const header = inspection ? workflowHeader(page, target, source.agent_id, source.activation_id) : value as unknown as RuntimeClientAgent;
+      const header = inspection ? workflowHeader(page, target, source.agent_id, source.activation_id) : value as unknown as ViewAgent;
       setSelection(previous=>previous?.owner===owner&&previous.leases?.get(source.agent_id)===lease?{...previous,opened:previous.opened.map(agent=>agent.agent_id===header.agent_id?{ ...header, title: inspection ? source.title : header.title }:agent)}:previous);
       setHeaderError(previous=>previous?.owner===owner&&previous.lease===lease?undefined:previous);
     }).catch(error=>{if(current())setHeaderError({owner,id:source.agent_id,lease,message:String(error).slice(0,512)});}).finally(()=>{if(reads.flight===token)reads.flight=undefined;setHeaderWork(value=>value+1);});
@@ -183,7 +183,7 @@ export function SubagentHeader({ title }: { title: string }) {
   const workflowSelection = selected && workflowEntries.find(child => child.agentId === selected.agent_id && child.activationId === selected.activation_id);
   const workflowSiblings = workflowSelection ? workflowEntries.filter(child => child.runKey === workflowSelection.runKey) : [];
   const limited = scope.workflows?.loading || !!scope.workflows?.error || !!scope.workflows?.snapshot?.omitted_runs || scope.workflows?.snapshot?.runs.some(run => run.omitted_instances > 0);
-  const ancestors: RuntimeClientAgent[] = [];
+  const ancestors: ViewAgent[] = [];
   let parent = selected && agents.find(agent => agent.agent_id === selected.parent_agent_id);
   while (parent && !ancestors.includes(parent)) { ancestors.unshift(parent); parent = agents.find(agent => agent.agent_id === parent!.parent_agent_id); }
   const siblings = selected ? agents.filter(agent => agent.parent_agent_id === selected.parent_agent_id) : agents.filter(agent => !agents.some(parent => parent.agent_id === agent.parent_agent_id));
@@ -199,7 +199,7 @@ export function SubagentHeader({ title }: { title: string }) {
         {(count > 0 || limited) && <SubagentMenu catalog={scope.catalog} agents={siblings} workflowChildren={workflowEntries} limited={limited} label={countLabel} openChild={open}/>}</>}
   </div>;
 }
-function ChildProgress({ agent, embedded = false }: { agent: RuntimeClientAgent; embedded?: boolean }) {
+function ChildProgress({ agent, embedded = false }: { agent: ViewAgent; embedded?: boolean }) {
   const tx = useTranslation();
   const calls = agent.observation.counters.tool_executions;
   return <div className={`${blockCss.row} ${blockCss.rowText} shrink-0 px-3 ${embedded ? '' : 'min-[601px]:hidden'}`}>
@@ -245,7 +245,7 @@ function WorkflowSubagentAside({ client, sessionId, id, activation, visible }: {
   const tx = useTranslation();
   const admission = useClientSelector(client, state => sessionId ? state.views[sessionId]?.attachmentObservation : undefined);
   const revision = useClientSelector(client, state => sessionId ? state.views[sessionId]?.snapshot?.workflows.revision : undefined);
-  const [read, setRead] = useState<{ owner: NonNullable<typeof admission>; agent?: RuntimeClientAgent; error?: unknown }>();
+  const [read, setRead] = useState<{ owner: NonNullable<typeof admission>; agent?: ViewAgent; error?: unknown }>();
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     if (!visible || !sessionId || !admission) return;
@@ -264,7 +264,7 @@ function WorkflowSubagentAside({ client, sessionId, id, activation, visible }: {
   return <p role="status">{tx(admission ? 'common:activity.loading' : 'common:activity.unavailable')}</p>;
 }
 
-function SubagentAsideView({ agent, visible, oneShot }: { agent: RuntimeClientAgent; visible: boolean; oneShot?: boolean }) {
+function SubagentAsideView({ agent, visible, oneShot }: { agent: ViewAgent; visible: boolean; oneShot?: boolean }) {
   const scope = useSubagents()!, tx = useTranslation();
   const [mode, setMode] = useState<'chat' | 'trajectory'>('chat');
   useLayoutEffect(() => {

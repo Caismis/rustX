@@ -1,14 +1,20 @@
 //! Application-executed capabilities through the ordinary Tool Runtime.
 //! No transport, HTTP or control-plane type enters this contract.
-use super::{
-    ToolDefinition, ToolExecutionContext, ToolExecutionHandle, ToolExecutionResult,
-    ToolExecutionStatus, ToolExecutor, ToolInvocation, ToolOrigin, ToolRegistry,
-};
-use crate::runtime::{cancellation::ExecutionCancellation, identity::AttemptId};
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, OnceLock};
+use {
+    super::{ToolExecutionContext, ToolExecutor, ToolRegistry},
+    rustx_host::tools::ToolExecutionHandle,
+    rustx_transcript::tools::types::{
+        ToolDefinition, ToolExecutionResult, ToolExecutionStatus, ToolInvocation, ToolOrigin,
+    },
+};
+use {
+    crate::runtime::identity::AttemptId,
+    rustx_transcript::runtime::cancellation::ExecutionCancellation,
+};
 
 /// Immutable declarations owned by native Session-node metadata. Omitted
 /// namespaces are unqualified; explicit namespaces are nonempty.
@@ -23,7 +29,8 @@ pub struct HostToolDefinition {
     pub output_schema: Option<serde_json::Value>,
     /// Source-default three-mode permission object (Issue #544).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
+    pub permissions:
+        Option<rustx_declarations::runtime::permission::resource::ResourcePermissionSet>,
 }
 
 pub trait HostToolDispatcher: Send + Sync {
@@ -81,12 +88,13 @@ impl HostToolDefinition {
         {
             return Err("invalid Host Tool declaration bounds or identity".into());
         }
-        super::schema::validate_canonical_schema(&self.input_schema).map_err(|e| e.to_string())?;
+        rustx_tool_schema::schema::validate_canonical_schema(&self.input_schema)
+            .map_err(|e| e.to_string())?;
         if let Some(schema) = &self.output_schema {
             if serde_json::to_vec(schema).map_err(|e| e.to_string())?.len() > 64 * 1024 {
                 return Err("Host Tool output schema exceeds 64 KiB".into());
             }
-            super::schema::build_validator(schema).map_err(|e| e.to_string())?;
+            rustx_tool_schema::schema::build_validator(schema).map_err(|e| e.to_string())?;
         }
         super::executor::validate_model_facing_name(&self.name).map_err(|e| format!("{e:?}"))?;
         if super::mcp::is_resource_tool(&self.name) {
@@ -150,8 +158,8 @@ pub(crate) fn register(
                 definition.description
             ),
             input_schema: definition.input_schema.clone().into(),
-            execution_policy: super::ToolExecutionPolicy::ForegroundOnly,
-            replay_policy: super::ToolReplayPolicy::Never,
+            execution_policy: rustx_transcript::tools::types::ToolExecutionPolicy::ForegroundOnly,
+            replay_policy: rustx_transcript::tools::types::ToolReplayPolicy::Never,
             origin: ToolOrigin::Host {
                 namespace: definition.namespace.clone(),
                 name: definition.name.clone(),
@@ -217,14 +225,14 @@ impl ToolExecutor for Executor {
             cancellation,
         )
     }
-    fn progress_capability(&self) -> super::deadline::ToolProgressCapability {
-        super::deadline::ToolProgressCapability::None
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::None
     }
 }
 
 pub(crate) fn result(
     status: ToolExecutionStatus,
-    content: Vec<super::ToolResultContent>,
+    content: Vec<rustx_transcript::tools::types::ToolResultContent>,
     duration_ms: u64,
 ) -> ToolExecutionResult {
     ToolExecutionResult {
@@ -258,10 +266,12 @@ mod tests {
     #[test]
     fn registration_carries_authored_resource_permissions() {
         let mut registry = ToolRegistry::new();
-        let set = crate::runtime::permission::ResourcePermissionSet {
-            plan: crate::runtime::permission::ResourcePermissionValue::Deny,
-            automatic: crate::runtime::permission::ResourcePermissionValue::Default,
-            full_access: crate::runtime::permission::ResourcePermissionValue::Allow,
+        let set = rustx_declarations::runtime::permission::resource::ResourcePermissionSet {
+            plan: rustx_declarations::runtime::permission::resource::ResourcePermissionValue::Deny,
+            automatic:
+                rustx_declarations::runtime::permission::resource::ResourcePermissionValue::Default,
+            full_access:
+                rustx_declarations::runtime::permission::resource::ResourcePermissionValue::Allow,
         };
         let mut host = definition(Some("erp"));
         host.permissions = Some(set);

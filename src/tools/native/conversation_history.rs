@@ -4,21 +4,21 @@ use std::sync::Arc;
 
 pub(crate) use crate::runtime::recall_cursor::{decode_cursor, encode_cursor};
 use chrono::{DateTime, SecondsFormat};
-use rustx_durable::history::{CanonicalHistoryRecord, ConversationHistoryScope};
+use rustx_session::history::{CanonicalHistoryRecord, ConversationHistoryScope};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
-use crate::capabilities::selection::SourceExposure;
-use crate::context::tokens::bytes_to_tokens;
-use crate::message::content::FileReference;
-use crate::message::types::{
-    AssistantContentBlock, InboundKind, MessageBlock, ToolMessageBlock, UserContentBlock,
-};
 use crate::runtime::identity::MessageId;
 use crate::runtime::recall::ConversationRecallExecutionContext;
 use crate::tools::artifacts::{ArtifactStore, result_json};
-use crate::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES;
-use crate::tools::types::{ToolExecutionResult, ToolExecutionStatus, ToolResultContent};
+use rustx_declarations::capabilities::selection::SourceExposure;
+use rustx_session::context_resources::bytes_to_tokens;
+use rustx_transcript::message::content::FileReference;
+use rustx_transcript::message::types::{
+    AssistantContentBlock, InboundKind, MessageBlock, ToolMessageBlock, UserContentBlock,
+};
+use rustx_transcript::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES;
+use rustx_transcript::tools::types::{ToolExecutionResult, ToolExecutionStatus, ToolResultContent};
 
 pub(crate) const CONVERSATION_HISTORY_TOOL_NAMES: [&str; 2] =
     ["conversation_read", "conversation_search"];

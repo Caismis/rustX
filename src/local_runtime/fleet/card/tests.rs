@@ -428,7 +428,7 @@ async fn effective_facts_follow_residency_without_exposing_configuration() {
     assert_eq!(facts.skills, Vec::<Capability>::new());
     assert_eq!(facts.workflows, Some(vec![]));
     let mut selection = crate::model::session::SessionModelConfig::of(
-        crate::model::catalog::ModelRef::parse("local/a").unwrap(),
+        rustx_declarations::model::catalog::ModelRef::parse("local/a").unwrap(),
     );
     selection
         .request_params

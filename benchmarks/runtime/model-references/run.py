@@ -345,7 +345,8 @@ class AppServer:
             async for line in self.process.stderr:
                 self.log.write(line.decode())
         self.draining = asyncio.create_task(drain())
-        self.client = await CAPACITY.Client.open(endpoint, self.out / 'client.jsonl')
+        cost = CAPACITY.SessionCost(self.out / 'cost.json')
+        self.client = await CAPACITY.Client.open(endpoint, self.out / 'client.jsonl', cost)
 
     async def stop(self):
         await self.client.close()
@@ -356,7 +357,7 @@ class AppServer:
         return code
 
 
-async def quiesce(run, client, thread, settled_turns):
+async def quiesce(run, client, thread):
     """Wait for the parent to be idle and the provider to see no new request."""
     while True:
         count = len(run.requests)
@@ -366,8 +367,6 @@ async def quiesce(run, client, thread, settled_turns):
         if idle and len(run.requests) == count and not any(
                 state != 'settled' for state in run.step_states[:count] if state != 'failed'):
             return
-        while not client.settled[thread].empty():
-            settled_turns.append(client.settled[thread].get_nowait())
 
 
 async def scenario(binary, name, out):
@@ -397,9 +396,10 @@ async def scenario(binary, name, out):
         await client.call('session/subscribe', {'target': target, 'after_cursor': checkpoint['checkpoint']['cursor']})
         for index, action in enumerate(plan):
             if action[0] == 'turn':
-                await client.call('turn/start', {'target': target, 'inputId': f'{name}-{index}',
+                ack = await client.call('turn/start', {'target': CAPACITY.input_target(target), 'inputId': f'{name}-{index}',
                                                  'content': [{'type': 'text', 'text': action[1]}]})
-                settled.append(await asyncio.wait_for(client.settled[thread].get(), 120))
+                progress = await client.wait_for_turn(thread, ack['turnId'], 'settled', 120)
+                settled.append({'attempt_id': progress['attempt_id'], 'outcome': progress['outcome']})
             else:
                 summaries = model.labels.count('summary')
                 await client.call('context/compact', {'target': target, 'request_id': f'{name}-{index}'})
@@ -407,7 +407,7 @@ async def scenario(binary, name, out):
                 while model.labels.count('summary') == summaries:
                     assert time.monotonic() < deadline, 'manual compaction sent no summary request'
                     await asyncio.sleep(0.1)
-            await asyncio.wait_for(quiesce(run, client, thread, settled), 45)
+            await asyncio.wait_for(quiesce(run, client, thread), 45)
             print(name, action[0], model.labels, run.step_states, flush=True)
         code = await server.stop()
     finally:

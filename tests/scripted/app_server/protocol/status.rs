@@ -58,6 +58,42 @@ pub(super) async fn next_status(
     }
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn thread_status_first_listener_catches_up_without_an_attachment() {
+    bounded(async {
+        let f = Fixture::with_session_count(None, 1).await;
+        let id = f.id(0).await;
+        let probe = f.manager.probe(&id);
+        let managed = f.load(0).await.unwrap().unwrap();
+        probe.status_before_wait.entered().await;
+        let runtime = managed.inspect_runtime().unwrap();
+        runtime.submit_inbound(input("status work")).await.unwrap();
+        f.gates[0].wait_entered().await;
+        assert_eq!(
+            probe
+                .status_captures
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+
+        let connection = AppServerConnection::new(f.host.clone());
+        initialize(&connection).await;
+        let active = ThreadStatus::Active {
+            active_flags: vec![],
+        };
+        let running = next_status(&connection, &id, &active).await;
+        let done = runtime.settlement_signal().notified();
+        f.gates[0].release();
+        done.await;
+        let settled = next_status(&connection, &id, &ThreadStatus::Idle).await;
+        assert!(settled.revision > running.revision);
+        assert_eq!(connection.attachment_counts(), (0, 0));
+        drop((connection, runtime, managed));
+        f.close().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn thread_status_cold_reads_running_settlement_and_unload_need_no_attachment() {
     bounded(async {
         let f = Fixture::with_session_count(None, 1).await;
@@ -169,6 +205,38 @@ async fn thread_status_cold_reads_running_settlement_and_unload_need_no_attachme
         done.await;
         let settled = next_status(&connection, &id, &ThreadStatus::Idle).await;
         assert!(settled.revision > running.revision);
+        let session = &f.sessions[0];
+        f.manager
+            .configuration_host(&session.id)
+            .unwrap()
+            .projection_settled()
+            .await;
+        let browsers = std::array::from_fn::<_, 4, _>(|_| AppServerConnection::new(f.host.clone()));
+        futures_util::future::join_all(browsers.iter().map(initialize)).await;
+        for result in futures_util::future::join_all(browsers.iter().map(|browser| {
+            call(
+                browser,
+                800,
+                Method::SessionRead {
+                    session_id: session.id.clone(),
+                    browse: true,
+                },
+            )
+        }))
+        .await
+        {
+            assert!(matches!(
+                result,
+                MethodResult::Session {
+                    idle_history_generation: Some(_),
+                    ..
+                }
+            ));
+        }
+        for browser in browsers {
+            assert_eq!(browser.attachment_counts(), (0, 0));
+        }
+        assert_eq!(connection.attachment_counts(), (0, 0));
         drop(connection);
         drop(runtime);
         drop(managed);
@@ -209,7 +277,7 @@ async fn thread_status_native_fault_is_absorbing_and_cannot_be_cleared_by_reads(
         let runtime = managed.inspect_runtime().unwrap();
         assert_eq!(read(&connection, &id).await.status, ThreadStatus::Idle);
         runtime.force_durability_failure_for_test(
-            crate::runtime::types::DurableOperation::BackgroundTerminalPublication,
+            rustx_transcript::runtime::types::DurableOperation::BackgroundTerminalPublication,
             "settlement storage failed",
         );
         next_status(&connection, &id, &ThreadStatus::SystemError).await;
@@ -247,7 +315,7 @@ async fn thread_status_native_fault_is_absorbing_and_cannot_be_cleared_by_reads(
 async fn thread_status_busy_metadata_lock_recovers_without_a_semantic_wake() {
     for source in 0..4 {
         bounded(async {
-        use crate::runtime::conversation_runtime::Gate;
+        use crate::runtime::driver::Gate;
         use crate::local_runtime::session_runtime_manager::status::ThreadStatusEvent;
         let f = Fixture::with_session_count(None, 1).await;
         let id = f.id(0).await;
@@ -361,7 +429,7 @@ async fn unload_waits_for_native_status_recovery_to_release_the_writer() {
             f.manager.thread_statuses(vec![id.clone()]).await,
             Err(
                 crate::local_runtime::session_runtime_manager::RuntimeManagerError::Client(
-                    crate::runtime_client::types::RuntimeClientError::ObservationUnavailable { .. }
+                    crate::session_view::types::ViewError::ObservationUnavailable { .. }
                 )
             )
         ));
@@ -395,7 +463,7 @@ async fn unload_waits_for_native_status_recovery_to_release_the_writer() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn archive_idle_probe_never_holds_registry_while_another_thread_is_observed() {
     bounded(async {
-        use crate::runtime::conversation_runtime::Gate;
+        use crate::runtime::driver::Gate;
         let f = Fixture::with_session_count(None, 2).await;
         let a_id = f.id(0).await;
         let b_id = f.id(1).await;
@@ -685,8 +753,8 @@ async fn thread_status_sample_finishing_during_retirement_cannot_publish_idle() 
         let probe = f.manager.probe(&id);
         let release = probe.status_before_publish.arm_scoped();
         let managed = f.load(0).await.unwrap().unwrap();
-        super::super::gate_entered(&probe.status_before_publish).await;
         let mut events = f.manager.status_notifications();
+        super::super::gate_entered(&probe.status_before_publish).await;
         let unloading = f.manager.unload(&id);
         tokio::pin!(unloading);
         let first = tokio::select! {

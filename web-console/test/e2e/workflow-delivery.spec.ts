@@ -60,7 +60,7 @@ test('Workflow present commits each snapshot before continuation and survives re
     await download(0, 'first snapshot');
     await download(1, 'second snapshot');
     expect(resumes()).toHaveLength(1);
-    expect(wire.requests.slice(before).filter(row => ['session/submissionIntent', 'turn/start'].includes(row.method))).toEqual([]);
+    expect(wire.requests.slice(before).filter(row => ['turn/start'].includes(row.method))).toEqual([]);
     passed = true;
   } finally { await stopDogfoodPage(page, fixture, passed); }
 });

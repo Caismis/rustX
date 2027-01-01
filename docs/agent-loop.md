@@ -1,4 +1,7 @@
 # Agent Loop (M3 + Issue #22 + Issue #55 + Issue #56 + Issue #130 + Issue #136 + Issue #137 + Issue #201 + Issue #203)
+The [Host loop and persisted task](session-kernel.md) define execution,
+recovery and settlement. This guide covers the model and tool behavior
+within those steps.
 
 The current Human request owns one consumable model Goal-creation authorization
 in `AgentExecution::goal_creation_authorization`. After validating a fresh inbound
@@ -83,7 +86,7 @@ The loop (`src/agent`) executes one attempt to its single terminal outcome:
 - the one cancellation-vs-start arbitration point of every model turn
   (Issue #12, M9b): staging without durable effect, then the fused durable
   start commit under the attempt's start gate
-- frozen `RequestSnapshot` creation and structural reconstruction checking
+- frozen `RequestSnapshot` creation and adapter preflight
 - logical model-step retry orchestration: one admitted/frozen logical step may
   own several actual provider requests, while every request crosses the
   ordinary durable start frontier
@@ -107,9 +110,9 @@ from their evidence, while a runtime owner may assign a disposition to a
 normalized runtime failure such as a request timeout. An optional
 `retry_after_ms` remains separate.
 
-Transient recovery replays the frozen state through the normal
-stage/finalize/cancellation-arbitration/durable-start/reconstruct/adapter
-frontier. It does not reassemble dynamic context, resample Agent Status,
+A live transient retry reuses the prepared request and crosses the ordinary
+cancellation and durable start gates with a new request ID.
+It does not reassemble dynamic context, resample Agent Status,
 consume `FreshInbound`, rerun contributors, or admit mailbox arrivals. The
 shared actual-request ordinal is collision-free across transient retries and
 context-overflow recovery. Overflow remains a distinct Context Engine
@@ -117,9 +120,9 @@ procedure: estimator correction, compaction, fit validation, and then a new
 frozen post-compaction state within the same logical step. A later transient
 retry always uses that post-compaction state.
 
-The transient budget is three retries (four actual primary requests including
-the initial request); the overflow budget remains one, so the additive primary
-bound is five. Default transient backoff is 2, 4, and 8 seconds, with an
+By default the initial request allows three transient retries. One overflow
+retry brings the total to five before any semantic correction.
+Default transient backoff is 2, 4, and 8 seconds, with an
 adapter-provided retry hint taking precedence and capped at 60 seconds. Both
 publication latency and retry deadlines use the runtime-owned monotonic clock;
 tests inject a manually advanced clock.
@@ -291,7 +294,7 @@ A rejected generation may already have streamed deltas that an observer or the
 TUI displayed. That is transient publication, not history:
 
 ```text
-transient publication / Runtime Client projection   !=   canonical history
+transient publication / session view projection   !=   canonical history
 ```
 
 The invariant this issue enforces is one sentence:
@@ -447,7 +450,7 @@ The summarizer uses the same deadline state machine and runtime monotonic clock,
 but maps a timeout through its existing summary/context failure boundary and
 does not enter generic model retry. Both primary and summary deadlines use the
 runtime-owned shared `MonotonicClock`; `RuntimeClock` remains the wall-clock
-authority. A policy rejected at `ConversationRuntime::new` cannot reach
+authority. A policy rejected at `SessionDriver::new` cannot reach
 attempt admission, and timeout policy is absent from all historical request
 reconstruction.
 
@@ -583,8 +586,8 @@ unconditionally and compiles the complete new history projection. Continuation
 otherwise refers only to actual accepted Assistant output of the previous
 request. Canonical execution facts and historical projection content remain
 independent authorities.
-Issue #61 extracted the enclosing `ConversationRuntime` coordinator from the
-Runtime Client boundary (see `docs/architecture.md`); the loop itself is
+Issue #61 extracted the enclosing `SessionDriver` coordinator from the
+session view boundary (see `docs/architecture.md`); the loop itself is
 unchanged by the extraction.
 
 ## 4.1 Fresh inbound lifecycle
@@ -714,16 +717,13 @@ prepare_model_turn: freeze RequestSnapshot + ModelRequest
 ┌─ start gate held ─────────────────────────────────────────────┐
 │ cancellation check                                            │
 │     ↓ not cancelled                                           │
-│ ConversationStore::commit_model_turn_start — ONE transaction: │
+│ Session::commit_model_turn_start in one transaction           │
 │   canonical request-scoped User context + RequestSnapshot    │
 │   (including the frozen Effective System Prompt) +           │
 │   ModelRequestStarted + sequence binding                      │
 └───────────────────────────────────────────────────────────────┘
     ↓
-independent durable reconstruction/equality verification
-    ↓ prepared-request equality is guaranteed by the construction contract;
-      any durable read/reconstruction failure aborts before provider dispatch
-invoke adapter
+pass the prepared request to the adapter
 ```
 
 Cancellation before the arbitration commits nothing: no request-scoped
@@ -735,16 +735,20 @@ the request is durably started: a later cancellation is necessarily
 post-start, settles the started request, and can never be reclassified as
 never-started. The provider is invoked only after the start commit
 succeeded, but a committed start fact does **not** prove the provider
-received and executed the request: after the commit the loop still performs
-independent durable reconstruction/equality verification before adapter
-invocation, and a process can crash anywhere between the durable commit and
-provider dispatch. The durable contract is therefore:
+received and executed the request. The process can crash between commit
+and adapter entry. Auxiliary execution has its own [single-use dispatch
+grant](auxiliary-execution.md).
 
 - no `ModelRequestStarted` ⇒ rustX proves the provider invocation could
   not have crossed the request-start boundary;
-- `ModelRequestStarted` ⇒ rustX crossed the durable no-resend /
-  external-start boundary; provider execution may or may not have actually
-  occurred, so recovery must never silently resend it.
+- `ModelRequestStarted` ⇒ the provider may have executed the request.
+  A retry can incur another charge.
+
+A live root owner can resume an eligible interrupted generation within the
+saved transient retry limit. The Agent Loop checks the provider, invocation
+configuration and permission mode before dispatch. An ordinary retry uses
+the frozen input with a new request ID. A deferred poll keeps the saved
+job handle.
 
 If cancellation becomes observable while a contributor future is pending,
 the future is allowed to settle its bounded transient result; the
@@ -755,14 +759,21 @@ still decides.
 `RequestSnapshot` stores the effective invocation/configuration, reasoning
 values, tool definitions, capability revision, rendered Effective System
 Prompt, continuation state, context generation, request identity, and the
-exact `SurfaceRevision`. `RequestSnapshot::reconstruct` hydrates only that
-historical revision plus the frozen values. The loop compares the actual
-provider-neutral `ModelRequest` with the reconstructed value before calling
-an adapter. It never reads current configuration, Skill discovery, live
-contributors, package contents, filesystem state, or current runtime status.
+exact `SurfaceRevision`. For a new primary start, SQLite validates the
+selection inside the transaction using warm state when available or
+durable history otherwise. A repeated start for the same ID verifies
+the existing commit. The live loop uses the prepared input directly
+without reconstructing the request after commit.
+
+After a cold restart, a resumed retry or poll calls `resume_model_input`
+to reconstruct the frozen request and runs adapter preflight again.
+A resumed poll continues the original start with the saved handle.
+Historical reconstruction uses the saved revision and frozen values.
+It never reads current configuration, Skill discovery, live contributors,
+package contents, filesystem state, or current runtime status.
 
 Every actual primary request is durably started before provider dispatch:
-`ConversationStore::commit_model_turn_start` commits the canonical
+`Session::commit_model_turn_start` commits the canonical
 request-scoped User context, the immutable snapshot containing the exact
 frozen Effective System Prompt, and the exact `ModelRequestStarted` fact in
 one transaction. Transient accepted system sections are not independently
@@ -785,13 +796,13 @@ store with `read_events` pages.
 The loop's `observe_event`/`observe_committed`/`observe_status` facts are
 published as runtime-owned `ConversationObservation`s
 (`src/runtime/observation.rs`) into one leaf queue. That stream is folded
-**exactly once**, by the Runtime Client projection; the runtime keeps no
+**exactly once**, by the session view projection; the runtime keeps no
 mirrored attempt/status/compaction read model. It does not need one: a
 model-turn-start commit returns a typed receipt whose fresh transition lists
 `ModelRequestStarted` and any `ContextContributionEmitted` facts in durable order;
 the loop publishes those committed facts through `observe_event` in that same
 order. An idempotent start verification returns the historical receipt but
-does not republish it. A Runtime Client host binds before the conversation
+does not republish it. A session view host binds before the conversation
 runtime is activated
 (Issue #61), the inactive phase admits no semantic mutation at all
 (mailbox, `model_set`, `shutdown`, background dispatch commit, and
@@ -970,10 +981,10 @@ commit point.
 
 Independently of that durable commit, each reported observation also
 crosses a live, never-durable seam (Issue #178):
-`AgentExecutionObserver::observe_tool_progress` fires while the tool still
+`RuntimeObserver::observe_tool_progress` fires while the tool still
 executes and reaches runtime observers as
 `ConversationObservation::ToolProgress`, latest-value coalesced per tool
-call. It never enters the Event Journal. The live Runtime Client projection
+call. It never enters the Event Journal. The live session view projection
 folds it directly into the running foreground slot and publishes the
 existing `ToolExecutionProgress` projection event; that event and snapshot
 state are disposable and disappear with the live projection. The client
@@ -1189,7 +1200,7 @@ model ToolCall
        Deny { reason }
        Ask { reason }
           -> InteractionCoordinator
-          -> Runtime Client typed response
+          -> session view typed response
   -> existing cancellation/start frontier
   -> exact PreparedInvocation, or one result slot without an executor
 ```
@@ -1216,7 +1227,7 @@ loop checks cancellation again at the existing start frontier. A `Deny` is a
 normal structural Tool Plane result with `ToolExecutionStatus::Denied`, one
 canonical result slot, no `ToolExecutionStarted`, and no executor future.
 
-For a supervised child, the root Runtime Client is only the human-facing
+For a supervised child, the root session view is only the human-facing
 surface. The child coordinator publishes its own request over the reliable
 child control lane; the root projects it with an InteractionRef and
 Subagent source metadata, then forwards the human response back to that same
@@ -1260,7 +1271,7 @@ The coordinator's response and owner-cancellation paths use one synchronized
 pending-state transition. The first terminal winner wakes the waiter exactly
 once; later responses are `interaction_not_pending`. Removing the pending
 entry is not waiter settlement: a counted lifecycle admission remains with
-the waiter until it consumes or drops the outcome, and the Runtime Client
+the waiter until it consumes or drops the outcome, and the session view
 settlement observation is published after that authority is released under a
 second counted settlement admission. This composes with M9c drain without a
 second lifecycle or shutdown participant framework.
@@ -1277,9 +1288,9 @@ InteractionRequested -> InteractionSettled(Approved) -> ToolExecutionStarted -> 
 That ordering is a consequence of the wait itself: the semantic waiter is not
 released until the settled fact is committed, so the post-wait cancellation
 checkpoint and the start frontier are both strictly downstream of the durable
-decision. The audit is still only evidence — the `Responded(Allow)` recheck
-above is what grants execution authority in this process, and a historical
-approval read back after a restart grants none.
+decision. After restart, a durable wait can rejoin its original invocation.
+The permission recheck still applies. An approval audit alone grants no
+execution authority.
 
 The distinction is intentional for failures too: a provider refusal before the
 publication frontier is a product-level unavailable interaction, while loss of
@@ -1317,7 +1328,7 @@ If that authority has already selected a cause before a waiter or client
 response reaches the terminal transition, the interaction records the same
 `Cancelled { reason }` outcome and the response is `interaction_not_pending`;
 it cannot publish `Responded`. Runtime drain is also only a cancellation
-contender: after requesting `RuntimeShutdown`, `ConversationRuntime` reads the
+contender: after requesting `RuntimeShutdown`, `SessionDriver` reads the
 active attempt's first-winner reason and propagates it to pending interaction
 settlement. `UserRequested` therefore survives a later drain, while
 `RuntimeShutdown` is recorded consistently when it wins first.
@@ -1385,11 +1396,11 @@ reconstruction. Only Omitted removes the request-only item.
 | `ContextContributor` (#55) | finite immutable `ContributorInputSnapshot` | bounded typed proposals | canonical state, identity, provenance, lanes, ordering | Context Assembly |
 | `PreStepPolicy` (#56) | final immutable `AcceptedContext` + attempt/turn/revision identity | `Enter` / `Reject { reason }` | history, Surface, `MessageId`s, tool identity/arguments, cancellation, provider dispatch, terminal state | Agent Loop |
 | `PreToolPolicy` (#64) | immutable preflight-resolved `PreToolView` | `Allow` / `Deny { reason }` / `Ask { reason }` | registry resolution, canonical state, tool identity/arguments, cancellation, executor start | Agent Loop / attempt lifecycle |
-| `InteractionCoordinator` (#100) | immutable Approval or Questionnaire facts | one typed response/cancellation rendezvous | Agent Loop scheduling, canonical history, ToolCall arguments, executor state | ConversationRuntime |
+| `InteractionCoordinator` (#100) | immutable Approval or Questionnaire facts | one typed response/cancellation rendezvous | Agent Loop scheduling, canonical history, ToolCall arguments, executor state | SessionDriver |
 | `ToolResultObserver` (#56) | immutable finalized `ToolExecutionResult` + canonical `ToolCallId`, batch position, stable `ToolId`/`ToolOrigin`, and the read-only `ObservedToolInvocation` (mode + validated arguments) | bounded deferred `UserMessageProposal`s | the result, the `ToolCall`, `ToolMessage` count, history, cancellation, terminal state, the Effective System Prompt, **and its own provenance/lane/identity** | Agent Loop / tool batch |
 | Deferred context staging | ordered transient proposals + their bound producer reference | candidate input of the next Context Assembly | Ledger and Surface directly; the semantics of what it stages; whether a named extension is trusted | Agent Loop |
 | Context admission | final accepted context | canonical `User` facts + Surface advancement | arbitrary history | Agent Loop + `ConversationState` |
-| `AgentExecutionObserver` (#37) | emitted `RuntimeEvent`s, committed `MessageBlock`s, composed Agent Status | nothing | everything | Agent Loop (projection seam only) |
+| `RuntimeObserver` (#37) | emitted `RuntimeEvent`s, committed `MessageBlock`s, composed Agent Status | nothing | everything | Agent Loop (projection seam only) |
 
 ### Seams intentionally absent
 
@@ -1683,7 +1694,7 @@ before publishing `ToolExecutionStarted`, and only started slots receive an
 executor future. The loop chooses the phase at that frontier/settlement
 boundary. Executors continue to own physical work and cleanup and may report
 a provisional physical cancellation status, but they do not classify the
-canonical cancellation phase. Provider adapters and Runtime Client/TUI
+canonical cancellation phase. Provider adapters and session view/TUI
 projection consume the typed result and never infer it from output or timing;
 the background registry owns the equivalent classification for detached work.
 
@@ -1826,7 +1837,7 @@ the only outcome authority.
 ### 7.2 Runtime drain composition (M9c)
 
 The Agent Loop remains the owner of foreground tool-batch structure and the
-current attempt's terminal settlement. `ConversationRuntime::shutdown()`
+current attempt's terminal settlement. `SessionDriver::shutdown()`
 owns the lifetime boundary around it:
 
 ```text
@@ -1876,7 +1887,7 @@ acceptance, so an inbound notification already accepted before drain remains
 durable even though no new attempt adopts it during shutdown.
 
 Cancellation requested, operation settled, and runtime quiescent are distinct
-observations. `ConversationRuntime::shutdown()` completes only after the
+observations. `SessionDriver::shutdown()` completes only after the
 current attempt, foreground tools, background terminal publication, counted
 capability/environment preparation, retained MCP process closure, owned
 process terminality, and the admission worker have settled. A stale callback
@@ -1984,7 +1995,7 @@ Request Snapshot = exact non-history inputs for one model request
 Event Journal    = execution facts
 ```
 
-- `ConversationStore` owns one shared inbound sequence domain
+- `Session` owns one shared inbound sequence domain
   (`InboundSequence`). The first successful acceptance receives `1`; sequences
   advance strictly monotonically with checked arithmetic and never come
   from the Event Journal sequence. Sequence allocation and the pending row
@@ -2101,7 +2112,7 @@ request corresponding to a selected batch always contains that batch.
 
 The parent `SubagentRegistry` owns durable child identity and zero-or-one current
 activation. An activation uses the ordinary Agent Loop and canonical child
-ConversationRuntime. Native `agent__send` input follows the same durable inbox
+SessionDriver. Native `agent__send` input follows the same durable inbox
 and legal loop boundaries as ordinary input; it is not a second message/result
 channel. Before a successful activation seals guidance, `SealRequested` arbitrates
 with parent admission under the registry lock, changes the Agent to Stopping and
@@ -2153,7 +2164,7 @@ immediately before the transaction. Successful commit makes the start fact
 exist; the supplied timestamp defines its timeline origin. Only a newly committed
 start retains that pair. An idempotent receipt never gets a new timing origin.
 The immutable Request Snapshot and start event still commit atomically, and
-provider dispatch still follows commit and durable reconstruction/verification.
+provider dispatch follows commit.
 
 Each dispatched request owns `GenerationTiming` from its adapter dispatch
 frontier. It measures `dispatch_after_start_ms` from the retained start origin,
@@ -2174,8 +2185,8 @@ exists; the browser never stretches dispatch-origin metrics onto a Journal wall
 span. Missing evidence stays unknown after reopen; current clocks are irrelevant.
 
 This is a deliberate deviation from pinned Harness TTFT (**step start → first
-token**). rustX keeps its stronger dispatch-origin metric because durable start,
-reconstruction and actual dispatch are separate native boundaries. See
+token**). rustX measures from adapter dispatch because the durable start
+can precede dispatch by a measurable interval. See
 [the exact timing contract](trace.md#generation-clock-contract).
 
 ### Parent death and physical containment
@@ -2223,4 +2234,4 @@ IDs; stateless continuation labels only the replayed output and uncovered tail. 
 explicit history uses the complete label plan. Snapshot freezing/reconstruction validates
 this same neutral adapter plan. Duplicate unresolved raw IDs cannot be disambiguated by
 serialized protocol fields and fail before encoding or request start. The nullable
-observation field requires App Server v49 / Runtime Client v70; no old reader is retained.
+observation field requires App Server v49 / session view v70; no old reader is retained.

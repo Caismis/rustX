@@ -105,13 +105,16 @@ use rmcp::model::{
     SingleSelectEnumSchema, StringFormat,
 };
 
-use crate::events::interaction::{
-    AnswerSpecification, ExactInteger, FiniteNumber, IntegerAnswerSpecification,
-    MAX_CHOICE_OPTIONS, MAX_OPTION_LABEL_CHARS, MAX_QUESTION_HEADER_CHARS, MAX_QUESTION_TEXT_CHARS,
-    MAX_QUESTIONNAIRE_QUESTIONS, MAX_TEXT_ANSWER_CHARS, MIN_CHOICE_OPTIONS,
-    MultiChoiceSpecification, NumberAnswerSpecification, OptionSpecification,
-    QuestionSpecification, QuestionnaireAnswer, QuestionnaireResponse, QuestionnaireSpecification,
-    SingleChoiceSpecification, TextAnswerSpecification, TextFormat,
+use {
+    rustx_declarations::choices::MAX_CHOICE_OPTIONS,
+    rustx_events::interaction::{
+        AnswerSpecification, ExactInteger, FiniteNumber, IntegerAnswerSpecification,
+        MAX_OPTION_LABEL_CHARS, MAX_QUESTION_HEADER_CHARS, MAX_QUESTION_TEXT_CHARS,
+        MAX_QUESTIONNAIRE_QUESTIONS, MAX_TEXT_ANSWER_CHARS, MIN_CHOICE_OPTIONS,
+        MultiChoiceSpecification, NumberAnswerSpecification, OptionSpecification,
+        QuestionSpecification, QuestionnaireAnswer, QuestionnaireResponse,
+        QuestionnaireSpecification, SingleChoiceSpecification, TextAnswerSpecification, TextFormat,
+    },
 };
 
 /// The fixed rustX-owned bound on how many physical `tools/call` rounds one
@@ -195,7 +198,7 @@ impl ElicitationPlan {
     /// settlement.
     ///
     /// The response reaching this function has **already** been validated by
-    /// [`normalize_questionnaire_submission`](crate::events::interaction::normalize_questionnaire_submission)
+    /// [`normalize_questionnaire_submission`](rustx_events::interaction::normalize_questionnaire_submission)
     /// against the very question specifications this plan published, which is
     /// the authoritative validation point for every declared bound: text
     /// length and format, numeric range, integrality, option membership, and
@@ -542,7 +545,7 @@ pub(super) fn plan_round(
         }
     }
     let questionnaire = QuestionnaireSpecification { questions };
-    crate::events::interaction::validate_questionnaire(&questionnaire).map_err(|error| {
+    rustx_events::interaction::validate_questionnaire(&questionnaire).map_err(|error| {
         McpMrtrUnsupported::new(format!(
             "the MCP elicitation requests do not form a valid rustX questionnaire: {error}"
         ))
@@ -727,7 +730,7 @@ fn translate_property(
         PrimitiveSchemaDefinition::Integer(schema) => {
             // `IntegerSchema::minimum`/`maximum` are `i64`, which *is* the
             // canonical rustX `Integer` domain. No MCP integer schema can name
-            // a bound rustX cannot carry, and because the Runtime Client
+            // a bound rustX cannot carry, and because the session view
             // representation is decimal text rather than a JavaScript number,
             // no MCP integer schema can name a legal answer set that no client
             // could submit either. The "refuse a schema no client can satisfy"
@@ -961,7 +964,7 @@ pub(super) fn input_requests_from_json(
 #[allow(clippy::items_after_statements)]
 mod tests {
     use super::*;
-    use crate::events::interaction::{
+    use rustx_events::interaction::{
         BooleanAnswer, CustomAnswer, IntegerAnswer, NumberAnswer, OptionAnswer, OptionsAnswer,
         QuestionnaireAnswerEntry, QuestionnaireSubmission, TextAnswer,
         normalize_questionnaire_response,
@@ -1329,7 +1332,7 @@ mod tests {
         }));
         assert_eq!(
             plan.questionnaire().questions[0].answer,
-            AnswerSpecification::Integer(crate::events::interaction::IntegerAnswerSpecification {
+            AnswerSpecification::Integer(rustx_events::interaction::IntegerAnswerSpecification {
                 minimum: Some(ExactInteger::new(0)),
                 maximum: Some(ExactInteger::new(150)),
             })

@@ -1,19 +1,18 @@
 use super::{
     SettingsError, SourceDirectory, SourceScope, SourceTarget, UserConfigManager, revision,
 };
-use crate::capabilities::ToolSourceId;
 use crate::local_runtime::{
     agent_resources, config::resolve_mcp_entry, mcp_resources::McpDocument,
     plugin_management::directory, resource_directory::BoundDefinitions,
     session_runtime_manager::LocalExecutionEndpoint, workflow_authoring, workflow_resources,
 };
-use crate::runtime::{
-    identity::McpServerId,
-    subagent::SubagentName,
-    workflow::{WorkflowCatalog, WorkflowId},
-};
+use rustx_declarations::capabilities::source::ToolSourceId;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use {
+    crate::runtime::identity::McpServerId, crate::runtime::workflow::WorkflowCatalog,
+    rustx_events::runtime::subagent::SubagentName, rustx_transcript::runtime::workflow::WorkflowId,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -639,10 +638,12 @@ mod tests {
     use super::super::{SettingsError, SourceTarget, UserConfigManager};
     use super::{ResourceTransfer, TransferOperation, TransferRejection};
     use crate::runtime::resources::SourceScope;
-    use crate::runtime::subagent::SubagentName;
-    use crate::runtime::workflow::{WorkflowId, WorkflowProgram};
+    use rustx_events::runtime::subagent::SubagentName;
     use std::fs;
     use std::path::{Path, PathBuf};
+    use {
+        crate::runtime::workflow::WorkflowProgram, rustx_transcript::runtime::workflow::WorkflowId,
+    };
 
     fn fixture() -> (tempfile::TempDir, UserConfigManager, SourceTarget) {
         let temporary = tempfile::tempdir().unwrap();

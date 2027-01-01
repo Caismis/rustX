@@ -1,8 +1,11 @@
-use super::{
-    BTreeMap, BTreeSet, SchemaMap, WorkflowBlock, WorkflowCompileError, WorkflowEdgeProgram,
-    WorkflowModelErrorStrategy, WorkflowNodeDefinition, WorkflowPort, WorkflowValueErrorStrategy,
-};
 use biodivine_lib_bdd::{Bdd, BddVariableSet, op_function};
+use {
+    super::{
+        BTreeMap, BTreeSet, SchemaMap, WorkflowBlock, WorkflowCompileError, WorkflowEdgeProgram,
+        WorkflowModelErrorStrategy, WorkflowNodeDefinition, WorkflowValueErrorStrategy,
+    },
+    rustx_workflow::syntax::WorkflowPort,
+};
 
 fn choice_bits(exits: usize) -> usize {
     exits.saturating_sub(1).bit_width() as usize

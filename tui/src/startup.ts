@@ -3,7 +3,7 @@ import type { AppServerHost } from "./app-server/host.ts";
 import type { AppServerSession } from "./app-server/session.ts";
 
 export type SessionCatalogPage = Awaited<ReturnType<AppServerHost["listSessions"]>>;
-export interface ConnectingSession { sessionId: string; nodeId?: string }
+export interface ConnectingSession { sessionId: string; nodeId?: string; conversationId?: string }
 export type StartupFocus =
   | { session: AppServerSession; resumePage?: never }
   | { session?: undefined; resumePage: SessionCatalogPage; connecting?: never }
@@ -27,5 +27,5 @@ export async function prepareStartup(
   if (parsed.sessionName !== undefined) {
     await host.renameSession(created.session.id, parsed.sessionName);
   }
-  return { connecting: { sessionId: created.session.id, nodeId: created.session.active_node } };
+  return { connecting: { sessionId: created.session.id, nodeId: created.session.active_node, conversationId: created.session.active_conversation_id } };
 }

@@ -3,7 +3,7 @@ import { checkpointSnapshot, statusIdentity } from '../../protocol/app-server/pr
 import { translator } from '../src/locale/translation';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { AgentStatusView, MessageBlock, RuntimeClientSnapshot, RuntimeClientStatusSection, RuntimeClientTranscriptEntry, UserMessageBlock } from '../../protocol/app-server/v108';
+import type { AgentStatusView, MessageBlock, ViewSnapshot, ViewStatusSection, ViewTranscriptEntry, UserMessageBlock } from '../../protocol/app-server/v109';
 import { App } from '../src/app/App';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { isRoutineStatus, agentStatusFacets, agentStatusAnchor, agentStatusPlacement, isRuntimeStatusContext, statusesAt } from '../src/bindings/agent-status';
@@ -14,23 +14,23 @@ import { Server, snapshot, checkpoint, readingWindow, readCut, domainReceipt } f
 let server: Server;
 afterEach(() => { cleanup(); server?.client.disconnect(); localStorage.clear(); });
 
-const status = (id: string, opportunities: AgentStatusView['opportunities'], sections: RuntimeClientStatusSection[] = [{ type: 'temporal', reasons: ['first_request'], current_time: '2026-09-14T10:42:00Z', timezone: 'UTC' }]): AgentStatusView =>
+const status = (id: string, opportunities: AgentStatusView['opportunities'], sections: ViewStatusSection[] = [{ type: 'temporal', reasons: ['first_request'], current_time: '2026-09-14T10:42:00Z', timezone: 'UTC' }]): AgentStatusView =>
   ({ attempt_id: 'attempt-A', turn: 1, status_message_id: id, opportunities, sections, rendered: `<status id="${id}">rendered prose ${id}</status>` });
 const fresh = (target: string): AgentStatusView['opportunities'] => ({ fresh_inbound: { target_message_id: target } });
 const batch = (cursor: string): AgentStatusView['opportunities'] => ({ post_tool_batch: { transcript_anchor: cursor } });
-const todoSection = (subject: string): RuntimeClientStatusSection =>
+const todoSection = (subject: string): ViewStatusSection =>
   ({ type: 'todo', reason: 'stale', current: { content: `Doing ${subject}`, status: 'in_progress' }, tasks: [], active_count: 1, completed_count: 0, omitted_count: 0 });
 
-const user = (id: string, cursor: string, text = `Ask ${id}`): RuntimeClientTranscriptEntry =>
+const user = (id: string, cursor: string, text = `Ask ${id}`): ViewTranscriptEntry =>
   ({ cursor, item: { type: 'message', message: { role: 'user', id, source: 'human', content: [{ type: 'text', text }] } } });
-const assistant = (id: string, cursor: string, text = `Answer ${id}`): RuntimeClientTranscriptEntry =>
+const assistant = (id: string, cursor: string, text = `Answer ${id}`): ViewTranscriptEntry =>
   ({ cursor, item: { type: 'message', message: { role: 'assistant', id, content: [{ type: 'text', text }, { type: 'tool_call', id: `call-${id}`, tool_id: 'bash', name: 'bash', arguments: {} }] } },
     tool_calls: [{committed_result_deferred:false,occurrence:{locator:{type:'by_message_id' as const,message_id:id},block_index:1},assembly_complete:true, message_id: id, block_index: 1, call_id: `call-${id}`, tool_id: 'bash', name: 'bash', state: { type: 'settled', arguments: "{}", result: { status: { type: 'success' }, duration_ms: "1", content: [{ type: 'text', text: 'native tool output' }] } } }] });
-const toolResult = (id: string, cursor: string, assistantId: string): RuntimeClientTranscriptEntry =>
+const toolResult = (id: string, cursor: string, assistantId: string): ViewTranscriptEntry =>
   ({ cursor, item: { type: 'message', message: { role: 'tool', id, occurrence: { assistant_message_id: assistantId, block_index: 1 }, tool_call_id: `call-${assistantId}`, tool_id: 'bash', result: { status: { type: 'success' }, duration_ms: "1", content: [{ type: 'text', text: 'native tool output' }] } } } });
 
 const CONVERSATION = () => [user('u1', '1'), assistant('a1', '2'), toolResult('t1', '3', 'a1')];
-const withTranscript = (entries: RuntimeClientTranscriptEntry[], statuses: AgentStatusView[], base = snapshot()): RuntimeClientSnapshot =>
+const withTranscript = (entries: ViewTranscriptEntry[], statuses: AgentStatusView[], base = snapshot()): ViewSnapshot =>
   ({ ...base, transcript: { entries }, statuses });
 
 const annotations = (container: HTMLElement) => [...container.querySelectorAll('[data-agent-status]')].map(node =>
@@ -95,7 +95,7 @@ describe('single-anchor Agent Status placement', () => {
   });
 
   it('keeps time and healthy observations in details and surfaces waiting tasks and warnings', () => {
-    const background: RuntimeClientStatusSection = { type: 'background_executions', executions: [], omitted_count: 0, evidence: { jobs: [], delegates: [{ agent_id: '1', subagent_id: 's1', agent: 'Research' }] } };
+    const background: ViewStatusSection = { type: 'background_executions', executions: [], omitted_count: 0, evidence: { jobs: [], delegates: [{ agent_id: '1', subagent_id: 's1', agent: 'Research' }] } };
     expect(isRoutineStatus(status('clock', fresh('u1')))).toBe(true);
     expect(isRoutineStatus(status('healthy', fresh('u1'), [background]))).toBe(true);
     background.evidence.delegates[0].waiting_for = 'approval';
@@ -168,7 +168,7 @@ describe('single-anchor Agent Status placement', () => {
   it.each(['2', '3'])('keeps code_mode after its tool at cursor %s through streaming and collapse', cursor => {
     const annotation = status('code', batch(cursor), [{ type: 'code_mode', changes: [] }]);
     const base = snapshot();
-    const turn = (completed: boolean): RuntimeClientSnapshot => {
+    const turn = (completed: boolean): ViewSnapshot => {
       const owner = { conversation_id: base.conversation_id, attempt_id: 'attempt-A', attempt_id_source: null,
         outcome: completed ? 'completed' as const : 'running' as const, control_cursor: '2', message_count: 3, tool_call_count: 2,
         final_message_id: completed ? 'answer' : null, final_message_locator: null, final_message_id_deferred: false, final_message_id_source: null };
@@ -217,7 +217,7 @@ describe('single-anchor Agent Status placement', () => {
   });
 
   it('keeps the streaming response, its position and the transcript paging controls intact', () => {
-    const live: RuntimeClientSnapshot = { ...withTranscript(CONVERSATION(), [status('s2', batch('3'))]),
+    const live: ViewSnapshot = { ...withTranscript(CONVERSATION(), [status('s2', batch('3'))]),
       attempt: { attempt_id: 'attempt-A', turn: 2, phase: { type: 'running' }, in_flight: { message_id: 'live', blocks: [{ type: 'text', block_index: 0, text: 'Still answering' }] } } };
     const ui = render(<AgentTranscript snapshot={live} history={replaceTranscript({ entries: CONVERSATION(), next_cursor: '0' })} loadEarlier={() => {}} />);
     expect(screen.getByRole('button', { name: 'Load earlier' })).toBeTruthy();
@@ -262,7 +262,7 @@ describe('Agent Status has one representation, and current Todo is never read fr
 describe('cold attach, live folding and resync converge on one placement', () => {
   const statuses = [status('s1', fresh('u1'), [todoSection('Todo A')]), status('s2', batch('3'))];
   const full = () => withTranscript(CONVERSATION(), statuses, { ...snapshot(), todos: { todos: [{ content: 'Todo A', status: 'in_progress' }], counts: { pending: 0, inProgress: 1, completed: 0 } } });
-  const mount = async (initial: RuntimeClientSnapshot, holdHistory = false) => {
+  const mount = async (initial: ViewSnapshot, holdHistory = false) => {
     server = new Server(); if (holdHistory) server.held.add('session/history'); server.snapshots.set('A', initial);
     await server.attached('A');
     localStorage.setItem('rustx-console-view-v3', JSON.stringify({ endpoint: 'ws://127.0.0.1:8080/', openViews: ['A'], route: { kind: 'session', sessionId: 'A' } }));

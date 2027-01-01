@@ -202,14 +202,14 @@ async fn t14_t20_reaped_websockets_preserve_global_control_reserves_over_native_
         count(&mut operations, 48).await;
         assert!(cancellation.lock().unwrap().as_ref().unwrap().is_cancelled());
         assert_eq!(job_gate.parked_now(), 1);
-        assert_eq!(runtime.tool_runtime().background().snapshot(&job).unwrap().state, crate::tools::background::BackgroundLifecycle::Cancelling);
+        assert_eq!(runtime.tool_runtime().background().snapshot(&job).unwrap().state, rustx_transcript::tools::background::BackgroundLifecycle::Cancelling);
         let hook = terminal.clone(); tokio::task::spawn_blocking(move || hook.wait_until_entered()).await.unwrap();
         assert!(!registry.snapshot(&activation).unwrap().is_settled());
         drop(socket); count(&mut reaped, 0).await;
         assert_eq!(*operations.borrow(), 48);
         release.job.release(); release.child.release();
         count(&mut operations, 0).await;
-        assert_eq!(runtime.tool_runtime().background().snapshot(&job).unwrap().state, crate::tools::background::BackgroundLifecycle::Succeeded);
+        assert_eq!(runtime.tool_runtime().background().snapshot(&job).unwrap().state, rustx_transcript::tools::background::BackgroundLifecycle::Succeeded);
         assert!(registry.snapshot(&activation).unwrap().is_settled());
         stop.cancel(); serving.await.unwrap().unwrap();
         drop(release); child.close().await;

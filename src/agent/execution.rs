@@ -7,7 +7,7 @@
 //! ```text
 //! input
 //!  ↓
-//! ConversationState (Message Ledger + Conversation Surface) + pending
+//! WorkingSet + pending
 //! FreshInboundTurn
 //!  ↓
 //! Context Assembly (native + extension + deferred post-tool proposals)
@@ -42,7 +42,7 @@
 //! execution, continuation state, cancellation observation, context assembly,
 //! request admission/snapshots, fresh-inbound lifecycle, safe-boundary inbound
 //! consumption, and lifecycle-extension coordination. The durable
-//! `ConversationStore` owns canonical facts and the Event Journal; the loop
+//! `rustx_session::Session` owns canonical facts and the Event Journal; the loop
 //! keeps only bounded active execution state and the current conversation
 //! working set. The adapter owns provider protocol translation only. No
 //! provider protocol concept appears in this module.
@@ -69,16 +69,17 @@
 //! Cancellation is a generic Agent Loop invariant for every execution:
 //! observable cancellation is checked before every model turn begins.
 
-use crate::events::types::RuntimeEvent;
-#[cfg(test)]
-pub(crate) use rustx_types::agent::execution::attribution;
+use rustx_events::types::RuntimeEvent;
 mod compaction;
 mod construction;
+mod deferred;
 mod publication;
 mod recovery;
 pub mod request;
 mod start;
 mod step;
+#[cfg(test)]
+pub(crate) use step::tests::workflow_tool_turn;
 mod stream;
 mod terminal;
 #[cfg(test)]
@@ -89,28 +90,61 @@ use self::publication::OpenPublication;
 use self::start::RequestMeasurements;
 use self::step::LogicalStep;
 use self::tools::PendingPostToolBatch;
-use super::cancellation::AgentCancellation;
 use super::lifecycle::AttemptLifecycle;
-use super::observer::AgentExecutionObserver;
-use super::state::{ExecutionState, ExecutionStateMachine};
+use crate::runtime::driver::RuntimeObserver;
+
 use crate::capabilities::AttemptCapabilityLease;
 use crate::context::{ContextRuntime, DeferredContextProposal};
-use crate::conversation::ConversationState;
-use crate::durable::ConversationStore;
-use crate::events::types::AttemptOutcome;
-use crate::message::types::MessageBlock;
-use crate::model::deadline::ModelTimeoutPolicy;
-use crate::model::generation::GenerationSafetyPolicy;
-use crate::model::generation_evidence::GenerationTiming;
+use rustx_host::cancellation::AgentCancellation;
+use rustx_session::working_set::WorkingSet;
+
 use crate::model::session::AttemptModelSnapshot;
-use crate::publication::CoalescePolicy;
-use crate::runtime::MonotonicClock;
-use crate::runtime::continuation::ProviderContinuationState;
 use crate::runtime::identity::{AgentId, AttemptId, ConversationId, MessageId, RequestId};
 use crate::runtime::inbound::{FreshInboundTurn, InitialTurnTrigger};
-use crate::tools::deadline::ToolExecutionDeadlinePolicy;
 use crate::tools::runtime::ConversationToolRuntime;
+use rustx_events::types::AttemptOutcome;
+use rustx_host::coalescer::CoalescePolicy;
+use rustx_model::deadline::ModelTimeoutPolicy;
+use rustx_model::generation::GenerationSafetyPolicy;
+use rustx_model::generation_evidence::GenerationTiming;
+use rustx_transcript::message::types::MessageBlock;
+use rustx_transcript::runtime::continuation::ProviderContinuationState;
+use rustx_transcript::runtime::monotonic::MonotonicClock;
+use rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy;
 use std::sync::Arc;
+
+#[derive(Clone, Copy, Default)]
+struct Delivery<'a> {
+    live: Option<&'a RuntimeObserver>,
+    #[cfg(test)]
+    capture: Option<&'a dyn super::ExecutionCapture>,
+}
+
+impl Delivery<'_> {
+    fn committed_event(
+        self,
+        attempt: &AttemptId,
+        envelope: &rustx_events::types::RuntimeEventEnvelope,
+    ) {
+        #[cfg(not(test))]
+        let _ = attempt;
+        if let Some(live) = self.live {
+            live.committed_event(envelope);
+        }
+        #[cfg(test)]
+        if let Some(capture) = self.capture {
+            capture.observe_event(
+                attempt,
+                &envelope.event,
+                envelope.sequence,
+                envelope.tool_occurrence.as_ref(),
+                envelope.observation.as_ref().and_then(|item| {
+                    item.get::<rustx_session::observation::NativeObservationBatch>()
+                }),
+            );
+        }
+    }
+}
 
 /// The bounded M4 recovery budget for `ContextWindowExceeded`.
 ///
@@ -172,9 +206,6 @@ pub const MAX_SEMANTIC_CORRECTIVE_GENERATIONS_PER_LOGICAL_STEP: u32 = 1;
 /// looping on those results.
 pub const MAX_CONSECUTIVE_MALFORMED_TOOL_BATCHES: u32 = 3;
 
-/// The upper bound for an adapter-provided retry delay.
-pub const MAX_MODEL_RETRY_DELAY_MS: u64 = 60_000;
-
 /// Everything the loop needs to know about one attempt.
 #[derive(Debug, PartialEq)]
 pub struct AgentExecutionRequest {
@@ -192,7 +223,7 @@ pub struct AgentExecutionRequest {
     /// [`AgentExecutionResult::conversation`]. There is deliberately no
     /// clone-based `initial_messages` API, so two independently mutable
     /// conversation copies are not representable.
-    pub conversation: ConversationState,
+    pub conversation: WorkingSet,
     /// The explicit execution trigger of the attempt's first model turn.
     ///
     /// Fresh inbound identity is explicit execution state, never inferred
@@ -251,7 +282,7 @@ impl DurableFailureKind {
 /// `conversation` is the bounded current working state handed back to the
 /// host: active Ledger bodies and the current Conversation Surface. The
 /// complete append-only Ledger and historical Surface revisions remain in the
-/// durable `ConversationStore` and are read there on demand.
+/// durable `rustx_session::Session` and are read there on demand.
 #[derive(Debug, PartialEq)]
 pub struct AgentExecutionResult {
     /// The executed attempt.
@@ -261,13 +292,9 @@ pub struct AgentExecutionResult {
     /// terminal event; a terminal Event Journal failure can leave that event
     /// absent while this value remains available to the coordinator.
     pub outcome: AttemptOutcome,
-    /// The terminal state-machine settlement that produced the terminal
-    /// event: [`ExecutionState::Completed`] for successful settlement and
-    /// [`ExecutionState::Failed`] for failure and cancellation settlement.
-    pub terminal_state: ExecutionState,
     /// The bounded current conversation read model, transferred back to the
-    /// runtime. Historical durable facts remain in `ConversationStore`.
-    pub conversation: ConversationState,
+    /// runtime. Historical durable facts remain in `rustx_session::Session`.
+    pub conversation: WorkingSet,
     /// The durable-authority failure the attempt encountered, when one
     /// caused or contributed to its failure settlement (Issue #63).
     ///
@@ -282,16 +309,16 @@ pub struct AgentExecutionResult {
     /// The typed durable stage associated with [`Self::durable_failure`].
     pub durable_failure_kind: Option<DurableFailureKind>,
     /// Final reminder consumption identity for the current context activation.
-    pub permission_reminder_consumed: Option<crate::runtime::types::ApprovalMode>,
+    pub permission_reminder_consumed:
+        Option<rustx_declarations::runtime::permission::mode::ExecutionPermissionMode>,
     /// Native task identity of the last successful primary request start.
     pub permission_task_message: Option<MessageId>,
-    pub(crate) retained_inbox: Option<(u64, u64)>,
 }
 
 impl AgentExecutionResult {
     /// The hot committed message bodies available in the settled attempt, in
     /// current Surface order. After a durable restart this is the current
-    /// Surface working set; use the `ConversationStore` for Ledger commit order
+    /// Surface working set; use the `rustx_session::Session` for Ledger commit order
     /// and retired history.
     ///
     /// This explicitly enumerates the hot Ledger read model. The engine's
@@ -299,7 +326,7 @@ impl AgentExecutionResult {
     /// historical Ledger; callers needing retired history page the store.
     #[must_use]
     pub fn messages(&self) -> Vec<MessageBlock> {
-        self.conversation.ledger().audit_records()
+        self.conversation.active_messages()
     }
 
     /// The active ordered message identities of the settled Conversation
@@ -317,23 +344,29 @@ pub(crate) struct AgentExecutionRuntimePolicy {
     pub(crate) tool_deadline_policy: ToolExecutionDeadlinePolicy,
     pub(crate) monotonic_clock: Arc<dyn MonotonicClock>,
     pub(crate) subagent_context: Option<crate::runtime::subagent::NativeExecutionContext>,
-    pub(crate) workflow_output: Option<Arc<dyn crate::runtime::workflow::WorkflowOutputTerminal>>,
-    pub(crate) approval_mode: crate::runtime::types::ApprovalMode,
-    pub(crate) last_permission_reminder_mode: Option<crate::runtime::types::ApprovalMode>,
+    pub(crate) role: crate::runtime::ConversationRole,
+    pub(crate) approval_mode:
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode,
+    pub(crate) last_permission_reminder_mode:
+        Option<rustx_declarations::runtime::permission::mode::ExecutionPermissionMode>,
     pub(crate) permission_task_message: Option<MessageId>,
-    pub(crate) recovered_permission_task_message: Option<MessageId>,
     pub(crate) asynchronous: Option<Arc<dyn crate::context::asynchronous::CompactionCoordinator>>,
 }
 
 pub(crate) enum StagedInbound {
-    Initial(crate::runtime::inbound::InboundBatch),
-    Step(crate::runtime::inbound::InboundBatch),
+    Initial(Arc<rustx_session::PendingBatch>, u64),
+    Step(Arc<rustx_session::PendingBatch>),
 }
 
 impl StagedInbound {
-    fn batch(&self) -> &crate::runtime::inbound::InboundBatch {
+    pub(crate) fn initial(batch: rustx_session::PendingBatch, received: u64) -> Self {
+        let through = received.max(batch.watermark.get());
+        Self::Initial(batch.into(), through)
+    }
+
+    fn batch(&self) -> &Arc<rustx_session::PendingBatch> {
         match self {
-            Self::Initial(batch) | Self::Step(batch) => batch,
+            Self::Initial(batch, _) | Self::Step(batch) => batch,
         }
     }
 }
@@ -341,8 +374,8 @@ impl StagedInbound {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CachedRecallDecision {
     input_key: Vec<MessageId>,
-    checkpoint_id: rustx_types::runtime::identity::CheckpointId,
-    exposure: crate::capabilities::selection::SourceExposure,
+    checkpoint_id: rustx_identity::CheckpointId,
+    exposure: rustx_declarations::capabilities::selection::SourceExposure,
     pointers_block: Option<String>,
 }
 
@@ -361,26 +394,25 @@ pub struct AgentExecution<'a> {
     capability: AttemptCapabilityLease,
     cancellation: &'a AgentCancellation,
     tool_runtime: &'a ConversationToolRuntime,
-    store: std::sync::Arc<dyn ConversationStore>,
-    state: ExecutionStateMachine,
-    conversation: ConversationState,
+    store: std::sync::Arc<rustx_session::Session>,
+    conversation: WorkingSet,
     durable_failure: Option<String>,
     durable_failure_kind: Option<DurableFailureKind>,
     pending_continuation: Option<ProviderContinuationState>,
     continuation_owner: Option<MessageId>,
-    continuation_source: Option<crate::runtime::continuation::AcceptedOutputContinuationSource>,
+    continuation_source: Option<rustx_model::accepted::AcceptedOutputContinuationSource>,
     pending_fresh_inbound: Option<FreshInboundTurn>,
     active_input_wave_ids: Vec<MessageId>,
     cached_recall_decision: Option<CachedRecallDecision>,
     pub(crate) staged_inbound: Option<StagedInbound>,
     goal_human_grant: std::sync::Mutex<Option<crate::goal::GoalHumanGrant>>,
-    goal_executor: Option<crate::goal::GoalRef>,
+    goal_executor: Option<rustx_transcript::goal::GoalRef>,
     schedule_authorization: std::sync::Mutex<Option<crate::scheduler::control::ScheduleHumanGrant>>,
     pending_post_tool_batch: Option<PendingPostToolBatch>,
-    stop_boundary: Option<crate::durable::hooks::StopBoundary>,
+    stop_boundary: Option<rustx_transcript::hooks::StopBoundary>,
     context_runtime: ContextRuntime,
     subagent_context: Option<crate::runtime::subagent::NativeExecutionContext>,
-    workflow_output: Option<Arc<dyn crate::runtime::workflow::WorkflowOutputTerminal>>,
+    role: crate::runtime::ConversationRole,
     workflow_output_feedback: Option<String>,
     malformed_tool_batches: u32,
     lifecycle: AttemptLifecycle,
@@ -401,25 +433,24 @@ pub struct AgentExecution<'a> {
     tool_deadline_policy: ToolExecutionDeadlinePolicy,
     publication: Option<OpenPublication>,
     publication_settlement_failed: bool,
-    observer: Option<&'a dyn AgentExecutionObserver>,
+    delivery: Delivery<'a>,
     #[cfg(test)]
     pauses: test_sync::ExecutionPauses,
     turn: u32,
     terminal_emitted: bool,
-    pub(crate) next_turn_started: bool,
-    pub(crate) resume_tool_batch: Option<crate::runtime::recovery::RecoveredToolBatch>,
+    entry: rustx_session::claim::Action,
     precommitted_terminal: Option<RuntimeEvent>,
-    pub(crate) permission_reminder: crate::runtime::permission::PermissionReminderState,
+    pub(crate) permission_reminder:
+        rustx_transcript::runtime::permission::reminder::PermissionReminderState,
     pub(crate) permission_task:
         Option<std::sync::Arc<crate::runtime::permission::PermissionTaskEvidence>>,
     pub(crate) committed_permission_task_message: Option<MessageId>,
-    pub(crate) recovered_permission_task_message: Option<MessageId>,
 }
 
 #[cfg(test)]
 mod recall_tests;
 #[cfg(test)]
-mod test_fixtures;
+pub(crate) mod test_fixtures;
 
 mod model_settlement;
 mod stop_hooks;

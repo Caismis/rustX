@@ -15,7 +15,7 @@ import { SessionPanel } from '../../src/app/agent/SessionPanel';
 import { SessionPanelToggle } from '../../src/app/agent/SessionPanelToggle';
 import { SessionPanelProvider } from '../../src/app/agent/session-panel-state';
 import { InboundMessage } from '../../src/app/agent/InboundMessage';
-import type { RuntimeClientAgent, RuntimeClientJob } from '../../../protocol/app-server/v108';
+import type { ViewAgent, ViewJob } from '../../../protocol/app-server/v109';
 import { Server, snapshot, childConversation } from '../fixture';
 import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';
@@ -25,7 +25,7 @@ import '../../src/app/console.css';
 document.body.toggleAttribute('data-ds-dark-theme', new URLSearchParams(location.search).get('theme') === 'dark');
 const server = new Server();
 const s = snapshot();
-const agent: RuntimeClientAgent = { title: 'Worker',
+const agent: ViewAgent = { title: 'Worker',
   agent_id: 'agent-worker', parent_agent_id: 'parent-agent', activation_id: 'activation-a', current_activation: 'activation-a',
   child_conversation_id: 'conversation-worker', agent: 'Worker', state: 'active', activation_state: 'running',
   definition_digest: 'definition', profile_digest: 'profile', started_at: '2026-09-25T00:00:00Z',
@@ -107,7 +107,7 @@ function ImageTrace() {
 }
 declare global { interface Window { activityFixture: { jobs(count: number): Promise<void>; settle(id: string): Promise<void>; output(id: string, text: string, truncated?: boolean): void } } }
 window.activityFixture = {
-  async jobs(count) { s.jobs = Array.from({ length: count }, (_, i): RuntimeClientJob => ({ handle: String(1000 + i), job_id: `job-${i}`, tool_id: 'tool-bash', tool_name: `Task ${i + 1}`, state: 'running', bash: { command: `printf 'task ${i + 1}'`, description: `Background task ${i + 1}` } })); await server.update('A', structuredClone(s)); },
+  async jobs(count) { s.jobs = Array.from({ length: count }, (_, i): ViewJob => ({ handle: String(1000 + i), job_id: `job-${i}`, tool_id: 'tool-bash', tool_name: `Task ${i + 1}`, state: 'running', bash: { command: `printf 'task ${i + 1}'`, description: `Background task ${i + 1}` } })); await server.update('A', structuredClone(s)); },
   async settle(id) { s.jobs = s.jobs!.map(job => job.job_id === id ? { ...job, state: 'succeeded', result: { status: { type: 'success' }, duration_ms: '2500', content: [{ type: 'text', text: `Final output ${job.job_id}` }] } } : job); await server.update('A', structuredClone(s)); },
   output(id, text, truncated = false) { liveOutputs.set(id, { text, truncated }); },
 };

@@ -1,10 +1,10 @@
 use super::super::diagnostics::ProfileMetadata;
 use crate::runtime::capability_inspection::{AgentInspection, PermissionOrigin};
-use crate::runtime::permission::ResourcePermissionSet;
-use crate::runtime::subagent::SubagentName;
 use crate::runtime::workflow::{
     WorkflowBlock, WorkflowBlockStep, WorkflowNodeAddress, WorkflowNodeDefinition, WorkflowProgram,
 };
+use rustx_declarations::runtime::permission::resource::ResourcePermissionSet;
+use rustx_events::runtime::subagent::SubagentName;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

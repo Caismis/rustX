@@ -60,7 +60,7 @@ async fn t03_mixed_application_and_true_process_binding_restart() {
         crate::local_runtime::configuration::settings::EffectiveConfiguration::adopted(&runtime)
             .unwrap()
             .approval_mode,
-        crate::runtime::ApprovalMode::FullAccess
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess
     );
     assert_eq!(
         guidance(runtime.runtime_resources().project_context_files()),
@@ -79,10 +79,12 @@ async fn t05_complete_policy_registry_publishes_independently_of_instructions() 
         &fixture,
         0,
         ConfigMutation::Time {
-            authored: Some(crate::extensions::TimePreference {
-                enabled: false,
-                timezone: None,
-            }),
+            authored: Some(
+                rustx_declarations::capabilities::selection::TimePreference {
+                    enabled: false,
+                    timezone: None,
+                },
+            ),
         },
     )
     .await;
@@ -95,10 +97,12 @@ async fn t05_complete_policy_registry_publishes_independently_of_instructions() 
         &fixture,
         0,
         ConfigMutation::Time {
-            authored: Some(crate::extensions::TimePreference {
-                enabled: true,
-                timezone: None,
-            }),
+            authored: Some(
+                rustx_declarations::capabilities::selection::TimePreference {
+                    enabled: true,
+                    timezone: None,
+                },
+            ),
         },
     )
     .await;
@@ -173,7 +177,7 @@ async fn t08_model_baseline_change_recaptures_prepared_context() {
             .set_model(
                 id,
                 crate::model::session::SessionModelConfig::of(
-                    crate::model::catalog::ModelRef::parse("local/b").unwrap(),
+                    rustx_declarations::model::catalog::ModelRef::parse("local/b").unwrap(),
                 ),
             )
             .await
@@ -290,10 +294,12 @@ async fn t02_later_tool_batch_and_model_step_keep_admitted_registry_policy() {
             &fixture,
             0,
             ConfigMutation::Time {
-                authored: Some(crate::extensions::TimePreference {
-                    enabled: true,
-                    timezone: None,
-                }),
+                authored: Some(
+                    rustx_declarations::capabilities::selection::TimePreference {
+                        enabled: true,
+                        timezone: None,
+                    },
+                ),
             },
         )
         .await;
@@ -499,7 +505,7 @@ async fn t08_model_capture_ignores_unrelated_resource_directories_t09_same_selec
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(directory.join("unrelated.txt"), "resource manifest entry").unwrap();
     let selected = crate::model::session::SessionModelConfig::of(
-        crate::model::catalog::ModelRef::parse("local/b").unwrap(),
+        rustx_declarations::model::catalog::ModelRef::parse("local/b").unwrap(),
     );
     assert!(fixture.manager.configuration_application(id).is_none());
     let view = fixture
@@ -570,10 +576,12 @@ async fn t03_t05_failed_capabilities_preserve_leases_while_instructions_commit()
         &fixture,
         0,
         ConfigMutation::Time {
-            authored: Some(crate::extensions::TimePreference {
-                enabled: true,
-                timezone: None,
-            }),
+            authored: Some(
+                rustx_declarations::capabilities::selection::TimePreference {
+                    enabled: true,
+                    timezone: None,
+                },
+            ),
         },
     )
     .await;
@@ -648,7 +656,7 @@ async fn t03_t05_failed_capabilities_preserve_leases_while_instructions_commit()
 
     assert_eq!(
         c1i2.config.approval_mode,
-        crate::runtime::ApprovalMode::FullAccess
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess
     );
     assert_eq!(
         c1i2.effective.approval_mode,
@@ -717,7 +725,7 @@ async fn t03_t05_failed_capabilities_preserve_leases_while_instructions_commit()
     };
     assert_eq!(
         change.reason,
-        crate::runtime::configuration_commit::ConfigurationChangeReason::Reallocation
+        rustx_transcript::runtime::configuration_commit::ConfigurationChangeReason::Reallocation
     );
     assert!(change.tools.added.is_empty() && change.tools.removed.is_empty());
     assert_eq!(change.tools.changed.names, ["agent__spawn"], "{change:?}");

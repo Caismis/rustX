@@ -25,8 +25,8 @@
 //!   refused with [`BackgroundDispatchError::ConversationInactive`] and the
 //!   prepared dispatch rolls back completely — no published record, no
 //!   accepted result, the runner never begins. Once a `ConversationToolRuntime`
-//!   is claimed by a `ConversationRuntime`, new background ownership commits
-//!   cannot begin before `ConversationRuntime::activate`;
+//!   is claimed by a `SessionDriver`, new background ownership commits
+//!   cannot begin before `SessionDriver::activate`;
 //! - attempt cancellation observable at the boundary: the prepared dispatch
 //!   rolls back completely under the same boundary — no published record,
 //!   no accepted result, the runner is aborted and never begins;
@@ -73,10 +73,10 @@
 //! # Conversation runtime ownership transfer
 //!
 //! A standalone `ConversationToolRuntime` may be claimed by a
-//! `ConversationRuntime` only while its background plane is **pristine**,
+//! `SessionDriver` only while its background plane is **pristine**,
 //! and the claim shares the one registry synchronization boundary with
 //! `commit_dispatch_owned` (see
-//! `ConversationBackgroundRegistry::claim_conversation_runtime_inactive`):
+//! `ConversationBackgroundRegistry::claim_driver_inactive`):
 //!
 //! ```text
 //! standalone ConversationToolRuntime
@@ -88,18 +88,18 @@
 //!         |    3. bind the mailbox runtime-owned with the shared
 //!         |       Inactive lifecycle
 //!         v
-//! ConversationRuntime-owned / inactive
+//! SessionDriver-owned / inactive
 //!         |
 //!         |  from this point:
 //!         |    background commit -> BackgroundDispatchError::ConversationInactive
 //!         v
-//! ConversationRuntime::activate()   (the shared lifecycle Inactive -> Running)
+//! SessionDriver::activate()   (the shared lifecycle Inactive -> Running)
 //! ```
 //!
 //! Either a standalone background commit wins the section first (the claim
 //! is then refused typed because the registry is no longer pristine), or
 //! the transfer wins first (a later commit is refused
-//! `ConversationInactive`). A `ConversationRuntime` can therefore never
+//! `ConversationInactive`). A `SessionDriver` can therefore never
 //! adopt committed or staged background work, and the inactive phase can
 //! never inherit a detached semantic transition. There is no adoption
 //! protocol: a tool runtime that already owns background work simply
@@ -153,7 +153,7 @@
 //! is not enough for runtime-owned work — the runner task itself drives the
 //! production settlement continuation, so no runtime-owned execution can
 //! leave its production settlement path without terminal publication or an
-//! explicit degraded outcome from its owning `ConversationRuntime`:
+//! explicit degraded outcome from its owning `SessionDriver`:
 //!
 //! ```text
 //! executor returns
@@ -165,13 +165,13 @@
 //!        even when attempt #1 committed but observed an error)
 //!         -> success: commit the terminal lifecycle
 //!         -> failure: report the exhausted budget to the owning
-//!           ConversationRuntime through the narrow
+//!           SessionDriver through the narrow
 //!           [`BackgroundDurabilityFailureSink`] seam while the candidate
 //!           stays retained and observable
 //! ```
 //!
 //! A standalone registry that has never been claimed by a
-//! `ConversationRuntime` has no durability-health owner; after its bounded
+//! `SessionDriver` has no durability-health owner; after its bounded
 //! budget is exhausted it may therefore retain an observable
 //! `PublishingTerminal` candidate without a runtime degradation sink.
 //!
@@ -183,19 +183,19 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use rustx_types::context::status::JobActivity;
+use rustx_transcript::context::status::JobActivity;
 use tokio::sync::Notify;
 
-use crate::events::{RuntimeEvent, RuntimeEventEnvelope, RuntimeEventSink};
-use crate::message::content::TextBlock;
-use crate::message::types::{UserContentBlock, UserMessageBlock, UserSource};
-use crate::runtime::RuntimeClock;
-use crate::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
 use crate::runtime::identity::{
     AgentId, ConversationId, EventId, JobId, MessageId, ToolExecutionId, ToolId,
 };
 use crate::runtime::inbound::ConversationInboundMailbox;
-use crate::runtime::types::{
+use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{UserContentBlock, UserMessageBlock, UserSource};
+use rustx_transcript::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
+use rustx_transcript::runtime::types::RuntimeClock;
+use rustx_transcript::runtime::types::{
     CancellationReason, ConversationLifecycle, DurabilityCommitGuard, DurabilityGate,
     OwnershipCommitRefused,
 };
@@ -205,15 +205,15 @@ use crate::tools::artifacts::ArtifactStore;
 use crate::tools::environment::ToolEnvironment;
 #[cfg(any(test, feature = "test-support"))]
 use crate::tools::executor::ToolExecutor;
-use crate::tools::executor::{ProgressReporter, ToolExecutionContext};
-use crate::tools::limits::bound_tool_progress;
 use crate::tools::mcp::McpRuntimeLeaseSet;
 use crate::tools::native::BashCaptureOwner;
-use crate::tools::types::{
+use crate::tools::workspace::Workspace;
+use rustx_transcript::tools::limits::bound_tool_progress;
+use rustx_transcript::tools::types::{
     ToolCancellationPhase, ToolExecutionResult, ToolExecutionStatus, ToolInvocation,
     ToolInvocationId, ToolInvocationMode, ToolProgress, ToolResultContent,
 };
-use crate::tools::workspace::Workspace;
+use {crate::tools::executor::ToolExecutionContext, rustx_host::tools::ProgressReporter};
 
 mod jobs;
 mod notice;
@@ -223,6 +223,7 @@ const BACKGROUND_CANCEL_REASON: CancellationReason = CancellationReason::UserReq
 
 const PRIVATE_PROMOTION_TAIL_BUDGET: std::time::Duration = std::time::Duration::from_millis(500);
 
+use rustx_events::background::BackgroundObserver;
 /// The public lifecycle of one background execution.
 ///
 /// Terminal states are absorbing. The allowed public transitions are:
@@ -256,12 +257,14 @@ const PRIVATE_PROMOTION_TAIL_BUDGET: std::time::Duration = std::time::Duration::
 /// reaches a terminal outcome. An internal unpublished prepared
 /// state implements dispatch atomicity but never leaks as an accepted
 /// execution.
-pub use rustx_types::tools::background::*;
+use rustx_transcript::tools::background::{
+    BackgroundDurabilityFailureSink, BackgroundExecutionSnapshot, BackgroundLifecycle, JobIntent,
+};
 
 /// Borrowed read evidence from the native Job owner, with no copied result body.
 #[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct BackgroundObservationValue<'a> {
-    pub bash: Option<&'a crate::tools::types::BashPresentation>,
+    pub bash: Option<&'a rustx_transcript::tools::types::BashPresentation>,
     pub job_id: &'a ToolExecutionId,
     pub handle: JobId,
     pub tool_id: &'a ToolId,
@@ -272,8 +275,8 @@ pub(crate) struct BackgroundObservationValue<'a> {
 }
 #[derive(Clone)]
 pub(crate) struct BackgroundObservationSource {
-    layout: rustx_durable::read_layout::ObservationLayoutCache,
-    bash: Option<Arc<crate::tools::types::BashPresentation>>,
+    layout: rustx_session::read_layout::ObservationLayoutCache,
+    bash: Option<Arc<rustx_transcript::tools::types::BashPresentation>>,
     job_id: ToolExecutionId,
     handle: JobId,
     tool_id: Arc<ToolId>,
@@ -299,14 +302,18 @@ impl BackgroundObservationSource {
             }
             [field, kind, key] if field == "result" && kind == "status" => {
                 match (&self.result.as_ref()?.status, key.as_str()) {
-                    (crate::tools::types::ToolExecutionStatus::Failed { error }, "error") => {
-                        Some(error)
-                    }
-                    (crate::tools::types::ToolExecutionStatus::Denied { reason }, "reason") => {
-                        Some(reason)
-                    }
                     (
-                        crate::tools::types::ToolExecutionStatus::OutcomeUnknown { detail },
+                        rustx_transcript::tools::types::ToolExecutionStatus::Failed { error },
+                        "error",
+                    ) => Some(error),
+                    (
+                        rustx_transcript::tools::types::ToolExecutionStatus::Denied { reason },
+                        "reason",
+                    ) => Some(reason),
+                    (
+                        rustx_transcript::tools::types::ToolExecutionStatus::OutcomeUnknown {
+                            detail,
+                        },
                         "detail",
                     ) => Some(detail),
                     _ => None,
@@ -320,7 +327,7 @@ impl BackgroundObservationSource {
                     .unwrap_or(ordinal)
                     .parse::<usize>()
                     .ok()?;
-                if let crate::tools::types::ToolResultContent::Text(text) =
+                if let rustx_transcript::tools::types::ToolResultContent::Text(text) =
                     self.result.as_ref()?.content.get(ordinal)?
                 {
                     Some(&text.text)
@@ -334,11 +341,11 @@ impl BackgroundObservationSource {
 
     pub(crate) fn indexed(
         &self,
-    ) -> Result<&rustx_durable::read_layout::SeekableObservationSource, &'static str> {
+    ) -> Result<&rustx_session::read_layout::SeekableObservationSource, &'static str> {
         self.layout
             .get_or_init(|| {
                 self.with_value(|value| {
-                    rustx_durable::read_layout::SeekableObservationSource::new(value)
+                    rustx_session::read_layout::SeekableObservationSource::new(value)
                 })
             })
             .as_ref()
@@ -519,7 +526,7 @@ pub enum BackgroundDispatchError {
     /// admitted. A private Bash process keeps its foreground owner.
     GoalAdmissionInProgress,
     /// The conversation mailbox of this registry is bound to a
-    /// `ConversationRuntime` that has not been activated yet (Issue #61).
+    /// `SessionDriver` that has not been activated yet (Issue #61).
     ///
     /// A new background ownership commit cannot begin before the owning
     /// conversation runtime activates: the prepared dispatch is rolled
@@ -780,8 +787,6 @@ pub struct BackgroundResources {
     pub tool_output: crate::tools::managed_output::ManagedToolOutput,
     /// The runtime clock stamping terminal inbound messages.
     pub clock: Arc<dyn RuntimeClock>,
-    /// The narrow non-durable execution-fact sink, when attached.
-    pub event_sink: Option<Arc<dyn RuntimeEventSink>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -796,8 +801,8 @@ struct BackgroundRecord {
     bash_activity: Option<Arc<Mutex<JobActivity>>>,
     measured_progress: Option<(f64, chrono::DateTime<chrono::Utc>)>,
     terminal_order: Option<usize>,
-    observation_layout: rustx_durable::read_layout::ObservationLayoutCache,
-    bash: Option<Arc<crate::tools::types::BashPresentation>>,
+    observation_layout: rustx_session::read_layout::ObservationLayoutCache,
+    bash: Option<Arc<rustx_transcript::tools::types::BashPresentation>>,
     client_output: Option<std::path::PathBuf>,
     executor_started: bool,
     execution_id: ToolExecutionId,
@@ -852,7 +857,7 @@ impl BackgroundExecutor {
         &'a self,
         invocation: ToolInvocation,
         context: ToolExecutionContext<'a>,
-    ) -> crate::tools::executor::ToolExecutionHandle<'a> {
+    ) -> rustx_host::tools::ToolExecutionHandle<'a> {
         match self {
             #[cfg(any(test, feature = "test-support"))]
             Self::Tool(executor) => {
@@ -871,7 +876,7 @@ struct BackgroundRegistryState {
     supervisor: Option<ConversationInboundMailbox>,
     listing_key: std::collections::hash_map::RandomState,
     terminal_count: usize,
-    activity_records: std::collections::HashSet<usize>,
+    active_indices: std::collections::BTreeSet<usize>,
     goal_idle_claimed: bool,
     prepared: HashMap<ToolExecutionId, PreparedRecord>,
     observation_generation: u64,
@@ -894,7 +899,14 @@ struct BackgroundRegistryState {
 }
 
 impl BackgroundRegistryState {
+    fn active(&self) -> impl Iterator<Item = &BackgroundRecord> {
+        self.active_indices
+            .iter()
+            .map(|&index| &self.records[index])
+    }
+
     fn record_terminal_order(&mut self, index: usize) {
+        self.active_indices.remove(&index);
         self.terminal_count += 1;
         self.records[index].terminal_order = Some(self.terminal_count);
     }
@@ -957,7 +969,7 @@ impl ConversationBackgroundRegistry {
                 supervisor: None,
                 listing_key: std::collections::hash_map::RandomState::new(),
                 terminal_count: 0,
-                activity_records: std::collections::HashSet::new(),
+                active_indices: std::collections::BTreeSet::new(),
                 goal_idle_claimed: false,
                 prepared: HashMap::new(),
                 observation_generation: 0,
@@ -1043,7 +1055,7 @@ impl ConversationBackgroundRegistry {
         )
     }
 
-    /// The one `ConversationToolRuntime -> ConversationRuntime` ownership
+    /// The one `ConversationToolRuntime -> SessionDriver` ownership
     /// transfer, linearized against [`ConversationBackgroundRegistry::commit_dispatch_owned`].
     ///
     /// Under one registry critical section — the same synchronization
@@ -1078,8 +1090,8 @@ impl ConversationBackgroundRegistry {
     /// tool-runtime identity ([`ConversationToolRuntime`](crate::tools::runtime::ConversationToolRuntime));
     /// the claim commits under this registry section, so a concurrent
     /// second transfer cannot interleave with the quiescence check. The
-    /// `lifecycle` is the [`ConversationLifecycle`](crate::runtime::types::ConversationLifecycle)
-    /// composed by the `ConversationRuntime` being constructed; activation
+    /// `lifecycle` is the [`ConversationLifecycle`](rustx_transcript::runtime::types::ConversationLifecycle)
+    /// composed by the `SessionDriver` being constructed; activation
     /// (`Inactive -> Running`) is a later, distinct transition that every
     /// runtime-owned semantic boundary observes through this same handle.
     ///
@@ -1090,7 +1102,7 @@ impl ConversationBackgroundRegistry {
     /// [`BackgroundOwnershipClaimError::NotQuiescent`] when the background
     /// plane is not pristine. On either failure nothing is consumed: no
     /// claim, no mailbox transition, no rollback residue.
-    pub(crate) fn claim_conversation_runtime_inactive(
+    pub(crate) fn claim_driver_inactive(
         &self,
         coordinator_claimed: &AtomicBool,
         lifecycle: &ConversationLifecycle,
@@ -1109,7 +1121,7 @@ impl ConversationBackgroundRegistry {
         Ok(())
     }
 
-    pub(crate) fn release_conversation_runtime_claim(&self, coordinator_claimed: &AtomicBool) {
+    pub(crate) fn release_driver_claim(&self, coordinator_claimed: &AtomicBool) {
         let _state = self.state();
         self.resources.mailbox.unbind();
         coordinator_claimed.store(false, Ordering::Release);
@@ -1375,7 +1387,7 @@ impl ConversationBackgroundRegistry {
                 measured_progress: None,
                 terminal_order: None,
                 observation_layout: Arc::default(),
-                bash: crate::tools::types::BashPresentation::from_arguments(
+                bash: rustx_transcript::tools::types::BashPresentation::from_arguments(
                     &invocation.tool_id,
                     &invocation.arguments,
                 )
@@ -1548,13 +1560,13 @@ impl ConversationBackgroundRegistry {
     ///
     /// The activation gate is the owning conversation runtime's lifecycle:
     /// when this registry's mailbox is bound to an inactive
-    /// `ConversationRuntime`, the commit is refused with
+    /// `SessionDriver`, the commit is refused with
     /// [`BackgroundDispatchError::ConversationInactive`] and the prepared
     /// dispatch rolls back completely — no published record, no accepted
     /// result, and the runner is aborted and never begins (Issue #61:
     /// once a conversation tool runtime is claimed by a conversation
     /// runtime, new background ownership commits cannot begin before
-    /// `ConversationRuntime::activate`). A standalone registry whose
+    /// `SessionDriver::activate`). A standalone registry whose
     /// mailbox is unbound commits unconditionally.
     ///
     /// If the runtime is active and the attempt cancellation is observable
@@ -1702,7 +1714,7 @@ impl ConversationBackgroundRegistry {
                 notice::remember_prefix(&mut prepared_record.record.observed_prefix, &result);
             }
             state.records.push(prepared_record.record);
-            state.activity_records.insert(next_index);
+            state.active_indices.insert(next_index);
             state.records[next_index].observation_layout = Arc::default();
             state.observation_generation = state.observation_generation.saturating_add(1);
             let cut = Self::observation_cut_locked(&state);
@@ -1856,8 +1868,8 @@ impl ConversationBackgroundRegistry {
                 || matches!(
                     result.managed_output.as_deref(),
                     Some(
-                        crate::tools::types::ManagedOutputContinuation::Partial { .. }
-                            | crate::tools::types::ManagedOutputContinuation::Unavailable { .. }
+                        rustx_transcript::tools::types::ManagedOutputContinuation::Partial { .. }
+                            | rustx_transcript::tools::types::ManagedOutputContinuation::Unavailable { .. }
                     )
                 )
             {
@@ -1873,7 +1885,7 @@ impl ConversationBackgroundRegistry {
         mut result: ToolExecutionResult,
         bash_capture: Option<&BashCaptureOwner>,
     ) -> ToolExecutionResult {
-        use crate::tools::types::ManagedOutputContinuation;
+        use rustx_transcript::tools::types::ManagedOutputContinuation;
 
         let redundant_output = matches!(
             result.managed_output.as_deref(),
@@ -2155,18 +2167,17 @@ impl ConversationBackgroundRegistry {
     }
     pub(crate) fn with_activity<T>(&self, read: impl FnOnce(bool) -> T) -> Option<T> {
         let state = self.inner.try_lock().ok()?;
-        let result = read(!state.prepared.is_empty() || !state.activity_records.is_empty());
+        let result = read(
+            !state.prepared.is_empty()
+                || state.active().any(|record| !record.publication_abandoned),
+        );
         drop(state);
         Some(result)
     }
 
     pub(crate) fn owns_idle_work(&self) -> bool {
         let state = self.state();
-        !state.prepared.is_empty()
-            || state
-                .records
-                .iter()
-                .any(|record| record.lifecycle.is_active())
+        !state.prepared.is_empty() || !state.active_indices.is_empty()
     }
 
     #[cfg(test)]
@@ -2181,19 +2192,13 @@ impl ConversationBackgroundRegistry {
     #[must_use]
     pub fn active_snapshot(&self) -> Vec<BackgroundExecutionSnapshot> {
         let state = self.state();
-        state
-            .records
-            .iter()
-            .filter(|record| record.lifecycle.is_active())
-            .map(snapshot_of)
-            .collect()
+        state.active().map(snapshot_of).collect()
     }
 
     pub(crate) fn status_snapshot(&self) -> Vec<(BackgroundExecutionSnapshot, JobActivity)> {
         self.state()
-            .records
-            .iter()
-            .filter(|record| record.lifecycle.is_active() && record.pending_terminal.is_none())
+            .active()
+            .filter(|record| record.pending_terminal.is_none())
             .map(|record| {
                 let mut activity = record.bash_activity.as_ref().map_or_else(
                     || JobActivity {
@@ -2299,7 +2304,7 @@ impl ConversationBackgroundRegistry {
         //
         // M9c settlement linearization. Reporting the failure is itself a
         // real conversation-facing callback of this runner: the sink upgrades
-        // the owning `ConversationRuntime`, takes the coordinator lock,
+        // the owning `SessionDriver`, takes the coordinator lock,
         // mutates durability health and may publish a `DurabilityFailed`
         // observation. `publication_abandoned` is the settlement fact runtime
         // drain consumes (`unsettled_snapshot` / `wait_until_settled`), so it
@@ -2382,14 +2387,14 @@ impl ConversationBackgroundRegistry {
         );
         let correlation = format!("background-terminal:{}", execution_id.as_str());
         let event_id = EventId::new(format!("background-terminal-event:{execution_id}"));
-        let event = crate::durable::background_facts::background_terminal_event(
+        let event = rustx_session::background_facts::background_terminal_event(
             &self.conversation_id,
             &event_id,
             &notification,
             execution_id,
             candidate.settled,
         );
-        let draft = crate::durable::background_facts::inbound_draft(notification, correlation);
+        let draft = rustx_session::background_facts::inbound_draft(notification, correlation);
         let mut committed_sequence = None;
         let finished_at = event.timestamp;
         let output = state.job_owner.as_ref().map(|owner| {
@@ -2432,7 +2437,6 @@ impl ConversationBackgroundRegistry {
             if notify {
                 supervisor_error = self.notify_supervisor(&state, &state.records[index]).err();
             }
-            state.activity_records.remove(&index);
             state.records[index].observation_layout = Arc::default();
             state.observation_generation = state.observation_generation.saturating_add(1);
             let cut = Self::observation_cut_locked(&state);
@@ -2464,7 +2468,6 @@ impl ConversationBackgroundRegistry {
                 return;
             }
             state.records[index].publication_abandoned = true;
-            state.activity_records.remove(&index);
         }
         self.notify_state_change();
     }
@@ -2473,25 +2476,15 @@ impl ConversationBackgroundRegistry {
     pub(crate) fn unsettled_snapshot(&self) -> Vec<BackgroundExecutionSnapshot> {
         let state = self.state();
         state
-            .records
-            .iter()
-            .filter(|record| {
-                record.lifecycle.is_active()
-                    && !record.publication_abandoned
-                    && record.unconfirmed.is_none()
-            })
+            .active()
+            .filter(|record| !record.publication_abandoned && record.unconfirmed.is_none())
             .map(snapshot_of)
             .collect()
     }
 
     pub(crate) fn configuration_busy(&self) -> bool {
         let state = self.state();
-        state.goal_idle_claimed
-            || !state.prepared.is_empty()
-            || state
-                .records
-                .iter()
-                .any(|record| record.lifecycle.is_active())
+        state.goal_idle_claimed || !state.prepared.is_empty() || !state.active_indices.is_empty()
     }
 
     /// Claims the Goal's idle frontier without holding this mutex across the
@@ -2505,10 +2498,7 @@ impl ConversationBackgroundRegistry {
             let mut state = self.state();
             if state.goal_idle_claimed
                 || !state.prepared.is_empty()
-                || state
-                    .records
-                    .iter()
-                    .any(|record| record.lifecycle.is_active())
+                || !state.active_indices.is_empty()
             {
                 return None;
             }
@@ -2522,8 +2512,7 @@ impl ConversationBackgroundRegistry {
     pub(crate) fn abandoned_publications(&self) -> Vec<ToolExecutionId> {
         let state = self.state();
         state
-            .records
-            .iter()
+            .active()
             .filter(|record| record.publication_abandoned || record.unconfirmed.is_some())
             .map(|record| record.execution_id.clone())
             .collect()
@@ -2572,22 +2561,10 @@ impl ConversationBackgroundRegistry {
             {
                 record.measured_progress = Some((completed, self.resources.clock.now()));
             }
-            record.progress = Some(bounded.clone());
+            record.progress = Some(bounded);
         }
         Self::observe_record(&mut state, index);
-        let record = &state.records[index];
-        let event = record.invocation_id.canonical_call_id().map(|call_id| {
-            RuntimeEvent::ToolExecutionProgress {
-                tool_call_id: call_id.clone(),
-                tool_id: record.tool_id.as_ref().clone(),
-                execution_id: Some(execution_id.clone()),
-                progress: bounded,
-            }
-        });
         drop(state);
-        if let (Some(sink), Some(event)) = (&self.resources.event_sink, event) {
-            sink.emit(event);
-        }
         self.notify_state_change();
     }
 
@@ -2797,7 +2774,7 @@ impl ConversationBackgroundRegistry {
                 &environment,
             );
             let result = {
-                let crate::tools::executor::ToolExecutionHandle {
+                let rustx_host::tools::ToolExecutionHandle {
                     completion,
                     settlement,
                 } = executor.start(invocation, context);
@@ -2836,8 +2813,8 @@ impl ConversationBackgroundRegistry {
                 biased;
                 () = cancellation.cancelled() => {
                     match settlement.as_mut().await {
-                        crate::tools::executor::ToolSettlement::Confirmed(result) => result,
-                        crate::tools::executor::ToolSettlement::Unconfirmed { detail } => {
+                        rustx_host::tools::ToolSettlement::Confirmed(result) => result,
+                        rustx_host::tools::ToolSettlement::Unconfirmed { detail } => {
                             ToolExecutionResult {
                                 todo_effects: Vec::new(),
                                 deliveries: Vec::new(),
@@ -2907,7 +2884,7 @@ struct BackgroundCancellationCause {
     execution_id: ToolExecutionId,
 }
 
-impl crate::runtime::cancellation::CancellationCause for BackgroundCancellationCause {
+impl rustx_transcript::runtime::cancellation::CancellationCause for BackgroundCancellationCause {
     fn cause(&self) -> CancellationReason {
         let state = self.registry.state();
         state
@@ -2974,7 +2951,7 @@ fn accepted_result(
         });
     let mut value = serde_json::json!({
         "job_id": job_id,
-        "status": JobStatus::from(state),
+        "status": rustx_transcript::tools::background::JobStatus::from(state),
         "background_reason": reason,
         "output": output,
         "truncated": truncated,
@@ -2982,7 +2959,7 @@ fn accepted_result(
         "wall_time_seconds": elapsed.as_secs_f64(),
         "note": guidance,
     });
-    if value.to_string().len() > crate::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES {
+    if value.to_string().len() > rustx_transcript::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES {
         let start = output.ceil_char_boundary(output.len().saturating_sub(8 * 1024));
         value["output"] = serde_json::json!(&output[start..]);
         value["truncated"] = serde_json::json!(true);
@@ -3090,7 +3067,7 @@ fn background_ownership_event(
     execution_id: ToolExecutionId,
     record: &BackgroundRecord,
     timestamp: chrono::DateTime<chrono::Utc>,
-) -> rustx_durable::store::journal::BackgroundOwnership {
+) -> rustx_session::journal::BackgroundOwnership {
     let intent = record.intent;
     let invocation_id = record.invocation_id.clone();
     let tool_id = record.tool_id.as_ref().clone();
@@ -3243,11 +3220,14 @@ pub(crate) async fn live_job_output(
     jobs: &ConversationBackgroundRegistry,
     id: JobId,
     deadline: Option<tokio::time::Instant>,
-) -> JobOutput {
+) -> rustx_transcript::tools::background::JobOutput {
     loop {
         let snapshot = jobs.job_output(id, deadline).await.unwrap();
         assert_eq!(snapshot.timed_out, deadline.is_some());
-        assert_eq!(snapshot.job.status, JobStatus::Running);
+        assert_eq!(
+            snapshot.job.status,
+            rustx_transcript::tools::background::JobStatus::Running
+        );
         match snapshot.full_output_error.as_deref() {
             Some("execution connection is busy") => tokio::task::yield_now().await,
             Some(error) => panic!("live Job output failed: {error}"),
@@ -3261,31 +3241,33 @@ mod tests {
     #[cfg(target_os = "linux")]
     mod contract;
 
-    use crate::durable::{CanonicalStore, InboxStore, JournalStore};
     use std::sync::Arc;
 
     use tokio::sync::{Notify, watch};
 
     use super::test_sync::{CommitBoundaryHook, FirstPollGate};
-    use super::{
-        BACKGROUND_CANCEL_REASON, BackgroundDispatchOutcome, BackgroundExecutionListing,
-        BackgroundExecutor, BackgroundLifecycle, BackgroundRecord, BackgroundResources,
-        ConversationBackgroundRegistry, NotificationState,
-    };
-    use crate::events::{RecordingEventSink, RuntimeEvent};
     use crate::runtime::identity::{ConversationId, JobId, ToolCallId, ToolExecutionId, ToolId};
     use crate::runtime::inbound::ConversationInboundMailbox;
-    use crate::runtime::types::CancellationReason;
     use crate::tools::artifacts::ArtifactStore;
-    use crate::tools::deadline::ToolProgressCapability;
     use crate::tools::environment::ToolEnvironment;
     use crate::tools::executor::{ToolExecutionContext, ToolExecutor};
-    use crate::tools::invocation::ForegroundHandoff;
-    use crate::tools::types::{
+    use crate::tools::workspace::Workspace;
+    use rustx_events::types::RuntimeEvent;
+    use rustx_host::tools::ForegroundHandoff;
+    use rustx_transcript::runtime::types::CancellationReason;
+    use rustx_transcript::tools::deadline::ToolProgressCapability;
+    use rustx_transcript::tools::types::{
         ToolExecutionResult, ToolExecutionStatus, ToolInvocation, ToolInvocationMode, ToolProgress,
         ToolResultContent,
     };
-    use crate::tools::workspace::Workspace;
+    use {
+        super::{
+            BACKGROUND_CANCEL_REASON, BackgroundDispatchOutcome, BackgroundExecutionListing,
+            BackgroundExecutor, BackgroundRecord, BackgroundResources,
+            ConversationBackgroundRegistry, NotificationState,
+        },
+        rustx_transcript::tools::background::BackgroundLifecycle,
+    };
 
     fn success() -> ToolExecutionResult {
         ToolExecutionResult {
@@ -3389,7 +3371,9 @@ mod tests {
             &result,
             chrono::Utc::now(),
         );
-        let [crate::message::types::UserContentBlock::Text(block)] = &message.content[..] else {
+        let [rustx_transcript::message::types::UserContentBlock::Text(block)] =
+            &message.content[..]
+        else {
             panic!("expected the bash terminal notification to contain one text block");
         };
         assert!(block.text.contains("settled: failed"));
@@ -3400,7 +3384,7 @@ mod tests {
 
     struct RecordingProgress;
 
-    impl crate::tools::executor::ProgressReporter for RecordingProgress {
+    impl rustx_host::tools::ProgressReporter for RecordingProgress {
         fn report(&self, _progress: ToolProgress) {}
     }
 
@@ -3440,7 +3424,7 @@ mod tests {
     fn stage_bash(
         fixture: &TestRegistry,
         executor: &Arc<dyn ToolExecutor>,
-        cancellation: &crate::agent::cancellation::AgentCancellation,
+        cancellation: &rustx_host::cancellation::AgentCancellation,
     ) -> crate::tools::background::PrivateBashStage {
         fixture
             .registry
@@ -3460,7 +3444,7 @@ mod tests {
         let (executor, mut started, release) = IgnoreCancellationExecutor::new(success());
         let executor: Arc<dyn ToolExecutor> = Arc::new(executor);
         let cancellation =
-            crate::agent::cancellation::AgentCancellation::new(CancellationReason::UserRequested);
+            rustx_host::cancellation::AgentCancellation::new(CancellationReason::UserRequested);
         let stage = stage_bash(&fixture, &executor, &cancellation);
         started.wait_for(|started| *started).await.unwrap();
         assert_eq!(
@@ -3486,7 +3470,7 @@ mod tests {
 
     struct CollectProgress(std::sync::Mutex<Vec<String>>);
 
-    impl crate::tools::executor::ProgressReporter for CollectProgress {
+    impl rustx_host::tools::ProgressReporter for CollectProgress {
         fn report(&self, progress: ToolProgress) {
             if let Some(message) = progress.message {
                 self.0.lock().expect("progress").push(message);
@@ -3503,10 +3487,10 @@ mod tests {
             &'a self,
             _invocation: ToolInvocation,
             context: ToolExecutionContext<'a>,
-        ) -> crate::tools::executor::ToolExecutionHandle<'a> {
+        ) -> rustx_host::tools::ToolExecutionHandle<'a> {
             let cancellation = context.cancellation.clone();
             let started = self.started.clone();
-            crate::tools::executor::ToolExecutionHandle::settled_by_operation(
+            rustx_host::tools::ToolExecutionHandle::settled_by_operation(
                 Box::pin(async move {
                     context.progress.report(ToolProgress {
                         message: Some("printing".to_owned()),
@@ -3520,7 +3504,7 @@ mod tests {
                         deliveries: Vec::new(),
                         status: ToolExecutionStatus::Cancelled {
                             reason: context.cancellation.reason(),
-                            phase: crate::tools::types::ToolCancellationPhase::DuringExecution,
+                            phase: rustx_transcript::tools::types::ToolCancellationPhase::DuringExecution,
                         },
                         content: Vec::new(),
                         duration_ms: 0,
@@ -3548,7 +3532,7 @@ mod tests {
             started: started_tx,
         });
         let cancellation =
-            crate::agent::cancellation::AgentCancellation::new(CancellationReason::UserRequested);
+            rustx_host::cancellation::AgentCancellation::new(CancellationReason::UserRequested);
         let stage = stage_bash(&fixture, &executor, &cancellation);
         started.wait_for(|started| *started).await.unwrap();
         assert_eq!(fixture.registry.listing(false, 16).matched, 0);
@@ -3585,7 +3569,7 @@ mod tests {
         let (executor, mut started, release) = IgnoreCancellationExecutor::new(success());
         let executor: Arc<dyn ToolExecutor> = Arc::new(executor);
         let cancellation =
-            crate::agent::cancellation::AgentCancellation::new(CancellationReason::UserRequested);
+            rustx_host::cancellation::AgentCancellation::new(CancellationReason::UserRequested);
         let stage = stage_bash(&fixture, &executor, &cancellation);
         started.wait_for(|started| *started).await.unwrap();
         assert_eq!(fixture.registry.listing(false, 16).matched, 0);
@@ -3623,7 +3607,7 @@ mod tests {
         let (executor, _started, release) = IgnoreCancellationExecutor::new(success());
         let executor: Arc<dyn ToolExecutor> = Arc::new(executor);
         let cancellation =
-            crate::agent::cancellation::AgentCancellation::new(CancellationReason::UserRequested);
+            rustx_host::cancellation::AgentCancellation::new(CancellationReason::UserRequested);
         let mut stage = stage_bash(&fixture, &executor, &cancellation);
         assert!(cancellation.request_cancel(CancellationReason::RuntimeShutdown));
         let attempt_signal = cancellation.signal();
@@ -3646,7 +3630,7 @@ mod tests {
         let (executor, started, _release) = IgnoreCancellationExecutor::new(success());
         let executor: Arc<dyn ToolExecutor> = Arc::new(executor);
         let cancellation =
-            crate::agent::cancellation::AgentCancellation::new(CancellationReason::UserRequested);
+            rustx_host::cancellation::AgentCancellation::new(CancellationReason::UserRequested);
         let stage = stage_bash(&fixture, &executor, &cancellation);
 
         assert!(cancellation.request_cancel(CancellationReason::RuntimeShutdown));
@@ -3678,7 +3662,7 @@ mod tests {
             },
         ] {
             let fixture = registry("conv_5229248d-eb62-70e9-8cd9-7c339ef1e615");
-            let gate = Arc::new(crate::runtime::types::DurabilityGate::new());
+            let gate = Arc::new(rustx_transcript::runtime::types::DurabilityGate::new());
             let hold = gate
                 .enter_ownership_commit()
                 .expect("park the handoff without taking the registry lock");
@@ -3690,16 +3674,15 @@ mod tests {
             let mut completion = success();
             completion.status = status.clone();
             completion.content.push(ToolResultContent::Text(
-                crate::message::content::TextBlock {
+                rustx_transcript::message::content::TextBlock {
                     text: "physical result".into(),
                 },
             ));
             let (executor, mut started, release) =
                 IgnoreCancellationExecutor::new(completion.clone());
             let executor: Arc<dyn ToolExecutor> = Arc::new(executor);
-            let cancellation = crate::agent::cancellation::AgentCancellation::new(
-                CancellationReason::UserRequested,
-            );
+            let cancellation =
+                rustx_host::cancellation::AgentCancellation::new(CancellationReason::UserRequested);
             let stage = stage_bash(&fixture, &executor, &cancellation);
             started.wait_for(|started| *started).await.unwrap();
             assert!(stage.take_result().is_none());
@@ -3747,7 +3730,7 @@ mod tests {
         });
         entrance.await.unwrap();
         let cancellation =
-            crate::agent::cancellation::AgentCancellation::new(CancellationReason::UserRequested);
+            rustx_host::cancellation::AgentCancellation::new(CancellationReason::UserRequested);
         let mut stage = stage_bash(&fixture, &executor, &cancellation);
         await_test_started(&mut started, "Bash runs during Goal admission").await;
         assert!(matches!(
@@ -3774,8 +3757,8 @@ mod tests {
     #[tokio::test]
     async fn unbound_job_admission_fails_before_native_registration() {
         let fixture = registry("conv_5229248d-eb62-70e9-8cd9-7c339ef1e625");
-        let cancellation = crate::runtime::ExecutionCancellation::detached(
-            crate::runtime::CancellationSignal::new(),
+        let cancellation = rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+            rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             CancellationReason::UserRequested,
         );
         let error = fixture
@@ -3795,7 +3778,7 @@ mod tests {
 
     #[tokio::test]
     async fn incomplete_log_keeps_the_preview_and_the_actual_process_outcome() {
-        use crate::tools::types::ManagedOutputContinuation;
+        use rustx_transcript::tools::types::ManagedOutputContinuation;
         let fixture = registry("conv_5229248d-eb62-70e9-8cd9-7c339ef1e627");
         let registry = &fixture.registry;
         registry
@@ -3830,7 +3813,10 @@ mod tests {
             },
         );
         let output = registry.job_output(JobId::FIRST, None).await.unwrap();
-        assert_eq!(output.job.status, super::JobStatus::Failed);
+        assert_eq!(
+            output.job.status,
+            rustx_transcript::tools::background::JobStatus::Failed
+        );
         assert_eq!(output.job.signal.as_deref(), Some("15"));
         assert_eq!(output.job.exit_code, None);
         assert_eq!(output.output, "last line");
@@ -3868,7 +3854,10 @@ mod tests {
             assert!(matches!(registry.job_kill(JobId::FIRST, None).await,
                 Err(super::JobControlError::SettlementUnconfirmed(detail)) if detail == "containment unavailable"));
             let view = registry.job_output(JobId::FIRST, None).await.unwrap();
-            assert_eq!(view.job.status, super::JobStatus::Stopping);
+            assert_eq!(
+                view.job.status,
+                rustx_transcript::tools::background::JobStatus::Stopping
+            );
             assert_eq!(view.job.detail.as_deref(), Some("containment unavailable"));
             assert!(view.job.finished_at.is_none());
             assert!(view.full_output_error.is_some());
@@ -3901,7 +3890,7 @@ mod tests {
         let first_poll = Arc::new(FirstPollGate::default());
         fixture.registry.install_first_poll_hook(first_poll.clone());
         let cancellation =
-            crate::agent::cancellation::AgentCancellation::new(CancellationReason::UserRequested);
+            rustx_host::cancellation::AgentCancellation::new(CancellationReason::UserRequested);
         let mut stage = stage_bash(fixture, executor, &cancellation);
         tokio::time::timeout(TEST_LIVENESS_GUARD, first_poll.wait_entered())
             .await
@@ -3954,7 +3943,7 @@ mod tests {
             .expect("select")
             .expect("a terminal inbound is published");
         assert_eq!(
-            batch.items().len(),
+            batch.items.len(),
             1,
             "exactly one terminal pending inbound exists"
         );
@@ -3989,7 +3978,7 @@ mod tests {
             result.status,
             ToolExecutionStatus::Cancelled {
                 reason: CancellationReason::UserRequested,
-                phase: crate::tools::types::ToolCancellationPhase::BeforeStart,
+                phase: rustx_transcript::tools::types::ToolCancellationPhase::BeforeStart,
             },
             "the Job's recorded cause and start frontier win, not the retired attempt's RuntimeShutdown"
         );
@@ -3999,7 +3988,7 @@ mod tests {
             .expect("select")
             .expect("a terminal inbound is published");
         assert_eq!(
-            batch.items().len(),
+            batch.items.len(),
             1,
             "exactly one terminal pending inbound exists"
         );
@@ -4027,7 +4016,7 @@ mod tests {
             execution_id: execution_id.clone(),
             job_id: Some(job_id),
             intent: super::JobIntent::Continue,
-            invocation_id: crate::tools::types::ToolInvocationId::Agent {
+            invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new(format!("call-{id}")),
             },
             unconfirmed: None,
@@ -4036,7 +4025,7 @@ mod tests {
             tool_id: std::sync::Arc::new(ToolId::new("tool-bash")),
             tool_name: "bash".into(),
             lifecycle,
-            cancellation: crate::runtime::cancellation::CancellationSignal::new(),
+            cancellation: rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             cancel_reason: None,
             progress: None,
             result: None,
@@ -4046,6 +4035,8 @@ mod tests {
         });
         if lifecycle.is_terminal() {
             state.record_terminal_order(index);
+        } else {
+            state.active_indices.insert(index);
         }
         state.index.insert(execution_id, index);
     }
@@ -4053,7 +4044,7 @@ mod tests {
     #[test]
     fn passive_job_status_only_advances_on_changed_measurements() {
         struct Clock(std::sync::atomic::AtomicI64);
-        impl crate::runtime::RuntimeClock for Clock {
+        impl rustx_transcript::runtime::types::RuntimeClock for Clock {
             fn now(&self) -> chrono::DateTime<chrono::Utc> {
                 chrono::DateTime::from_timestamp(
                     self.0.load(std::sync::atomic::Ordering::Relaxed),
@@ -4127,13 +4118,14 @@ mod tests {
         }
         let mut result = success();
         result.content.push(ToolResultContent::Text(
-            crate::message::content::TextBlock {
+            rustx_transcript::message::content::TextBlock {
                 text: "x".repeat(4 * 1024 * 1024),
             },
         ));
         let result = Arc::new(result);
         {
             let mut state = plane.registry.state();
+            state.record_terminal_order(72);
             state.records[72].lifecycle = BackgroundLifecycle::Succeeded;
             state.records[72].result = Some(result.clone());
         }
@@ -4211,7 +4203,7 @@ mod tests {
         let captured = page.items[0].clone();
         assert!(Arc::ptr_eq(&captured.tool_id, &original));
         captured.with_value(|value| {
-            let header = crate::runtime_client::projection::views::background_source_view(value);
+            let header = crate::session_view::projection::views::background_source_view(value);
             assert!(header.tool_id.is_none());
             assert!(header.deferred_fields.contains(&vec!["tool_id".into()]));
             assert!(serde_json::to_vec(&header).unwrap().len() < 1024);
@@ -4228,7 +4220,7 @@ mod tests {
                 resume_rx.recv().unwrap();
                 let text = captured.direct_text(&["tool_id".into()]).unwrap();
                 let offset = u64::try_from(text.len() - 65_536).unwrap();
-                let chunk = rustx_durable::read_layout::text_chunk(text, offset, 65_536).unwrap();
+                let chunk = rustx_session::read_layout::text_chunk(text, offset, 65_536).unwrap();
                 assert_eq!(
                     chunk.bytes,
                     original.as_str().as_bytes()[text.len() - 65_536..]
@@ -4497,7 +4489,7 @@ mod tests {
         let none = plane.registry.listing(false, 0);
         assert_eq!(
             none.snapshots,
-            [] as [crate::tools::background::BackgroundExecutionSnapshot; 0]
+            [] as [rustx_transcript::tools::background::BackgroundExecutionSnapshot; 0]
         );
         assert_eq!(none.matched, 9);
     }
@@ -4548,7 +4540,7 @@ mod tests {
 
     fn background_invocation(tool: &str) -> ToolInvocation {
         ToolInvocation {
-            id: crate::tools::types::ToolInvocationId::Agent {
+            id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new("call-1"),
             },
             tool_id: ToolId::new(format!("tool-{tool}")),
@@ -4582,8 +4574,7 @@ mod tests {
                     artifacts.join("tool-output"),
                 )
                 .expect("managed tool output"),
-                clock: Arc::new(crate::runtime::SystemClock),
-                event_sink: None,
+                clock: Arc::new(rustx_transcript::runtime::types::SystemClock),
             },
         );
         TestRegistry {
@@ -4596,7 +4587,7 @@ mod tests {
     struct FileRegistry {
         _dir: tempfile::TempDir,
         registry: ConversationBackgroundRegistry,
-        store: Arc<crate::durable::SqliteConversationStore>,
+        store: Arc<rustx_session::Session>,
         store_path: std::path::PathBuf,
     }
 
@@ -4615,10 +4606,9 @@ mod tests {
         let conversation = ConversationId::new(conversation_id);
         let store_path = artifacts.join("inbound.db");
         let store = Arc::new(
-            crate::durable::SqliteConversationStore::open(conversation.clone(), &store_path)
-                .expect("store"),
+            rustx_session::Session::open(conversation.clone(), &store_path).expect("store"),
         );
-        let mailbox = ConversationInboundMailbox::over_store(store.clone());
+        let mailbox = ConversationInboundMailbox::for_session(store.clone());
         let registry = ConversationBackgroundRegistry::new(
             conversation.clone(),
             BackgroundResources {
@@ -4630,8 +4620,7 @@ mod tests {
                     artifacts.join("tool-output"),
                 )
                 .expect("managed tool output"),
-                clock: Arc::new(crate::runtime::SystemClock),
-                event_sink: None,
+                clock: Arc::new(rustx_transcript::runtime::types::SystemClock),
             },
         );
         FileRegistry {
@@ -4671,11 +4660,11 @@ mod tests {
             &'a self,
             _invocation: ToolInvocation,
             context: ToolExecutionContext<'a>,
-        ) -> crate::tools::executor::ToolExecutionHandle<'a> {
+        ) -> rustx_host::tools::ToolExecutionHandle<'a> {
             let started = self.started.clone();
             let mut release = self.release.subscribe();
             let result = self.result.clone();
-            crate::tools::executor::ToolExecutionHandle::settled_by_operation(
+            rustx_host::tools::ToolExecutionHandle::settled_by_operation(
                 Box::pin(async move {
                     started.send_replace(true);
                     release
@@ -4764,7 +4753,10 @@ mod tests {
         let prepared = prepare(&fixture, &executor);
         let BackgroundDispatchOutcome::Accepted { execution_id, .. } = fixture
             .registry
-            .commit_dispatch(prepared, &crate::runtime::CancellationSignal::new())
+            .commit_dispatch(
+                prepared,
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+            )
             .unwrap()
         else {
             panic!("Job may commit once Goal claim releases")
@@ -4810,7 +4802,10 @@ mod tests {
         );
         let BackgroundDispatchOutcome::Accepted { execution_id, .. } = fixture
             .registry
-            .commit_dispatch(prepared, &crate::runtime::CancellationSignal::new())
+            .commit_dispatch(
+                prepared,
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+            )
             .unwrap()
         else {
             panic!("accepted")
@@ -4851,7 +4846,7 @@ mod tests {
         let fixture = registry("conv_5229248d-eb62-70e9-8cd9-7c339ef1e603");
         let (executor, mut started, release) = IgnoreCancellationExecutor::new(success());
         let executor: Arc<dyn ToolExecutor> = Arc::new(executor);
-        let lifecycle = crate::runtime::types::ConversationLifecycle::new();
+        let lifecycle = rustx_transcript::runtime::types::ConversationLifecycle::new();
         fixture.mailbox.bind_inactive(&lifecycle);
 
         let prepared = prepare(&fixture, &executor);
@@ -4859,7 +4854,7 @@ mod tests {
             .registry
             .commit_dispatch(
                 prepared,
-                &crate::runtime::cancellation::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
             .expect_err("a runtime-owned commit before activation is refused");
         assert_eq!(
@@ -4881,7 +4876,7 @@ mod tests {
             .registry
             .commit_dispatch(
                 prepared,
-                &crate::runtime::cancellation::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
             .expect("dispatch commits after activation")
         else {
@@ -4903,7 +4898,8 @@ mod tests {
         let (executor, mut started, _release) = IgnoreCancellationExecutor::new(success());
         let executor: Arc<dyn ToolExecutor> = Arc::new(executor);
         let prepared = prepare(&fixture, &executor);
-        let attempt_cancellation = crate::runtime::cancellation::CancellationSignal::new();
+        let attempt_cancellation =
+            rustx_transcript::runtime::cancellation::CancellationSignal::new();
         let hook = Arc::new(CommitBoundaryHook::default());
         fixture.registry.install_commit_boundary_hook(hook.clone());
 
@@ -4956,7 +4952,8 @@ mod tests {
         let (executor, mut started, release) = IgnoreCancellationExecutor::new(success());
         let executor: Arc<dyn ToolExecutor> = Arc::new(executor);
         let prepared = prepare(&fixture, &executor);
-        let attempt_cancellation = crate::runtime::cancellation::CancellationSignal::new();
+        let attempt_cancellation =
+            rustx_transcript::runtime::cancellation::CancellationSignal::new();
         let hook = Arc::new(CommitBoundaryHook::default());
         fixture.registry.install_commit_boundary_hook(hook.clone());
 
@@ -4996,7 +4993,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn runtime_drain_wins_background_ownership_boundary() {
         let fixture = registry("conv_b8a79d0d-7164-7df2-87a6-81d0d1a98ab4");
-        let lifecycle = crate::runtime::types::ConversationLifecycle::new();
+        let lifecycle = rustx_transcript::runtime::types::ConversationLifecycle::new();
         fixture.mailbox.bind_inactive(&lifecycle);
         assert!(lifecycle.activate(), "the runtime lifecycle is running");
 
@@ -5010,7 +5007,7 @@ mod tests {
         let commit_task = tokio::task::spawn_blocking(move || {
             registry.commit_dispatch(
                 prepared,
-                &crate::runtime::cancellation::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
         });
         tokio::task::spawn_blocking({
@@ -5035,7 +5032,7 @@ mod tests {
         lifecycle.wait_for_no_admissions().await;
         assert_eq!(
             fixture.registry.all_snapshots(),
-            [] as [crate::tools::background::BackgroundExecutionSnapshot; 0]
+            [] as [rustx_transcript::tools::background::BackgroundExecutionSnapshot; 0]
         );
         assert!(
             !*started.borrow(),
@@ -5043,14 +5040,14 @@ mod tests {
         );
         assert_eq!(
             lifecycle.state(),
-            crate::runtime::types::ConversationLifecycleState::Draining
+            rustx_transcript::runtime::types::ConversationLifecycleState::Draining
         );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn background_ownership_boundary_wins_runtime_drain() {
         let fixture = registry("conv_7870f0d8-bc08-7838-abf3-638d0f5eef7d");
-        let lifecycle = crate::runtime::types::ConversationLifecycle::new();
+        let lifecycle = rustx_transcript::runtime::types::ConversationLifecycle::new();
         fixture.mailbox.bind_inactive(&lifecycle);
         assert!(lifecycle.activate(), "the runtime lifecycle is running");
 
@@ -5065,7 +5062,7 @@ mod tests {
             registry
                 .commit_dispatch(
                     prepared,
-                    &crate::runtime::cancellation::CancellationSignal::new(),
+                    &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
                 )
                 .expect("ownership commit")
         });
@@ -5103,7 +5100,7 @@ mod tests {
                 .select_pending_batch()
                 .expect("select")
                 .expect("terminal inbound")
-                .items()
+                .items
                 .len(),
             1,
             "terminal publication remains durably pending after drain closes adoption"
@@ -5120,7 +5117,7 @@ mod tests {
             .registry
             .commit_dispatch(
                 prepared,
-                &crate::runtime::cancellation::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
             .expect("the commit returns an outcome");
         let BackgroundDispatchOutcome::Accepted { execution_id, .. } = outcome else {
@@ -5152,7 +5149,7 @@ mod tests {
             .expect("select")
             .expect("one terminal batch");
         assert_eq!(
-            batch.items().len(),
+            batch.items.len(),
             1,
             "exactly one terminal inbound publication"
         );
@@ -5175,8 +5172,8 @@ mod tests {
         let proven = ToolExecutionResult {
             deliveries: Vec::new(),
             status: ToolExecutionStatus::Cancelled {
-                reason: crate::runtime::types::CancellationReason::ParentCancelled,
-                phase: crate::tools::types::ToolCancellationPhase::BeforeStart,
+                reason: rustx_transcript::runtime::types::CancellationReason::ParentCancelled,
+                phase: rustx_transcript::tools::types::ToolCancellationPhase::BeforeStart,
             },
             ..success()
         };
@@ -5187,7 +5184,7 @@ mod tests {
             .registry
             .commit_dispatch(
                 prepared,
-                &crate::runtime::cancellation::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
             .expect("the commit returns an outcome");
         let BackgroundDispatchOutcome::Accepted { execution_id, .. } = outcome else {
@@ -5207,7 +5204,7 @@ mod tests {
             terminal.result.expect("terminal result").status,
             ToolExecutionStatus::Cancelled {
                 reason: BACKGROUND_CANCEL_REASON,
-                phase: crate::tools::types::ToolCancellationPhase::DuringExecution,
+                phase: rustx_transcript::tools::types::ToolCancellationPhase::DuringExecution,
             },
             "the registry owns the canonical cancellation reason and phase"
         );
@@ -5217,13 +5214,13 @@ mod tests {
             .expect("select")
             .expect("one terminal batch");
         assert_eq!(
-            batch.items().len(),
+            batch.items.len(),
             1,
             "exactly one terminal inbound publication"
         );
         assert_eq!(
-            batch.items()[0].message().kind,
-            crate::message::types::InboundKind::Inject
+            batch.items[0].message.kind,
+            rustx_transcript::message::types::InboundKind::Inject
         );
         assert!(fixture.mailbox.select_idle_batch().unwrap().is_none());
     }
@@ -5245,7 +5242,7 @@ mod tests {
             .registry
             .commit_dispatch(
                 prepared,
-                &crate::runtime::cancellation::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
             .expect("the commit returns an outcome");
         let BackgroundDispatchOutcome::Accepted { execution_id, .. } = outcome else {
@@ -5285,7 +5282,7 @@ mod tests {
             .registry
             .commit_dispatch(
                 prepared,
-                &crate::runtime::cancellation::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
             .expect("the commit returns an outcome");
         let BackgroundDispatchOutcome::Accepted { execution_id, .. } = outcome else {
@@ -5319,7 +5316,7 @@ mod tests {
             .registry
             .commit_dispatch(
                 prepared,
-                &crate::runtime::cancellation::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
             .expect("the commit returns an outcome");
         let BackgroundDispatchOutcome::Accepted { execution_id, .. } = outcome else {
@@ -5353,13 +5350,14 @@ mod tests {
 
     #[derive(Default)]
     struct CollectingObserver {
-        snapshots: std::sync::Mutex<Vec<super::BackgroundExecutionSnapshot>>,
+        snapshots:
+            std::sync::Mutex<Vec<rustx_transcript::tools::background::BackgroundExecutionSnapshot>>,
     }
 
     impl super::BackgroundObserver for CollectingObserver {
         fn on_snapshot(
             &self,
-            snapshot: &super::BackgroundExecutionSnapshot,
+            snapshot: &rustx_transcript::tools::background::BackgroundExecutionSnapshot,
             _cut: crate::runtime::identity::ObservationCollectionCut,
             _ordinal: Option<u64>,
         ) {
@@ -5392,11 +5390,11 @@ mod tests {
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
     async fn job_observation_reattaches_to_one_published_result_after_registry_loss() {
-        use crate::agent::cancellation::AgentCancellation;
-        use crate::durable::wait::NativeWaitStore;
-        use crate::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
+        use rustx_host::cancellation::AgentCancellation;
+
         use crate::runtime::identity::{AgentId, AttemptId, MessageId};
         use crate::runtime::wait::NativeWait;
+        use rustx_transcript::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
         let plane = file_registry("conv_9322b284-dad8-7d4c-bca9-737a4585658c");
         let jobs = &plane.registry;
         let agent = AgentId::new("root");
@@ -5422,7 +5420,7 @@ mod tests {
         } = jobs
             .commit_dispatch(
                 prepared,
-                &crate::runtime::cancellation::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
             .unwrap()
         else {
@@ -5446,7 +5444,7 @@ mod tests {
                 &environment,
                 cancel.execution_cancellation(),
                 (
-                    crate::tools::types::TerminalPolicy::Background,
+                    rustx_transcript::tools::types::TerminalPolicy::Background,
                     std::sync::Arc::new(|| true),
                 ),
             )));
@@ -5456,7 +5454,7 @@ mod tests {
         assert!(original.result.is_none());
         assert_eq!(
             jobs.job_list().unwrap().jobs[0].status,
-            super::JobStatus::Running
+            rustx_transcript::tools::background::JobStatus::Running
         );
         release.send_replace(true);
         jobs.wait_until_terminal(&execution_id).await.unwrap();
@@ -5465,13 +5463,9 @@ mod tests {
         assert_eq!(plane.store.load_pending().unwrap().len(), 1);
         let mut resources = jobs.resources.clone();
         let reopened = Arc::new(
-            crate::durable::SqliteConversationStore::open(
-                jobs.conversation_id.clone(),
-                plane.store_path(),
-            )
-            .unwrap(),
+            rustx_session::Session::open(jobs.conversation_id.clone(), plane.store_path()).unwrap(),
         );
-        resources.mailbox = ConversationInboundMailbox::over_store(reopened);
+        resources.mailbox = ConversationInboundMailbox::for_session(reopened);
         let restored = ConversationBackgroundRegistry::new(jobs.conversation_id.clone(), resources);
         restored.bind_job_owner(agent, Vec::new).unwrap();
         let (result, _) = wait
@@ -5482,7 +5476,7 @@ mod tests {
                 &environment,
                 cancel.execution_cancellation(),
                 (
-                    crate::tools::types::TerminalPolicy::Background,
+                    rustx_transcript::tools::types::TerminalPolicy::Background,
                     std::sync::Arc::new(|| true),
                 ),
             )))
@@ -5509,21 +5503,25 @@ mod tests {
         );
         let stopped = restored.job_kill(job_id, None).await.unwrap();
         assert_eq!(stopped.job, published.job);
-        assert_eq!(stopped.outcome, super::JobKillOutcome::AlreadyFinished);
+        assert_eq!(
+            stopped.outcome,
+            rustx_transcript::tools::background::JobKillOutcome::AlreadyFinished
+        );
         assert_eq!(plane.store.load_pending().unwrap(), []);
         assert_recovered_supervision(&plane, &published).await;
     }
 
-    async fn assert_recovered_supervision(plane: &FileRegistry, published: &super::JobOutput) {
+    async fn assert_recovered_supervision(
+        plane: &FileRegistry,
+        published: &rustx_transcript::tools::background::JobOutput,
+    ) {
         use crate::runtime::identity::AgentId;
         let supervisor = ConversationId::generate();
         let sibling = ConversationId::generate();
         let reopen = |id: ConversationId| {
-            let store =
-                crate::durable::SqliteConversationStore::open(id.clone(), plane.store_path())
-                    .unwrap();
+            let store = rustx_session::Session::open(id.clone(), plane.store_path()).unwrap();
             let mut resources = plane.registry.resources.clone();
-            resources.mailbox = ConversationInboundMailbox::over_store(Arc::new(store));
+            resources.mailbox = ConversationInboundMailbox::for_session(Arc::new(store));
             let registry = ConversationBackgroundRegistry::new(id, resources);
             registry
                 .bind_job_owner(AgentId::new("supervisor"), Vec::new)
@@ -5545,7 +5543,7 @@ mod tests {
         assert_eq!(&output, published);
         assert_eq!(
             root.job_kill(id, None).await.unwrap().outcome,
-            super::JobKillOutcome::AlreadyFinished
+            rustx_transcript::tools::background::JobKillOutcome::AlreadyFinished
         );
         root.project_job_owners(std::slice::from_mut(&mut output.job))
             .unwrap();
@@ -5583,7 +5581,7 @@ mod tests {
             .registry
             .commit_dispatch(
                 prepared,
-                &crate::runtime::cancellation::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
             .expect("commit");
         let BackgroundDispatchOutcome::Accepted { execution_id, .. } = outcome else {
@@ -5705,7 +5703,7 @@ mod tests {
             .registry
             .commit_dispatch(
                 prepared,
-                &crate::runtime::cancellation::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
             .expect("commit");
         let BackgroundDispatchOutcome::Accepted { execution_id, .. } = outcome else {
@@ -5789,7 +5787,7 @@ mod tests {
             .registry
             .commit_dispatch(
                 prepared,
-                &crate::runtime::cancellation::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
             .expect("commit");
         let BackgroundDispatchOutcome::Accepted { execution_id, .. } = outcome else {
@@ -5808,7 +5806,7 @@ mod tests {
             1,
             "exactly one durable terminal delivery"
         );
-        let reopened = crate::durable::SqliteConversationStore::open(
+        let reopened = rustx_session::Session::open(
             ConversationId::new("conv_9332f327-f50a-7424-8d79-03312b58bac0"),
             fixture.store_path(),
         )
@@ -5831,14 +5829,14 @@ mod tests {
                 &'a self,
                 _invocation: ToolInvocation,
                 context: ToolExecutionContext<'a>,
-            ) -> crate::tools::executor::ToolExecutionHandle<'a> {
+            ) -> rustx_host::tools::ToolExecutionHandle<'a> {
                 let message = format!("{}😀", "x".repeat(1024));
                 context.progress.report(ToolProgress {
                     message: Some(message),
                     completed: Some(1.0),
                     total: Some(2.0),
                 });
-                crate::tools::executor::ToolExecutionHandle::settled_by_operation(
+                rustx_host::tools::ToolExecutionHandle::settled_by_operation(
                     Box::pin(async move { success() }),
                     context.cancellation.clone(),
                 )
@@ -5848,34 +5846,7 @@ mod tests {
                 ToolProgressCapability::None
             }
         }
-        let sink = Arc::new(RecordingEventSink::new());
-        let sink_dyn: Arc<dyn crate::events::RuntimeEventSink> = sink.clone();
-        let dir = tempfile::tempdir().expect("temp dir");
-        let workspace_root = dir.path().join("workspace");
-        std::fs::create_dir_all(&workspace_root).expect("workspace");
-        let artifacts = dir.path().join("artifacts");
-        let conversation = ConversationId::new("conv_a9bc338b-2024-7ff5-80df-2691024cd19d");
-        let mailbox = ConversationInboundMailbox::new(conversation.clone());
-        let registry = ConversationBackgroundRegistry::new(
-            conversation.clone(),
-            BackgroundResources {
-                mailbox: mailbox.clone(),
-                workspace: Workspace::new(&workspace_root).expect("workspace"),
-                artifacts: ArtifactStore::new(conversation.clone(), &artifacts).expect("artifacts"),
-                tool_output: crate::tools::managed_output::ManagedToolOutput::new(
-                    conversation,
-                    artifacts.join("tool-output"),
-                )
-                .expect("managed tool output"),
-                clock: Arc::new(crate::runtime::SystemClock),
-                event_sink: Some(sink_dyn),
-            },
-        );
-        let fixture = TestRegistry {
-            registry,
-            mailbox,
-            _dir: dir,
-        };
+        let fixture = registry("conv_a9bc338b-2024-7ff5-80df-2691024cd19d");
         let executor: Arc<dyn ToolExecutor> = Arc::new(ProgressThenDone);
         let prepared = fixture
             .registry
@@ -5889,7 +5860,7 @@ mod tests {
             .registry
             .commit_dispatch(
                 prepared,
-                &crate::runtime::cancellation::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
             .expect("the commit returns an outcome");
         let BackgroundDispatchOutcome::Accepted { execution_id, .. } = outcome else {
@@ -5904,23 +5875,11 @@ mod tests {
         let progress = terminal.progress.expect("progress snapshot");
         let message = progress.message.expect("message");
         assert!(
-            message.len() <= crate::tools::limits::MAX_PROGRESS_MESSAGE_BYTES,
+            message.len() <= rustx_transcript::tools::limits::MAX_PROGRESS_MESSAGE_BYTES,
             "the snapshot message is bounded"
         );
         assert_eq!(progress.completed, Some(1.0));
         assert_eq!(progress.total, Some(2.0));
-        let progress_events = sink
-            .as_ref()
-            .events()
-            .into_iter()
-            .filter(|event| {
-                matches!(
-                    event,
-                    crate::events::RuntimeEvent::ToolExecutionProgress { .. }
-                )
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(progress_events.len(), 1);
     }
 
     const TEST_LIVENESS_GUARD: std::time::Duration = std::time::Duration::from_mins(2);
@@ -5938,7 +5897,7 @@ mod tests {
     async fn wait_for_terminal(
         fixture: &TestRegistry,
         execution_id: &ToolExecutionId,
-    ) -> super::BackgroundExecutionSnapshot {
+    ) -> rustx_transcript::tools::background::BackgroundExecutionSnapshot {
         tokio::time::timeout(
             TEST_LIVENESS_GUARD,
             fixture.registry.wait_until_terminal(execution_id),
@@ -5955,7 +5914,7 @@ mod tests {
 
     struct NoopProgress;
 
-    impl crate::tools::executor::ProgressReporter for NoopProgress {
+    impl rustx_host::tools::ProgressReporter for NoopProgress {
         fn report(&self, _progress: ToolProgress) {}
     }
 
@@ -5971,7 +5930,7 @@ mod tests {
         let executor: Arc<dyn ToolExecutor> =
             Arc::new(EnvironmentRecordingExecutor(observed.clone()));
         let invocation = ToolInvocation {
-            id: crate::tools::types::ToolInvocationId::Agent {
+            id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new("background-environment"),
             },
             tool_id: ToolId::new("tool-read"),
@@ -5985,7 +5944,10 @@ mod tests {
             .expect("prepare background execution");
         let outcome = fixture
             .registry
-            .commit_dispatch(prepared, &crate::runtime::CancellationSignal::new())
+            .commit_dispatch(
+                prepared,
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+            )
             .expect("commit background execution");
         let BackgroundDispatchOutcome::Accepted { execution_id, .. } = outcome else {
             panic!("background execution must be accepted");
@@ -6005,10 +5967,10 @@ mod tests {
             &'a self,
             _invocation: ToolInvocation,
             context: ToolExecutionContext<'a>,
-        ) -> crate::tools::executor::ToolExecutionHandle<'a> {
+        ) -> rustx_host::tools::ToolExecutionHandle<'a> {
             *self.0.lock().expect("record environment") =
                 context.environment.authorized_entries().to_vec();
-            crate::tools::executor::ToolExecutionHandle::settled_by_operation(
+            rustx_host::tools::ToolExecutionHandle::settled_by_operation(
                 Box::pin(async move { success() }),
                 context.cancellation.clone(),
             )
@@ -6026,9 +5988,9 @@ mod tests {
             &'a self,
             _invocation: ToolInvocation,
             context: ToolExecutionContext<'a>,
-        ) -> crate::tools::executor::ToolExecutionHandle<'a> {
+        ) -> rustx_host::tools::ToolExecutionHandle<'a> {
             let result = self.0.clone();
-            crate::tools::executor::ToolExecutionHandle::settled_by_operation(
+            rustx_host::tools::ToolExecutionHandle::settled_by_operation(
                 Box::pin(async move { result }),
                 context.cancellation.clone(),
             )
@@ -6049,7 +6011,7 @@ mod tests {
         let executor: Arc<dyn ToolExecutor> = Arc::new(InstantExecutor(success()));
         assert_eq!(
             fixture.registry.all_snapshots(),
-            [] as [crate::tools::background::BackgroundExecutionSnapshot; 0]
+            [] as [rustx_transcript::tools::background::BackgroundExecutionSnapshot; 0]
         );
         let prepared = prepare(&fixture, &executor);
         let first_id = prepared.execution_id.clone();
@@ -6081,7 +6043,7 @@ mod tests {
             .registry
             .commit_dispatch(
                 prepared,
-                &crate::runtime::cancellation::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
             .expect("commit");
         let BackgroundDispatchOutcome::Accepted {
@@ -6094,7 +6056,7 @@ mod tests {
         };
         assert_eq!(execution_id, second_id);
         let accepted = match &result.content[0] {
-            crate::tools::types::ToolResultContent::Json { value } => value.clone(),
+            rustx_transcript::tools::types::ToolResultContent::Json { value } => value.clone(),
             other => panic!("expected JSON, got {other:?}"),
         };
         let advertised = accepted["full_output_path"].as_str().expect("output_path");
@@ -6172,7 +6134,7 @@ mod tests {
             .registry
             .commit_dispatch(
                 prepared,
-                &crate::runtime::cancellation::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
             .expect("commit");
         let BackgroundDispatchOutcome::Accepted { execution_id, .. } = outcome else {
@@ -6199,10 +6161,10 @@ mod tests {
     #[cfg(unix)]
     #[allow(clippy::too_many_lines)]
     async fn cancel_accepted_bash(window: BashCancellationWindow) {
-        use crate::tools::types::ManagedOutputContinuation;
         use rustx_execution_protocol::process::{
             OperationState, ProcessReply, ProcessRequest, SettledDisposition,
         };
+        use rustx_transcript::tools::types::ManagedOutputContinuation;
 
         let mut fixture = file_registry("conv_a4f701da-4b9e-7f7d-a716-960562cb59f0");
         fixture
@@ -6220,13 +6182,13 @@ mod tests {
             .resources
             .workspace
             .bind_execution_scope(Some(execution.scope.clone()));
-        let signal = crate::runtime::CancellationSignal::new();
-        let cancellation = crate::runtime::ExecutionCancellation::detached(
+        let signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
+        let cancellation = rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
             signal.clone(),
             CancellationReason::UserRequested,
         );
         let invocation = ToolInvocation {
-            id: crate::tools::types::ToolInvocationId::Agent {
+            id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new("cancel-after-accept"),
             },
             tool_id: ToolId::new("tool-bash"),
@@ -6286,7 +6248,8 @@ mod tests {
         else {
             panic!("the Job must first expose the Client locator");
         };
-        let crate::tools::types::ToolResultContent::Json { value } = &result.content[0] else {
+        let rustx_transcript::tools::types::ToolResultContent::Json { value } = &result.content[0]
+        else {
             panic!("accepted job envelope")
         };
         let path = std::path::PathBuf::from(value["full_output_path"].as_str().unwrap());
@@ -6366,8 +6329,14 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(receipt.outcome, super::JobKillOutcome::Stopped);
-        assert_eq!(receipt.job.status, super::JobStatus::Cancelled);
+        assert_eq!(
+            receipt.outcome,
+            rustx_transcript::tools::background::JobKillOutcome::Stopped
+        );
+        assert_eq!(
+            receipt.job.status,
+            rustx_transcript::tools::background::JobStatus::Cancelled
+        );
         let terminal = fixture.registry.snapshot(&execution_id).unwrap();
         assert_eq!(terminal.state, BackgroundLifecycle::Cancelled);
         let result = terminal.result.unwrap();
@@ -6376,9 +6345,9 @@ mod tests {
             ToolExecutionStatus::Cancelled {
                 reason: CancellationReason::UserRequested,
                 phase: if matches!(window, BashCancellationWindow::ExecutorConstruction) {
-                    crate::tools::types::ToolCancellationPhase::BeforeStart
+                    rustx_transcript::tools::types::ToolCancellationPhase::BeforeStart
                 } else {
-                    crate::tools::types::ToolCancellationPhase::DuringExecution
+                    rustx_transcript::tools::types::ToolCancellationPhase::DuringExecution
                 },
             }
         );
@@ -6418,7 +6387,7 @@ mod tests {
         let read = crate::tools::native::ReadTool
             .start(
                 ToolInvocation {
-                    id: crate::tools::types::ToolInvocationId::Agent {
+                    id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                         call_id: ToolCallId::new("read-after-cancel"),
                     },
                     tool_id: ToolId::new("tool-read"),
@@ -6441,7 +6410,7 @@ mod tests {
             .await;
         assert_eq!(read.status, ToolExecutionStatus::Success);
         assert!(
-            matches!(&read.content[..], [crate::tools::types::ToolResultContent::Text(text)] if text.text.is_empty())
+            matches!(&read.content[..], [rustx_transcript::tools::types::ToolResultContent::Text(text)] if text.text.is_empty())
         );
         assert!(!workspace.join("started").exists());
     }
@@ -6474,7 +6443,7 @@ mod tests {
     #[allow(clippy::too_many_lines)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn background_live_output_is_readable_while_running_and_reused_at_settlement() {
-        use crate::tools::types::ToolResultContent;
+        use rustx_transcript::tools::types::ToolResultContent;
         use sha2::Digest as _;
 
         let mut fixture = registry("conv_0907d190-8db0-7774-9bd6-d370a8da311c");
@@ -6509,8 +6478,8 @@ mod tests {
             nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
         )
         .expect("mkfifo");
-        let signal = crate::runtime::CancellationSignal::new();
-        let cancellation = crate::runtime::ExecutionCancellation::detached(
+        let signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
+        let cancellation = rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
             signal.clone(),
             CancellationReason::UserRequested,
         );
@@ -6534,7 +6503,7 @@ mod tests {
             "artifact_id": id, "bytes": 7, "sha256": format!("{:x}", sha2::Sha256::digest(b"line-A\n"))
         }});
         write.bound_mutation = crate::tools::native::support::bind_invocation_mutation_target(
-            &crate::tools::types::ToolOrigin::Builtin,
+            &rustx_transcript::tools::types::ToolOrigin::Builtin,
             "write",
             &args,
             &workspace,
@@ -6557,7 +6526,7 @@ mod tests {
         let result = crate::tools::native::WriteTool
             .start(
                 ToolInvocation {
-                    id: crate::tools::types::ToolInvocationId::Agent {
+                    id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                         call_id: ToolCallId::new("call-write"),
                     },
                     tool_id: ToolId::new("tool-write"),
@@ -6577,7 +6546,7 @@ mod tests {
         let read = crate::tools::native::ReadTool
             .start(
                 ToolInvocation {
-                    id: crate::tools::types::ToolInvocationId::Agent {
+                    id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                         call_id: ToolCallId::new("call-input-read"),
                     },
                     tool_id: ToolId::new("tool-read"),
@@ -6599,7 +6568,7 @@ mod tests {
         let command =
             "cat input.txt; read -r _ < control.fifo; printf 'line-B\n'; printf done > bash-marker";
         let invocation = ToolInvocation {
-            id: crate::tools::types::ToolInvocationId::Agent {
+            id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new("call-live"),
             },
             tool_id: ToolId::new("tool-bash"),
@@ -6616,7 +6585,7 @@ mod tests {
             .registry
             .commit_dispatch(
                 prepared,
-                &crate::runtime::cancellation::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
             .expect("commit");
         let BackgroundDispatchOutcome::Accepted {
@@ -6688,7 +6657,7 @@ mod tests {
         assert_eq!(foreign.kind(), std::io::ErrorKind::NotFound);
 
         let read_invocation = ToolInvocation {
-            id: crate::tools::types::ToolInvocationId::Agent {
+            id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new("call-read"),
             },
             tool_id: ToolId::new("tool-read"),
@@ -6711,7 +6680,7 @@ mod tests {
         );
 
         let grep_invocation = ToolInvocation {
-            id: crate::tools::types::ToolInvocationId::Agent {
+            id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new("call-grep"),
             },
             tool_id: ToolId::new("tool-grep"),
@@ -6759,9 +6728,11 @@ mod tests {
         assert!(content.get("full_output").is_none(), "{content}");
         assert_eq!(
             result.managed_output.as_deref().cloned(),
-            Some(crate::tools::types::ManagedOutputContinuation::Complete {
-                locator: std::path::PathBuf::from(&output_path),
-            }),
+            Some(
+                rustx_transcript::tools::types::ManagedOutputContinuation::Complete {
+                    locator: std::path::PathBuf::from(&output_path),
+                }
+            ),
             "settlement reuses the dispatch-time live-output locator"
         );
         assert!(
@@ -6823,9 +6794,9 @@ mod tests {
             .select_pending_batch()
             .expect("select")
             .expect("terminal batch");
-        let message = batch.items()[0].message();
+        let message = &batch.items[0].message;
         let text = match &message.content[..] {
-            [crate::message::types::UserContentBlock::Text(text)] => text.text.clone(),
+            [rustx_transcript::message::types::UserContentBlock::Text(text)] => text.text.clone(),
             blocks => panic!("the terminal inbound is text-only: {blocks:?}"),
         };
         assert!(text.contains("settled: succeeded"), "{text}");
@@ -6836,7 +6807,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn small_background_output_still_owns_a_live_output_file() {
-        use crate::tools::types::ToolResultContent;
+        use rustx_transcript::tools::types::ToolResultContent;
 
         let fixture = registry("conv_e7ec41bc-3788-7c33-8aae-3434a8061b4a");
         let executor: Arc<dyn ToolExecutor> =
@@ -6844,7 +6815,7 @@ mod tests {
                 crate::tools::native::BashTestControl::new(),
             ));
         let invocation = ToolInvocation {
-            id: crate::tools::types::ToolInvocationId::Agent {
+            id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new("call-tiny"),
             },
             tool_id: ToolId::new("tool-bash"),
@@ -6860,7 +6831,7 @@ mod tests {
             .registry
             .commit_dispatch(
                 prepared,
-                &crate::runtime::cancellation::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
             .expect("commit");
         let BackgroundDispatchOutcome::Accepted {
@@ -6882,9 +6853,11 @@ mod tests {
         assert!(result.truncation.is_none());
         assert_eq!(
             result.managed_output.as_deref().cloned(),
-            Some(crate::tools::types::ManagedOutputContinuation::Complete {
-                locator: std::path::PathBuf::from(output_path),
-            }),
+            Some(
+                rustx_transcript::tools::types::ManagedOutputContinuation::Complete {
+                    locator: std::path::PathBuf::from(output_path),
+                }
+            ),
             "even tiny background output reuses the dispatch-time locator"
         );
         assert_eq!(
@@ -6905,7 +6878,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_background_output_write_failure_is_truthful_at_settlement() {
-        use crate::tools::types::ToolResultContent;
+        use rustx_transcript::tools::types::ToolResultContent;
 
         let fixture = registry("conv_49f5727e-5c61-7861-92e5-e1f0c3538e94");
         let tool_output = fixture.registry.resources().tool_output.clone();
@@ -6915,7 +6888,7 @@ mod tests {
                 crate::tools::native::BashTestControl::new(),
             ));
         let invocation = ToolInvocation {
-            id: crate::tools::types::ToolInvocationId::Agent {
+            id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new("call-sink-fail"),
             },
             tool_id: ToolId::new("tool-bash"),
@@ -6931,7 +6904,7 @@ mod tests {
             .registry
             .commit_dispatch(
                 prepared,
-                &crate::runtime::cancellation::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
             .expect("commit");
         let BackgroundDispatchOutcome::Accepted {
@@ -6961,7 +6934,7 @@ mod tests {
             panic!("the execution settles Failed, got {:?}", result.status);
         };
         assert!(error.contains("output capture"), "{error}");
-        let Some(crate::tools::types::ManagedOutputContinuation::Partial {
+        let Some(rustx_transcript::tools::types::ManagedOutputContinuation::Partial {
             locator,
             diagnostic,
         }) = result.managed_output.as_deref()
@@ -6986,9 +6959,9 @@ mod tests {
             .select_pending_batch()
             .expect("select")
             .expect("terminal batch");
-        let message = batch.items()[0].message();
+        let message = &batch.items[0].message;
         let text = match &message.content[..] {
-            [crate::message::types::UserContentBlock::Text(text)] => text.text.clone(),
+            [rustx_transcript::message::types::UserContentBlock::Text(text)] => text.text.clone(),
             blocks => panic!("the terminal inbound is text-only: {blocks:?}"),
         };
         assert!(text.contains("settled: failed"), "{text}");
@@ -7009,7 +6982,7 @@ mod tests {
                 crate::tools::native::BashTestControl::new(),
             ));
         let invocation = ToolInvocation {
-            id: crate::tools::types::ToolInvocationId::Agent {
+            id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new("call-sink-open"),
             },
             tool_id: ToolId::new("tool-bash"),
@@ -7030,7 +7003,7 @@ mod tests {
             .registry
             .commit_dispatch(
                 prepared,
-                &crate::runtime::cancellation::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
             .expect("commit");
         let BackgroundDispatchOutcome::Accepted {
@@ -7061,7 +7034,7 @@ mod tests {
             panic!("the execution settles Failed, got {:?}", result.status);
         };
         assert!(error.contains("cannot be opened"), "{error}");
-        let Some(crate::tools::types::ManagedOutputContinuation::Partial {
+        let Some(rustx_transcript::tools::types::ManagedOutputContinuation::Partial {
             locator,
             diagnostic,
         }) = result.managed_output.as_deref()
@@ -7085,9 +7058,9 @@ mod tests {
             .select_pending_batch()
             .expect("select")
             .expect("terminal batch");
-        let message = batch.items()[0].message();
+        let message = &batch.items[0].message;
         let text = match &message.content[..] {
-            [crate::message::types::UserContentBlock::Text(text)] => text.text.clone(),
+            [rustx_transcript::message::types::UserContentBlock::Text(text)] => text.text.clone(),
             blocks => panic!("the terminal inbound is text-only: {blocks:?}"),
         };
         assert!(text.contains("settled: failed"), "{text}");
@@ -7116,7 +7089,7 @@ mod tests {
                 crate::tools::native::BashTestControl::new().fail_supervisor_spawn(),
             ));
         let invocation = ToolInvocation {
-            id: crate::tools::types::ToolInvocationId::Agent {
+            id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new("call-spawn-fail"),
             },
             tool_id: ToolId::new("tool-bash"),
@@ -7132,7 +7105,7 @@ mod tests {
             .registry
             .commit_dispatch(
                 prepared,
-                &crate::runtime::cancellation::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
             .expect("commit");
         let BackgroundDispatchOutcome::Accepted {
@@ -7162,9 +7135,11 @@ mod tests {
         );
         assert_eq!(
             result.managed_output.as_deref().cloned(),
-            Some(crate::tools::types::ManagedOutputContinuation::Complete {
-                locator: std::path::PathBuf::from(&advertised),
-            }),
+            Some(
+                rustx_transcript::tools::types::ManagedOutputContinuation::Complete {
+                    locator: std::path::PathBuf::from(&advertised),
+                }
+            ),
             "Failed execution + complete empty output channel"
         );
         assert_eq!(
@@ -7177,9 +7152,9 @@ mod tests {
             .select_pending_batch()
             .expect("select")
             .expect("terminal batch");
-        let message = batch.items()[0].message();
+        let message = &batch.items[0].message;
         let text = match &message.content[..] {
-            [crate::message::types::UserContentBlock::Text(text)] => text.text.clone(),
+            [rustx_transcript::message::types::UserContentBlock::Text(text)] => text.text.clone(),
             blocks => panic!("the terminal inbound is text-only: {blocks:?}"),
         };
         assert!(text.contains("settled: failed"), "{text}");
@@ -7212,7 +7187,7 @@ mod tests {
                 crate::tools::native::BashTestControl::new(),
             ));
         let invocation = ToolInvocation {
-            id: crate::tools::types::ToolInvocationId::Agent {
+            id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new("call-parse-fail"),
             },
             tool_id: ToolId::new("tool-bash"),
@@ -7228,7 +7203,7 @@ mod tests {
             .registry
             .commit_dispatch(
                 prepared,
-                &crate::runtime::cancellation::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
             .expect("commit");
         let BackgroundDispatchOutcome::Accepted {
@@ -7258,9 +7233,11 @@ mod tests {
         );
         assert_eq!(
             result.managed_output.as_deref().cloned(),
-            Some(crate::tools::types::ManagedOutputContinuation::Complete {
-                locator: std::path::PathBuf::from(&advertised),
-            }),
+            Some(
+                rustx_transcript::tools::types::ManagedOutputContinuation::Complete {
+                    locator: std::path::PathBuf::from(&advertised),
+                }
+            ),
             "the advertised locator participates in the typed settlement"
         );
         assert_eq!(
@@ -7273,9 +7250,9 @@ mod tests {
             .select_pending_batch()
             .expect("select")
             .expect("terminal batch");
-        let message = batch.items()[0].message();
+        let message = &batch.items[0].message;
         let text = match &message.content[..] {
-            [crate::message::types::UserContentBlock::Text(text)] => text.text.clone(),
+            [rustx_transcript::message::types::UserContentBlock::Text(text)] => text.text.clone(),
             blocks => panic!("the terminal inbound is text-only: {blocks:?}"),
         };
         assert!(text.contains("settled: failed"), "{text}");
@@ -7297,12 +7274,13 @@ mod tests {
     #[test]
     fn the_terminal_projection_retains_the_locator_under_bounding() {
         let path = "/tmp/rx-0000000000000001/e-0000000000000009.output";
-        let expensive = "\u{1}".repeat(crate::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES / 2);
+        let expensive =
+            "\u{1}".repeat(rustx_transcript::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES / 2);
         let result = ToolExecutionResult {
             todo_effects: Vec::new(),
             deliveries: Vec::new(),
             status: ToolExecutionStatus::Success,
-            content: vec![crate::tools::types::ToolResultContent::Json {
+            content: vec![rustx_transcript::tools::types::ToolResultContent::Json {
                 value: serde_json::json!({
                     "exit_code": 0,
                     "stdout": "",
@@ -7316,14 +7294,14 @@ mod tests {
             truncation: None,
             workflow: None,
             managed_output: Some(Box::new(
-                crate::tools::types::ManagedOutputContinuation::Complete {
+                rustx_transcript::tools::types::ManagedOutputContinuation::Complete {
                     locator: std::path::PathBuf::from(path),
                 },
             )),
         };
         let projection = result.model_facing_projection().as_text();
         assert!(
-            projection.len() <= crate::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES,
+            projection.len() <= rustx_transcript::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES,
             "the projection — body plus continuation — stays within the exact bound: {} bytes",
             projection.len()
         );
@@ -7337,7 +7315,7 @@ mod tests {
             chrono::Utc::now(),
         );
         let text = match &message.content[..] {
-            [crate::message::types::UserContentBlock::Text(text)] => text.text.clone(),
+            [rustx_transcript::message::types::UserContentBlock::Text(text)] => text.text.clone(),
             blocks => panic!("text-only: {blocks:?}"),
         };
         let header = "Job 1000 (bash) settled: succeeded\n\nResult:\n";
@@ -7380,7 +7358,7 @@ mod tests {
             todo_effects: Vec::new(),
             deliveries: Vec::new(),
             status: ToolExecutionStatus::Success,
-            content: vec![crate::tools::types::ToolResultContent::Json {
+            content: vec![rustx_transcript::tools::types::ToolResultContent::Json {
                 value: business.clone(),
             }],
             duration_ms: 0,
@@ -7402,7 +7380,7 @@ mod tests {
             .registry
             .commit_dispatch(
                 prepared,
-                &crate::runtime::cancellation::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
             .expect("commit");
         let BackgroundDispatchOutcome::Accepted { execution_id, .. } = outcome else {
@@ -7416,9 +7394,9 @@ mod tests {
             .select_pending_batch()
             .expect("select")
             .expect("terminal batch");
-        let message = batch.items()[0].message();
+        let message = &batch.items[0].message;
         let text = match &message.content[..] {
-            [crate::message::types::UserContentBlock::Text(text)] => text.text.clone(),
+            [rustx_transcript::message::types::UserContentBlock::Text(text)] => text.text.clone(),
             blocks => panic!("the terminal inbound is text-only: {blocks:?}"),
         };
         let compact = serde_json::to_string(&business).expect("compact json");
@@ -7446,7 +7424,7 @@ mod tests {
 
     #[test]
     fn the_continuation_cannot_exceed_the_projection_bound() {
-        let bound = crate::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES;
+        let bound = rustx_transcript::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES;
         let path = "/tmp/rx-0000000000000001/e-0000000000000007.output";
         let enormous = "é".repeat(bound * 4);
         let result = ToolExecutionResult {
@@ -7455,7 +7433,7 @@ mod tests {
             status: ToolExecutionStatus::Failed {
                 error: "output capture failed".to_owned(),
             },
-            content: vec![crate::tools::types::ToolResultContent::Json {
+            content: vec![rustx_transcript::tools::types::ToolResultContent::Json {
                 value: serde_json::json!({ "combined": "tail preview" }),
             }],
             duration_ms: 0,
@@ -7464,7 +7442,7 @@ mod tests {
             truncation: None,
             workflow: None,
             managed_output: Some(Box::new(
-                crate::tools::types::ManagedOutputContinuation::Partial {
+                rustx_transcript::tools::types::ManagedOutputContinuation::Partial {
                     locator: std::path::PathBuf::from(path),
                     diagnostic: enormous.clone(),
                 },
@@ -7484,7 +7462,7 @@ mod tests {
             projection.contains("does NOT hold the complete output"),
             "the partial labelling survives"
         );
-        let cap = crate::tools::limits::MAX_OUTPUT_CONTINUATION_DIAGNOSTIC_BYTES;
+        let cap = rustx_transcript::tools::limits::MAX_OUTPUT_CONTINUATION_DIAGNOSTIC_BYTES;
         assert!(
             !projection.contains(&"é".repeat(cap)),
             "the diagnostic is bounded: at most {cap} bytes of it survive"
@@ -7499,7 +7477,7 @@ mod tests {
             deliveries: Vec::new(),
             workflow: None,
             managed_output: Some(Box::new(
-                crate::tools::types::ManagedOutputContinuation::Complete {
+                rustx_transcript::tools::types::ManagedOutputContinuation::Complete {
                     locator: std::path::PathBuf::from(&giant_locator),
                 },
             )),

@@ -68,7 +68,7 @@ test('a real page reload restores the last selected Session on the same native a
     await expect(page.getByLabel('Session title', { exact: true })).toHaveText('Reload Session B');
     expect(wire.responses.filter(row => row.method === 'initialize').map(row => row.result.authority_id)).toEqual([authority, authority]);
     expect((await native.listSessions()).sessions.map(session => session.id).sort()).toEqual(originalIds);
-    expect(wire.requests.filter(row => ['thread/start', 'session/submissionIntent', 'turn/start'].includes(row.method))).toEqual([]);
+    expect(wire.requests.filter(row => ['thread/start', 'turn/start'].includes(row.method))).toEqual([]);
     expect((await fixture.control('requests')).requests).toEqual([]);
     expect(await page.evaluate(token => [...Object.values(localStorage), ...Object.values(sessionStorage)].some(value => value.includes(token)), fixture.token)).toBe(false);
   } catch (error) {

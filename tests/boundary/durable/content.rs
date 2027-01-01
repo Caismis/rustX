@@ -1,20 +1,18 @@
 //! T08/T20: physical work is counted at the actual SQLite BLOB row handoff.
-use crate::durable::SqliteConversationStore;
-use crate::message::content::TextBlock;
-use crate::message::types::{
+use crate::runtime::identity::{ConversationId, MessageId};
+use rustx_observation::content::{ContentRepresentation, ContentSource};
+use rustx_session::Session;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
     AssistantContentBlock, AssistantMessageBlock, ContentBlockIndex, MessageBlock,
 };
-use crate::observation::content::{ContentRepresentation, ContentSource};
-use crate::runtime::identity::{ConversationId, MessageId};
-use rustx::durable::{
-    CanonicalStore, InboxStore, JournalStore, ObservationStore, ProjectionStore, RequestStore,
-};
+
 #[test]
 fn t08_t15_native_schema_initializes_all_bounded_read_indexes_before_reopen() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("native-schema.sqlite");
     let conversation = ConversationId::new("conv_601cccec-75c7-703d-af18-cdf2cb42a8b1");
-    let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+    let store = Session::open(conversation.clone(), &path).unwrap();
     store.initialize(&[]).unwrap();
     drop(store);
     let connection = rusqlite::Connection::open(&path).unwrap();
@@ -33,7 +31,7 @@ fn t08_t15_native_schema_initializes_all_bounded_read_indexes_before_reopen() {
         assert_eq!(table, "entries");
     }
     drop(connection);
-    let reopened = SqliteConversationStore::open(conversation, &path).unwrap();
+    let reopened = Session::open(conversation, &path).unwrap();
     assert_eq!(reopened.observation_read_cut().unwrap().ledger_through, 0);
     assert_eq!(reopened.observation_statistics(0).unwrap().turns, 0);
 }
@@ -48,7 +46,7 @@ fn canonical_ranges_slice_original_multibyte_bytes_after_reopen() {
     let message_id = MessageId::new("large-message");
     let text = "水🙂é".repeat(32_768);
     {
-        let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+        let store = Session::open(conversation.clone(), &path).unwrap();
         store
             .initialize(&[MessageBlock::Assistant(AssistantMessageBlock {
                 aborted: false,
@@ -59,12 +57,12 @@ fn canonical_ranges_slice_original_multibyte_bytes_after_reopen() {
             })])
             .unwrap();
     }
-    let store = SqliteConversationStore::open_existing(conversation, &path).unwrap();
+    let store = Session::open_existing(conversation, &path).unwrap();
     let reference = store
         .content_descriptor(
             &ContentSource::CanonicalMessageBlock {
-                component: crate::observation::content::CanonicalContentComponent::Payload,
-                locator: crate::observation::content::CanonicalContentLocator::ByMessageId {
+                component: rustx_observation::content::CanonicalContentComponent::Payload,
+                locator: rustx_observation::content::CanonicalContentLocator::ByMessageId {
                     message_id,
                 },
                 block_index: ContentBlockIndex::new(0),
@@ -98,11 +96,46 @@ fn canonical_ranges_slice_original_multibyte_bytes_after_reopen() {
 }
 
 #[test]
+fn inline_headers_read_only_the_selected_messages_after_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("inline.sqlite");
+    let id = ConversationId::new("conv_601cccec-75c7-703d-af18-cdf2cb42a8a3");
+    let store = Session::open(id.clone(), &path).unwrap();
+    let messages = ["before", "selected", "after"].map(|key| {
+        MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
+            id: MessageId::new(key),
+            content: vec![AssistantContentBlock::Text(TextBlock {
+                text: key.to_owned(),
+            })],
+        })
+    });
+    store.initialize(&messages).unwrap();
+    let cut = store.observation_read_cut().unwrap();
+    let expected = store.message_header_page(&cut, Some(1), 1).unwrap();
+    assert_eq!(
+        expected.headers[0].identity.as_ref().unwrap().as_str(),
+        "selected"
+    );
+    drop(store);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(db.execute("UPDATE entries SET record=json_set(record,'$.message','invalid JSON') WHERE message_id IN ('before','after')", []).unwrap(), 2);
+    let store = Session::open(id, &path).unwrap();
+    let actual = store.message_header_page(&cut, Some(1), 1).unwrap();
+    assert_eq!(
+        serde_json::to_value(actual).unwrap(),
+        serde_json::to_value(expected).unwrap()
+    );
+    assert!(store.message_header_page(&cut, Some(0), 1).is_err());
+    assert!(store.message_header_page(&cut, Some(2), 1).is_err());
+}
+
+#[test]
 fn t15_t20_message_and_transcript_headers_advance_without_source_body_reads() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("headers.sqlite");
     let conversation = ConversationId::new("conv_601cccec-75c7-703d-af18-cdf2cb42a8a3");
-    let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+    let store = Session::open(conversation.clone(), &path).unwrap();
     let messages: Vec<_> = (0..73)
         .map(|index| {
             MessageBlock::Assistant(AssistantMessageBlock {
@@ -112,7 +145,7 @@ fn t15_t20_message_and_transcript_headers_advance_without_source_body_reads() {
                     text: if index == 72 {
                         "λ🙂".repeat(400_000)
                     } else {
-                        format!("body-{index}")
+                        format!("body-{index}").repeat(1024)
                     },
                 })],
             })
@@ -129,7 +162,7 @@ fn t15_t20_message_and_transcript_headers_advance_without_source_body_reads() {
             [],
         )
         .unwrap();
-    let store = SqliteConversationStore::open(conversation, &path).unwrap();
+    let store = Session::open(conversation, &path).unwrap();
     let tail = store.message_header_page(&captured, None, 32).unwrap();
     assert_eq!(tail.offset, 41);
     assert_eq!(tail.headers.len(), 32);
@@ -152,7 +185,7 @@ fn t15_t20_message_and_transcript_headers_advance_without_source_body_reads() {
             matches!(
                 binding.content_ref.source,
                 ContentSource::CanonicalMessageBlock {
-                    component: crate::observation::content::CanonicalContentComponent::Payload,
+                    component: rustx_observation::content::CanonicalContentComponent::Payload,
                     ..
                 }
             )
@@ -163,7 +196,7 @@ fn t15_t20_message_and_transcript_headers_advance_without_source_body_reads() {
         last.content.iter().any(|binding| matches!(
             binding.content_ref.source,
             ContentSource::CanonicalMessageBlock {
-                component: crate::observation::content::CanonicalContentComponent::MessageMetadata,
+                component: rustx_observation::content::CanonicalContentComponent::MessageMetadata,
                 ..
             }
         )),
@@ -206,7 +239,7 @@ fn t15_t20_message_and_transcript_headers_advance_without_source_body_reads() {
     assert_eq!(positions, (1..=73).collect::<Vec<_>>());
     let exact = store
         .read_window_headers(
-            &crate::durable::reading::ConversationWindowAt::Message {
+            &rustx_session::reading::ConversationWindowAt::Message {
                 id: MessageId::new("header-72"),
                 cut: Some(captured.read.clone()),
             },
@@ -219,8 +252,8 @@ fn t15_t20_message_and_transcript_headers_advance_without_source_body_reads() {
     assert_eq!(exact.cut.ledger_through, captured.ledger_through);
     let newer = store
         .read_window_headers(
-            &crate::durable::reading::ConversationWindowAt::Newer {
-                after: crate::durable::TranscriptCursor::new(50),
+            &rustx_session::reading::ConversationWindowAt::Newer {
+                after: rustx_transcript::durable::canonical::TranscriptCursor::new(50),
                 cut: captured.read.clone(),
             },
             32,
@@ -248,9 +281,9 @@ fn t15_t20_message_and_transcript_headers_advance_without_source_body_reads() {
 
 #[test]
 fn t08_t15_tool_result_headers_keep_deferred_content_and_use_canonical_ownership() {
-    use crate::message::types::{ToolCallOccurrenceRef, ToolMessageBlock};
     use crate::runtime::identity::{ToolCallId, ToolId};
-    use crate::tools::types::{
+    use rustx_transcript::message::types::{ToolCallOccurrenceRef, ToolMessageBlock};
+    use rustx_transcript::tools::types::{
         ToolCall, ToolExecutionResult, ToolExecutionStatus, ToolResultContent,
     };
     let directory = tempfile::tempdir().unwrap();
@@ -293,7 +326,7 @@ fn t08_t15_tool_result_headers_keep_deferred_content_and_use_canonical_ownership
             .into(),
         }),
     ];
-    let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+    let store = Session::open(conversation.clone(), &path).unwrap();
     store.initialize(&messages).unwrap();
     let cut = store.observation_read_cut().unwrap();
     let associations = store
@@ -328,7 +361,7 @@ fn t08_t15_tool_result_headers_keep_deferred_content_and_use_canonical_ownership
             [],
         )
         .unwrap();
-    let store = SqliteConversationStore::open(conversation, &path).unwrap();
+    let store = Session::open(conversation, &path).unwrap();
     let associations = store
         .tool_association_headers(&cut, &MessageId::new("tool-owner"), 0, 32)
         .unwrap();
@@ -341,7 +374,7 @@ fn t08_t15_tool_result_headers_keep_deferred_content_and_use_canonical_ownership
     assert_eq!(result.reference_id, "tool-result");
     assert!(matches!(
         result.display.as_ref().unwrap().item,
-        crate::observation::transcript::RuntimeClientTranscriptItem::Message {
+        crate::observation::transcript::ViewTranscriptItem::Message {
             message: MessageBlock::Tool(_)
         }
     ));
@@ -353,7 +386,7 @@ fn t08_t15_tool_result_headers_keep_deferred_content_and_use_canonical_ownership
     assert!(result.content.iter().any(|binding| matches!(
         binding.content_ref.source,
         ContentSource::CanonicalMessageBlock {
-            component: crate::observation::content::CanonicalContentComponent::MessageMetadata,
+            component: rustx_observation::content::CanonicalContentComponent::MessageMetadata,
             ..
         }
     )));
@@ -369,8 +402,8 @@ fn t08_t15_tool_result_headers_keep_deferred_content_and_use_canonical_ownership
 
 #[test]
 fn t15_t19_canonical_block_pages_advance_and_binary_does_not_alias_artifacts() {
-    use crate::message::content::ImageReference;
     use crate::runtime::identity::ArtifactId;
+    use rustx_transcript::message::content::ImageReference;
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("block-pages.sqlite");
     let conversation = ConversationId::new("conv_601cccec-75c7-703d-af18-cdf2cb42a8a5");
@@ -386,7 +419,7 @@ fn t15_t19_canonical_block_pages_advance_and_binary_does_not_alias_artifacts() {
         artifact_id: ArtifactId::new("binary-artifact-identity"),
         alt: Some("image metadata".into()),
     }));
-    let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+    let store = Session::open(conversation.clone(), &path).unwrap();
     store
         .initialize(&[MessageBlock::Assistant(AssistantMessageBlock {
             aborted: false,
@@ -396,7 +429,7 @@ fn t15_t19_canonical_block_pages_advance_and_binary_does_not_alias_artifacts() {
         .unwrap();
     let cut = store.observation_read_cut().unwrap();
     drop(store);
-    let store = SqliteConversationStore::open(conversation, &path).unwrap();
+    let store = Session::open(conversation, &path).unwrap();
     let mut offset = 0;
     let mut blocks = Vec::new();
     loop {
@@ -443,12 +476,12 @@ fn t15_t19_canonical_block_pages_advance_and_binary_does_not_alias_artifacts() {
 
 #[test]
 fn t15_t20_journal_witness_and_statistics_use_bounded_native_evidence() {
-    use crate::events::types::{AttemptFailure, RuntimeEvent, RuntimeEventEnvelope};
     use crate::runtime::identity::{AttemptId, EventId};
+    use rustx_events::types::{AttemptFailure, RuntimeEvent, RuntimeEventEnvelope};
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("journal-header.sqlite");
     let conversation = ConversationId::new("conv_601cccec-75c7-703d-af18-cdf2cb42a8a6");
-    let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+    let store = Session::open(conversation.clone(), &path).unwrap();
     store.initialize(&[]).unwrap();
     let timestamp = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
     let envelope = |index, attempt: AttemptId, event| RuntimeEventEnvelope {
@@ -465,14 +498,26 @@ fn t15_t20_journal_witness_and_statistics_use_bounded_native_evidence() {
     for index in 0..41 {
         let attempt = AttemptId::new(format!("attempt-{index}"));
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 index,
                 attempt.clone(),
                 RuntimeEvent::AttemptStarted {
-                    attempt_id: attempt,
+                    attempt_id: attempt.clone(),
                 },
             ))
             .unwrap();
+        if index < 40 {
+            store
+                .append_fixture_event(envelope(
+                    100 + index,
+                    attempt.clone(),
+                    RuntimeEvent::AttemptCancelled {
+                        attempt_id: attempt,
+                        reason: rustx_transcript::runtime::types::CancellationReason::UserRequested,
+                    },
+                ))
+                .unwrap();
+        }
     }
     let start_cut = store.observation_read_cut().unwrap().read.journal;
     let before = store.observation_statistics(start_cut).unwrap();
@@ -494,13 +539,13 @@ fn t15_t20_journal_witness_and_statistics_use_bounded_native_evidence() {
     assert!(before.latest_turn.as_ref().unwrap().ended_at.is_none());
     let attempt = AttemptId::new("attempt-40");
     store
-        .append_event(envelope(
+        .append_fixture_event(envelope(
             41,
             attempt.clone(),
             RuntimeEvent::AttemptFailed {
                 attempt_id: attempt.clone(),
                 error: AttemptFailure::Runtime {
-                    error: crate::runtime::RuntimeError::Internal {
+                    error: rustx_transcript::runtime::types::RuntimeError::Internal {
                         message: "diagnostic".repeat(300_000),
                     },
                 },
@@ -509,7 +554,7 @@ fn t15_t20_journal_witness_and_statistics_use_bounded_native_evidence() {
         .unwrap();
     let through = store.observation_read_cut().unwrap().read.journal;
     drop(store);
-    let store = SqliteConversationStore::open(conversation, &path).unwrap();
+    let store = Session::open(conversation, &path).unwrap();
     let after = store.observation_statistics(through).unwrap();
     assert_eq!(after.turns, before.turns);
     assert_eq!(
@@ -548,27 +593,27 @@ fn t15_t20_journal_witness_and_statistics_use_bounded_native_evidence() {
         bytes.extend_from_slice(&chunk.bytes);
         offset = chunk.end_offset;
     }
-    let failure: crate::observation::failure::RuntimeClientAttemptFailure =
+    let failure: crate::observation::failure::ViewAttemptFailure =
         serde_json::from_slice(&bytes).unwrap();
     assert_eq!(
         failure,
-        crate::observation::failure::RuntimeClientAttemptFailure::Runtime {
-            error: crate::runtime::RuntimeError::Internal {
+        crate::observation::failure::ViewAttemptFailure::Runtime {
+            error: rustx_transcript::runtime::types::RuntimeError::Internal {
                 message: "diagnostic".repeat(300_000)
             },
         }
     );
     let failed = store
-        .observation_event_witness(42, through)
+        .observation_event_witness(through, through)
         .unwrap()
         .unwrap();
-    assert_eq!(failed.sequence, 42);
+    assert_eq!(failed.sequence, start_cut + 1);
     assert!(failed.deferred);
     assert_eq!(failed.attempt_id, Some(attempt));
     assert!(serde_json::to_vec(&failed).unwrap().len() <= 16_384);
     let source = store
         .event_value_read(
-            42,
+            through,
             through,
             &[
                 "event".into(),
@@ -584,7 +629,7 @@ fn t15_t20_journal_witness_and_statistics_use_bounded_native_evidence() {
     assert_eq!(source.bytes, original[..64]);
     assert_eq!(source.readable_end, original.len() as u64);
     assert_eq!(source.next_offset, Some(64));
-    assert!(store.observation_event_witness(42, start_cut).is_err());
+    assert!(store.observation_event_witness(through, start_cut).is_err());
     let connection = rusqlite::Connection::open(&path).unwrap();
     assert!(
         connection
@@ -595,12 +640,12 @@ fn t15_t20_journal_witness_and_statistics_use_bounded_native_evidence() {
 
 #[test]
 fn t09_t12_pending_edits_never_alias_immutable_canonical_content() {
-    use crate::durable::{InboundDraft, PendingInboundRef, PendingMutationOutcome};
-    use crate::message::types::{InboundKind, UserContentBlock, UserSource};
+    use rustx_session::{InboundDraft, PendingInboundRef, PendingMutationOutcome};
+    use rustx_transcript::message::types::{InboundKind, UserContentBlock, UserSource};
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("pending-content.sqlite");
     let conversation = ConversationId::new("conv_601cccec-75c7-703d-af18-cdf2cb42a8a7");
-    let store = SqliteConversationStore::open(conversation, &path).unwrap();
+    let store = Session::open(conversation, &path).unwrap();
     store.initialize(&[]).unwrap();
     let accepted = store
         .accept_inbound(InboundDraft {
@@ -615,8 +660,8 @@ fn t09_t12_pending_edits_never_alias_immutable_canonical_content() {
         })
         .unwrap();
     let canonical = ContentSource::CanonicalMessageBlock {
-        component: crate::observation::content::CanonicalContentComponent::Payload,
-        locator: crate::observation::content::CanonicalContentLocator::ByMessageId {
+        component: rustx_observation::content::CanonicalContentComponent::Payload,
+        locator: rustx_observation::content::CanonicalContentLocator::ByMessageId {
             message_id: accepted.message_id.clone(),
         },
         block_index: ContentBlockIndex::new(0),
@@ -632,13 +677,13 @@ fn t09_t12_pending_edits_never_alias_immutable_canonical_content() {
     let transcript = store.transcript_header_page(&before, None, 32).unwrap();
     assert_eq!(
         transcript.headers,
-        [] as [crate::durable::observation::TranscriptHeader; 0]
+        [] as [rustx_session::observation::TranscriptHeader; 0]
     );
     assert_eq!(before.read.pending_total, 1);
     let heads = store
         .pending_header_page(
             &before.read,
-            crate::durable::observation::PendingPosition::AfterSequence(0),
+            rustx_session::observation::PendingPosition::AfterSequence(0),
             32,
         )
         .unwrap();
@@ -667,7 +712,8 @@ fn t09_t12_pending_edits_never_alias_immutable_canonical_content() {
             None => break,
         }
     }
-    let original: crate::message::types::UserMessageBlock = serde_json::from_slice(&bytes).unwrap();
+    let original: rustx_transcript::message::types::UserMessageBlock =
+        serde_json::from_slice(&bytes).unwrap();
     assert_eq!(original, accepted.message);
     let expected = PendingInboundRef {
         sequence: accepted.sequence,
@@ -699,7 +745,7 @@ fn t09_t12_pending_edits_never_alias_immutable_canonical_content() {
     let pending = store
         .pending_header_page(
             &edited.read,
-            crate::durable::observation::PendingPosition::AfterSequence(0),
+            rustx_session::observation::PendingPosition::AfterSequence(0),
             32,
         )
         .unwrap();
@@ -737,7 +783,7 @@ fn t09_t12_pending_edits_never_alias_immutable_canonical_content() {
             .transcript_header_page(&removed, None, 32)
             .unwrap()
             .headers,
-        [] as [crate::durable::observation::TranscriptHeader; 0]
+        [] as [rustx_session::observation::TranscriptHeader; 0]
     );
     assert!(
         store
@@ -748,11 +794,15 @@ fn t09_t12_pending_edits_never_alias_immutable_canonical_content() {
 
 #[test]
 fn t08_t12_t15_canonical_metadata_components_are_independent_bounded_sources() {
-    use crate::message::types::{ReasoningBlock, ToolCallOccurrenceRef, ToolMessageBlock};
-    use crate::observation::content::CanonicalContentComponent as Component;
-    use crate::runtime::continuation::{AnthropicContinuation, ProviderContinuationState};
     use crate::runtime::identity::{ArtifactId, ToolCallId, ToolId};
-    use crate::tools::types::{ToolCall, ToolExecutionResult, ToolExecutionStatus};
+    use rustx_observation::content::CanonicalContentComponent as Component;
+    use rustx_transcript::message::types::{
+        ReasoningBlock, ToolCallOccurrenceRef, ToolMessageBlock,
+    };
+    use rustx_transcript::runtime::continuation::{
+        AnthropicContinuation, ProviderContinuationState,
+    };
+    use rustx_transcript::tools::types::{ToolCall, ToolExecutionResult, ToolExecutionStatus};
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("metadata.sqlite");
     let conversation = ConversationId::new("conv_601cccec-75c7-703d-af18-cdf2cb42a8a8");
@@ -776,7 +826,7 @@ fn t08_t12_t15_canonical_metadata_components_are_independent_bounded_sources() {
             content: Vec::new(),
             duration_ms: 17,
             exit_code: Some(0),
-            artifacts: vec![crate::message::content::FileReference {
+            artifacts: vec![rustx_transcript::message::content::FileReference {
                 artifact_id: ArtifactId::new("owned"),
                 name: Some("file".repeat(600_000)),
                 mime_type: None,
@@ -791,7 +841,7 @@ fn t08_t12_t15_canonical_metadata_components_are_independent_bounded_sources() {
         .into(),
     });
     {
-        let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+        let store = Session::open(conversation.clone(), &path).unwrap();
         store
             .initialize(&[
                 MessageBlock::Assistant(AssistantMessageBlock {
@@ -814,7 +864,7 @@ fn t08_t12_t15_canonical_metadata_components_are_independent_bounded_sources() {
             ])
             .unwrap();
     }
-    let store = SqliteConversationStore::open(conversation, &path).unwrap();
+    let store = Session::open(conversation, &path).unwrap();
     let cut = store.observation_read_cut().unwrap();
     let blocks = store
         .message_block_header_page(&cut, &assistant_id, 0, 32)
@@ -837,7 +887,7 @@ fn t08_t12_t15_canonical_metadata_components_are_independent_bounded_sources() {
     let read = |message_id: MessageId, block: u32, component| {
         let source = ContentSource::CanonicalMessageBlock {
             component,
-            locator: crate::observation::content::CanonicalContentLocator::ByMessageId {
+            locator: rustx_observation::content::CanonicalContentLocator::ByMessageId {
                 message_id,
             },
             block_index: ContentBlockIndex::new(block),
@@ -894,7 +944,7 @@ fn t08_t12_t15_canonical_metadata_components_are_independent_bounded_sources() {
             .content_descriptor(
                 &ContentSource::CanonicalMessageBlock {
                     component: Component::MessageMetadata,
-                    locator: crate::observation::content::CanonicalContentLocator::ByMessageId {
+                    locator: rustx_observation::content::CanonicalContentLocator::ByMessageId {
                         message_id: result_id
                     },
                     block_index: ContentBlockIndex::new(1)
@@ -907,13 +957,16 @@ fn t08_t12_t15_canonical_metadata_components_are_independent_bounded_sources() {
 
 #[test]
 fn t08_t14_t15_native_attempt_summary_matches_timing_oracle_and_pages_giant_model() {
-    use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
-    use crate::model::{ModelFinishReason, ModelUsage, generation_evidence::GenerationEvidence};
     use crate::runtime::identity::{AttemptId, EventId};
+    use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
+    use {
+        rustx_model::generation_evidence::GenerationEvidence, rustx_model::types::ModelUsage,
+        rustx_transcript::model::finish::ModelFinishReason,
+    };
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("attempt-models.sqlite");
     let conversation = ConversationId::new("conv_601cccec-75c7-703d-af18-cdf2cb42a8b3");
-    let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+    let store = Session::open(conversation.clone(), &path).unwrap();
     store.initialize(&[]).unwrap();
     let attempt = AttemptId::new("timed-attempt");
     let start = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
@@ -922,7 +975,7 @@ fn t08_t14_t15_native_attempt_summary_matches_timing_oracle_and_pages_giant_mode
     let mut append = |event, timestamp, turn_id| {
         event_index += 1;
         store
-            .append_event(RuntimeEventEnvelope {
+            .append_fixture_event(RuntimeEventEnvelope {
                 tool_occurrence: None,
                 observation: None,
                 event_id: EventId::new(format!("timing-{event_index}")),
@@ -949,7 +1002,7 @@ fn t08_t14_t15_native_attempt_summary_matches_timing_oracle_and_pages_giant_mode
         total_tokens: Some(18),
         details: None,
     };
-    let mut oracle = crate::durable::response::timing::TimingFold::default();
+    let mut oracle = rustx_session::response::timing::TimingFold::default();
     for index in 0..41 {
         let snapshot = timed_request_snapshot(
             &store,
@@ -961,10 +1014,15 @@ fn t08_t14_t15_native_attempt_summary_matches_timing_oracle_and_pages_giant_mode
                 format!("model-{index}")
             },
         );
+        append(
+            RuntimeEvent::TurnStarted,
+            start,
+            Some(snapshot.identity.turn.clone()),
+        );
         store
             .commit_model_turn_start(&[], &snapshot, start)
             .unwrap();
-        let owner = crate::model::ModelRequestOwner::Agent {
+        let owner = rustx_model::snapshot::ModelRequestOwner::Agent {
             identity: snapshot.identity.clone(),
         };
         let request = snapshot.request_id;
@@ -986,8 +1044,9 @@ fn t08_t14_t15_native_attempt_summary_matches_timing_oracle_and_pages_giant_mode
                 generation: Some(generation),
             },
             end,
-            Some(turn),
+            Some(turn.clone()),
         );
+        append(RuntimeEvent::TurnCompleted, end, Some(turn));
     }
     let through = append(
         RuntimeEvent::AttemptCompleted {
@@ -1013,7 +1072,7 @@ fn t08_t14_t15_native_attempt_summary_matches_timing_oracle_and_pages_giant_mode
     );
     assert_eq!(summary.models_next_offset, Some(0));
     drop(store);
-    let store = SqliteConversationStore::open(conversation, &path).unwrap();
+    let store = Session::open(conversation, &path).unwrap();
     assert_eq!(
         store
             .observation_attempt_summary(&attempt, through)
@@ -1052,20 +1111,24 @@ fn t08_t14_t15_native_attempt_summary_matches_timing_oracle_and_pages_giant_mode
 }
 
 fn timed_request_snapshot(
-    store: &SqliteConversationStore,
+    store: &Session,
     attempt: &crate::runtime::identity::AttemptId,
     index: usize,
     model: String,
 ) -> crate::model::RequestSnapshot {
-    use crate::model::{ModelInvocationConfig, ModelProtocol, RequestIdentity, RequestSnapshot};
+    use {
+        crate::model::RequestSnapshot, rustx_declarations::model::protocol::ModelProtocol,
+        rustx_model::invocation_config::ModelInvocationConfig,
+        rustx_model::snapshot::RequestIdentity,
+    };
     RequestSnapshot::new(
-        crate::runtime::types::ApprovalMode::FullAccess,
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
         RequestIdentity {
             attempt_id: attempt.clone(),
-            turn: crate::runtime::identity::TurnId::new(format!("timing-{index}")),
+            turn: crate::runtime::identity::TurnId::new((index + 1).to_string()),
             retry_number: 0,
         },
-        crate::context::resources::LedgerFrontier(store.load_head().unwrap().revision.get()),
+        rustx_model::context::resources::LedgerFrontier(store.load_head().unwrap().revision.get()),
         "prompt".into(),
         Vec::new(),
         crate::runtime::RuntimeResourceRevision::new(1),
@@ -1074,15 +1137,15 @@ fn timed_request_snapshot(
             model,
             protocol: ModelProtocol::OpenAiChatCompletions,
             max_output_tokens: 128,
-            request_params: crate::model::RequestParams::new(),
-            capabilities: crate::model::catalog::ModelCapabilities::text_only(),
-            compat: crate::model::catalog::ModelCompat::default(),
+            request_params: rustx_declarations::model::request_params::RequestParams::new(),
+            capabilities: rustx_model::capabilities::ModelCapabilities::text_only(),
+            compat: rustx_model::capabilities::ModelCompat::default(),
         },
         64_000,
         None,
         Vec::new(),
         crate::runtime::identity::CapabilityRevision::new(1),
-        crate::context::ContextGeneration {
+        rustx_transcript::context::assembly::ContextGeneration {
             id: 1,
             contributors: Vec::new(),
         },
@@ -1096,7 +1159,7 @@ fn frozen_request_source_ranges_preserve_original_bytes_after_reopen() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("request-range.sqlite");
     let conversation = ConversationId::new("conv_601cccec-75c7-703d-af18-cdf2cb42a8b4");
-    let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+    let store = Session::open(conversation.clone(), &path).unwrap();
     store.initialize(&[]).unwrap();
     let attempt = crate::runtime::identity::AttemptId::new("source-range");
     let mut snapshot = timed_request_snapshot(&store, &attempt, 0, "model".into());
@@ -1106,9 +1169,9 @@ fn frozen_request_source_ranges_preserve_original_bytes_after_reopen() {
     snapshot
         .freeze_input(
             &conversation,
-            &crate::model::ModelRequest {
+            &rustx_model::types::ModelRequest {
                 prompt_fallback_authorization:
-                    rustx::model::types::PromptFallbackAuthorization::default(),
+                    rustx_model::types::PromptFallbackAuthorization::default(),
                 response_schema: None,
                 response_byte_limit: None,
                 images: snapshot.images.clone(),
@@ -1122,6 +1185,7 @@ fn frozen_request_source_ranges_preserve_original_bytes_after_reopen() {
         )
         .unwrap();
     let prompt = snapshot.effective_system_prompt.clone();
+    store.open_request_turn(&snapshot).unwrap();
     let started = store
         .commit_model_turn_start(
             &[],
@@ -1132,7 +1196,7 @@ fn frozen_request_source_ranges_preserve_original_bytes_after_reopen() {
         .started;
     let request = snapshot.request_id;
     drop(store);
-    let store = SqliteConversationStore::open(conversation, &path).unwrap();
+    let store = Session::open(conversation, &path).unwrap();
     let field = vec!["effective_system_prompt".into(), "text".into()];
     let header = store
         .request_field_header(&request, started.sequence, &field)
@@ -1170,14 +1234,17 @@ fn frozen_request_source_ranges_preserve_original_bytes_after_reopen() {
 
 #[test]
 fn native_state_reads_respect_admission_cuts_and_goal_replacement() {
-    use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
-    use crate::goal::{GoalMutation, GoalOrigin, GoalWrite};
     use crate::runtime::identity::EventId;
+    use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
+    use {
+        rustx_events::goal_lifecycle::{GoalMutation, GoalWrite},
+        rustx_transcript::goal::GoalOrigin,
+    };
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("native-state-range.sqlite");
     let conversation = ConversationId::new("conv_601cccec-75c7-703d-af18-cdf2cb42a8b5");
     let body = "x".repeat(32 * 1024);
-    let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+    let store = Session::open(conversation.clone(), &path).unwrap();
     store.initialize(&todo_source_messages(&body)).unwrap();
     let todo_cut = store.observation_read_cut().unwrap();
     let todo_head = store.todo_observation_head(&todo_cut).unwrap().unwrap();
@@ -1187,7 +1254,7 @@ fn native_state_reads_respect_admission_cuts_and_goal_replacement() {
     assert_eq!(todo_head.snapshot.counts.pending, 73);
     assert_eq!(
         todo_head.snapshot.todos,
-        [] as [crate::tools::todo::TodoTask; 0]
+        [] as [rustx_transcript::tools::todo::TodoTask; 0]
     );
     assert!(serde_json::to_vec(&todo_head).unwrap().len() <= 16_384);
     let goal = store
@@ -1206,7 +1273,7 @@ fn native_state_reads_respect_admission_cuts_and_goal_replacement() {
         .unwrap();
     let time = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
     let failure = store
-        .append_event(RuntimeEventEnvelope {
+        .append_fixture_event(RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
             event_id: EventId::new("giant-compaction-diagnostic"),
@@ -1272,7 +1339,7 @@ fn native_state_reads_respect_admission_cuts_and_goal_replacement() {
         .unwrap();
     assert_ne!(new_goal, goal_source);
     drop(store);
-    let store = SqliteConversationStore::open(conversation, &path).unwrap();
+    let store = Session::open(conversation, &path).unwrap();
     let goal = store.load_goal().unwrap().unwrap();
     assert_eq!(goal.objective, "goal");
     assert_eq!(goal.autonomous_round_budget, 4);
@@ -1327,14 +1394,16 @@ fn native_state_reads_respect_admission_cuts_and_goal_replacement() {
 
 #[test]
 fn t14_t15_t20_canonical_todo_receipt_preserves_bounded_head_and_full_counts() {
-    let store = SqliteConversationStore::in_memory(ConversationId::new(
+    let store = Session::in_memory(ConversationId::new(
         "conv_601cccec-75c7-703d-af18-cdf2cb42a8c8",
     ))
     .unwrap();
+    store.observe_commits();
     store.initialize(&[]).unwrap();
     let messages = todo_source_messages("finite detail");
     let receipts = store.append_canonical_batch(&messages).unwrap();
-    let todo = receipts.last().unwrap().observation.todos.as_ref().unwrap();
+    let batch = receipts.last().unwrap().observation.as_ref().unwrap();
+    let todo = batch.todos.as_ref().unwrap();
     assert_eq!(todo.source_ledger_position, 2);
     assert_eq!((todo.total, todo.loaded), (73, 32));
     assert_eq!(todo.next_offset, Some(32));
@@ -1346,20 +1415,20 @@ fn t14_t15_t20_canonical_todo_receipt_preserves_bounded_head_and_full_counts() {
     assert_eq!(todo.snapshot.todos.last().unwrap().content, "task-32");
     assert_eq!(
         store
-            .todo_observation_head(&receipts.last().unwrap().observation.read_cut)
+            .todo_observation_head(&batch.read_cut)
             .unwrap()
             .as_ref(),
         Some(todo)
     );
     let source = store
-        .observation_state_source("todos", &receipts.last().unwrap().observation.read_cut)
+        .observation_state_source("todos", &batch.read_cut)
         .unwrap()
         .unwrap();
     let count = store
         .observation_state_value_read(
             "todos",
             &source,
-            &receipts.last().unwrap().observation.read_cut,
+            &batch.read_cut,
             &["counts".into(), "pending".into()],
             0,
             64,
@@ -1370,14 +1439,7 @@ fn t14_t15_t20_canonical_todo_receipt_preserves_bounded_head_and_full_counts() {
         serde_json::to_value(todo.snapshot.counts).unwrap()["pending"]
     );
     let page = store
-        .observation_state_page(
-            "todos",
-            &source,
-            &receipts.last().unwrap().observation.read_cut,
-            &["todos".into()],
-            32,
-            32,
-        )
+        .observation_state_page("todos", &source, &batch.read_cut, &["todos".into()], 32, 32)
         .unwrap();
     assert_eq!(page.total, 73);
     assert_eq!(page.next_offset, Some(64));
@@ -1386,11 +1448,11 @@ fn t14_t15_t20_canonical_todo_receipt_preserves_bounded_head_and_full_counts() {
 
 #[test]
 fn failed_outer_result_keeps_large_todo_effect_in_canonical_metadata() {
-    use crate::observation::content::{CanonicalContentComponent, CanonicalContentLocator};
-    use crate::tools::types::ToolExecutionStatus;
     use base64::Engine as _;
+    use rustx_observation::content::{CanonicalContentComponent, CanonicalContentLocator};
+    use rustx_transcript::tools::types::ToolExecutionStatus;
 
-    let store = SqliteConversationStore::in_memory(ConversationId::new(
+    let store = Session::in_memory(ConversationId::new(
         "conv_601cccec-75c7-703d-af18-cdf2cb42a8c9",
     ))
     .unwrap();
@@ -1402,7 +1464,8 @@ fn failed_outer_result_keeps_large_todo_effect_in_canonical_metadata() {
     let AssistantContentBlock::ToolCall(call) = &mut assistant.content[0] else {
         unreachable!()
     };
-    call.tool_id = crate::runtime::identity::ToolId::new(crate::tools::code_mode::TOOL_ID);
+    call.tool_id =
+        crate::runtime::identity::ToolId::new(rustx_transcript::tools::types::CODE_MODE_TOOL_ID);
     call.name = crate::tools::code_mode::NAME.into();
     call.arguments = serde_json::json!({
         "code": "await tools.todo_write({todos: tasks}); throw Error()"
@@ -1410,13 +1473,14 @@ fn failed_outer_result_keeps_large_todo_effect_in_canonical_metadata() {
     let MessageBlock::Tool(tool) = &mut messages[1] else {
         unreachable!()
     };
-    tool.tool_id = crate::runtime::identity::ToolId::new(crate::tools::code_mode::TOOL_ID);
+    tool.tool_id =
+        crate::runtime::identity::ToolId::new(rustx_transcript::tools::types::CODE_MODE_TOOL_ID);
     let result = std::sync::Arc::make_mut(&mut tool.result);
     result.status = ToolExecutionStatus::Failed {
         error: "script threw".into(),
     };
     result.content.clear();
-    result.todo_effects[0].child = Some(crate::tools::todo::TodoChild {
+    result.todo_effects[0].child = Some(rustx_transcript::tools::todo::TodoChild {
         attempt_id: crate::runtime::identity::AttemptId::new("attempt-todo"),
         child_sequence: 4,
     });
@@ -1446,7 +1510,7 @@ fn failed_outer_result_keeps_large_todo_effect_in_canonical_metadata() {
         .unwrap();
     let metadata: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert!(metadata["result"].get("todo_effects").is_none());
-    let reference: crate::observation::content::ContentRef =
+    let reference: rustx_observation::content::ContentRef =
         serde_json::from_value(metadata["result"]["todo_effects_ref"].clone()).unwrap();
     let chunk = store.content_read(&reference, 0, 65_536).unwrap();
     assert!(chunk.next_offset.is_none());
@@ -1465,23 +1529,23 @@ fn failed_outer_result_keeps_large_todo_effect_in_canonical_metadata() {
 }
 
 fn todo_source_messages(description: &str) -> Vec<MessageBlock> {
-    use crate::message::types::{ToolCallOccurrenceRef, ToolMessageBlock};
     use crate::runtime::identity::{ToolCallId, ToolId};
-    use crate::tools::types::{
+    use rustx_transcript::message::types::{ToolCallOccurrenceRef, ToolMessageBlock};
+    use rustx_transcript::tools::types::{
         ToolCall, ToolExecutionResult, ToolExecutionStatus, ToolResultContent,
     };
-    let tool_id = ToolId::new(crate::tools::todo::TODO_TOOL_ID);
+    let tool_id = ToolId::new(rustx_transcript::tools::todo::TODO_TOOL_ID);
     let call = ToolCallId::new("todo-source-call");
     let assistant = MessageId::new("todo-source-owner");
-    let snapshot = crate::tools::todo::TodoSnapshot::new(
+    let snapshot = rustx_transcript::tools::todo::TodoSnapshot::new(
         (1..=73)
-            .map(|id| crate::tools::todo::TodoTask {
+            .map(|id| rustx_transcript::tools::todo::TodoTask {
                 content: if id == 1 {
                     description.to_owned()
                 } else {
                     format!("task-{id}")
                 },
-                status: crate::tools::todo::TodoStatus::Pending,
+                status: rustx_transcript::tools::todo::TodoStatus::Pending,
             })
             .collect(),
     )
@@ -1505,12 +1569,12 @@ fn todo_source_messages(description: &str) -> Vec<MessageBlock> {
             tool_id,
             result: ToolExecutionResult {
                 status: ToolExecutionStatus::Success,
-                todo_effects: vec![crate::tools::todo::TodoEffect {
+                todo_effects: vec![rustx_transcript::tools::todo::TodoEffect {
                     child: None,
                     snapshot: snapshot.into(),
                 }],
                 content: vec![ToolResultContent::Text(
-                    crate::message::content::TextBlock {
+                    rustx_transcript::message::content::TextBlock {
                         text: "73 pending, 0 in progress, 0 completed".into(),
                     },
                 )],
@@ -1529,10 +1593,10 @@ fn todo_source_messages(description: &str) -> Vec<MessageBlock> {
 
 #[test]
 fn t08_t12_t19_binary_canonical_artifact_ranges_are_frozen_owned_and_restartable() {
-    use crate::message::content::FileReference;
-    use crate::observation::content::{
+    use rustx_observation::content::{
         CanonicalContentComponent, CanonicalContentLocator, ContentRepresentation, ContentSource,
     };
+    use rustx_transcript::message::content::FileReference;
     use std::io::Write as _;
     let dir = tempfile::tempdir().unwrap();
     let conversation = ConversationId::new("conv_17886270-8682-7777-8444-99abcf664493");
@@ -1546,10 +1610,10 @@ fn t08_t12_t19_binary_canonical_artifact_ranges_are_frozen_owned_and_restartable
     let mut writer = artifacts.open_writer(&artifact).unwrap();
     writer.write_all(&bytes).unwrap();
     writer.finish().unwrap();
-    let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
-    let message = MessageBlock::User(crate::message::types::UserMessageBlock {
+    let store = Session::open(conversation.clone(), &path).unwrap();
+    let message = MessageBlock::User(rustx_transcript::message::types::UserMessageBlock {
         id: MessageId::new("binary-native-owner"),
-        content: vec![crate::message::types::UserContentBlock::File(
+        content: vec![rustx_transcript::message::types::UserContentBlock::File(
             FileReference {
                 artifact_id: artifact.clone(),
                 name: Some("bytes.bin".into()),
@@ -1557,8 +1621,8 @@ fn t08_t12_t19_binary_canonical_artifact_ranges_are_frozen_owned_and_restartable
                 description: None,
             },
         )],
-        source: crate::message::types::UserSource::Human,
-        kind: crate::message::types::InboundKind::Message,
+        source: rustx_transcript::message::types::UserSource::Human,
+        kind: rustx_transcript::message::types::InboundKind::Message,
         timestamp: None,
     });
     store.initialize(&[message]).unwrap();
@@ -1579,7 +1643,7 @@ fn t08_t12_t19_binary_canonical_artifact_ranges_are_frozen_owned_and_restartable
         "native settled artifact cannot be reopened for replacement"
     );
     drop(store);
-    let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+    let store = Session::open(conversation.clone(), &path).unwrap();
     let mut actual = Vec::new();
     let mut offset = 0;
     loop {
@@ -1630,18 +1694,18 @@ fn t08_t12_t19_binary_canonical_artifact_ranges_are_frozen_owned_and_restartable
     let MessageBlock::User(user) = &mut captured.canonical[0] else {
         panic!("native File owner")
     };
-    let crate::message::types::UserContentBlock::File(file) = &mut user.content[0] else {
+    let rustx_transcript::message::types::UserContentBlock::File(file) = &mut user.content[0]
+    else {
         panic!("native File source")
     };
     file.artifact_id = child_artifact.clone();
-    let seed = crate::durable::LineageSeed::replayed(captured.canonical, captured.surface_history)
-        .unwrap()
+    let seed = rustx_session::LineageSeed::history(captured.canonical)
         .with_projections(captured.projections)
         .unwrap()
         .with_raw_tool_arguments(captured.raw_tool_arguments)
         .unwrap();
     let child_path = child_dir.path().join("child.sqlite3");
-    let child = SqliteConversationStore::open(child_conversation.clone(), &child_path).unwrap();
+    let child = Session::open(child_conversation.clone(), &child_path).unwrap();
     child.initialize_lineage(&seed).unwrap();
     let child_ref = child
         .content_descriptor(&reference.source, ContentRepresentation::BinaryBytes)
@@ -1653,7 +1717,7 @@ fn t08_t12_t19_binary_canonical_artifact_ranges_are_frozen_owned_and_restartable
     drop(store);
     drop(artifacts);
     drop(dir);
-    let child = SqliteConversationStore::open(child_conversation, &child_path).unwrap();
+    let child = Session::open(child_conversation, &child_path).unwrap();
     assert!(child.content_read(&reference, 0, 1).is_err());
     let (mut offset, mut inherited) = (0, Vec::new());
     loop {
@@ -1685,13 +1749,13 @@ fn t08_t12_t19_binary_canonical_artifact_ranges_are_frozen_owned_and_restartable
 
 #[test]
 fn t08_t12_t15_t20_giant_canonical_identity_uses_finite_native_ledger_locator() {
-    use crate::observation::content::{CanonicalContentComponent, CanonicalContentLocator};
+    use rustx_observation::content::{CanonicalContentComponent, CanonicalContentLocator};
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("giant-id.sqlite");
     let conversation = ConversationId::new("conv_601cccec-75c7-703d-af18-cdf2cb42a8c2");
     let id = MessageId::new("original-identity-工具".repeat(100_000));
     let text = "λ🙂".repeat(150_000);
-    let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+    let store = Session::open(conversation.clone(), &path).unwrap();
     store
         .initialize(&[MessageBlock::Assistant(AssistantMessageBlock {
             aborted: false,
@@ -1735,7 +1799,7 @@ fn t08_t12_t15_t20_giant_canonical_identity_uses_finite_native_ledger_locator() 
         .unwrap();
     assert!(serde_json::to_vec(&reference).unwrap().len() < 1024);
     drop(store);
-    let store = SqliteConversationStore::open(conversation, &path).unwrap();
+    let store = Session::open(conversation, &path).unwrap();
     let mut offset = 0;
     let mut actual = Vec::new();
     loop {
@@ -1779,8 +1843,10 @@ fn t08_t12_t15_t20_giant_canonical_identity_uses_finite_native_ledger_locator() 
 
 #[test]
 fn t08_t15_t20_surface_boundary_pages_read_native_headers_without_surface_or_message_bodies() {
-    use crate::conversation::SurfaceRevision;
-    use crate::message::types::{InboundKind, UserContentBlock, UserMessageBlock, UserSource};
+    use rustx_session::working_set::SurfaceRevision;
+    use rustx_transcript::message::types::{
+        InboundKind, UserContentBlock, UserMessageBlock, UserSource,
+    };
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("surface-headers.sqlite");
     let conversation = ConversationId::new("conv_601cccec-75c7-703d-af18-cdf2cb42a8d2");
@@ -1796,7 +1862,7 @@ fn t08_t15_t20_surface_boundary_pages_read_native_headers_without_surface_or_mes
                     text: if index == 0 {
                         "x".repeat(17 * 1024 * 1024)
                     } else {
-                        format!("body-{index}")
+                        format!("body-{index}").repeat(1024)
                     },
                 })],
                 source: UserSource::Human,
@@ -1805,7 +1871,7 @@ fn t08_t15_t20_surface_boundary_pages_read_native_headers_without_surface_or_mes
             })
         })
         .collect::<Vec<_>>();
-    let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+    let store = Session::open(conversation.clone(), &path).unwrap();
     store.initialize(&messages).unwrap();
     drop(store);
     let connection = rusqlite::Connection::open(&path).unwrap();
@@ -1815,7 +1881,7 @@ fn t08_t15_t20_surface_boundary_pages_read_native_headers_without_surface_or_mes
             [],
         )
         .unwrap();
-    let store = SqliteConversationStore::open(conversation, &path).unwrap();
+    let store = Session::open(conversation, &path).unwrap();
     let through = SurfaceRevision::new(73);
     let mut offset = 0;
     let mut count = 0;
@@ -1860,7 +1926,7 @@ fn t08_t15_t20_surface_boundary_pages_read_native_headers_without_surface_or_mes
             .is_err()
     );
     let locator =
-        crate::observation::content::CanonicalContentLocator::ByLedgerPosition { position: 73 };
+        rustx_observation::content::CanonicalContentLocator::ByLedgerPosition { position: 73 };
     assert!(
         store
             .surface_boundary_message_id(SurfaceRevision::new(72), &locator)
@@ -1891,9 +1957,9 @@ fn t08_t15_t20_surface_boundary_pages_read_native_headers_without_surface_or_mes
 
 #[test]
 fn t08_t12_canonical_locator_namespaces_preserve_literal_ids_and_full_inline_id_budget() {
-    use crate::observation::content::{CanonicalContentComponent, CanonicalContentLocator};
+    use rustx_observation::content::{CanonicalContentComponent, CanonicalContentLocator};
     let conversation = ConversationId::new("conv_601cccec-75c7-703d-af18-cdf2cb42a8b9");
-    let store = SqliteConversationStore::in_memory(conversation).unwrap();
+    let store = Session::in_memory(conversation).unwrap();
     let exact_id = "i".repeat(256);
     let message = |id: &str, text: &str| {
         MessageBlock::Assistant(AssistantMessageBlock {
@@ -1946,8 +2012,8 @@ fn t08_t12_canonical_locator_namespaces_preserve_literal_ids_and_full_inline_id_
 
 #[test]
 fn t08_t14_t15_many_blocks_keep_original_metadata_and_advancing_frontiers() {
-    use crate::observation::content::{CanonicalContentComponent, CanonicalContentLocator};
-    let store = SqliteConversationStore::in_memory(ConversationId::new(
+    use rustx_observation::content::{CanonicalContentComponent, CanonicalContentLocator};
+    let store = Session::in_memory(ConversationId::new(
         "conv_601cccec-75c7-703d-af18-cdf2cb42a8c0",
     ))
     .unwrap();
@@ -1970,7 +2036,7 @@ fn t08_t14_t15_many_blocks_keep_original_metadata_and_advancing_frontiers() {
         .headers
         .remove(0);
     assert!(header.display.is_none());
-    assert!(crate::observation::bounded::bounded_bytes(&header, 16384).is_some());
+    assert!(rustx_observation::bounded::bounded_bytes(&header, 16384).is_some());
     let metadata = header
         .content
         .iter()
@@ -2001,7 +2067,7 @@ fn t08_t14_t15_many_blocks_keep_original_metadata_and_advancing_frontiers() {
             .unwrap();
         assert_ne!(
             page.headers,
-            [] as [crate::durable::observation::MessageBlockHeader; 0]
+            [] as [rustx_session::observation::MessageBlockHeader; 0]
         );
         seen += page.headers.len();
         let Some(next) = page.next_offset else { break };
@@ -2013,12 +2079,15 @@ fn t08_t14_t15_many_blocks_keep_original_metadata_and_advancing_frontiers() {
 
 #[test]
 fn t10_t14_t19_derived_canonical_header_does_not_refuse_native_commit() {
-    use crate::message::types::{InboundKind, UserContentBlock, UserMessageBlock, UserSource};
-    use crate::observation::content::CanonicalContentLocator;
+    use rustx_observation::content::CanonicalContentLocator;
+    use rustx_transcript::message::types::{
+        InboundKind, UserContentBlock, UserMessageBlock, UserSource,
+    };
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("header-layout-failure.sqlite");
     let conversation = ConversationId::new("conv_601cccec-75c7-703d-af18-cdf2cb42a8d0");
-    let store = SqliteConversationStore::open(conversation, &path).unwrap();
+    let store = Session::open(conversation, &path).unwrap();
+    store.observe_commits();
     store.initialize(&[]).unwrap();
     let connection = rusqlite::Connection::open(&path).unwrap();
     connection.execute_batch("CREATE TRIGGER reject_observation_header BEFORE UPDATE OF header_json ON entries BEGIN SELECT RAISE(ABORT,'derived header unavailable'); END;").unwrap();
@@ -2032,17 +2101,23 @@ fn t10_t14_t19_derived_canonical_header_does_not_refuse_native_commit() {
             text: "retained opening".into(),
         })],
     });
-    let receipt = store.append_canonical(&message).unwrap();
-    assert!(receipt.observation.source_unavailable);
+    let batch = store
+        .append_canonical(&message)
+        .unwrap()
+        .observation
+        .unwrap();
+    assert!(!batch.source_unavailable);
+    assert_eq!(batch.head.len(), 1);
     assert_eq!(
-        receipt.observation.head,
-        [] as [crate::durable::observation::MessageHeader; 0]
+        store
+            .message_header_page(&batch.read_cut, None, 1)
+            .unwrap()
+            .headers,
+        batch.head
     );
-    assert_eq!(receipt.observation.human_activity_at, Some(timestamp));
-    assert_eq!(
-        receipt.observation.opening_preview.as_deref(),
-        Some("retained opening")
-    );
+    connection.execute_batch("DROP TRIGGER reject_observation_header; UPDATE entries SET header_json=NULL WHERE message_ordinal=1").unwrap();
+    assert_eq!(batch.human_activity_at, Some(timestamp));
+    assert_eq!(batch.opening_preview.as_deref(), Some("retained opening"));
     assert_eq!(store.load_canonical().unwrap(), vec![message]);
     assert_eq!(
         store
@@ -2050,7 +2125,7 @@ fn t10_t14_t19_derived_canonical_header_does_not_refuse_native_commit() {
             .unwrap(),
         Some(1)
     );
-    let source_revision = receipt.observation.read_cut.surface_revision;
+    let source_revision = batch.read_cut.surface_revision;
     assert_eq!(
         store
             .surface_boundary_message_id(
@@ -2071,13 +2146,13 @@ fn t10_t14_t19_derived_canonical_header_does_not_refuse_native_commit() {
 
 #[test]
 fn t08_t14_t15_tool_observation_headers_preserve_c_j_distinctions() {
-    use crate::events::types::RuntimeEvent;
+    use rustx_events::types::RuntimeEvent;
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("tool-observation.sqlite");
     let conversation = ConversationId::new("conv_601cccec-75c7-703d-af18-cdf2cb42a8c9");
-    let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+    let store = Session::open(conversation.clone(), &path).unwrap();
     store.initialize(&[]).unwrap();
-    let messages = todo_source_messages("finite native detail");
+    let messages = todo_source_messages(&"full native detail".repeat(2048));
     let MessageBlock::Assistant(assistant) = &messages[0] else {
         panic!("Assistant");
     };
@@ -2101,11 +2176,11 @@ fn t08_t14_t15_tool_observation_headers_preserve_c_j_distinctions() {
         )
         .unwrap();
     let locator =
-        crate::observation::content::CanonicalContentLocator::ByLedgerPosition { position: 1 };
+        rustx_observation::content::CanonicalContentLocator::ByLedgerPosition { position: 1 };
     let assembled_cut = store.observation_read_cut().unwrap();
     assert_tool_not_executed(&store, &assembled_cut, &locator);
     let started = store
-        .append_event(tool_observation_event(
+        .append_fixture_event(tool_observation_event(
             &conversation,
             "started",
             RuntimeEvent::ToolExecutionStarted {
@@ -2130,7 +2205,7 @@ fn t08_t14_t15_tool_observation_headers_preserve_c_j_distinctions() {
     let committed_cut = store.observation_read_cut().unwrap();
     assert_tool_committed_before_terminal(&store, &committed_cut, &locator, started.sequence);
     let terminal = store
-        .append_event(tool_observation_event(
+        .append_fixture_event(tool_observation_event(
             &conversation,
             "terminal",
             RuntimeEvent::ToolExecutionCompleted {
@@ -2143,7 +2218,7 @@ fn t08_t14_t15_tool_observation_headers_preserve_c_j_distinctions() {
     let cut = store.observation_read_cut().unwrap();
     drop(store);
     corrupt_tool_result_and_terminal_payload(&path);
-    let store = SqliteConversationStore::open(conversation, &path).unwrap();
+    let store = Session::open(conversation, &path).unwrap();
     let page = store
         .transcript_tool_headers(&cut, &locator, 0, 32)
         .unwrap();
@@ -2178,12 +2253,12 @@ fn corrupt_tool_result_and_terminal_payload(path: &std::path::Path) {
             [],
         )
         .unwrap();
-    connection
+    assert_eq!(connection
         .execute(
-            "UPDATE entries SET event_json=json_set(event_json,'$.event.result',json('{}'))",
+            "UPDATE entries SET event_json=json_set(event_json,'$.event.result',json('{}')) WHERE event_kind='tool_execution_completed'",
             [],
         )
-        .unwrap();
+        .unwrap(), 1);
     let plan: String = connection.query_row("EXPLAIN QUERY PLAN SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_tool_lifecycle_idx WHERE observation_tool_phase IS NOT NULL AND observation_tool_ledger=1 AND observation_tool_block=0 AND observation_tool_phase=2 AND wire_sequence<=99 ORDER BY wire_sequence DESC LIMIT 1", [], |row| row.get(3)).unwrap();
     assert!(
         plan.contains("entries_journal_observation_tool_lifecycle_idx"),
@@ -2194,9 +2269,9 @@ fn corrupt_tool_result_and_terminal_payload(path: &std::path::Path) {
 fn tool_observation_event(
     conversation: &ConversationId,
     name: &str,
-    event: crate::events::types::RuntimeEvent,
-) -> crate::events::types::RuntimeEventEnvelope {
-    crate::events::types::RuntimeEventEnvelope {
+    event: rustx_events::types::RuntimeEvent,
+) -> rustx_events::types::RuntimeEventEnvelope {
+    rustx_events::types::RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
         event_id: crate::runtime::identity::EventId::new(name),
@@ -2212,9 +2287,9 @@ fn tool_observation_event(
 }
 
 fn assert_tool_not_executed(
-    store: &SqliteConversationStore,
-    cut: &crate::durable::observation::ObservationReadCut,
-    locator: &crate::observation::content::CanonicalContentLocator,
+    store: &Session,
+    cut: &rustx_session::observation::ObservationReadCut,
+    locator: &rustx_observation::content::CanonicalContentLocator,
 ) {
     let page = store.transcript_tool_headers(cut, locator, 0, 32).unwrap();
     assert_eq!(page.total, 1);
@@ -2223,9 +2298,9 @@ fn assert_tool_not_executed(
     assert!(page.headers[0].committed_result.is_none());
 }
 fn assert_tool_committed_before_terminal(
-    store: &SqliteConversationStore,
-    cut: &crate::durable::observation::ObservationReadCut,
-    locator: &crate::observation::content::CanonicalContentLocator,
+    store: &Session,
+    cut: &rustx_session::observation::ObservationReadCut,
+    locator: &rustx_observation::content::CanonicalContentLocator,
     started: u64,
 ) {
     let page = store.transcript_tool_headers(cut, locator, 0, 32).unwrap();
@@ -2240,8 +2315,8 @@ fn assert_tool_committed_before_terminal(
 
 #[test]
 fn t08_t19_t20_canonical_json_sorts_wide_values_and_preserves_bytes() {
-    use crate::observation::content::{CanonicalContentComponent, CanonicalContentLocator};
-    let store = SqliteConversationStore::in_memory(ConversationId::new(
+    use rustx_observation::content::{CanonicalContentComponent, CanonicalContentLocator};
+    let store = Session::in_memory(ConversationId::new(
         "conv_601cccec-75c7-703d-af18-cdf2cb42a8c9",
     ))
     .unwrap();
@@ -2313,8 +2388,8 @@ fn t08_t19_t20_canonical_json_sorts_wide_values_and_preserves_bytes() {
 
 #[test]
 fn t08_t19_t20_canonical_json_orders_unbounded_keys_by_original_utf8() {
-    use crate::observation::content::{CanonicalContentComponent, CanonicalContentLocator};
-    let store = SqliteConversationStore::in_memory(ConversationId::new(
+    use rustx_observation::content::{CanonicalContentComponent, CanonicalContentLocator};
+    let store = Session::in_memory(ConversationId::new(
         "conv_601cccec-75c7-703d-af18-cdf2cb42a8c9",
     ))
     .unwrap();
@@ -2376,8 +2451,8 @@ fn t08_t19_t20_canonical_json_orders_unbounded_keys_by_original_utf8() {
 
 #[test]
 fn t08_t14_t19_tool_headers_keep_exact_raw_arguments_and_giant_identity_sources() {
-    use crate::durable::CanonicalRawToolArguments;
-    use crate::observation::content::CanonicalContentLocator;
+    use rustx_observation::content::CanonicalContentLocator;
+    use rustx_session::CanonicalRawToolArguments;
     let raw = " {\"n\":1.0,\"escaped\":\"\\u6c34\"} \n";
     let mut messages = todo_source_messages("unused");
     messages.truncate(1);
@@ -2393,14 +2468,14 @@ fn t08_t14_t19_tool_headers_keep_exact_raw_arguments_and_giant_identity_sources(
     call.name = "native水".repeat(10_000);
     call.arguments = serde_json::from_str(raw).unwrap();
     let original_id = assistant.id.clone();
-    let seed = crate::durable::LineageSeed::history(messages)
+    let seed = rustx_session::LineageSeed::history(messages)
         .with_raw_tool_arguments(vec![CanonicalRawToolArguments {
             message_id: original_id,
             block_index: ContentBlockIndex::new(0),
             bytes: raw.as_bytes().to_vec(),
         }])
         .unwrap();
-    let store = SqliteConversationStore::in_memory(ConversationId::new(
+    let store = Session::in_memory(ConversationId::new(
         "conv_601cccec-75c7-703d-af18-cdf2cb42a8c9",
     ))
     .unwrap();
@@ -2431,12 +2506,12 @@ fn t08_t14_t19_tool_headers_keep_exact_raw_arguments_and_giant_identity_sources(
 
 #[test]
 fn t12_t14_t19_source_cut_provenance_rejects_old_journal_with_new_canonical_frontier() {
-    use crate::events::types::RuntimeEvent;
-    use crate::observation::content::CanonicalContentLocator;
+    use rustx_events::types::RuntimeEvent;
+    use rustx_observation::content::CanonicalContentLocator;
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("source-cut.sqlite");
     let conversation = ConversationId::new("conv_601cccec-75c7-703d-af18-cdf2cb42a8c9");
-    let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+    let store = Session::open(conversation.clone(), &path).unwrap();
     store.initialize(&[]).unwrap();
     let mut messages = todo_source_messages("native C result before execution J");
     let MessageBlock::Assistant(assistant) = &messages[0] else {
@@ -2463,7 +2538,7 @@ fn t12_t14_t19_source_cut_provenance_rejects_old_journal_with_new_canonical_fron
     store.append_canonical(&messages[1]).unwrap();
     let before = store.observation_read_cut().unwrap();
     store
-        .append_event(tool_observation_event(
+        .append_fixture_event(tool_observation_event(
             &conversation,
             "execution-start",
             RuntimeEvent::ToolExecutionStarted {
@@ -2509,7 +2584,7 @@ fn t12_t14_t19_source_cut_provenance_rejects_old_journal_with_new_canonical_fron
     forged.read.journal = before.read.journal;
     assert!(matches!(
         store.message_header_page(&forged, None, 32),
-        Err(crate::durable::ConversationStoreError::InvalidReference(_))
+        Err(rustx_session::StoreError::InvalidReference(_))
     ));
     assert_canonical_cut_dimensions(&store, &before, &current);
     assert_eq!(
@@ -2526,39 +2601,39 @@ fn t12_t14_t19_source_cut_provenance_rejects_old_journal_with_new_canonical_fron
     assert!(
         matches!(
             store.message_header_page(&current, None, 32),
-            Err(crate::durable::ConversationStoreError::Storage(_))
+            Err(rustx_session::StoreError::Storage(_))
         ),
         "missing provenance is unavailable, never recaptured or silently skipped"
     );
 }
 
 fn assert_canonical_cut_dimensions(
-    store: &SqliteConversationStore,
-    before: &crate::durable::observation::ObservationReadCut,
-    current: &crate::durable::observation::ObservationReadCut,
+    store: &Session,
+    before: &rustx_session::observation::ObservationReadCut,
+    current: &rustx_session::observation::ObservationReadCut,
 ) {
     let mut forged_surface = current.clone();
     forged_surface.surface_revision = before.surface_revision;
     forged_surface.read.surface_revision = before.surface_revision;
     assert!(matches!(
         store.message_header_page(&forged_surface, None, 32),
-        Err(crate::durable::ConversationStoreError::InvalidReference(_))
+        Err(rustx_session::StoreError::InvalidReference(_))
     ));
     let mut forged_transcript = current.clone();
     forged_transcript.read.transcript = before.read.transcript;
     assert!(matches!(
         store.message_header_page(&forged_transcript, None, 32),
-        Err(crate::durable::ConversationStoreError::InvalidReference(_))
+        Err(rustx_session::StoreError::InvalidReference(_))
     ));
 }
 
 #[test]
 fn t08_t15_t20_missing_middle_descriptor_never_skips_native_history() {
-    use crate::durable::ConversationStoreError;
+    use rustx_session::StoreError;
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("middle-descriptor.sqlite");
     let conversation = ConversationId::new("conv_601cccec-75c7-703d-af18-cdf2cb42a8ca");
-    let store = SqliteConversationStore::open(conversation, &path).unwrap();
+    let store = Session::open(conversation, &path).unwrap();
     let messages = (0..3)
         .map(|index| {
             MessageBlock::Assistant(AssistantMessageBlock {
@@ -2600,10 +2675,7 @@ fn t08_t15_t20_missing_middle_descriptor_never_skips_native_history() {
         store.message_header_page(&cut, Some(0), 32).unwrap_err(),
         store.transcript_header_page(&cut, None, 32).unwrap_err(),
     ] {
-        assert!(
-            matches!(error, ConversationStoreError::Storage(_)),
-            "{error:?}"
-        );
+        assert!(matches!(error, StoreError::Storage(_)), "{error:?}");
     }
     let counts: (u64, u64) = connection
         .query_row(
@@ -2626,18 +2698,23 @@ fn t08_t15_t20_missing_middle_descriptor_never_skips_native_history() {
 }
 
 #[test]
-fn t14_t19_complete_canonical_replacement_carries_earlier_native_effects() {
+fn t14_t19_commits_only_carry_changes_and_the_selected_summary_keeps_earlier_effects() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("complete-canonical.sqlite");
-    let store = SqliteConversationStore::open(
+    let store = Session::open(
         ConversationId::new("conv_601cccec-75c7-703d-af18-cdf2cb42a8cb"),
         &path,
     )
     .unwrap();
+    store.observe_commits();
     store.initialize(&[]).unwrap();
     let time = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
     let opening = canonical_complete_opening(time);
-    let held = store.append_canonical(&opening).unwrap();
+    let held = store
+        .append_canonical(&opening)
+        .unwrap()
+        .observation
+        .unwrap();
     let todo = store
         .append_canonical_batch(&todo_source_messages("global original Todo"))
         .unwrap();
@@ -2645,6 +2722,8 @@ fn t14_t19_complete_canonical_replacement_carries_earlier_native_effects() {
         .last()
         .unwrap()
         .observation
+        .as_ref()
+        .unwrap()
         .todos
         .as_ref()
         .unwrap()
@@ -2654,7 +2733,7 @@ fn t14_t19_complete_canonical_replacement_carries_earlier_native_effects() {
         .collect::<Vec<_>>();
     let latest_activity = time + chrono::Duration::seconds(120);
     let later = store.append_canonical_batch(&messages).unwrap();
-    let complete = &later.last().unwrap().observation;
+    let complete = later.last().unwrap().observation.as_ref().unwrap();
     assert_eq!(
         (
             complete.first_position,
@@ -2671,10 +2750,10 @@ fn t14_t19_complete_canonical_replacement_carries_earlier_native_effects() {
             .collect::<Vec<_>>(),
         (5..=12).collect::<Vec<_>>()
     );
-    assert_global_canonical_scalars(complete, &held.observation, &last_todo, latest_activity);
-    assert_eq!(held.observation.read_cut.ledger_through, 1);
+    assert_global_canonical_scalars(&store, complete, &held, &last_todo, latest_activity);
+    assert_eq!(held.read_cut.ledger_through, 1);
     assert_eq!(
-        held.observation.head.len(),
+        held.head.len(),
         1,
         "old receipt remains its captured complete cut"
     );
@@ -2682,14 +2761,17 @@ fn t14_t19_complete_canonical_replacement_carries_earlier_native_effects() {
     let extended_year = chrono::DateTime::from_timestamp(253_402_300_800, 0).unwrap();
     let follow = store
         .append_canonical(&canonical_complete_tail(9, extended_year))
+        .unwrap()
+        .observation
         .unwrap();
     assert_global_canonical_scalars(
-        &follow.observation,
-        &held.observation,
+        &store,
+        &follow,
+        &held,
         &last_todo,
         extended_year + chrono::Duration::seconds(60),
     );
-    assert_scalar_source_reads_ignore_original_bodies(&store, &connection, &follow.observation);
+    assert_scalar_source_reads_ignore_original_bodies(&store, &connection, &follow);
     connection
         .execute(
             "UPDATE entries SET record=json_set(record,'$.message','invalid JSON') WHERE message_ordinal=?1",
@@ -2703,7 +2785,9 @@ fn t14_t19_complete_canonical_replacement_carries_earlier_native_effects() {
             content: Vec::new(),
         }))
         .unwrap();
-    assert!(unavailable.observation.source_unavailable);
+    let batch = unavailable.observation.as_ref().unwrap();
+    assert!(!batch.source_unavailable);
+    assert!(store.message_summary(&batch.read_cut).is_err());
     assert_eq!(
         unavailable.ledger_position, 14,
         "unreadable Todo cannot refuse a canonical append"
@@ -2718,14 +2802,20 @@ fn t14_t19_complete_canonical_replacement_carries_earlier_native_effects() {
 }
 
 fn assert_scalar_source_reads_ignore_original_bodies(
-    store: &SqliteConversationStore,
+    store: &Session,
     connection: &rusqlite::Connection,
-    expected: &crate::durable::CanonicalObservationBatch,
+    expected: &rustx_session::CanonicalObservationBatch,
 ) {
     connection.execute_batch(
         "CREATE TEMP TABLE native_body_backup AS SELECT message_ordinal,record FROM entries WHERE message_ordinal IN(1,2); UPDATE entries SET record=json_set(record,'$.message','invalid JSON') WHERE message_ordinal IN(1,2)",
     ).unwrap();
-    assert!(store.canonical_scalar_sources_match(expected).unwrap());
+    let selected = store.message_summary(&expected.read_cut).unwrap();
+    assert_eq!(
+        selected.opening_preview.as_deref(),
+        Some("global first preview")
+    );
+    assert_eq!(selected.first_human_position, Some(1));
+    assert!(selected.todos.is_some());
     assert_eq!(
         store
             .message_header_page(&expected.read_cut, None, 8)
@@ -2741,7 +2831,9 @@ fn assert_scalar_source_reads_ignore_original_bodies(
 }
 
 fn canonical_complete_opening(time: chrono::DateTime<chrono::Utc>) -> MessageBlock {
-    use crate::message::types::{InboundKind, UserContentBlock, UserMessageBlock, UserSource};
+    use rustx_transcript::message::types::{
+        InboundKind, UserContentBlock, UserMessageBlock, UserSource,
+    };
     MessageBlock::User(UserMessageBlock {
         id: MessageId::new("global-opening"),
         kind: InboundKind::Message,
@@ -2775,11 +2867,11 @@ fn canonical_complete_tail(index: u32, time: chrono::DateTime<chrono::Utc>) -> M
 fn assert_complete_canonical_index_plans(connection: &rusqlite::Connection) {
     for (sql, index) in [
         (
-            "EXPLAIN QUERY PLAN SELECT opening_preview FROM entries INDEXED BY entries_opening_idx WHERE ordinary_user=1 AND message_ordinal<=14 ORDER BY message_ordinal LIMIT 1",
+            "EXPLAIN QUERY PLAN SELECT input_text FROM entries INDEXED BY entries_opening_idx WHERE complete_input IS NOT NULL AND message_ordinal<=14 ORDER BY message_ordinal LIMIT 1",
             "entries_opening_idx",
         ),
         (
-            "EXPLAIN QUERY PLAN SELECT human_activity_max_seconds,human_activity_max_nanos FROM entries INDEXED BY entries_human_activity_idx WHERE human_activity_at IS NOT NULL AND message_ordinal<=14 ORDER BY message_ordinal DESC LIMIT 1",
+            "EXPLAIN QUERY PLAN SELECT human_activity_max_seconds,human_activity_max_nanos FROM entries INDEXED BY entries_human_activity_idx WHERE human_activity_max_seconds IS NOT NULL AND message_ordinal<=14 ORDER BY message_ordinal DESC LIMIT 1",
             "entries_human_activity_idx",
         ),
     ] {
@@ -2789,28 +2881,34 @@ fn assert_complete_canonical_index_plans(connection: &rusqlite::Connection) {
 }
 
 fn assert_global_canonical_scalars(
-    complete: &crate::durable::CanonicalObservationBatch,
-    first: &crate::durable::CanonicalObservationBatch,
-    todo: &crate::durable::NativeTodoObservation,
+    store: &Session,
+    changes: &rustx_session::CanonicalObservationBatch,
+    first: &rustx_session::CanonicalObservationBatch,
+    todo: &rustx_session::NativeTodoObservation,
     time: chrono::DateTime<chrono::Utc>,
 ) {
+    assert!(changes.todos.is_none());
+    assert!(changes.head.iter().all(|message| {
+        message
+            .ledger_position
+            .is_some_and(|position| position >= changes.first_position)
+    }));
+    assert!(!changes.source_unavailable);
+    let complete = store.message_summary(&changes.read_cut).unwrap();
     assert_eq!(complete.opening_preview, first.opening_preview);
     assert!(complete.has_opening_user);
     assert_eq!(complete.human_activity_at, Some(time));
     assert_eq!(complete.todos.as_ref(), Some(todo));
-    assert!(
-        !complete.source_unavailable,
-        "complete replacement reads bounded scalar/layout sources"
-    );
+    assert_eq!(complete.first_human_position, Some(1));
 }
 
 #[test]
 fn t08_t14_t19_response_decoration_keeps_one_frozen_native_journal_cut() {
-    use crate::events::types::RuntimeEvent;
     use crate::observation::tool::ForegroundToolState;
+    use rustx_events::types::RuntimeEvent;
     let directory = tempfile::tempdir().unwrap();
     let conversation = ConversationId::new("conv_601cccec-75c7-703d-af18-cdf2cb42a8f1");
-    let store = SqliteConversationStore::open(
+    let store = Session::open(
         conversation.clone(),
         &directory.path().join("response-cut.sqlite"),
     )
@@ -2838,7 +2936,7 @@ fn t08_t14_t19_response_decoration_keeps_one_frozen_native_journal_cut() {
         .unwrap();
     let before = store.observation_read_cut().unwrap();
     store
-        .append_event(tool_observation_event(
+        .append_fixture_event(tool_observation_event(
             &conversation,
             "response-cut-start",
             RuntimeEvent::ToolExecutionStarted {
@@ -2851,16 +2949,16 @@ fn t08_t14_t19_response_decoration_keeps_one_frozen_native_journal_cut() {
     assert!(after.read.journal > before.read.journal);
     assert_eq!(after.ledger_through, before.ledger_through);
     assert_eq!(after.transcript_total, before.transcript_total);
-    let read = |cut: &crate::durable::observation::ObservationReadCut| {
+    let read = |cut: &rustx_session::observation::ObservationReadCut| {
         crate::observation::transcript::transcript_header_view(
             store.transcript_header_page(cut, None, 32).unwrap(),
         )
     };
     let mut old_page = read(&before);
     let mut new_page = read(&after);
-    crate::runtime_client::response::decorate_through(&store, &mut old_page, before.read.journal)
+    crate::session_view::response::decorate_through(&store, &mut old_page, before.read.journal)
         .unwrap();
-    crate::runtime_client::response::decorate_window(&store, &mut new_page, after.read.journal)
+    crate::session_view::response::decorate_window(&store, &mut new_page, after.read.journal)
         .unwrap();
     assert_eq!(old_page.source_cut.as_ref(), Some(&before));
     assert_eq!(new_page.source_cut.as_ref(), Some(&after));
@@ -2875,13 +2973,13 @@ fn t08_t14_t19_response_decoration_keeps_one_frozen_native_journal_cut() {
     let original = old_page.clone();
     for window in [false, true] {
         let result = if window {
-            crate::runtime_client::response::decorate_window(
+            crate::session_view::response::decorate_window(
                 &store,
                 &mut old_page,
                 after.read.journal,
             )
         } else {
-            crate::runtime_client::response::decorate_through(
+            crate::session_view::response::decorate_through(
                 &store,
                 &mut old_page,
                 after.read.journal,
@@ -2889,7 +2987,7 @@ fn t08_t14_t19_response_decoration_keeps_one_frozen_native_journal_cut() {
         };
         assert!(matches!(
             result,
-            Err(crate::durable::ConversationStoreError::InvalidReference(_))
+            Err(rustx_session::StoreError::InvalidReference(_))
         ));
         assert_eq!(
             old_page, original,

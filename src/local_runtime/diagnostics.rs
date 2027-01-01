@@ -158,8 +158,10 @@ impl std::error::Error for LaunchFailure {}
 
 #[derive(Debug, Serialize)]
 pub struct LaunchProjection {
-    pub roles:
-        BTreeMap<crate::runtime::subagent::SubagentName, super::agent_resources::AgentSource>,
+    pub roles: BTreeMap<
+        rustx_events::runtime::subagent::SubagentName,
+        super::agent_resources::AgentSource,
+    >,
     pub workspace: PathBuf,
     pub runtime_root: PathBuf,
     pub selected_model: String,

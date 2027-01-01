@@ -11,18 +11,18 @@ mod unix_tests {
 
     struct NoProgress;
 
-    impl rustx::tools::executor::ProgressReporter for NoProgress {
-        fn report(&self, _progress: rustx::tools::types::ToolProgress) {}
+    impl rustx_host::tools::ProgressReporter for NoProgress {
+        fn report(&self, _progress: rustx_transcript::tools::types::ToolProgress) {}
     }
 
     #[derive(Clone, Default)]
     struct RecordingProgress {
-        values: Arc<std::sync::Mutex<Vec<rustx::tools::types::ToolProgress>>>,
+        values: Arc<std::sync::Mutex<Vec<rustx_transcript::tools::types::ToolProgress>>>,
         notified: Arc<tokio::sync::Notify>,
     }
 
-    impl rustx::tools::executor::ProgressReporter for RecordingProgress {
-        fn report(&self, progress: rustx::tools::types::ToolProgress) {
+    impl rustx_host::tools::ProgressReporter for RecordingProgress {
+        fn report(&self, progress: rustx_transcript::tools::types::ToolProgress) {
             self.values.lock().expect("progress lock").push(progress);
             self.notified.notify_one();
         }
@@ -67,7 +67,7 @@ mod unix_tests {
                     ),
                 ]),
             },
-            policy: rustx::tools::types::ToolInvocationPolicy::default(),
+            policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
             selection: None,
             resources: true,
@@ -110,21 +110,21 @@ mod unix_tests {
         let initial_epoch = runtime.change_epoch();
         let mutate = rustx::tools::executor::ToolExecutor::start(
             executor.as_ref(),
-            rustx::tools::types::ToolInvocation {
-                id: rustx::tools::types::ToolInvocationId::Agent {
+            rustx_transcript::tools::types::ToolInvocation {
+                id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                     call_id: rustx::runtime::identity::ToolCallId::new("call"),
                 },
                 tool_id: definitions[mutate_index].0.id.clone(),
                 tool_name: "mutate".to_owned(),
-                mode: rustx::tools::types::ToolInvocationMode::Foreground,
+                mode: rustx_transcript::tools::types::ToolInvocationMode::Foreground,
                 arguments: serde_json::json!({}),
             },
             rustx::tools::executor::ToolExecutionContext::new(
                 runtime_bundle.conversation_id(),
                 None,
-                rustx::runtime::ExecutionCancellation::detached(
-                    rustx::runtime::CancellationSignal::new(),
-                    rustx::runtime::types::CancellationReason::UserRequested,
+                rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+                    rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+                    rustx_transcript::runtime::types::CancellationReason::UserRequested,
                 ),
                 runtime_bundle.workspace(),
                 &progress,
@@ -154,11 +154,11 @@ mod unix_tests {
         let result = mutate.await;
         assert!(matches!(
             result.status,
-            rustx::tools::types::ToolExecutionStatus::Success
+            rustx_transcript::tools::types::ToolExecutionStatus::Success
         ));
         assert!(matches!(
             result.content.first(),
-            Some(rustx::tools::types::ToolResultContent::Text(text)) if text.text == "fixture changed"
+            Some(rustx_transcript::tools::types::ToolResultContent::Text(text)) if text.text == "fixture changed"
         ));
         let slow_index = definitions
             .iter()
@@ -166,24 +166,24 @@ mod unix_tests {
             .expect("slow definition");
         let slow_executor = definitions[slow_index].1.clone();
         let slow_progress = RecordingProgress::default();
-        let slow_cancellation = rustx::runtime::CancellationSignal::new();
+        let slow_cancellation = rustx_transcript::runtime::cancellation::CancellationSignal::new();
         let slow_future = rustx::tools::executor::ToolExecutor::start(
             slow_executor.as_ref(),
-            rustx::tools::types::ToolInvocation {
-                id: rustx::tools::types::ToolInvocationId::Agent {
+            rustx_transcript::tools::types::ToolInvocation {
+                id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                     call_id: rustx::runtime::identity::ToolCallId::new("slow-call"),
                 },
                 tool_id: definitions[slow_index].0.id.clone(),
                 tool_name: "slow".to_owned(),
-                mode: rustx::tools::types::ToolInvocationMode::Foreground,
+                mode: rustx_transcript::tools::types::ToolInvocationMode::Foreground,
                 arguments: serde_json::json!({}),
             },
             rustx::tools::executor::ToolExecutionContext::new(
                 runtime_bundle.conversation_id(),
                 None,
-                rustx::runtime::ExecutionCancellation::detached(
+                rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
                     slow_cancellation.clone(),
-                    rustx::runtime::types::CancellationReason::UserRequested,
+                    rustx_transcript::runtime::types::CancellationReason::UserRequested,
                 ),
                 runtime_bundle.workspace(),
                 &slow_progress,
@@ -200,7 +200,7 @@ mod unix_tests {
         }
         slow_cancellation.cancel();
         let slow_result = slow_future.await;
-        let rustx::tools::types::ToolExecutionStatus::OutcomeUnknown { detail } =
+        let rustx_transcript::tools::types::ToolExecutionStatus::OutcomeUnknown { detail } =
             &slow_result.status
         else {
             panic!(
@@ -250,7 +250,7 @@ mod unix_tests {
         ) -> (
             tempfile::TempDir,
             tempfile::TempDir,
-            rustx::tools::types::ToolExecutionResult,
+            rustx_transcript::tools::types::ToolExecutionResult,
         ) {
             let directory = tempfile::tempdir().expect("fixture directory");
             let workspace = rustx::tools::Workspace::new(directory.path()).expect("workspace");
@@ -284,7 +284,7 @@ mod unix_tests {
                     cwd: None,
                     environment,
                 },
-                policy: rustx::tools::types::ToolInvocationPolicy::default(),
+                policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
                 permissions: None,
                 selection: None,
                 resources: true,
@@ -319,23 +319,23 @@ mod unix_tests {
             let progress = NoProgress;
             let result = rustx::tools::executor::ToolExecutor::start(
                 executor.as_ref(),
-                rustx::tools::types::ToolInvocation {
-                    id: rustx::tools::types::ToolInvocationId::Agent {
+                rustx_transcript::tools::types::ToolInvocation {
+                    id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                         call_id: rustx::runtime::identity::ToolCallId::new(format!(
                             "call-{server_name}"
                         )),
                     },
                     tool_id: definition.id,
                     tool_name: "echo".to_owned(),
-                    mode: rustx::tools::types::ToolInvocationMode::Foreground,
+                    mode: rustx_transcript::tools::types::ToolInvocationMode::Foreground,
                     arguments: serde_json::json!({}),
                 },
                 rustx::tools::executor::ToolExecutionContext::new(
                     tool_runtime.conversation_id(),
                     None,
-                    rustx::runtime::ExecutionCancellation::detached(
-                        rustx::runtime::CancellationSignal::new(),
-                        rustx::runtime::types::CancellationReason::UserRequested,
+                    rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+                        rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+                        rustx_transcript::runtime::types::CancellationReason::UserRequested,
                     ),
                     tool_runtime.workspace(),
                     &progress,
@@ -355,32 +355,32 @@ mod unix_tests {
         }
 
         let (_exact_directory, _exact_artifacts, exact) = Box::pin(invoke(
-            Some(rustx::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES),
+            Some(rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES),
             None,
             "mcp-exact",
         ))
         .await;
         assert_eq!(
             exact.status,
-            rustx::tools::types::ToolExecutionStatus::Success
+            rustx_transcript::tools::types::ToolExecutionStatus::Success
         );
         assert!(exact.managed_output.is_none());
         assert!(exact.truncation.is_none());
         assert!(matches!(
             exact.content.first(),
-            Some(rustx::tools::types::ToolResultContent::Text(text))
-                if text.text.len() == rustx::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES
+            Some(rustx_transcript::tools::types::ToolResultContent::Text(text))
+                if text.text.len() == rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES
         ));
 
         let (_over_directory, over_artifacts, over) = Box::pin(invoke(
-            Some(rustx::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES + 1),
+            Some(rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES + 1),
             None,
             "mcp-over",
         ))
         .await;
         assert_eq!(
             over.status,
-            rustx::tools::types::ToolExecutionStatus::Success
+            rustx_transcript::tools::types::ToolExecutionStatus::Success
         );
         assert_eq!(over.artifacts.len(), 1);
         assert!(
@@ -391,11 +391,13 @@ mod unix_tests {
         );
         assert!(matches!(
             over.managed_output.as_deref(),
-            Some(rustx::tools::types::ManagedOutputContinuation::Unavailable { .. })
+            Some(rustx_transcript::tools::types::ManagedOutputContinuation::Unavailable { .. })
         ));
         assert_eq!(
             over.truncation.as_ref().and_then(|t| t.original_bytes),
-            Some((rustx::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES + 1) as u64)
+            Some(
+                (rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES + 1) as u64
+            )
         );
         let artifacts_files: Vec<String> = std::fs::read_dir(over_artifacts.path())
             .expect("artifacts")
@@ -425,8 +427,8 @@ mod unix_tests {
                 .contains("Full output unavailable")
         );
 
-        let first = rustx::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES / 2;
-        let second = rustx::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES - first;
+        let first = rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES / 2;
+        let second = rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES - first;
         let (_aggregate_directory, _aggregate_artifacts, aggregate) = Box::pin(invoke(
             None,
             Some(&format!("{first},{second}")),
@@ -435,11 +437,11 @@ mod unix_tests {
         .await;
         assert_eq!(
             aggregate.status,
-            rustx::tools::types::ToolExecutionStatus::Success
+            rustx_transcript::tools::types::ToolExecutionStatus::Success
         );
         assert!(matches!(
             aggregate.managed_output.as_deref(),
-            Some(rustx::tools::types::ManagedOutputContinuation::Unavailable { .. })
+            Some(rustx_transcript::tools::types::ManagedOutputContinuation::Unavailable { .. })
         ));
         assert_eq!(
             aggregate.truncation.as_ref().and_then(|t| t.original_bytes),
@@ -449,7 +451,7 @@ mod unix_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn mcp_executor_refuses_background_before_the_remote_call() {
-        use rustx::tools::types::{
+        use rustx_transcript::tools::types::{
             ToolExecutionStatus, ToolInvocation, ToolInvocationId, ToolInvocationMode,
         };
         if rustx::tools::mcp::fixture::serve_if_fixture_mode(FixtureServer::from_env()).await {
@@ -476,7 +478,7 @@ mod unix_tests {
                 )]
                 .into(),
             },
-            policy: rustx::tools::types::ToolInvocationPolicy::default(),
+            policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
             selection: None,
             resources: true,
@@ -521,9 +523,9 @@ mod unix_tests {
                 rustx::tools::executor::ToolExecutionContext::new(
                     tool_runtime.conversation_id(),
                     None,
-                    rustx::runtime::ExecutionCancellation::detached(
-                        rustx::runtime::CancellationSignal::new(),
-                        rustx::runtime::types::CancellationReason::UserRequested,
+                    rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+                        rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+                        rustx_transcript::runtime::types::CancellationReason::UserRequested,
                     ),
                     tool_runtime.workspace(),
                     &NoProgress,
@@ -580,7 +582,7 @@ mod unix_tests {
                 endpoint: format!("http://{address}/mcp"),
                 headers: std::collections::BTreeMap::new(),
             },
-            policy: rustx::tools::types::ToolInvocationPolicy::default(),
+            policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
             selection: None,
             resources: true,
@@ -618,23 +620,23 @@ mod unix_tests {
         let progress = NoProgress;
         let result = rustx::tools::executor::ToolExecutor::start(
             executor.as_ref(),
-            rustx::tools::types::ToolInvocation {
-                id: rustx::tools::types::ToolInvocationId::Agent {
+            rustx_transcript::tools::types::ToolInvocation {
+                id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                     call_id: rustx::runtime::identity::ToolCallId::new("http-call"),
                 },
                 tool_id: rustx::runtime::identity::ToolId::new(rustx::tools::mcp::mcp_tool_id(
                     &server_id, "mutate",
                 )),
                 tool_name: "mutate".to_owned(),
-                mode: rustx::tools::types::ToolInvocationMode::Foreground,
+                mode: rustx_transcript::tools::types::ToolInvocationMode::Foreground,
                 arguments: serde_json::json!({}),
             },
             rustx::tools::executor::ToolExecutionContext::new(
                 runtime_bundle.conversation_id(),
                 None,
-                rustx::runtime::ExecutionCancellation::detached(
-                    rustx::runtime::CancellationSignal::new(),
-                    rustx::runtime::types::CancellationReason::UserRequested,
+                rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+                    rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+                    rustx_transcript::runtime::types::CancellationReason::UserRequested,
                 ),
                 runtime_bundle.workspace(),
                 &progress,
@@ -647,7 +649,7 @@ mod unix_tests {
         .await;
         assert!(matches!(
             result.status,
-            rustx::tools::types::ToolExecutionStatus::Success
+            rustx_transcript::tools::types::ToolExecutionStatus::Success
         ));
         tokio::time::timeout(
             std::time::Duration::from_secs(2),
@@ -674,26 +676,26 @@ mod unix_tests {
             .find(|(definition, _)| definition.name == "slow")
             .map(|(_, executor)| executor.clone())
             .expect("HTTP slow executor");
-        let slow_cancellation = rustx::runtime::CancellationSignal::new();
+        let slow_cancellation = rustx_transcript::runtime::cancellation::CancellationSignal::new();
         let slow_future = rustx::tools::executor::ToolExecutor::start(
             slow_executor.as_ref(),
-            rustx::tools::types::ToolInvocation {
-                id: rustx::tools::types::ToolInvocationId::Agent {
+            rustx_transcript::tools::types::ToolInvocation {
+                id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                     call_id: rustx::runtime::identity::ToolCallId::new("http-slow"),
                 },
                 tool_id: rustx::runtime::identity::ToolId::new(rustx::tools::mcp::mcp_tool_id(
                     &server_id, "slow",
                 )),
                 tool_name: "slow".to_owned(),
-                mode: rustx::tools::types::ToolInvocationMode::Foreground,
+                mode: rustx_transcript::tools::types::ToolInvocationMode::Foreground,
                 arguments: serde_json::json!({}),
             },
             rustx::tools::executor::ToolExecutionContext::new(
                 runtime_bundle.conversation_id(),
                 None,
-                rustx::runtime::ExecutionCancellation::detached(
+                rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
                     slow_cancellation.clone(),
-                    rustx::runtime::types::CancellationReason::UserRequested,
+                    rustx_transcript::runtime::types::CancellationReason::UserRequested,
                 ),
                 runtime_bundle.workspace(),
                 &progress,
@@ -710,7 +712,7 @@ mod unix_tests {
         }
         slow_cancellation.cancel();
         let slow_result = slow_future.await;
-        let rustx::tools::types::ToolExecutionStatus::OutcomeUnknown { detail } =
+        let rustx_transcript::tools::types::ToolExecutionStatus::OutcomeUnknown { detail } =
             &slow_result.status
         else {
             panic!(
@@ -768,7 +770,7 @@ mod unix_tests {
                     ),
                 ]),
             },
-            policy: rustx::tools::types::ToolInvocationPolicy::default(),
+            policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
             selection: None,
             resources: true,
@@ -949,7 +951,7 @@ mod unix_tests {
         marker: &std::path::Path,
     ) -> (
         Arc<rustx::tools::mcp::McpServerRuntime>,
-        rustx::tools::types::ToolDefinition,
+        rustx_transcript::tools::types::ToolDefinition,
         Arc<dyn rustx::tools::executor::ToolExecutor>,
     ) {
         let workspace = rustx::tools::Workspace::new(workspace_dir.path()).expect("workspace");
@@ -968,7 +970,7 @@ mod unix_tests {
                     (DANGLING_MARKER_ENV.to_owned(), marker.display().to_string()),
                 ]),
             },
-            policy: rustx::tools::types::ToolInvocationPolicy::default(),
+            policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
             selection: None,
             resources: true,
@@ -994,13 +996,13 @@ mod unix_tests {
     }
 
     async fn execute_dangling_echo(
-        definition: &rustx::tools::types::ToolDefinition,
+        definition: &rustx_transcript::tools::types::ToolDefinition,
         executor: &dyn rustx::tools::executor::ToolExecutor,
         workspace_dir: &tempfile::TempDir,
         conversation: &str,
         call_id: &str,
-        cancellation: rustx::runtime::CancellationSignal,
-    ) -> rustx::tools::types::ToolExecutionResult {
+        cancellation: rustx_transcript::runtime::cancellation::CancellationSignal,
+    ) -> rustx_transcript::tools::types::ToolExecutionResult {
         let artifacts_dir = tempfile::tempdir().expect("artifacts");
         let bundle = rustx::tools::runtime::ConversationToolRuntime::new(
             crate::common::identity::child_conversation_id(conversation),
@@ -1011,21 +1013,21 @@ mod unix_tests {
         let progress = NoProgress;
         rustx::tools::executor::ToolExecutor::start(
             executor,
-            rustx::tools::types::ToolInvocation {
-                id: rustx::tools::types::ToolInvocationId::Agent {
+            rustx_transcript::tools::types::ToolInvocation {
+                id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                     call_id: rustx::runtime::identity::ToolCallId::new(call_id),
                 },
                 tool_id: definition.id.clone(),
                 tool_name: "echo".to_owned(),
-                mode: rustx::tools::types::ToolInvocationMode::Foreground,
+                mode: rustx_transcript::tools::types::ToolInvocationMode::Foreground,
                 arguments: serde_json::json!({}),
             },
             rustx::tools::executor::ToolExecutionContext::new(
                 bundle.conversation_id(),
                 None,
-                rustx::runtime::ExecutionCancellation::detached(
+                rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
                     cancellation,
-                    rustx::runtime::types::CancellationReason::UserRequested,
+                    rustx_transcript::runtime::types::CancellationReason::UserRequested,
                 ),
                 bundle.workspace(),
                 &progress,
@@ -1057,14 +1059,15 @@ mod unix_tests {
             &workspace_dir,
             "mcp-dangling-close",
             "dangling-close",
-            rustx::runtime::CancellationSignal::new(),
+            rustx_transcript::runtime::cancellation::CancellationSignal::new(),
         )
         .await;
         assert!(
             marker.exists(),
             "the tools/call request provably crossed the wire before the close"
         );
-        let rustx::tools::types::ToolExecutionStatus::OutcomeUnknown { detail } = &result.status
+        let rustx_transcript::tools::types::ToolExecutionStatus::OutcomeUnknown { detail } =
+            &result.status
         else {
             panic!(
                 "a post-dispatch transport close is an unknown outcome, got {:?}",

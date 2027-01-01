@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { CheckpointPage, ViewSources } from '../../protocol/app-server/v108';
+import type { CheckpointPage, ViewSources } from '../../protocol/app-server/v109';
 import { Trajectory } from '../src/app/trajectory/Trajectory';
 import { refreshTrace } from '../src/client/trace';
 import { workflowTraceFixture } from './workflow-trace-fixture';

@@ -1,6 +1,6 @@
 use super::*;
-use crate::runtime::ApprovalMode;
-use crate::runtime::conversation_runtime::NativeAttemptOutcome;
+use crate::runtime::driver::NativeAttemptOutcome;
+use rustx_declarations::runtime::permission::mode::ExecutionPermissionMode as ApprovalMode;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
@@ -21,7 +21,7 @@ async fn turn(client: &AppServerConnection, target: &AttachmentTarget, text: &st
         70,
         Method::TurnStart {
             input_id: uuid::Uuid::new_v4().to_string(),
-            target: target.clone(),
+            target: target.input_target(),
             content: wire_text(text),
         },
     )
@@ -190,13 +190,14 @@ async fn peer_answer_withholds_observation_after_transient_revocation() {
         let f = Fixture::with_tool(Some("session")).await;
         let (stop, driver) = start_driver(&f).await;
         let agent = f.manager.fleet_manager();
-        let product = agent.catalog.lock().await.product.clone();
         let owner = &f.sessions[0];
         let other = &f.sessions[1];
-        let caller = agent
-            .peer_authority(&product, &owner.id, &owner.active_conversation_id)
+        let Some(crate::local_runtime::peer::Grant::Session(caller)) = agent
+            .collaboration_grant(&owner.id, &owner.active_conversation_id)
             .unwrap()
-            .unwrap();
+        else {
+            panic!("expected session grant")
+        };
         let address = agent
             .peer_status(&other.id, vec![])
             .await

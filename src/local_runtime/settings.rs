@@ -1,5 +1,5 @@
 //! Revision and persistent writer-lock primitives shared by CFG3 source authoring.
-use crate::runtime_client::types::RuntimeClientError;
+use crate::session_view::types::ViewError;
 use nix::fcntl::OFlag;
 use nix::sys::stat::Mode;
 use sha2::{Digest, Sha256};
@@ -9,12 +9,12 @@ use std::io::Write;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
-fn failure(message: &str) -> RuntimeClientError {
-    RuntimeClientError::InvalidRequest {
+fn failure(message: &str) -> ViewError {
+    ViewError::InvalidRequest {
         message: message.into(),
     }
 }
-fn io_failure(error: &std::io::Error) -> RuntimeClientError {
+fn io_failure(error: &std::io::Error) -> ViewError {
     report_io_failure("read_source", error);
     failure(
         "authored source I/O failed before publication; inspect document permissions and retry after reading its revision",
@@ -185,7 +185,7 @@ pub(super) fn lock_document(target: &Path) -> std::io::Result<File> {
 ///
 /// A `rustx.toml` source is read through its physically admitted directory
 /// instead ([`read_source`], [`SourceDirectory::read`]).
-pub(super) fn read_document(path: &Path) -> Result<Option<Vec<u8>>, RuntimeClientError> {
+pub(super) fn read_document(path: &Path) -> Result<Option<Vec<u8>>, ViewError> {
     read_opened(
         OpenOptions::new()
             .read(true)
@@ -195,7 +195,7 @@ pub(super) fn read_document(path: &Path) -> Result<Option<Vec<u8>>, RuntimeClien
     )
 }
 
-pub(super) fn read_source(document: &Path) -> Result<Option<Vec<u8>>, RuntimeClientError> {
+pub(super) fn read_source(document: &Path) -> Result<Option<Vec<u8>>, ViewError> {
     AdmittedSource::admit(document)
         .map_err(|error| io_failure(&error))?
         .reread()
@@ -205,7 +205,7 @@ pub(super) fn read_source(document: &Path) -> Result<Option<Vec<u8>>, RuntimeCli
         })
 }
 
-fn redirected() -> RuntimeClientError {
+fn redirected() -> ViewError {
     failure("authored source directory was replaced or redirected; rustX never follows it")
 }
 
@@ -218,7 +218,7 @@ pub(super) struct AdmittedSource {
 pub(super) enum SourceReread {
     Redirected,
     Unadmitted(std::io::Error),
-    Unreadable(RuntimeClientError),
+    Unreadable(ViewError),
 }
 
 impl AdmittedSource {
@@ -247,7 +247,7 @@ impl AdmittedSource {
     /// The document's bytes through the admitted directory, unconfirmed:
     /// absent is `None`; a symlink, FIFO or other non-regular entry is
     /// refused without its target being opened.
-    pub(super) fn read(&self) -> Result<Option<Vec<u8>>, RuntimeClientError> {
+    pub(super) fn read(&self) -> Result<Option<Vec<u8>>, ViewError> {
         self.directory
             .as_ref()
             .map_or(Ok(None), |directory| directory.read(self.name()))
@@ -296,10 +296,7 @@ impl AdmittedSource {
 /// and without blocking: absent is `None`; a symlink, FIFO, directory or
 /// other non-regular file is refused. Everything is checked and read on the
 /// opened descriptor itself.
-fn read_opened(
-    opened: std::io::Result<File>,
-    limit: u64,
-) -> Result<Option<Vec<u8>>, RuntimeClientError> {
+fn read_opened(opened: std::io::Result<File>, limit: u64) -> Result<Option<Vec<u8>>, ViewError> {
     let not_regular = || failure("authored source must be a regular file, not a symlink");
     let file = match opened {
         Ok(file) => file,
@@ -467,7 +464,7 @@ impl SourceDirectory {
 
     /// Read `name` in this directory: absent is `None`; a symlink, FIFO or
     /// other non-regular file is refused, as [`read_document`] refuses it.
-    pub(super) fn read(&self, name: &OsStr) -> Result<Option<Vec<u8>>, RuntimeClientError> {
+    pub(super) fn read(&self, name: &OsStr) -> Result<Option<Vec<u8>>, ViewError> {
         #[cfg(test)]
         reads::opening(&self.path.join(name));
         read_opened(

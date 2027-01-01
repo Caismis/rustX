@@ -85,9 +85,9 @@ Reopen copies in fresh server processes:
 
 ## Durable write-path structural counters
 
-Measurement: `cargo test --release --locked -p rustx-durable warmed_turn_write_work_is_fixed -- --nocapture`.
+Measurement: `cargo test --release --locked -p rustx-session warmed_turn_write_work_is_fixed -- --nocapture`.
 
-- Input fixture aggregate SHA-256: `c20953371ca31a77cd410d270dfb4eaf5024a949de28ee5429700fa28ce8102d` over `crates/rustx-durable/src/sqlite/turn_write_work_tests.rs` and `Cargo.lock`.
+- Input fixture aggregate SHA-256: `c20953371ca31a77cd410d270dfb4eaf5024a949de28ee5429700fa28ce8102d` over `crates/rustx-session/src/sqlite/turn_write_work_tests.rs` and `Cargo.lock`.
 - Test binary SHA-256: `da4a1050bacd614507be2afdaa91af0d474fb674e8f1e44ee791da05b842a688`.
 - Concurrency/load: one single-threaded deterministic unit test; no other benchmark ran concurrently.
 - Samples: 1 accepted run; result `1 passed`, finished in 0.21 s. These are exact structural counters, not wall-clock measurements, so median and worst are the same counter vector.

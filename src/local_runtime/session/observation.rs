@@ -4,14 +4,14 @@ use super::projection::validate_page_limit;
 use super::{
     LineageSide, SessionCatalog, SessionError, SessionId, SessionNodeId, SessionNodeOrigin,
 };
-use crate::{
-    conversation::SurfaceRevision,
-    observation::content::CanonicalContentLocator,
-    runtime::identity::{ConversationId, MessageId},
-};
 use base64::Engine as _;
+use rustx_session::working_set::SurfaceRevision;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use {
+    crate::runtime::identity::{ConversationId, MessageId},
+    rustx_observation::content::CanonicalContentLocator,
+};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SessionNodeObservation {
     pub ordinal: u64,
@@ -68,8 +68,8 @@ pub struct SessionNodeValueChunk {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SessionUserMessageBoundaryObservation {
     pub surface_revision: SurfaceRevision,
-    pub locator: crate::observation::content::CanonicalContentLocator,
-    pub message: Option<crate::message::types::UserMessageBlock>,
+    pub locator: rustx_observation::content::CanonicalContentLocator,
+    pub message: Option<rustx_transcript::message::types::UserMessageBlock>,
     pub block_count: u64,
     pub content: Vec<crate::observation::cut::ContentBinding>,
     pub collections: Vec<crate::observation::cut::CollectionFrontier>,
@@ -123,6 +123,7 @@ impl SessionCatalog {
         session_id: &SessionId,
     ) -> BTreeMap<SessionNodeId, MessageVersionCut> {
         self.document.sessions[session_id]
+            .tree
             .nodes
             .values()
             .filter_map(|node| {
@@ -280,7 +281,7 @@ pub(super) fn node_index(
         .sessions
         .iter()
         .map(|(id, session)| {
-            let mut nodes: Vec<_> = session.nodes.values().collect();
+            let mut nodes: Vec<_> = session.tree.nodes.values().collect();
             nodes.sort_by_key(|node| node.ordinal);
             (
                 id.clone(),
@@ -296,10 +297,10 @@ mod tests {
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
     async fn trace_crosses_256_empty_forks_and_routes_the_original_detail_and_cut() {
-        use crate::durable::{JournalStore, SqliteConversationStore};
-        use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
         use crate::local_runtime::session_controller::SessionController;
         use crate::runtime::identity::{AttemptId, EventId};
+        use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
+        use rustx_session::Session;
         let (root, catalog, _) = super::super::tests::open_catalog();
         let id = catalog.document.sessions.keys().next().unwrap().clone();
         let (source, settings) = catalog.lineage(&id, None).unwrap();
@@ -307,12 +308,10 @@ mod tests {
         let controller = SessionController::open(root.path()).unwrap();
         let selected = controller.create_session(settings).await.unwrap().session;
         let access = controller.acquire_session(&id, None).await.unwrap();
-        let store =
-            SqliteConversationStore::open(source.conversation_id.clone(), &access.database_path)
-                .unwrap();
+        let store = Session::open(source.conversation_id.clone(), &access.database_path).unwrap();
         let attempt = AttemptId::new("ancestor");
         store
-            .append_event(RuntimeEventEnvelope {
+            .append_fixture_event(RuntimeEventEnvelope {
                 event_id: EventId::new("ancestor-start"),
                 sequence: 0,
                 conversation_id: source.conversation_id.clone(),
@@ -330,7 +329,7 @@ mod tests {
         drop(access);
         let mut catalog = controller.catalog.lock().await;
         let session = catalog.document.sessions.get_mut(&selected.id).unwrap();
-        let mut child = session.nodes[&selected.active_node].clone();
+        let mut child = session.tree.nodes[&selected.active_node].clone();
         let mut parent = source.id.clone();
         for ordinal in 2..=258 {
             let mut node = child.clone();
@@ -355,7 +354,7 @@ mod tests {
                 side: LineageSide::Before,
             };
             parent = node.id.clone();
-            session.nodes.insert(node.id.clone(), node);
+            session.tree.nodes.insert(node.id.clone(), node);
         }
         drop(catalog);
         let (_, first) = controller
@@ -391,6 +390,7 @@ mod tests {
             .sessions
             .get_mut(&selected.id)
             .unwrap()
+            .tree
             .nodes
             .get_mut(&child.id)
             .unwrap();
@@ -408,9 +408,9 @@ mod tests {
 
     #[tokio::test]
     async fn exact_tool_location_crosses_more_than_one_page_of_empty_forks() {
-        use crate::durable::{CanonicalStore, SqliteConversationStore};
         use crate::local_runtime::session_controller::{SessionController, TraceFilter};
-        use crate::runtime_client::trace::{TRACE_PAGE_LIMIT, TraceToolLocator};
+        use crate::session_view::trace::{TRACE_PAGE_LIMIT, TraceToolLocator};
+        use rustx_session::Session;
 
         let (root, catalog, _) = super::super::tests::open_catalog();
         let id = catalog.document.sessions.keys().next().unwrap().clone();
@@ -418,21 +418,19 @@ mod tests {
         drop(catalog);
         let controller = SessionController::open(root.path()).unwrap();
         let access = controller.acquire_session(&id, None).await.unwrap();
-        let store =
-            SqliteConversationStore::open(source.conversation_id.clone(), &access.database_path)
-                .unwrap();
-        crate::durable::sqlite::append_completed_turns(&store, 0, 2, true);
+        let store = Session::open(source.conversation_id.clone(), &access.database_path).unwrap();
+        rustx_session::sqlite::append_completed_turns(&store, 0, 2, true);
         let messages = store.load_canonical().unwrap();
         let revision = store.load_head().unwrap().revision;
         drop((store, access));
         let selected = controller
-            .fork_session(&id, None, revision, messages[4].id())
+            .fork_session(uuid::Uuid::new_v4(), &id, None, revision, messages[4].id())
             .await
             .unwrap()
             .session;
         let mut catalog = controller.catalog.lock().await;
         let session = catalog.document.sessions.get_mut(&selected.id).unwrap();
-        let child = session.nodes[&selected.active_node].clone();
+        let child = session.tree.nodes[&selected.active_node].clone();
         let mut parent = source.id.clone();
         for ordinal in 2..=258 {
             let mut node = child.clone();
@@ -457,14 +455,14 @@ mod tests {
                 *source_journal_through = 0;
             }
             parent = node.id.clone();
-            session.nodes.insert(node.id.clone(), node);
+            session.tree.nodes.insert(node.id.clone(), node);
         }
         drop(catalog);
 
         let locator = TraceToolLocator {
-            occurrence: crate::observation::tool::RuntimeClientToolOccurrence {
+            occurrence: crate::observation::tool::ViewToolOccurrence {
                 locator: CanonicalContentLocator::ByLedgerPosition { position: 2 },
-                block_index: crate::message::types::ContentBlockIndex::new(0),
+                block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
             },
             call_id: None,
             tool_id: None,
@@ -491,18 +489,23 @@ mod tests {
 
     #[test]
     fn t13_t15_catalog_node_headers_and_immutable_range_reads_are_bounded() {
-        let (root, mut catalog, _) = super::super::tests::open_catalog();
+        use rustx_observation::content::CanonicalContentLocator;
+        let (root, catalog, _) = super::super::tests::open_catalog();
         let session_id = catalog.document.sessions.keys().next().unwrap().clone();
-        let source_node = catalog.document.sessions[&session_id].active_node.clone();
+        let source_node = catalog.document.sessions[&session_id]
+            .tree
+            .active_node
+            .clone();
         let mut next = catalog.document.clone();
         let original = "é\\\"".repeat(300_000);
+        let session = next.sessions.get_mut(&session_id).unwrap();
         for index in 0_u64..65 {
             let ordinal = next.next_node_ordinal;
             next.next_node_ordinal += 1;
             let suffix = format!("00000000-0000-7000-8000-{:012x}", 1000 + index);
             let id = SessionNodeId::new(format!("node_{suffix}"));
             let conversation_id = ConversationId::new(format!("conv_{suffix}"));
-            next.sessions.get_mut(&session_id).unwrap().nodes.insert(
+            session.tree.nodes.insert(
                 id.clone(),
                 super::super::SessionNode {
                     start_hooks: false,
@@ -524,37 +527,22 @@ mod tests {
                         } else {
                             "x".repeat(70_000)
                         }),
-                        source_locator:
-                            crate::observation::content::CanonicalContentLocator::ByLedgerPosition {
-                                position: index + 1,
-                            },
+                        source_locator: CanonicalContentLocator::ByLedgerPosition {
+                            position: index + 1,
+                        },
                         side: LineageSide::Before,
                     },
                 },
             );
         }
-        catalog.commit(next).unwrap();
+        session.tree.revision += 1;
+        session
+            .install_tree(&catalog.database_path(&session_id))
+            .unwrap();
         drop(catalog);
         let catalog = SessionCatalog::open_existing(root.path()).unwrap().unwrap();
         std::fs::rename(&catalog.path, catalog.path.with_extension("parked")).unwrap();
-        let (mut offset, mut count) = (0, 0);
-        loop {
-            let (nodes, next) = catalog.observe_tree(&session_id, offset, 32).unwrap();
-            assert!(nodes.len() <= 32);
-            assert!(serde_json::to_vec(&nodes).unwrap().len() < 65_536);
-            assert!(nodes.iter().all(|node| !matches!(
-                &node.origin,
-                SessionNodeOriginObservation::Fork {
-                    source_message: Some(_),
-                    ..
-                }
-            )));
-            count += nodes.len();
-            let Some(next) = next else { break };
-            assert!(next > offset);
-            offset = next;
-        }
-        assert_eq!(count, 66);
+        assert_catalog_pages(&catalog, &session_id);
         let node_id = SessionNodeId::new("node_00000000-0000-7000-8000-0000000003e8");
         let node = catalog.observe_node(&session_id, &node_id).unwrap();
         let SessionNodeOriginObservation::Fork {
@@ -589,5 +577,26 @@ mod tests {
                 .node_value_read(&reference, reference.readable_end + 1, 1)
                 .is_err()
         );
+    }
+
+    fn assert_catalog_pages(catalog: &SessionCatalog, session_id: &SessionId) {
+        let (mut offset, mut count) = (0, 0);
+        loop {
+            let (nodes, next) = catalog.observe_tree(session_id, offset, 32).unwrap();
+            assert!(nodes.len() <= 32);
+            assert!(serde_json::to_vec(&nodes).unwrap().len() < 65_536);
+            assert!(nodes.iter().all(|node| !matches!(
+                &node.origin,
+                SessionNodeOriginObservation::Fork {
+                    source_message: Some(_),
+                    ..
+                }
+            )));
+            count += nodes.len();
+            let Some(next) = next else { break };
+            assert!(next > offset);
+            offset = next;
+        }
+        assert_eq!(count, 66);
     }
 }

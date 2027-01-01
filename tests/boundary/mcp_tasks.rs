@@ -18,20 +18,8 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use crate::durable::TranscriptCursor;
-use crate::events::RuntimeEventEnvelope;
-use crate::events::interaction::{
-    AnswerSpecification, OptionAnswer, OptionSpecification, QuestionSpecification,
-    QuestionnaireAnswer, QuestionnaireAnswerEntry, QuestionnaireResponse, QuestionnaireSubmission,
-};
 use crate::local_runtime::session_runtime_manager::StandaloneExecution;
 use crate::runtime::identity::{AttemptId, ConversationId, InteractionId, McpServerId, ToolCallId};
-use crate::runtime::interaction::{
-    InteractionCoordinator, InteractionObserver, InteractionRequest, InteractionResponse,
-    QuestionnaireRequester, RecordingInteractionAudit,
-};
-use crate::runtime::types::{CancellationReason, ConversationLifecycle};
-use crate::tools::executor::{ProgressReporter, ToolExecutionContext, ToolExecutor};
 use crate::tools::mcp::fixture::tasks::{
     CANCEL_TASK, GET_TASK, TASK_CANCELLED_TOOL, TASK_EMPTY_INPUT_TOOL, TASK_FAILED_TOOL,
     TASK_FOREIGN_TOOL, TASK_FOREVER_TOOL, TASK_INPUT_LIMIT_TOOL, TASK_INPUT_TOOL, TASK_MRTR_TOOL,
@@ -48,11 +36,29 @@ use crate::tools::mcp::{
     McpInvalidationState, McpServerBinding, McpServerRuntime, McpTransportConfig,
 };
 use crate::tools::runtime::ConversationToolRuntime;
-use crate::tools::types::{
+use crate::tools::workspace::Workspace;
+use rustx_events::interaction::{
+    AnswerSpecification, OptionAnswer, OptionSpecification, QuestionSpecification,
+    QuestionnaireAnswer, QuestionnaireAnswerEntry, QuestionnaireResponse, QuestionnaireSubmission,
+};
+use rustx_events::types::RuntimeEventEnvelope;
+use rustx_transcript::durable::canonical::TranscriptCursor;
+use rustx_transcript::runtime::types::{CancellationReason, ConversationLifecycle};
+use rustx_transcript::tools::types::{
     ToolExecutionResult, ToolExecutionStatus, ToolInvocation, ToolInvocationId, ToolInvocationMode,
     ToolInvocationPolicy, ToolProgress,
 };
-use crate::tools::workspace::Workspace;
+use {
+    crate::runtime::interaction::{
+        InteractionCoordinator, InteractionObserver, QuestionnaireRequester,
+        RecordingInteractionAudit,
+    },
+    rustx_events::runtime::interaction::{InteractionRequest, InteractionResponse},
+};
+use {
+    crate::tools::executor::{ToolExecutionContext, ToolExecutor},
+    rustx_host::tools::ProgressReporter,
+};
 
 use crate::runtime::inbound::ConversationInboundMailbox;
 use crate::tools::background::{
@@ -99,7 +105,7 @@ impl InteractionObserver for PendingSink {
     fn on_settled(
         &self,
         _id: &InteractionId,
-        _outcome: &crate::runtime::interaction::InteractionOutcome,
+        _outcome: &rustx_events::runtime::interaction::InteractionOutcome,
         _audit: Option<&(RuntimeEventEnvelope, TranscriptCursor)>,
         _proof: &crate::runtime::interaction::PendingHeadProof,
     ) {
@@ -117,7 +123,7 @@ struct Harness {
     audit: Arc<RecordingInteractionAudit>,
     pending: tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<InteractionRequest>>,
     observations: PathBuf,
-    owner: crate::agent::cancellation::AgentCancellation,
+    owner: rustx_host::cancellation::AgentCancellation,
 }
 
 #[derive(Default)]
@@ -262,7 +268,7 @@ impl Harness {
             audit,
             pending: tokio::sync::Mutex::new(pending),
             observations,
-            owner: crate::agent::cancellation::AgentCancellation::new(
+            owner: rustx_host::cancellation::AgentCancellation::new(
                 CancellationReason::UserRequested,
             ),
         }
@@ -400,20 +406,21 @@ impl Harness {
 
 fn questionnaire_of(
     request: &InteractionRequest,
-) -> crate::events::interaction::QuestionnaireSpecification {
+) -> rustx_events::interaction::QuestionnaireSpecification {
     match &request.kind {
-        crate::runtime::interaction::InteractionKind::Questionnaire { questionnaire, .. } => {
-            questionnaire.clone()
-        }
+        rustx_events::runtime::interaction::InteractionKind::Questionnaire {
+            questionnaire,
+            ..
+        } => questionnaire.clone(),
         other => panic!("a task input request publishes a Questionnaire, got {other:?}"),
     }
 }
 
-fn requester_of(request: &InteractionRequest) -> crate::events::interaction::InteractionRequester {
+fn requester_of(request: &InteractionRequest) -> rustx_events::interaction::InteractionRequester {
     match &request.kind {
-        crate::runtime::interaction::InteractionKind::Questionnaire { requester, .. } => {
-            requester.clone()
-        }
+        rustx_events::runtime::interaction::InteractionKind::Questionnaire {
+            requester, ..
+        } => requester.clone(),
         other => panic!("a task input request publishes a Questionnaire, got {other:?}"),
     }
 }
@@ -451,7 +458,9 @@ fn text(result: &ToolExecutionResult) -> String {
         .content
         .iter()
         .filter_map(|content| match content {
-            crate::tools::types::ToolResultContent::Text(text) => Some(text.text.clone()),
+            rustx_transcript::tools::types::ToolResultContent::Text(text) => {
+                Some(text.text.clone())
+            }
             _ => None,
         })
         .collect::<Vec<_>>()
@@ -730,7 +739,7 @@ async fn task_input_uses_the_existing_questionnaire_owner() {
     let requester = requester_of(&request);
     assert_eq!(
         requester.origin,
-        crate::tools::types::ToolOrigin::Mcp {
+        rustx_transcript::tools::types::ToolOrigin::Mcp {
             server_id: McpServerId::new(&harness.server),
             source: None,
             annotations: None,
@@ -1006,7 +1015,7 @@ async fn a_contradictory_input_required_task_fails_deterministically() {
     assert_eq!(harness.coordinator.pending_count(), 0);
     assert_eq!(
         harness.audit.events(),
-        [] as [crate::events::types::RuntimeEvent; 0]
+        [] as [rustx_events::types::RuntimeEvent; 0]
     );
     assert_eq!(harness.observed_method(CANCEL_TASK).len(), 1);
     harness.shutdown().await;
@@ -1034,7 +1043,7 @@ async fn task_sampling_is_refused_without_publishing_anything() {
     assert_eq!(harness.coordinator.pending_count(), 0);
     assert_eq!(
         harness.audit.events(),
-        [] as [crate::events::types::RuntimeEvent; 0]
+        [] as [rustx_events::types::RuntimeEvent; 0]
     );
     assert_eq!(
         harness.observed_method(UPDATE_TASK),
@@ -1286,8 +1295,7 @@ async fn a_background_invocation_cannot_start_a_remote_task() {
                 artifacts.join("tool-output"),
             )
             .expect("managed tool output"),
-            clock: Arc::new(crate::runtime::SystemClock),
-            event_sink: None,
+            clock: Arc::new(rustx_transcript::runtime::types::SystemClock),
         },
     );
     let executor: Arc<dyn ToolExecutor> = Arc::new(crate::tools::mcp::McpToolExecutor::new(
@@ -1311,7 +1319,10 @@ async fn a_background_invocation_cannot_start_a_remote_task() {
         )
         .expect("the background dispatch prepares");
     let BackgroundDispatchOutcome::Accepted { execution_id, .. } = registry
-        .commit_dispatch(prepared, &crate::runtime::CancellationSignal::new())
+        .commit_dispatch(
+            prepared,
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+        )
         .expect("the background dispatch commits")
     else {
         panic!("accepted");
@@ -1334,7 +1345,7 @@ async fn a_background_invocation_cannot_start_a_remote_task() {
     assert_eq!(harness.coordinator.pending_count(), 0);
     assert_eq!(
         harness.audit.events(),
-        [] as [crate::events::types::RuntimeEvent; 0]
+        [] as [rustx_events::types::RuntimeEvent; 0]
     );
     harness.shutdown().await;
 }
@@ -1361,7 +1372,7 @@ async fn a_task_asking_a_detached_execution_for_a_human_fails_honestly() {
     assert_eq!(harness.coordinator.pending_count(), 0);
     assert_eq!(
         harness.audit.events(),
-        [] as [crate::events::types::RuntimeEvent; 0]
+        [] as [rustx_events::types::RuntimeEvent; 0]
     );
     assert_eq!(
         harness.observed_method(UPDATE_TASK),
@@ -1475,8 +1486,7 @@ async fn cancellation_releases_the_in_flight_http_task_request() {
         directory.path().join("artifacts"),
     )
     .expect("tool runtime");
-    let owner =
-        crate::agent::cancellation::AgentCancellation::new(CancellationReason::UserRequested);
+    let owner = rustx_host::cancellation::AgentCancellation::new(CancellationReason::UserRequested);
     let progress = RecordingProgress::default();
     let executor =
         crate::tools::mcp::McpToolExecutor::new(Arc::clone(&runtime), server.control.task());
@@ -1678,7 +1688,7 @@ async fn correlated_completion_after_frontier_outranks_cancellation() {
     );
     assert_eq!(
         progress.reported(),
-        [] as [crate::tools::types::ToolProgress; 0]
+        [] as [rustx_transcript::tools::types::ToolProgress; 0]
     );
     harness.shutdown().await;
 }

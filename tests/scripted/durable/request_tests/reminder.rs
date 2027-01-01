@@ -1,11 +1,14 @@
 use super::*;
-use crate::context::contribution::ContributionStart;
-use crate::context::{ContributionOpportunities, ContributorGeneration, PostToolBatchOpportunity};
 use crate::runtime::identity::{ContextContributorIdentity, NativeContextContributor};
 use crate::scripted_suites::support::context::{checkpoint_commit_fixture, checkpoint_fixture};
+use rustx_model::context::contribution::ContributionStart;
+use {
+    rustx_model::context::contribution::{ContributionOpportunities, PostToolBatchOpportunity},
+    rustx_transcript::context::assembly::ContributorGeneration,
+};
 
 fn refresh_snapshot(
-    store: &SqliteConversationStore,
+    store: &Session,
     previous: &RequestSnapshot,
     ordinal: u32,
     id: &str,
@@ -14,8 +17,10 @@ fn refresh_snapshot(
     let message_id = MessageId::new(id);
     let message = MessageBlock::User(UserMessageBlock {
         id: message_id.clone(),
-        content: crate::context::assembly::permission_reminder_content(
-            &crate::runtime::permission::permission_reminder_text(previous.permission_mode),
+        content: rustx_transcript::context::assembly::permission_reminder_content(
+            &rustx_transcript::runtime::permission::reminder::permission_reminder_text(
+                previous.permission_mode,
+            ),
         ),
         source: UserSource::Runtime,
         kind: InboundKind::Context(ContextKind::NativeEnvironment),
@@ -25,8 +30,9 @@ fn refresh_snapshot(
     snapshot.identity.retry_number = ordinal;
     snapshot.request_id = snapshot.identity.request_id();
     snapshot.provisional_message_id = snapshot.identity.provisional_message_id();
-    snapshot.canonical_frontier =
-        crate::context::resources::LedgerFrontier(store.load_head().unwrap().revision.next().get());
+    snapshot.canonical_frontier = rustx_model::context::resources::LedgerFrontier(
+        store.load_head().unwrap().revision.next().get(),
+    );
     snapshot.request_context_ids = vec![message_id.clone()];
     if !snapshot
         .context_generation
@@ -52,14 +58,16 @@ fn refresh_snapshot(
             fresh_inbound: None,
             post_tool_batch: Some(PostToolBatchOpportunity {}),
         },
-        post_tool_batch_anchor: Some(crate::durable::TranscriptCursor::new(1)),
+        post_tool_batch_anchor: Some(rustx_transcript::durable::canonical::TranscriptCursor::new(
+            1,
+        )),
     });
     freeze_test_input(store, &mut snapshot, std::slice::from_ref(&message));
     (snapshot, message)
 }
 
 fn assert_rearm_rejects_other_retry_context(
-    store: &SqliteConversationStore,
+    store: &Session,
     snapshot: &RequestSnapshot,
     reminder: &MessageBlock,
 ) {
@@ -99,13 +107,16 @@ fn reminder_rearm_retries_preserve_receipts_and_atomic_start_reconstruction() {
         vec![ordinary.id().clone()],
     );
     original.contributions[0].opportunities.post_tool_batch = Some(PostToolBatchOpportunity {});
-    original.contributions[0].post_tool_batch_anchor =
-        Some(crate::durable::TranscriptCursor::new(1));
+    original.contributions[0].post_tool_batch_anchor = Some(
+        rustx_transcript::durable::canonical::TranscriptCursor::new(1),
+    );
     freeze_test_input(&store, &mut original, std::slice::from_ref(&ordinary));
+    store.open_request_turn(&original).unwrap();
     store
         .commit_model_turn_start(std::slice::from_ref(&ordinary), &original, Utc::now())
         .unwrap();
 
+    store.fail_request_for_retry(&original).unwrap();
     let (without_checkpoint, reminder) = refresh_snapshot(&store, &original, 1, "refresh-1");
     assert!(
         store
@@ -124,7 +135,7 @@ fn reminder_rearm_retries_preserve_receipts_and_atomic_start_reconstruction() {
         .commit_projection(checkpoint_commit_fixture(
             &store,
             checkpoint_fixture(&store, "reminder-checkpoint-1", 1, "short summary"),
-            None,
+            Some(original.identity.attempt_id.clone()),
         ))
         .unwrap();
     let (first, reminder) = refresh_snapshot(&store, &original, 1, "refresh-1");
@@ -144,12 +155,10 @@ fn reminder_rearm_retries_preserve_receipts_and_atomic_start_reconstruction() {
     store
         .commit_model_turn_start(std::slice::from_ref(&reminder), &first, Utc::now())
         .unwrap();
-    assert_eq!(
+    assert!(
         store
             .commit_model_turn_start(std::slice::from_ref(&reminder), &first, Utc::now(),)
-            .unwrap()
-            .disposition,
-        ModelTurnStartCommitDisposition::IdempotentReplay
+            .is_err()
     );
     assert_eq!(first.contributions[0], original.contributions[0]);
 
@@ -158,18 +167,20 @@ fn reminder_rearm_retries_preserve_receipts_and_atomic_start_reconstruction() {
     transient.request_id = transient.identity.request_id();
     transient.provisional_message_id = transient.identity.provisional_message_id();
     transient.request_context_ids.clear();
+    store.fail_request_for_retry(&first).unwrap();
     transient.canonical_frontier =
-        crate::context::resources::LedgerFrontier(store.load_head().unwrap().revision.get());
+        rustx_model::context::resources::LedgerFrontier(store.load_head().unwrap().revision.get());
     freeze_test_input(&store, &mut transient, &[]);
     store
         .commit_model_turn_start(&[], &transient, Utc::now())
         .unwrap();
+    store.fail_request_for_retry(&transient).unwrap();
 
     store
         .commit_projection(checkpoint_commit_fixture(
             &store,
             checkpoint_fixture(&store, "reminder-checkpoint-2", 1, "new summary"),
-            None,
+            Some(original.identity.attempt_id.clone()),
         ))
         .unwrap();
     let (second, reminder2) = refresh_snapshot(&store, &transient, 3, "refresh-2");
@@ -179,12 +190,10 @@ fn reminder_rearm_retries_preserve_receipts_and_atomic_start_reconstruction() {
     assert_eq!(second.context_generation, first.context_generation);
     assert_eq!(&second.contributions[..2], &first.contributions);
     assert_eq!(second.request_context_ids, vec![reminder2.id().clone()]);
-    assert_eq!(
+    assert!(
         store
             .commit_model_turn_start(std::slice::from_ref(&reminder2), &second, Utc::now(),)
-            .unwrap()
-            .disposition,
-        ModelTurnStartCommitDisposition::IdempotentReplay
+            .is_err()
     );
     let replay = store.load_request_snapshot(&second.request_id).unwrap();
     assert_eq!(replay, second);

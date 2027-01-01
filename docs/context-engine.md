@@ -27,7 +27,7 @@ flowchart LR
 | Provider adapters | Wire encoding, native reasoning replay and accepted-output continuation rules |
 | Event Journal | Actual execution facts; projected calls/results never become executions |
 | RequestSnapshot | Exact provider-neutral input of one actual started request |
-| Runtime Client and clients | Canonical execution trajectory and separately labelled projected context/request detail |
+| session view and clients | Canonical execution trajectory and separately labelled projected context/request detail |
 
 The ordinary canonical working-set cache can append real committed identities.
 It cannot replace a span, create a summary identity, or select historical model

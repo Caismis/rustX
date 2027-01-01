@@ -169,14 +169,14 @@ an unbound fixture honestly answers `Session execution unavailable`.
   metadata extraction), `runtime_integration` (`AgentExecution` ↔ context
   boundary composition: proactive compaction, overflow compact-and-retry,
   failure classification, cancellation, continuation invalidation), and
-  `runtime_multi_compaction` (multi-attempt `ConversationRuntime`
+  `runtime_multi_compaction` (multi-attempt `SessionDriver`
   composition: request reconstruction, client detach/reattach, frozen
   session summary model).
-- `runtime_client/` — host/endpoint/protocol/transport contracts, including
+- `session_view/` — host/endpoint/protocol/transport contracts, including
   the transport-independent conformance matrix run through the direct
   endpoint and the internal JSONL framing over in-memory pipes. That framing's
   one production consumer is a running child's read-only live inspection
-  socket; no process serves the Runtime Client envelopes to a client.
+  socket; no process serves the session view envelopes to a client.
 - `capability/` — capability snapshots, quiescent commits, environment
   materialization, and the executable-identity no-op contracts: a changed
   MCP executable binding (a managed Python package whose source edit moved
@@ -270,16 +270,16 @@ re-proven there.
   context or the result channel, the frozen execution profile is the only
   projected configuration, and snapshot repair serves the latest
   observation. A child is an ordinary
-  `ConversationRuntime`; generic retry/deadline/cancellation/settlement
+  `SessionDriver`; generic retry/deadline/cancellation/settlement
   semantics belong to `scripted_suites::agent` and must not be replayed
   here.
 - `subagent/execution_routing` — the subagent half of the `execution`
   intrinsic: status/cancel routing and terminal answer delivery against
   real staged children, including activity frames racing terminal
   settlement (dropped, never rewriting the terminal).
-- `runtime_client/mcp_capability` — capability projection over a real MCP
+- `session_view/mcp_capability` — capability projection over a real MCP
   stdio child server (this binary re-executed in fixture mode).
-- `runtime_client/python_capability` — capability projection over a managed
+- `session_view/python_capability` — capability projection over a managed
   Python tool package (Issue #174): a real, network-bound `uv` environment
   build serving a real `FastMCP` stdio child.
 

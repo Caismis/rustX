@@ -1,10 +1,10 @@
-use rustx::message::content::TextBlock;
-use rustx::message::types::{
+use rustx::runtime::identity::{MessageId, ToolCallId, ToolId};
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
     AssistantContentBlock, AssistantMessageBlock, CompactionSummaryMetadata, InboundKind,
     MessageBlock, ToolMessageBlock, UserContentBlock, UserMessageBlock, UserSource,
 };
-use rustx::runtime::identity::{MessageId, ToolCallId, ToolId};
-use rustx::tools::types::{ToolCall, ToolExecutionResult, ToolExecutionStatus};
+use rustx_transcript::tools::types::{ToolCall, ToolExecutionResult, ToolExecutionStatus};
 
 pub(super) fn user(id: &str) -> MessageBlock {
     MessageBlock::User(UserMessageBlock {
@@ -53,9 +53,9 @@ fn assistant(id: &str, calls: Vec<ToolCall>) -> MessageBlock {
 
 fn tool_result(id: &str, owner: &MessageId, index: usize, call: &ToolCall) -> MessageBlock {
     MessageBlock::Tool(ToolMessageBlock {
-        occurrence: rustx::message::types::ToolCallOccurrenceRef::new(
+        occurrence: rustx_transcript::message::types::ToolCallOccurrenceRef::new(
             owner.clone(),
-            rustx::message::types::ContentBlockIndex::new(u32::try_from(index).unwrap()),
+            rustx_transcript::message::types::ContentBlockIndex::new(u32::try_from(index).unwrap()),
         ),
         id: MessageId::new(id),
         tool_call_id: call.id.clone(),
@@ -120,14 +120,14 @@ pub(super) fn file_operation_history() -> Vec<MessageBlock> {
 #[test]
 fn first_compaction_extracts_trusted_file_metadata_and_renders_structured_sections() {
     let metadata =
-        crate::context::compaction_metadata::retired_span_metadata(&file_operation_history());
+        rustx_model::context::compaction_metadata::retired_span_metadata(&file_operation_history());
     assert_eq!(metadata.read_files(), &["/src/a.rs".to_owned()]);
     assert_eq!(
         metadata.modified_files(),
         &["/src/b.rs".to_owned(), "/src/c.rs".to_owned()]
     );
     let rendered =
-        crate::context::compaction_metadata::render_summary_text("## Goal\nShip.", &metadata);
+        rustx_model::context::compaction_metadata::render_summary_text("## Goal\nShip.", &metadata);
     assert!(rendered.starts_with("## Goal\nShip."));
     assert!(rendered.contains("<read-files>"));
     assert!(rendered.contains("<modified-files>"));
@@ -135,7 +135,7 @@ fn first_compaction_extracts_trusted_file_metadata_and_renders_structured_sectio
 #[test]
 fn typed_lineage_metadata_accumulates_with_modification_winning_over_read() {
     let first =
-        crate::context::compaction_metadata::retired_span_metadata(&file_operation_history());
+        rustx_model::context::compaction_metadata::retired_span_metadata(&file_operation_history());
     let second = CompactionSummaryMetadata::accumulate(
         [&first],
         vec!["/src/c.rs".into(), "/src/d.rs".into()],
@@ -154,18 +154,19 @@ fn typed_lineage_metadata_accumulates_with_modification_winning_over_read() {
 #[test]
 fn unselected_previous_summary_metadata_is_not_a_global_accumulator() {
     let _previous =
-        crate::context::compaction_metadata::retired_span_metadata(&file_operation_history());
-    let selected = crate::context::compaction_metadata::retired_span_metadata(&[user("new")]);
+        rustx_model::context::compaction_metadata::retired_span_metadata(&file_operation_history());
+    let selected = rustx_model::context::compaction_metadata::retired_span_metadata(&[user("new")]);
     assert_eq!(selected.read_files(), [] as [String; 0]);
     assert_eq!(selected.modified_files(), [] as [String; 0]);
 }
 #[test]
 fn model_prose_cannot_create_file_operation_facts() {
     let body = "## Goal\nRead /invented/a.rs and modified /invented/b.rs";
-    let metadata = crate::context::compaction_metadata::retired_span_metadata(&[user("source")]);
+    let metadata =
+        rustx_model::context::compaction_metadata::retired_span_metadata(&[user("source")]);
     assert_eq!(metadata, CompactionSummaryMetadata::empty());
     assert_eq!(
-        crate::context::compaction_metadata::render_summary_text(body, &metadata),
+        rustx_model::context::compaction_metadata::render_summary_text(body, &metadata),
         body
     );
 }

@@ -1,7 +1,7 @@
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-use crate::runtime::CancellationSignal;
+use rustx_transcript::runtime::cancellation::CancellationSignal;
 
 struct HashWriter<'a>(&'a mut Sha256);
 impl std::io::Write for HashWriter<'_> {
@@ -38,7 +38,7 @@ pub(super) fn capture(
     signal: &CancellationSignal,
     workflow_revision: Option<&mut super::WorkflowRevision>,
 ) -> Result<String, String> {
-    crate::package_io::check_cancelled(signal).map_err(|error| error.to_string())?;
+    rustx_packages::package_io::check_cancelled(signal).map_err(|error| error.to_string())?;
     let mut hash = Sha256::new();
     hash.update(b"rustx-accepted-resource-domain-v1\n");
     include_python(&mut hash, root, signal)?;
@@ -95,7 +95,7 @@ pub(super) fn capture(
         }
         Err(error) => include(&mut hash, &error.to_string())?,
     }
-    crate::package_io::check_cancelled(signal).map_err(|error| error.to_string())?;
+    rustx_packages::package_io::check_cancelled(signal).map_err(|error| error.to_string())?;
     Ok(format!("accepted-{:x}", hash.finalize()))
 }
 

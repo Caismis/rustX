@@ -16,7 +16,7 @@ async fn drain_settles_retained_candidate_and_late_generation_registration() {
     *coordinator.inner.preparation_lifecycle.lock().unwrap() = Some(lifecycle.clone());
     let initial = coordinator.prepare_candidate().await.unwrap();
     coordinator.commit(initial).unwrap();
-    assert!(coordinator.claim_conversation_runtime(&lifecycle).is_some());
+    assert!(coordinator.claim_driver(&lifecycle).is_some());
     assert!(lifecycle.activate());
 
     let retained = coordinator.prepare_candidate().await.unwrap();

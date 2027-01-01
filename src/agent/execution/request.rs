@@ -5,36 +5,36 @@
 //! start arbitration in the sibling `start` module.
 
 use super::AgentExecution;
-#[cfg(test)]
-use super::attribution;
 use super::compaction::{CompactionInput, CompactionNeed};
 use super::start::RequestObservationIdentity;
 use super::terminal::Terminal;
 use crate::agent::lifecycle::{PreStepBatch, PreStepDecision};
-use crate::context::error::{ContextError, ContextErrorKind};
 use crate::context::projection::ContextProjection;
-use crate::context::tokens::ObservedAnchor;
-use crate::context::{
-    AcceptedContext, ContributionOpportunities, ContributorInputSnapshot, FreshInboundOpportunity,
-    render_effective_system_prompt,
-};
-use crate::conversation::PreparedCanonicalCommit;
-use crate::events::types::AttemptFailure;
-use crate::message::types::MessageBlock;
-use crate::model::ModelInputMessage;
-use crate::model::snapshot::{RequestIdentity, RequestSnapshot};
-use crate::model::types::ModelRequest;
 use crate::runtime::identity::{MessageId, ToolId, TurnId};
-use crate::runtime::types::RuntimeError;
-use crate::tools::types::ModelToolDefinition;
+use rustx_events::types::AttemptFailure;
+use rustx_host::tokens::ObservedAnchor;
+#[cfg(test)]
+use rustx_model::agent::execution::attribution;
+use rustx_model::context::error::{ContextError, ContextErrorKind};
+use rustx_model::input::ModelInputMessage;
+use rustx_model::types::ModelRequest;
+use rustx_session::working_set::PreparedCanonicalBatch;
+use rustx_transcript::message::types::MessageBlock;
+use rustx_transcript::runtime::types::RuntimeError;
+use rustx_transcript::tools::types::ModelToolDefinition;
 use std::sync::Arc;
+use {
+    crate::context::{AcceptedContext, ContributorInputSnapshot, render_effective_system_prompt},
+    rustx_model::context::contribution::{ContributionOpportunities, FreshInboundOpportunity},
+};
+use {crate::model::snapshot::RequestSnapshot, rustx_model::snapshot::RequestIdentity};
 
 pub(super) struct PreparedModelTurn {
     #[cfg(feature = "issue-387-profile")]
-    pub(super) adapter_input_profile: crate::model::adapter::profile::InputLayout,
-    pub(super) context: Vec<PreparedCanonicalCommit>,
+    pub(super) adapter_input_profile: rustx_model::adapter::profile::InputLayout,
+    pub(super) context: PreparedCanonicalBatch,
     pub(super) snapshot: RequestSnapshot,
-    pub(super) request: crate::model::adapter::validation::PreparedModelRequest,
+    pub(super) request: rustx_host::adapter::validation::PreparedModelRequest,
     pub(super) anchor: ObservedAnchor,
     pub(super) request_identity: Arc<RequestObservationIdentity>,
     pub(super) estimated_input: u64,
@@ -43,36 +43,33 @@ pub(super) struct PreparedModelTurn {
 #[derive(Clone)]
 pub(super) struct FrozenLogicalInput {
     #[cfg(feature = "issue-387-profile")]
-    pub(super) adapter_input_profile: crate::model::adapter::profile::InputLayout,
+    pub(super) adapter_input_profile: rustx_model::adapter::profile::InputLayout,
     pub(super) snapshot: RequestSnapshot,
-    pub(super) request: crate::model::adapter::validation::PreparedModelRequest,
+    pub(super) request: rustx_host::adapter::validation::PreparedModelRequest,
     pub(super) anchor: ObservedAnchor,
     pub(super) request_identity: Arc<RequestObservationIdentity>,
     pub(super) estimated_input: u64,
 }
 
+pub(super) struct TurnInput {
+    history: rustx_session::projection::HistoricalModelInput,
+    revision: rustx_session::working_set::SurfaceRevision,
+    messages: rustx_model::selected_input::SelectedModelInput,
+    manifest: rustx_model::selected_input::SelectedInputManifest,
+}
+
 pub(super) struct StagedModelTurn {
     #[cfg(feature = "issue-387-profile")]
-    adapter_input_profile: crate::model::adapter::profile::InputLayout,
+    adapter_input_profile: rustx_model::adapter::profile::InputLayout,
     projection: ContextProjection,
     identity: RequestIdentity,
     request_id: crate::runtime::identity::RequestId,
-    history_cut: crate::durable::projection::RequestHistoryCut,
+    history_cut: rustx_model::context::resources::RequestHistoryCut,
     tool_associations: crate::model::occurrence::FrozenToolAssociations,
     request: ModelRequest,
-    input_manifest: crate::model::SelectedInputManifest,
+    input_manifest: rustx_model::selected_input::SelectedInputManifest,
     retire_continuation: bool,
     estimated_input: u64,
-}
-
-fn staged_context_failure(error: &crate::conversation::ConversationError) -> Terminal {
-    Terminal::Failed {
-        failure: AttemptFailure::Runtime {
-            error: RuntimeError::ContractViolation {
-                message: format!("staged context cannot be committed: {error}"),
-            },
-        },
-    }
 }
 
 impl AgentExecution<'_> {
@@ -141,11 +138,11 @@ impl AgentExecution<'_> {
             )));
         }
         self.logical_step.deferred_compaction = None;
-        let claimed_inbound = self
-            .validate_pending_fresh_inbound()
+        let mut input = self
+            .contributor_input_snapshot()
             .map_err(|error| Self::context_failure_terminal(&error))?;
         let replacement = crate::runtime::permission::PermissionTaskEvidence::select(
-            &claimed_inbound,
+            &input.claimed_inbound,
             self.permission_task.is_some(),
             |id| {
                 if self.staged_inbound.is_some() {
@@ -158,7 +155,7 @@ impl AgentExecution<'_> {
         .map_err(|error| self.durable_failure_terminal("verify Fleet task", &error))?;
         if let Some(crate::runtime::permission::PermissionTaskEvidence::CanonicalInput { message }) =
             &replacement
-            && message.source == crate::message::UserSource::Human
+            && message.source == rustx_transcript::message::types::UserSource::Human
         {
             let message_id = &message.id;
             let attempt_id = &self.request.attempt_id;
@@ -182,18 +179,22 @@ impl AgentExecution<'_> {
         if let Some(task) = replacement {
             self.permission_task = Some(Arc::new(task));
         }
-        let mut input = self.contributor_input_snapshot(claimed_inbound);
         let mut native = self.context_runtime.native_system.clone();
-        let previous = self.store.direct_declarations().map_err(|error| {
-            Self::context_failure_terminal(&ContextError::new(
-                ContextErrorKind::Internal,
-                error.to_string(),
-            ))
-        })?;
+        let previous = if self.logical_step.report_only() {
+            None
+        } else {
+            self.store
+                .tool_presentation()
+                .map_err(|error| {
+                    Self::context_failure_terminal(&ContextError::new(
+                        ContextErrorKind::Internal,
+                        error.to_string(),
+                    ))
+                })?
+                .filter(|prior| prior.declarations.mode == native.tool_mode)
+        };
         self.capability.refresh_code_directory();
         let mut tools = self.admitted_tools();
-        let previous =
-            previous.filter(|p| p.mode == native.tool_mode && !self.logical_step.report_only());
         let mut withdrawn = std::collections::BTreeSet::new();
         if let Some(previous) = &previous {
             let mut admitted: std::collections::HashMap<_, _> = tools
@@ -201,6 +202,7 @@ impl AgentExecution<'_> {
                 .map(|tool| (tool.name.clone(), tool))
                 .collect();
             tools = previous
+                .declarations
                 .tools
                 .iter()
                 .map(|old| {
@@ -211,11 +213,11 @@ impl AgentExecution<'_> {
                 })
                 .collect();
             if let Some(output) =
-                admitted.remove(crate::runtime::workflow::WORKFLOW_OUTPUT_TOOL_NAME)
+                admitted.remove(rustx_transcript::runtime::workflow::WORKFLOW_OUTPUT_TOOL_NAME)
             {
                 tools.push(output);
             }
-            if native.tool_mode == crate::capabilities::selection::CodeMode::Direct {
+            if native.tool_mode == rustx_declarations::capabilities::selection::CodeMode::Direct {
                 input.pending_direct = admitted.into_keys().collect();
                 input.pending_direct.sort();
             }
@@ -223,20 +225,13 @@ impl AgentExecution<'_> {
         let mut current = self.code_directory(&tools);
         current.withdrawn = withdrawn;
         current.pending.extend(input.pending_direct.iter().cloned());
-        let state = if previous.is_some() {
-            self.store.code_mode_state().map_err(|error| {
-                Self::context_failure_terminal(&ContextError::new(
-                    ContextErrorKind::Internal,
-                    error.to_string(),
-                ))
-            })?
-        } else {
-            None
-        }
-        .unwrap_or_else(|| crate::durable::CodeModeState {
-            initial: current.clone(),
-            communicated: current.clone(),
-        });
+        let state =
+            previous
+                .and_then(|p| p.directory)
+                .unwrap_or_else(|| rustx_session::CodeModeState {
+                    initial: current.clone(),
+                    communicated: current.clone(),
+                });
         input.code_mode = Some((state.communicated.clone(), current));
         native.skill_guidance = state.initial.skill_guidance();
         native.code_mode = Some(state.initial.clone());
@@ -287,7 +282,31 @@ impl AgentExecution<'_> {
         }
         let mut staged_context = self.stage_context(accepted)?;
         self.logical_step.context_ids = staged_context.iter().map(|m| m.id().clone()).collect();
-        if let Some(request) = self.freeze_model_media(&staged_context).await? {
+        let mut selected = self.select_turn_input(&staged_context)?;
+        self.context_runtime
+            .engine
+            .prepare_media(
+                &selected.history.messages,
+                &selected.messages,
+                &self.cancellation.signal(),
+            )
+            .await
+            .map_err(|e| {
+                if e.kind == ContextErrorKind::Cancelled {
+                    self.cancelled_terminal()
+                } else {
+                    Self::context_failure_terminal(&e)
+                }
+            })?;
+        if self.context_runtime.engine.media_requires_compaction() {
+            let sections = &self
+                .logical_step
+                .accepted_context
+                .as_ref()
+                .expect("staged context")
+                .system_sections;
+            let request =
+                self.model_request(render_effective_system_prompt(sections), selected.messages);
             let must_cover = self.continuation_owner.clone();
             let fresh = self.pending_fresh_inbound.clone();
             self.perform_bounded_compaction(
@@ -303,6 +322,7 @@ impl AgentExecution<'_> {
             )
             .await?;
             staged_context = self.pending_context()?;
+            selected = self.select_turn_input(&staged_context)?;
         }
         let budgets = self.compaction_budgets();
         let hard_input_limit = self
@@ -310,25 +330,13 @@ impl AgentExecution<'_> {
             .engine
             .admissible_input_limit(budgets.primary_output_budget)
             .map_err(|error| Self::context_failure_terminal(&error))?;
-        let coordinator = self.asynchronous.clone();
-        let ready = coordinator.as_ref().and_then(|owner| owner.take_ready());
-        let mut staged = self
-            .stage_model_turn(request_ordinal, &staged_context)
-            .await
-            .or_else(|terminal| {
-                if let (
-                    Some(owner),
-                    Some(crate::context::asynchronous::CompactionDelivery::Ready(work)),
-                ) = (&coordinator, &ready)
-                {
-                    self.settle_background(
-                        owner.as_ref(),
-                        &work.admission,
-                        crate::context::asynchronous::CompactionDisposition::Defer(None),
-                    )?;
-                }
-                Err(terminal)
-            })?;
+        // Keep a ready summary with its owner until the primary request can
+        // use it. Failed staging needs no transfer or compensating settlement.
+        let mut staged = self.stage_model_turn(request_ordinal, selected).await?;
+        let ready = self
+            .asynchronous
+            .as_ref()
+            .and_then(|owner| owner.take_ready());
         if let Some(delivery) = ready {
             let installed = self.consume_background_compaction(
                 delivery,
@@ -343,7 +351,7 @@ impl AgentExecution<'_> {
             if installed {
                 staged_context = self.pending_context()?;
                 staged = self
-                    .stage_model_turn(request_ordinal, &staged_context)
+                    .stage_model_turn(request_ordinal, self.select_turn_input(&staged_context)?)
                     .await?;
             }
         }
@@ -362,7 +370,7 @@ impl AgentExecution<'_> {
             if joined {
                 staged_context = self.pending_context()?;
                 staged = self
-                    .stage_model_turn(request_ordinal, &staged_context)
+                    .stage_model_turn(request_ordinal, self.select_turn_input(&staged_context)?)
                     .await?;
                 mandatory = staged.estimated_input > hard_input_limit
                     || staged.projection.estimated_input.input_tokens > hard_input_limit;
@@ -406,7 +414,7 @@ impl AgentExecution<'_> {
                 .await?;
                 staged_context = self.pending_context()?;
                 staged = self
-                    .stage_model_turn(request_ordinal, &staged_context)
+                    .stage_model_turn(request_ordinal, self.select_turn_input(&staged_context)?)
                     .await?;
             }
         }
@@ -427,38 +435,20 @@ impl AgentExecution<'_> {
                 "the admitted model input still exceeds the hard limit after compaction",
             )));
         }
-        self.finalize_model_turn(&staged_context, staged)
+        self.finalize_model_turn(staged_context, staged)
     }
 
-    fn validate_pending_fresh_inbound(&self) -> Result<Vec<MessageBlock>, ContextError> {
-        let Some(fresh) = self.pending_fresh_inbound.as_ref() else {
-            return Ok(Vec::new());
-        };
-        let active = self
-            .claimed_model_input(fresh.message_ids())
-            .map_err(|error| {
-                ContextError::new(ContextErrorKind::MalformedHistory, error.to_string())
-            })?;
-        fresh.validate_against(&active).map_err(|error| {
-            ContextError::new(
-                ContextErrorKind::MalformedHistory,
-                format!("pending fresh inbound turn is inconsistent: {error}"),
-            )
-        })?;
-        Ok(active)
-    }
-
-    async fn freeze_model_media(
-        &mut self,
+    pub(super) fn select_turn_input(
+        &self,
         staged_context: &[MessageBlock],
-    ) -> Result<Option<ModelRequest>, Terminal> {
+    ) -> Result<TurnInput, Terminal> {
         let history = self.preparation_history().map_err(|error| {
             Self::context_failure_terminal(&ContextError::new(
                 ContextErrorKind::MalformedHistory,
                 error.to_string(),
             ))
         })?;
-        let (complete, _) = rustx_types::model::selected_input::assemble_selected_model_input(
+        let (messages, manifest) = rustx_model::selected_input::assemble_selected_model_input(
             &self.request.conversation_id,
             &history.messages,
             &history.input_manifest,
@@ -472,92 +462,49 @@ impl AgentExecution<'_> {
                 e,
             ))
         })?;
-        self.context_runtime
-            .engine
-            .prepare_media(&history.messages, &complete, &self.cancellation.signal())
-            .await
-            .map_err(|e| {
-                if e.kind == ContextErrorKind::Cancelled {
-                    self.cancelled_terminal()
-                } else {
-                    Self::context_failure_terminal(&e)
-                }
-            })?;
-        if !self.context_runtime.engine.media_requires_compaction() {
-            return Ok(None);
-        }
-        let sections = self
+        let revision = staged_context
+            .iter()
+            .fold(self.preparation_surface_revision(), |revision, _| {
+                revision.next()
+            });
+        Ok(TurnInput {
+            history,
+            revision,
+            messages,
+            manifest,
+        })
+    }
+
+    fn project_selected_input(&self, selected: &TurnInput) -> ContextProjection {
+        #[cfg(test)]
+        let _profile = attribution::Timer::new(attribution::Phase::ContextProjection);
+        let context = self
             .logical_step
             .accepted_context
             .as_ref()
-            .map_or(&[][..], |accepted| accepted.system_sections.as_slice());
-        let prompt = render_effective_system_prompt(sections);
-        Ok(Some(self.model_request(prompt, complete)))
+            .expect("staged context");
+        self.context_runtime.engine.build_projection_input(
+            selected.revision,
+            selected.manifest.messages(),
+            &context.tools,
+            self.reusable_observation(),
+            &render_effective_system_prompt(&context.system_sections),
+        )
     }
 
-    #[allow(clippy::too_many_lines)]
     pub(super) async fn stage_model_turn(
         &mut self,
         retry_number: u32,
-        staged_context: &[MessageBlock],
+        selected: TurnInput,
     ) -> Result<StagedModelTurn, Terminal> {
-        let history = self.preparation_history().map_err(|error| {
-            Self::context_failure_terminal(&ContextError::new(
-                ContextErrorKind::MalformedHistory,
-                error.to_string(),
-            ))
-        })?;
-        self.logical_step.recall_pointers = self.recall_pointers(&history).await;
-        let active = &history.messages;
-        let sections = self
-            .logical_step
-            .accepted_context
-            .as_ref()
-            .map_or(&[][..], |accepted| accepted.system_sections.as_slice());
-        let effective_system_prompt = render_effective_system_prompt(sections);
-        let mut revision = self.preparation_surface_revision();
-        for _ in staged_context {
-            revision = revision.next();
-        }
-        let mut projected = history.input_manifest.clone();
-        for message in staged_context {
-            projected = projected.append(
-                &self.request.conversation_id,
-                &ModelInputMessage::Canonical(message.clone()),
-            );
-        }
-        let projected = projected.messages();
-        let projection = {
-            #[cfg(test)]
-            let _profile = attribution::Timer::new(attribution::Phase::ContextProjection);
-            self.context_runtime.engine.build_projection_input(
-                revision,
-                projected,
-                &self
-                    .logical_step
-                    .accepted_context
-                    .as_ref()
-                    .expect("staged context")
-                    .tools,
-                self.reusable_observation(),
-                &effective_system_prompt,
-            )
-        };
-        let (mut request_messages, mut input_manifest) =
-            rustx_types::model::selected_input::assemble_selected_model_input(
-                &self.request.conversation_id,
-                active,
-                &history.input_manifest,
-                staged_context,
-                None,
-                None,
-            )
-            .map_err(|error| {
-                Self::context_failure_terminal(&ContextError::new(
-                    ContextErrorKind::Internal,
-                    format!("request-only context cannot be assembled: {error}"),
-                ))
-            })?;
+        self.logical_step.recall_pointers = self.recall_pointers(&selected.history).await;
+        let projection = self.project_selected_input(&selected);
+        let TurnInput {
+            history,
+            messages: mut request_messages,
+            manifest: mut input_manifest,
+            ..
+        } = selected;
         if let Some(feedback) = self.runtime_feedback() {
             input_manifest = input_manifest.append(
                 &self.request.conversation_id,
@@ -624,7 +571,7 @@ impl AgentExecution<'_> {
             .estimate_frozen_request(&request);
         Ok(StagedModelTurn {
             #[cfg(feature = "issue-387-profile")]
-            adapter_input_profile: crate::model::adapter::profile::InputLayout {
+            adapter_input_profile: rustx_model::adapter::profile::InputLayout {
                 selected_history_count: history.messages.len(),
                 request_only_at: inserted_at,
             },
@@ -643,7 +590,7 @@ impl AgentExecution<'_> {
     #[allow(clippy::too_many_lines)]
     pub(super) fn finalize_model_turn(
         &mut self,
-        staged_context: &[MessageBlock],
+        staged_context: Vec<MessageBlock>,
         staged: StagedModelTurn,
     ) -> Result<PreparedModelTurn, Terminal> {
         let hard_limit = self
@@ -666,12 +613,12 @@ impl AgentExecution<'_> {
             ))
         })?;
         #[cfg(feature = "issue-387-profile")]
-        let adapter_preflight_profile = crate::model::adapter::profile::NativeScope::new(
+        let adapter_preflight_profile = rustx_model::adapter::profile::NativeScope::new(
             staged.request_id.as_str(),
             staged.adapter_input_profile,
         );
         let protocol = staged.request.protocol();
-        let request = crate::model::adapter::validation::prepare_request(staged.request, protocol)
+        let request = rustx_host::adapter::validation::prepare_request(staged.request, protocol)
             .map(|prepared| prepared.with_conversation_id(&self.request.conversation_id))
             .map_err(|error| Terminal::Failed {
                 failure: AttemptFailure::Runtime {
@@ -686,7 +633,9 @@ impl AgentExecution<'_> {
         let mut snapshot = RequestSnapshot::from_selected(
             self.permission_reminder.mode,
             staged.identity,
-            crate::context::resources::LedgerFrontier(staged.projection.surface_revision.get()),
+            rustx_model::context::resources::LedgerFrontier(
+                staged.projection.surface_revision.get(),
+            ),
             accepted.system_sections.clone(),
             self.context_runtime.resource_revision,
             primary.context_window(),
@@ -695,7 +644,7 @@ impl AgentExecution<'_> {
             accepted.generation.clone(),
             staged_context
                 .iter()
-                .map(crate::conversation::message_id_of)
+                .map(rustx_session::working_set::message_id_of)
                 .collect(),
             request.input(),
             &staged.input_manifest,
@@ -707,7 +656,6 @@ impl AgentExecution<'_> {
         debug_assert_eq!(snapshot.permission_mode, self.permission_reminder.mode);
         snapshot.tool_mode = self.context_runtime.native_system.tool_mode;
         snapshot.provider_id = Some(primary.provider().clone());
-        snapshot.max_retries = Some(super::MAX_TRANSIENT_MODEL_RETRIES_PER_LOGICAL_STEP);
         snapshot.permission_task_message = self
             .permission_task
             .as_deref()
@@ -732,7 +680,7 @@ impl AgentExecution<'_> {
                 .contributions
                 .retain(|entry| entry.metadata.agent_status_metadata().is_none());
         }
-        let contributions = accepted.request_contributions(staged_context);
+        let contributions = accepted.request_contributions(&staged_context);
         snapshot.code_mode = self
             .logical_step
             .current_input
@@ -746,9 +694,11 @@ impl AgentExecution<'_> {
             );
         if let Some(state) = &mut snapshot.code_mode {
             for contribution in &contributions {
-                if let Some(crate::context::contribution::ContributionPresentation::AgentStatus(
-                    status,
-                )) = &contribution.presentation
+                if let Some(
+                    rustx_model::context::contribution::ContributionPresentation::AgentStatus(
+                        status,
+                    ),
+                ) = &contribution.presentation
                 {
                     status.apply_code_mode(&mut state.communicated);
                 }
@@ -759,18 +709,16 @@ impl AgentExecution<'_> {
             self.retire_continuation();
             self.measurements.withdraw();
         }
-        let mut context = Vec::with_capacity(staged_context.len());
-        for block in staged_context {
-            context.push(self.conversation.prepare_commit(block).map_err(|error| {
-                Terminal::Failed {
-                    failure: AttemptFailure::Runtime {
-                        error: RuntimeError::ContractViolation {
-                            message: format!("staged context cannot be validated: {error}"),
-                        },
+        let context = self
+            .conversation
+            .prepare_owned_batch(staged_context)
+            .map_err(|error| Terminal::Failed {
+                failure: AttemptFailure::Runtime {
+                    error: RuntimeError::ContractViolation {
+                        message: format!("staged context cannot be validated: {error}"),
                     },
-                }
-            })?);
-        }
+                },
+            })?;
         let anchor = ObservedAnchor::of_selected(
             staged.projection.surface_revision,
             &request.input().messages,
@@ -793,30 +741,90 @@ impl AgentExecution<'_> {
         })
     }
 
+    pub(super) fn validate_recovered_binding(
+        &self,
+        snapshot: &RequestSnapshot,
+    ) -> Result<(), Terminal> {
+        let primary = self.request.model.primary();
+        if snapshot
+            .provider_id
+            .as_ref()
+            .is_some_and(|provider| provider != primary.provider())
+            || snapshot.invocation != primary.invocation_config()
+            || snapshot.permission_mode != self.permission_reminder.mode
+        {
+            return Err(Terminal::Failed {
+                failure: AttemptFailure::Runtime {
+                    error: RuntimeError::RestartInterrupted {
+                        message: "Model or authorization changed since the interrupted request."
+                            .into(),
+                    },
+                },
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) fn restore_frozen_input(
+        &mut self,
+        snapshot: RequestSnapshot,
+    ) -> Result<FrozenLogicalInput, Terminal> {
+        let input = self
+            .store
+            .resume_model_input(&snapshot)
+            .map_err(|error| self.durable_failure_terminal("restore interrupted input", &error))?;
+        let estimated_input = self.context_runtime.engine.estimate_frozen_request(&input);
+        let protocol = input.protocol();
+        let request = rustx_host::adapter::validation::prepare_request(input, protocol)
+            .map(|prepared| prepared.with_conversation_id(&self.request.conversation_id))
+            .map_err(|error| Terminal::Failed {
+                failure: AttemptFailure::Model { error },
+            })?;
+        let anchor = ObservedAnchor::of_selected(
+            rustx_session::working_set::SurfaceRevision::new(snapshot.canonical_frontier.0),
+            &request.input().messages,
+            &request.input().effective_system_prompt,
+            &request.input().tools,
+        );
+        let request_identity = Arc::new(RequestObservationIdentity {
+            invocation: request.input().invocation.clone(),
+            continuation: request.input().continuation.clone(),
+        });
+        Ok(FrozenLogicalInput {
+            #[cfg(feature = "issue-387-profile")]
+            adapter_input_profile: rustx_model::adapter::profile::InputLayout {
+                selected_history_count: request.input().messages.len(),
+                request_only_at: None,
+            },
+            snapshot,
+            request,
+            anchor,
+            request_identity,
+            estimated_input,
+        })
+    }
+
     pub(super) fn staged_inbound_blocks(&self) -> impl Iterator<Item = MessageBlock> + '_ {
         self.staged_inbound
             .iter()
-            .flat_map(|staged| staged.batch().items())
-            .map(|item| crate::durable::canonical_block(item.message()))
+            .flat_map(|staged| &staged.batch().items)
+            .map(|item| rustx_session::canonical_block(item.message.clone()))
     }
 
-    fn preparation_surface_revision(&self) -> crate::conversation::SurfaceRevision {
+    fn preparation_surface_revision(&self) -> rustx_session::working_set::SurfaceRevision {
         self.staged_inbound
             .iter()
-            .flat_map(|staged| staged.batch().items())
+            .flat_map(|staged| &staged.batch().items)
             .fold(self.conversation.revision(), |revision, _| revision.next())
     }
 
     fn preparation_history(
         &self,
-    ) -> Result<
-        crate::durable::projection::HistoricalModelInput,
-        crate::durable::ConversationStoreError,
-    > {
+    ) -> Result<rustx_session::projection::HistoricalModelInput, rustx_session::StoreError> {
         #[cfg(feature = "test-support")]
         crate::context::recall::measurement::HISTORIES
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let mut history = self.store.projected_history()?;
+        let mut history = self.store.request_history(self.conversation.revision())?;
         if self.staged_inbound.is_some() {
             for block in self.staged_inbound_blocks() {
                 history.input_manifest = history.input_manifest.append(
@@ -830,45 +838,24 @@ impl AgentExecution<'_> {
         Ok(history)
     }
 
-    fn claimed_model_input(
-        &self,
-        ids: &[MessageId],
-    ) -> Result<Vec<MessageBlock>, crate::durable::ConversationStoreError> {
-        #[cfg(test)]
-        let _reads = crate::model::selected_input::PreparationReads::new();
-        if ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let history = self.preparation_history()?;
-        let mut selected = Vec::with_capacity(ids.len());
-        for message in history
-            .messages
-            .iter_rev()
-            .filter_map(ModelInputMessage::as_canonical)
-        {
-            if ids.iter().any(|id| id == message.id()) {
-                selected.push(message.clone());
-                if selected.len() == ids.len() {
-                    break;
-                }
-            }
-        }
-        selected.reverse();
-        Ok(selected)
-    }
-
-    fn contributor_input_snapshot(
-        &self,
-        claimed_inbound: Vec<MessageBlock>,
-    ) -> ContributorInputSnapshot {
-        let mut surface = self.conversation.freeze_active_surface();
+    fn contributor_input_snapshot(&self) -> Result<ContributorInputSnapshot, ContextError> {
+        let mut surface = self.conversation.snapshot();
         surface.revision = self.preparation_surface_revision();
         for block in self.staged_inbound_blocks() {
             surface
                 .messages
                 .append(Arc::new(ModelInputMessage::Canonical(block)));
         }
-        ContributorInputSnapshot {
+        let claimed_inbound = match &self.pending_fresh_inbound {
+            Some(fresh) => fresh.select(&surface.messages).map_err(|error| {
+                ContextError::new(
+                    ContextErrorKind::MalformedHistory,
+                    format!("pending fresh inbound turn is inconsistent: {error}"),
+                )
+            })?,
+            None => Vec::new(),
+        };
+        Ok(ContributorInputSnapshot {
             restoring: surface.compaction_generation > 0
                 && self.permission_reminder.consumed_mode().is_none(),
             pending_direct: Vec::new(),
@@ -896,15 +883,15 @@ impl AgentExecution<'_> {
             claimed_inbound,
             workspace_root: self.capability.snapshot().workspace_root().to_path_buf(),
             capability_revision: self.capability.snapshot().revision(),
-        }
+        })
     }
 
     fn stage_context(
         &mut self,
         mut accepted: AcceptedContext,
     ) -> Result<Vec<MessageBlock>, Terminal> {
-        if let Some(crate::durable::hooks::StopBoundary {
-            state: crate::durable::hooks::StopBoundaryState::ContinuationQueued { reason, .. },
+        if let Some(rustx_transcript::hooks::StopBoundary {
+            state: rustx_transcript::hooks::StopBoundaryState::ContinuationQueued { reason, .. },
             ..
         }) = &self.stop_boundary
         {
@@ -920,9 +907,7 @@ impl AgentExecution<'_> {
             .checked_add(1)
             .expect("context generation cannot overflow");
         accepted.generation.id = self.context_generation_serial;
-        let staged = self
-            .stage_accepted_context(&mut accepted)
-            .map_err(|error| staged_context_failure(&error))?;
+        let staged = self.stage_accepted_context(&mut accepted);
         self.logical_step.accepted_context = Some(accepted);
         Ok(staged)
     }
@@ -934,20 +919,19 @@ impl AgentExecution<'_> {
                 "model request has no accepted context",
             ))
         })?;
-        self.stage_accepted_context(&mut accepted)
-            .map_err(|error| staged_context_failure(&error))
+        Ok(self.stage_accepted_context(&mut accepted))
     }
 
     pub(super) fn stage_accepted_context(
         &self,
         accepted: &mut AcceptedContext,
-    ) -> Result<Vec<MessageBlock>, crate::conversation::ConversationError> {
+    ) -> Vec<MessageBlock> {
         let namespace = format!("{}-turn-{}", self.request.attempt_id, self.turn);
         let mut serial = self
             .conversation
             .revision()
             .get()
-            .max(self.conversation.ledger().len() as u64);
+            .max(self.conversation.len() as u64);
         let mut ids = accepted
             .user_messages
             .iter()
@@ -956,7 +940,7 @@ impl AgentExecution<'_> {
         let mut staged = Vec::with_capacity(accepted.user_messages.len());
         for context in &mut accepted.user_messages {
             let id = if let Some(id) = &context.message_id {
-                if self.conversation.ledger().contains(id) {
+                if self.conversation.contains(id) {
                     continue;
                 }
                 id.clone()
@@ -966,8 +950,7 @@ impl AgentExecution<'_> {
                     serial = serial
                         .checked_add(1)
                         .expect("context identity space exhausted");
-                    if !self.conversation.ledger().contains(&candidate) && !ids.contains(&candidate)
-                    {
+                    if !self.conversation.contains(&candidate) && !ids.contains(&candidate) {
                         break candidate;
                     }
                 };
@@ -975,23 +958,22 @@ impl AgentExecution<'_> {
                 context.message_id = Some(id.clone());
                 id
             };
-            let block = MessageBlock::User(crate::message::types::UserMessageBlock {
+            let block = MessageBlock::User(rustx_transcript::message::types::UserMessageBlock {
                 id,
                 content: context.content.clone(),
                 source: context.source.clone(),
-                kind: crate::message::types::InboundKind::Context(context.kind.clone()),
+                kind: rustx_transcript::message::types::InboundKind::Context(context.kind.clone()),
                 timestamp: None,
             });
-            self.conversation.prepare_commit(&block)?;
             staged.push(block);
         }
-        Ok(staged)
+        staged
     }
 
     pub(super) fn code_directory(
         &self,
         tools: &[ModelToolDefinition],
-    ) -> rustx_types::context::code_mode::CodeModeDirectory {
+    ) -> rustx_transcript::context::code_mode::CodeModeDirectory {
         let scripts = tools
             .iter()
             .any(|tool| crate::tools::code_mode::is_wrapper_id(&tool.id))
@@ -1007,10 +989,10 @@ impl AgentExecution<'_> {
         } else {
             self.tool_registry().model_definitions()
         };
-        if let Some(workflow_output) = self.workflow_output.as_ref() {
-            tools.push(crate::tools::types::ModelToolDefinition {
+        if let Some(workflow_output) = self.role.workflow_output() {
+            tools.push(rustx_transcript::tools::types::ModelToolDefinition {
                 id: ToolId::new("runtime-workflow-output"),
-                name: crate::runtime::workflow::WORKFLOW_OUTPUT_TOOL_NAME.to_owned(),
+                name: rustx_transcript::runtime::workflow::WORKFLOW_OUTPUT_TOOL_NAME.to_owned(),
                 description: "Commit the structured terminal value of this Workflow AgentRun. It must be the sole tool-shaped call in the Assistant turn.".to_owned(),
                 input_schema: workflow_output.output_schema().into(),
             });
@@ -1021,7 +1003,7 @@ impl AgentExecution<'_> {
     fn model_request(
         &self,
         effective_system_prompt: String,
-        messages: crate::model::SelectedModelInput,
+        messages: rustx_model::selected_input::SelectedModelInput,
     ) -> ModelRequest {
         let primary = self.request.model.primary();
         let tools = self
@@ -1032,8 +1014,8 @@ impl AgentExecution<'_> {
             .tools
             .clone();
         ModelRequest {
-            prompt_fallback_authorization:
-                crate::model::types::PromptFallbackAuthorization::default(),
+            prompt_fallback_authorization: rustx_model::types::PromptFallbackAuthorization::default(
+            ),
             response_schema: None,
             response_byte_limit: None,
             images: std::collections::BTreeMap::new(),
@@ -1048,14 +1030,17 @@ impl AgentExecution<'_> {
 
     async fn recall_pointers(
         &mut self,
-        history: &crate::durable::projection::HistoricalModelInput,
+        history: &rustx_session::projection::HistoricalModelInput,
     ) -> Option<String> {
-        use rustx_types::model::projected::FrozenModelInput;
+        use rustx_model::projected::FrozenModelInput;
         let input = self.pending_fresh_inbound.as_ref()?.message_ids();
+        if !self.store.may_have_retired_messages(&history.cut) {
+            return None;
+        }
         let backend = self.tool_runtime.conversation_search()?;
         let tools = &self.logical_step.accepted_context.as_ref()?.tools;
         let exposure = self.history_guidance_for_tools(tools);
-        if exposure == crate::capabilities::selection::SourceExposure::Disabled {
+        if exposure == rustx_declarations::capabilities::selection::SourceExposure::Disabled {
             return None;
         }
 
@@ -1129,10 +1114,10 @@ impl AgentExecution<'_> {
         pointers
     }
 
-    pub(super) fn runtime_feedback(&self) -> Option<crate::model::RequestOnlyModelContext> {
+    pub(super) fn runtime_feedback(&self) -> Option<rustx_model::input::RequestOnlyModelContext> {
         let mut sections = Vec::new();
         if self.logical_step.report_only() {
-            sections.push(if self.workflow_output.is_some() {
+            sections.push(if self.role.workflow_output().is_some() {
                 "Final decision. Submit the required workflow_output now. No other actions remain.".to_owned()
             } else {
                 "Final decision. Report the result now, including partial evidence and any unfinished work. No actions remain.".to_owned()
@@ -1151,17 +1136,19 @@ impl AgentExecution<'_> {
                 hint.reason
             ));
         }
-        (!sections.is_empty()).then(|| crate::model::RequestOnlyModelContext::RuntimeFeedback {
-            text: sections.join("\n\n"),
+        (!sections.is_empty()).then(|| {
+            rustx_model::input::RequestOnlyModelContext::RuntimeFeedback {
+                text: sections.join("\n\n"),
+            }
         })
     }
 }
 
 fn extract_human_inbound_text(
-    manifest: &rustx_types::model::selected_input::SelectedInputManifest,
+    manifest: &rustx_model::selected_input::SelectedInputManifest,
     input_ids: &[MessageId],
 ) -> Option<String> {
-    use rustx_types::model::projected::FrozenModelInput;
+    use rustx_model::projected::FrozenModelInput;
     let mut wanted: std::collections::BTreeSet<&MessageId> = input_ids.iter().collect();
     let messages = manifest.messages();
     let mut parts = Vec::new();
@@ -1180,11 +1167,11 @@ fn extract_human_inbound_text(
             continue;
         };
         if user.id != reference.message_id
-            || user.source != crate::message::types::UserSource::Human
+            || user.source != rustx_transcript::message::types::UserSource::Human
             || !matches!(
                 user.kind,
-                crate::message::types::InboundKind::Message
-                    | crate::message::types::InboundKind::QueuedMessage
+                rustx_transcript::message::types::InboundKind::Message
+                    | rustx_transcript::message::types::InboundKind::QueuedMessage
             )
         {
             continue;
@@ -1193,7 +1180,9 @@ fn extract_human_inbound_text(
             .content
             .iter()
             .filter_map(|block| match block {
-                crate::message::types::UserContentBlock::Text(text) => Some(text.text.as_str()),
+                rustx_transcript::message::types::UserContentBlock::Text(text) => {
+                    Some(text.text.as_str())
+                }
                 _ => None,
             })
             .collect::<Vec<_>>()

@@ -1,14 +1,11 @@
-use rustx::{
-    durable::{JournalStore, SqliteConversationStore},
-    events::types::RuntimeEvent,
-    message::types::MessageBlock,
-    tools::{ToolExecutionResult, invocation::NativeInvocationFact, types::ToolInvocationId},
-};
+use rustx_events::types::RuntimeEvent;
+use rustx_session::Session;
+use rustx_transcript::message::types::MessageBlock;
+use rustx_transcript::tools::invocation::NativeInvocationFact;
+use rustx_transcript::tools::types::ToolExecutionResult;
+use rustx_transcript::tools::types::ToolInvocationId;
 
-pub(super) fn completed(
-    store: &SqliteConversationStore,
-    canonical: &[MessageBlock],
-) -> ToolExecutionResult {
+pub(super) fn completed(store: &Session, canonical: &[MessageBlock]) -> ToolExecutionResult {
     let mut calls = canonical.iter().filter_map(|message| match message {
         MessageBlock::Tool(tool) => Some(tool),
         _ => None,

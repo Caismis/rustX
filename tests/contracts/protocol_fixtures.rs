@@ -1,16 +1,18 @@
 use std::fs;
 use std::path::PathBuf;
 
-use rustx::events::types::{RuntimeEvent, RuntimeEventEnvelope};
-use rustx::message::types::{
+use rustx::protocol::manifest::RuntimeManifest;
+use rustx::runtime::identity::{CapabilityRevision, EventId, MessageId};
+use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
+use rustx_session::stream::{PublicationFrame, PublicationPayload};
+use rustx_transcript::message::types::{
     AssistantContentBlock, InboundKind, MessageBlock, UserMessageBlock, UserSource,
 };
-use rustx::protocol::manifest::RuntimeManifest;
-use rustx::publication::{PublicationFrame, PublicationPayload};
-use rustx::runtime::continuation::{OpenAiResponsesContinuation, ProviderContinuationState};
-use rustx::runtime::identity::{CapabilityRevision, EventId, MessageId};
-use rustx::runtime::types::{TokenMeasurement, TokenMeasurementSource};
-use rustx::tools::types::{ToolExecutionResult, ToolExecutionStatus};
+use rustx_transcript::runtime::continuation::{
+    OpenAiResponsesContinuation, ProviderContinuationState,
+};
+use rustx_transcript::runtime::types::{TokenMeasurement, TokenMeasurementSource};
+use rustx_transcript::tools::types::{ToolExecutionResult, ToolExecutionStatus};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -46,7 +48,7 @@ fn human_input_round_trip() {
     assert_eq!(user.source, UserSource::Human);
     assert_eq!(user.kind, InboundKind::Message);
     assert!(
-        matches!(&user.content[0], rustx::message::types::UserContentBlock::Text(t) if t.text.contains("Summarize"))
+        matches!(&user.content[0], rustx_transcript::message::types::UserContentBlock::Text(t) if t.text.contains("Summarize"))
     );
     let _ = round_trip(&block);
 }
@@ -174,12 +176,14 @@ fn manifest_round_trip() {
     assert_eq!(manifest.agent.version_id.as_str(), "agent-v1");
     assert_eq!(
         manifest.model.protocol,
-        rustx::model::types::ModelProtocol::OpenAiResponses
+        rustx_declarations::model::protocol::ModelProtocol::OpenAiResponses
     );
     assert_eq!(manifest.model.model.to_string(), "provider-a/gpt-5-mini");
     assert_eq!(
         manifest.model.profile,
-        Some(rustx::model::ModelProfileId::new("high"))
+        Some(rustx_declarations::model::catalog::ModelProfileId::new(
+            "high"
+        ))
     );
     assert_eq!(manifest.capabilities.revision, CapabilityRevision::new(42));
     assert_eq!(manifest.capabilities.skills.len(), 1);
@@ -337,12 +341,12 @@ fn attempt_completed_envelope_round_trip() {
     assert_eq!(attempt_id.as_str(), "attempt-1");
     assert_eq!(
         finish_reason,
-        &rustx::model::finish::ModelFinishReason::Stop
+        &rustx_transcript::model::finish::ModelFinishReason::Stop
     );
     assert_eq!(
-        rustx::events::types::AttemptOutcome::from_terminal_event(&envelope.event),
-        Some(rustx::events::types::AttemptOutcome::Completed {
-            finish_reason: rustx::model::finish::ModelFinishReason::Stop,
+        rustx_events::types::AttemptOutcome::from_terminal_event(&envelope.event),
+        Some(rustx_events::types::AttemptOutcome::Completed {
+            finish_reason: rustx_transcript::model::finish::ModelFinishReason::Stop,
         })
     );
     let _ = round_trip(&envelope);
@@ -351,7 +355,7 @@ fn attempt_completed_envelope_round_trip() {
 #[test]
 fn additional_event_variants_round_trip() {
     use rustx::runtime::identity::{AttemptId, ConversationId, EventId};
-    use rustx::runtime::types::CancellationReason;
+    use rustx_transcript::runtime::types::CancellationReason;
 
     let cancelled = RuntimeEventEnvelope {
         tool_occurrence: None,
@@ -404,7 +408,7 @@ fn additional_event_variants_round_trip() {
             "{}",
             MessageId::new("conv-1-summary-3")
         )),
-        activation_id: rustx::context::checkpoint::ProjectionActivationId(12),
+        activation_id: rustx_model::context::checkpoint::ProjectionActivationId(12),
         tokens_before: TokenMeasurement {
             input_tokens: 4800,
             source: TokenMeasurementSource::ProviderReported,
@@ -469,8 +473,8 @@ fn user_message_timestamp_round_trips() {
         .with_timezone(&chrono::Utc);
     let block = MessageBlock::User(UserMessageBlock {
         id: MessageId::new("msg-user-ts"),
-        content: vec![rustx::message::types::UserContentBlock::Text(
-            rustx::message::content::TextBlock {
+        content: vec![rustx_transcript::message::types::UserContentBlock::Text(
+            rustx_transcript::message::content::TextBlock {
                 text: "deploy it".to_owned(),
             },
         )],
@@ -492,8 +496,8 @@ fn user_message_timestamp_round_trips() {
 fn user_message_without_timestamp_stays_compatible() {
     let block = MessageBlock::User(UserMessageBlock {
         id: MessageId::new("msg-user-no-ts"),
-        content: vec![rustx::message::types::UserContentBlock::Text(
-            rustx::message::content::TextBlock {
+        content: vec![rustx_transcript::message::types::UserContentBlock::Text(
+            rustx_transcript::message::content::TextBlock {
                 text: "continue".to_owned(),
             },
         )],
@@ -511,8 +515,8 @@ fn user_message_without_timestamp_stays_compatible() {
     assert_eq!(decoded, block, "round trip preserves the absent timestamp");
     let legacy = MessageBlock::User(UserMessageBlock {
         id: MessageId::new("msg-user-legacy"),
-        content: vec![rustx::message::types::UserContentBlock::Text(
-            rustx::message::content::TextBlock {
+        content: vec![rustx_transcript::message::types::UserContentBlock::Text(
+            rustx_transcript::message::content::TextBlock {
                 text: "legacy".to_owned(),
             },
         )],
@@ -535,23 +539,23 @@ fn user_message_without_timestamp_stays_compatible() {
 #[test]
 fn t08_t19_bounded_content_reference_and_chunk_contract_round_trip() {
     use base64::Engine;
-    use rustx::message::types::ContentBlockIndex;
-    use rustx::observation::content::{
-        ContentChunk, ContentRef, ContentRepresentation, ContentSource,
-    };
     use rustx::runtime::identity::{
         AttemptId, ConversationId, PublicationStreamId, RequestId, TurnId,
     };
+    use rustx_observation::content::{
+        ContentChunk, ContentRef, ContentRepresentation, ContentSource,
+    };
+    use rustx_transcript::message::types::ContentBlockIndex;
     let sources = [
         ContentSource::CanonicalMessageBlock {
-            component: rustx::observation::content::CanonicalContentComponent::Payload,
-            locator: rustx::observation::content::CanonicalContentLocator::ByMessageId {
+            component: rustx_observation::content::CanonicalContentComponent::Payload,
+            locator: rustx_observation::content::CanonicalContentLocator::ByMessageId {
                 message_id: MessageId::new("message"),
             },
             block_index: ContentBlockIndex::new(0),
         },
         ContentSource::LivePublicationPrefix {
-            component: rustx::observation::content::PublicationContentComponent::Payload,
+            component: rustx_observation::content::PublicationContentComponent::Payload,
             stream_id: PublicationStreamId::new("stream"),
             message_id: MessageId::new("message"),
             attempt_id: AttemptId::new("attempt"),

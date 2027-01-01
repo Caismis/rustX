@@ -53,7 +53,7 @@ The journal reader takes the log sequence and entry position from one
 SQLite row. A workflow transition advances both. Checking a historical
 outline reads entry metadata without loading message or event bodies.
 
-The [write probe](../../../crates/rustx-durable/src/sqlite/turn_write_work_tests.rs)
+The [write probe](https://github.com/Caismis/rustX/blob/3a113c37c0440be6462c20708b6bb1dde6f42c93/crates/rustx-durable/src/sqlite/turn_write_work_tests.rs)
 recorded 3 witness reads for a text turn and 19 for a tool turn. Returning
 the entry ID costs one SQLite instruction per witness. The totals rose
 from 11,953 to 11,956 and from 27,771 to 27,790. SQL calls stayed at 246
@@ -61,7 +61,7 @@ and 645, commits at 7 and 13, and WAL frames at 141 and 321.
 
 The [RPC tests](../../../tests/scripted/app_server/protocol/history.rs)
 hold reads across a queue edit, compaction, a new turn and reopening. The
-[recovery test](../../../src/runtime_client/host/trace_demand_recovery_tests.rs)
+[recovery test](https://github.com/Caismis/rustX/blob/3a113c37c0440be6462c20708b6bb1dde6f42c93/src/runtime_client/host/trace_demand_recovery_tests.rs)
 also advances 4,097 publications past the count limit. The history readers
 no longer rewrite the inbox revision or retry a rejected cut. Root windows
 use one route, and an inbox event no longer cancels a Web navigation.

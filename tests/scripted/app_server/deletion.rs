@@ -228,7 +228,7 @@ async fn deletion_settles_an_active_native_attempt() {
 async fn committed_delete_rejects_load_before_physical_cleanup_finishes() {
     bounded(async {
         use crate::local_runtime::session::deletion::SessionDeleteResult;
-        use crate::runtime::conversation_runtime::Gate;
+        use crate::runtime::driver::Gate;
         let f = Fixture::new().await;
         let id = f.id(0).await;
         let probe = f.manager.probe(&id);

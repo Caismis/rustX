@@ -489,6 +489,7 @@
           "session_id": "ses_00000000-0000-7000-8000-000000000420",
           "conversation_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b",
           "runtime_incarnation": "1",
+          "node_id": "node_00000000-0000-7000-8000-000000000001",
           "attachment_id": "attachment-1"
         },
         "view": {
@@ -1450,6 +1451,7 @@
           "session_id": "ses_00000000-0000-7000-8000-000000000420",
           "conversation_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b",
           "runtime_incarnation": "1",
+          "node_id": "node_00000000-0000-7000-8000-000000000001",
           "attachment_id": "attachment-1"
         },
         "view": {

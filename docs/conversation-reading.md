@@ -95,7 +95,7 @@ without claiming that an executor started or physically settled.
 
 ## Native history authority
 
-The durable ConversationStore owns the conversation turn outline and exact
+The Session database owns the conversation turn outline and exact
 transcript locations. A user-facing turn is one native Attempt, matching the
 existing TurnProcess and conversation-statistics vocabulary. Its identity is
 `(origin ConversationId, AttemptId)`. Ordinals are one-based presentation indexes
@@ -109,7 +109,7 @@ Local order is indexed `AttemptStarted` Journal order. Failed, cancelled,
 interrupted, timed-out and limited Attempts retain that identity. A location is
 the first committed assistant process member, or the exact Attempt terminal when
 there is no assistant member. A just-started Attempt with neither has no location;
-the live Runtime Client still supplies its current identity; navigation to it
+the live session view still supplies its current identity; navigation to it
 remains disabled.
 
 A display directory selects at most 64 owners from finite, source-cut headers.
@@ -176,7 +176,7 @@ unowned and creates no turn.
 
 R is the selected `SurfaceRevision`, the structural Surface cut. C is the
 invocation-time native `ConversationReadCut`, the temporal read cut.
-`ConversationStore::read_lineage_cut(R)` returns one `LineageReadCut`; its first
+`SessionReader::read_lineage_cut(R)` returns one `LineageReadCut`; its first
 SELECT in one SQLite read transaction is the linearization point that captures C.
 R fixes Surface operation history, the canonical Ledger identity closure reachable
 from that history, and retained canonical messages. C fixes Attempt start
@@ -265,7 +265,7 @@ They reject foreign owners, future bounds and invalid positions.
 
 The store selects entries through the transcript frontier in one SQLite
 transaction. Tool results enter the window at their own committed positions.
-Runtime Client decorates those entries with attempt facts through the
+session view decorates those entries with attempt facts through the
 captured journal position. A concurrent queue edit cannot change those
 facts. Reads execute no model or tool work and create no durable writes.
 
@@ -283,7 +283,7 @@ tooltip while explicit navigation resolves, without promoting the preview's
 identity into the committed directory.
 
 The browser retains one outline page of at most 64 previews, plus at most one
-pinned current identity from live Runtime Client state. The rail draws a
+pinned current identity from live session view state. The rail draws a
 fixed-pitch virtual mark for every turn the outline counts: marks inside the
 retained page are loaded, the rest are known by ordinal only and read their
 native page before navigating. The pinned identity is drawn only while the
@@ -466,7 +466,7 @@ wire JSON dump. Form validation remains local and terminal model failures stay
 at their durable turn positions. Dismissing a transient notice never verifies a
 native uncertain outcome or replays a request.
 
-The immutable inherited transcript boundary is part of the native lineage bootstrap. Initialization records the final native transcript watermark in the same transaction as the seed, including terminal-only inherited Turns and excluding invisible Context messages. Repeated bounded transcript and checkpoint reads resolve this boundary through a single bootstrap primary-key lookup. The store checks [Session format 4](durable-sessions.md) before reading history.
+The immutable inherited transcript boundary is part of the native lineage bootstrap. Initialization records the final native transcript watermark in the same transaction as the seed, including terminal-only inherited Turns and excluding invisible Context messages. Repeated bounded transcript and checkpoint reads resolve this boundary through a single bootstrap primary-key lookup. The store checks [Session format 5](durable-sessions.md) before reading history.
 
 ## Request field metadata
 
@@ -596,11 +596,10 @@ run followed by 4,096 unrelated runs; pagination remains limited to 32 visits.
 ## Bounded canonical history reads (#762)
 
 The history API and SQLite implementation are in
-`crates/rustx-durable/src/history.rs` and
-`crates/rustx-durable/src/sqlite/history.rs`. `CanonicalStore` exposes
+`crates/rustx-session/src/history.rs` and
+`crates/rustx-session/src/sqlite/history.rs`. `SessionReader` exposes
 `capture_history_scope`, `read_history_items`, `read_history_range`, and
-`read_history_tail`. `SqliteConversationStore` implements those trait methods
-and also provides `open_physical_reader`, `physical_conversation_lineages`, and
+`read_history_tail`. `Session` also provides `open_physical_reader`, `physical_conversation_lineages`, and
 `scan_physical_messages` for derived indexing.
 
 `capture_history_scope` runs one SQLite read transaction and returns a fixed
@@ -686,7 +685,7 @@ SQL. When `tool_result_position` is non-null, the query joins the referenced
 `tool_execution_completed` row in `main.entries`, checks that its result is a
 JSON object, and compares `rustx_content_digest` against
 `record->>'$.tool_result.digest'`. A missing event or digest mismatch fails the
-read with `ConversationStoreError::InvalidReference`. Physical scans also query
+read with `StoreError::InvalidReference`. Physical scans also query
 `entries_journal_programmatic_parent_idx` for Code Mode entries with tool ID
 `CODE_MODE_TOOL_ID`. They populate
 `PhysicalMessageRecord::programmatic_child_tool_ids` with the distinct child
@@ -715,7 +714,7 @@ subagents cannot read parent history.
 `ToolExecutionPolicy::ForegroundOnly`.
 
 `AgentExecution` attaches `ConversationRecallExecutionContext` to each tool
-invocation. The context carries `conversation_id`, `CanonicalStore`, an
+invocation. The context carries `conversation_id`, `SessionReader`, an
 optional `ConversationSearchBackend`, `TurnHistoryExclusion`, and the resolved
 guidance routes. `TurnHistoryExclusion` excludes the active input wave and the
 owning assistant message in `excluded_message_ids`. It sets
@@ -727,7 +726,7 @@ earliest anchor ordinal.
 
 ### Direct reads with `conversation_read`
 
-`conversation_read` reads `CanonicalStore` directly without opening the SQLite
+`conversation_read` reads `SessionReader` directly without opening the SQLite
 search index. It rejects reasoning blocks and runtime-only context messages. It
 marks every response with `UNTRUSTED_HISTORY_FRAMING` so callers treat returned
 messages as quoted historical data.
@@ -807,7 +806,7 @@ dropped.
 
 For multi-chunk and repeated compaction, `verified_prior_cue_refs` in
 `src/context/compaction.rs` extracts `| refs:` IDs from retired summaries with
-`extract_rendered_cue_refs` and resolves each ID against `CanonicalStore` at
+`extract_rendered_cue_refs` and resolves each ID against `SessionReader` at
 the captured `LedgerFrontier`. Only verified canonical IDs enter
 `carried_over_ids`. During multi-chunk reduction, `ChunkPlan` propagates
 `validated_refs` from each accepted summary into the next step.
@@ -819,7 +818,7 @@ fits within `RENDERED_SUMMARY_BYTES_MAX`, and records only emitted `refs` in
 `CodeMode` names `tools.conversation_search` and `tools.conversation_read`.
 `Disabled` omits tool hints.
 
-`VerifiedPrefixCoverage` in `crates/rustx-durable/src/compaction_coverage.rs`
+`VerifiedPrefixCoverage` in `crates/rustx-session/src/compaction_coverage.rs`
 binds `PrefixCoverage`, the rendered summary digest, and `SummaryGenerationRef` at
 commit time.
 

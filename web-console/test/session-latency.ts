@@ -1,5 +1,5 @@
 import { ThreadStatusNotifications } from '../../protocol/app-server/thread-status';
-import type { ThreadStatusEntry } from '../../protocol/app-server/v108';
+import type { ThreadStatusEntry } from '../../protocol/app-server/v109';
 
 export type ThreadStatusTiming = { connection: number; time: number } & (
   | { kind: 'notification' | 'snapshot'; entry: ThreadStatusEntry }
@@ -50,7 +50,9 @@ export function supersededHistoryReads(rpc: readonly RequestTiming[]): RequestTi
         && subscribe.connection === attach.connection && subscribe.target === attach.target && checkpoint.end <= subscribe.start)));
   // Switching the selected node may start native preparation before resume
   // reaches the wire. A current-node preview can lose to that preparation.
-  const switches = successful.filter(row => row.method === 'session/switchNode' && row.resultType === 'session');
+  const switches = successful.filter(row =>
+    (row.method === 'session/switchNode' && row.resultType === 'session')
+    || (row.method === 'session/submitBranch' && row.resultType === 'branch_accepted'));
   return rpc.filter(history => history.method === 'session/history' && history.historyAt === 'latest' && history.error === 'stale_runtime'
     && history.sessionId && history.nodeId && completed(history)
     && following.some(attach => attach.connection === history.connection && attach.sessionId === history.sessionId

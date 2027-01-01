@@ -188,12 +188,12 @@ impl AppServerConnection {
                         .map_err(|error| {
                             if matches!(
                                 error.kind,
-                                crate::context::ContextErrorKind::AuxiliaryDurabilityFailed
-                                    | crate::context::ContextErrorKind::AuxiliarySupervisionFailed
+                                rustx_model::context::error::ContextErrorKind::AuxiliaryDurabilityFailed
+                                    | rustx_model::context::error::ContextErrorKind::AuxiliarySupervisionFailed
                             ) {
                                 domain(ErrorData::OutcomeUnknown)
                             } else {
-                                client_error(crate::runtime_client::host::auxiliary::error(&error))
+                                client_error(crate::session_view::host::auxiliary::error(&error))
                             }
                         })
                 } else {

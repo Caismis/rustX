@@ -1,31 +1,28 @@
 use super::*;
-use crate::durable::CanonicalStore;
-use crate::durable::JournalStore;
-use crate::durable::ProjectionStore;
 
 pub(super) fn todo_result(id: &str, call: &str, subject: &str) -> MessageBlock {
     MessageBlock::Tool(ToolMessageBlock {
-        occurrence: crate::message::types::ToolCallOccurrenceRef::new(
+        occurrence: rustx_transcript::message::types::ToolCallOccurrenceRef::new(
             crate::runtime::identity::MessageId::new("source-todo-call"),
-            crate::message::types::ContentBlockIndex::new(0),
+            rustx_transcript::message::types::ContentBlockIndex::new(0),
         ),
         id: MessageId::new(id),
         tool_call_id: ToolCallId::new(call),
-        tool_id: ToolId::new(crate::tools::code_mode::TOOL_ID),
+        tool_id: ToolId::new(rustx_transcript::tools::types::CODE_MODE_TOOL_ID),
         result: ToolExecutionResult {
             deliveries: Vec::new(),
             status: ToolExecutionStatus::Failed {
                 error: "script threw after todo_write".into(),
             },
-            todo_effects: vec![crate::tools::todo::TodoEffect {
-                child: Some(crate::tools::todo::TodoChild {
+            todo_effects: vec![rustx_transcript::tools::todo::TodoEffect {
+                child: Some(rustx_transcript::tools::todo::TodoChild {
                     attempt_id: crate::runtime::identity::AttemptId::new("attempt-todo"),
                     child_sequence: 3,
                 }),
-                snapshot: crate::tools::todo::TodoSnapshot::new(vec![
-                    crate::tools::todo::TodoTask {
+                snapshot: rustx_transcript::tools::todo::TodoSnapshot::new(vec![
+                    rustx_transcript::tools::todo::TodoTask {
                         content: subject.to_owned(),
-                        status: crate::tools::todo::TodoStatus::Pending,
+                        status: rustx_transcript::tools::todo::TodoStatus::Pending,
                     },
                 ])
                 .unwrap()
@@ -49,7 +46,7 @@ pub(super) fn todo_call(id: &str, call: &str) -> MessageBlock {
         id: MessageId::new(id),
         content: vec![AssistantContentBlock::ToolCall(ToolCall {
             id: ToolCallId::new(call),
-            tool_id: ToolId::new(crate::tools::code_mode::TOOL_ID),
+            tool_id: ToolId::new(rustx_transcript::tools::types::CODE_MODE_TOOL_ID),
             name: crate::tools::code_mode::NAME.to_owned(),
             arguments: serde_json::json!({"code": "await todo_write({todos:[{content:'Write the parser',status:'pending'}]}); throw Error()"}),
             arguments_error: None,
@@ -57,7 +54,7 @@ pub(super) fn todo_call(id: &str, call: &str) -> MessageBlock {
     })
 }
 
-pub(super) fn todo_list_of(store: &SqliteConversationStore) -> crate::tools::todo::TodoSnapshot {
+pub(super) fn todo_list_of(store: &Session) -> rustx_transcript::tools::todo::TodoSnapshot {
     crate::tools::todo::ConversationTodoList::rebuilt(
         store.conversation_id().clone(),
         &store
@@ -129,23 +126,20 @@ fn a_fork_inherits_the_canonical_state_of_the_boundary_it_cuts_at() {
 
 #[test]
 fn ordinary_and_projection_forks_keep_compacted_fleet_history_without_authority() {
-    use crate::durable::{InboundDraft, InboxStore};
+    use rustx_session::InboundDraft;
 
     let (_directory, catalog, _config) = open_catalog();
     let (conversation, session, _) = append_history(&catalog, &[]);
     let parent = store_for(&catalog, &session, &conversation);
-    let (post, _) = parent
-        .accept_fleet(
-            InboundDraft {
-                message_id: None,
-                source: UserSource::Fleet,
-                kind: InboundKind::Message,
-                content: vec![text("Original Board post")],
-                timestamp: chrono::Utc::now(),
-                correlation: Some("fleet:team:run:first:member".into()),
-            },
-            None,
-        )
+    let post = parent
+        .accept_fleet(InboundDraft {
+            message_id: None,
+            source: UserSource::Fleet,
+            kind: InboundKind::Message,
+            content: vec![text("Original Board post")],
+            timestamp: chrono::Utc::now(),
+            correlation: Some("fleet:team:run:first:member".into()),
+        })
         .unwrap();
     parent.adopt_pending_batch(post.sequence, None).unwrap();
     for block in [
@@ -186,7 +180,7 @@ fn ordinary_and_projection_forks_keep_compacted_fleet_history_without_authority(
     assert!(parent.verified_fleet(&post.message_id).unwrap());
 }
 
-fn compact_the_retired_span(store: &SqliteConversationStore) -> SurfaceRevision {
+fn compact_the_retired_span(store: &Session) -> SurfaceRevision {
     let _head = store.load_head().expect("source head");
     store
         .commit_projection(
@@ -228,11 +222,11 @@ fn shapes(messages: &[MessageBlock]) -> Vec<String> {
     messages.iter().map(shape).collect()
 }
 
-fn canonical_shapes(store: &SqliteConversationStore) -> Vec<String> {
+fn canonical_shapes(store: &Session) -> Vec<String> {
     shapes(&store.load_canonical().expect("canonical history"))
 }
 
-fn surface_shapes(store: &SqliteConversationStore) -> Vec<String> {
+fn surface_shapes(store: &Session) -> Vec<String> {
     let head = store.load_head().expect("head");
     shapes(
         &store
@@ -243,9 +237,7 @@ fn surface_shapes(store: &SqliteConversationStore) -> Vec<String> {
 
 const SELECTED_BOUNDARY: &str = "user(Message, C)";
 
-fn reported_boundaries(
-    store: &SqliteConversationStore,
-) -> Vec<(SurfaceRevision, String, MessageId)> {
+fn reported_boundaries(store: &Session) -> Vec<(SurfaceRevision, String, MessageId)> {
     let revision = store.load_head().expect("head").revision;
     store
         .load_user_message_boundaries(revision)
@@ -264,11 +256,11 @@ fn reported_boundaries(
 fn compacted_source_and_its_fork(
     catalog: &SessionCatalog,
 ) -> (
-    SqliteConversationStore,
+    Session,
     ConversationId,
-    SqliteConversationStore,
+    Session,
     PreparedLineage,
-    crate::tools::todo::TodoSnapshot,
+    rustx_transcript::tools::todo::TodoSnapshot,
 ) {
     let history = vec![
         user("source-user-a", "A"),
@@ -355,7 +347,7 @@ fn a_copy_branches_where_its_source_branches() {
              historical positions"
     );
 
-    let fork = |store: &SqliteConversationStore,
+    let fork = |store: &Session,
                 conversation: &ConversationId,
                 boundaries: &[(SurfaceRevision, String, MessageId)]| {
         let (revision, _, message_id) = boundaries
@@ -432,22 +424,21 @@ fn a_tree_node_of_a_copy_branches_where_its_source_branches() {
     catalog
         .publish_session(&clone, SessionNodeOrigin::New)
         .expect("publish independent clone before branching");
-    let branch =
-        |store: &SqliteConversationStore, session_id: &SessionId, conversation: &ConversationId| {
-            let (revision, _, message_id) = reported_boundaries(store)
-                .into_iter()
-                .find(|(_, shape, _)| shape == SELECTED_BOUNDARY)
-                .expect("the selected boundary");
-            catalog
-                .prepare_tree_node(
-                    session_id,
-                    &state(),
-                    &lineage_at(store, conversation, revision),
-                    &message_id,
-                    crate::local_runtime::session::LineageSide::Before,
-                )
-                .expect("branch at the reported boundary")
-        };
+    let branch = |store: &Session, session_id: &SessionId, conversation: &ConversationId| {
+        let (revision, _, message_id) = reported_boundaries(store)
+            .into_iter()
+            .find(|(_, shape, _)| shape == SELECTED_BOUNDARY)
+            .expect("the selected boundary");
+        catalog
+            .prepare_tree_node(
+                session_id,
+                &state(),
+                &lineage_at(store, conversation, revision),
+                &message_id,
+                crate::local_runtime::session::LineageSide::Before,
+            )
+            .expect("branch at the reported boundary")
+    };
     let (source_node, source_editor) = branch(&source_store, &source_session, &source_conversation);
     let (clone_node, clone_editor) =
         branch(&clone_store, &clone.session_id, &clone.conversation_id);

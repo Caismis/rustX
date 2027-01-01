@@ -1,4 +1,4 @@
-import type { RuntimeClientAgent } from "../protocol/app-server.ts";
+import type { ViewAgent } from "../protocol/app-server.ts";
 
 /**
  * Selects the next known child in display order, wrapping at either end.
@@ -8,7 +8,7 @@ import type { RuntimeClientAgent } from "../protocol/app-server.ts";
  * cannot create a second row or move selection to another child.
  */
 export function cycleSubagentSelection(
-  agents: readonly RuntimeClientAgent[],
+  agents: readonly ViewAgent[],
   current: string | undefined,
   direction: -1 | 1,
 ): string | undefined {
@@ -29,7 +29,7 @@ export function cycleSubagentSelection(
 
 /** Returns whether a selected id still names a row in authoritative state. */
 export function hasSubagentSelection(
-  agents: readonly RuntimeClientAgent[],
+  agents: readonly ViewAgent[],
   selected: string | undefined,
 ): boolean {
   return selected !== undefined && agents.some(

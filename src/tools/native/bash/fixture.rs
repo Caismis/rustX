@@ -8,14 +8,7 @@ use super::capture::{
     SpillCapture, await_drain, capture_stream, consume_background, consume_combined,
 };
 use super::input::BashInput;
-use crate::tools::deadline::ToolProgressCapability;
-use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
-use crate::tools::limits::{BASH_TERMINATION_CONFIRMATION, FOREGROUND_TOOL_RESULT_PREVIEW_BYTES};
 use crate::tools::native::support::failed_result;
-use crate::tools::types::{
-    ManagedOutputContinuation, ToolCancellationPhase, ToolExecutionResult, ToolExecutionStatus,
-    ToolInvocation, ToolInvocationMode, ToolResultContent, TruncationState,
-};
 #[cfg(all(test, target_os = "linux"))]
 use rustx_process_supervisor::process_runner::RunnerLifecycleHook as BashLifecycleHook;
 use rustx_process_supervisor::process_runner::RunnerTestControl;
@@ -26,6 +19,18 @@ use rustx_process_supervisor::process_runner::{
 #[cfg(test)]
 use rustx_process_supervisor::process_runner::{
     RunnerChannelEofHook as ChannelEofHook, RunnerTerminalHold as TerminalHold,
+};
+use rustx_transcript::tools::deadline::ToolProgressCapability;
+use rustx_transcript::tools::limits::{
+    BASH_TERMINATION_CONFIRMATION, FOREGROUND_TOOL_RESULT_PREVIEW_BYTES,
+};
+use rustx_transcript::tools::types::{
+    ManagedOutputContinuation, ToolCancellationPhase, ToolExecutionResult, ToolExecutionStatus,
+    ToolInvocation, ToolInvocationMode, ToolResultContent, TruncationState,
+};
+use {
+    crate::tools::executor::{ToolExecutionContext, ToolExecutor},
+    rustx_host::tools::ToolExecutionHandle,
 };
 
 pub(crate) struct FixtureBashTool {

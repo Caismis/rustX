@@ -1,10 +1,11 @@
 use std::path::Path;
 
 use rustx::runtime::identity::SkillVersionId;
-use rustx::skills::{
-    SkillDiagnostic, SkillDiscovery, SkillDiscoveryConfig, SkillPackageError, render_skill_catalog,
-};
 use rustx::tools::workspace::Workspace;
+use {
+    rustx::skills::{SkillDiagnostic, SkillDiscovery, SkillDiscoveryConfig, SkillPackageError},
+    rustx_transcript::context::code_mode::render_skill_catalog,
+};
 fn write_skill(
     workspace: &Path,
     name: &str,
@@ -408,7 +409,7 @@ async fn bash_reaches_skill_assets_through_the_published_location() {
 
     assert_eq!(
         result.status,
-        rustx::tools::types::ToolExecutionStatus::Success,
+        rustx_transcript::tools::types::ToolExecutionStatus::Success,
         "Bash must reach the Skill's own assets: {result:?}"
     );
     assert_eq!(
@@ -431,7 +432,7 @@ async fn bash_cd_cannot_redefine_the_skill_root() {
     .await;
     assert!(matches!(
         result.status,
-        rustx::tools::types::ToolExecutionStatus::Success
+        rustx_transcript::tools::types::ToolExecutionStatus::Success
     ));
     let packages = discover(workspace);
     let names: Vec<&str> = packages
@@ -632,7 +633,7 @@ fn catalog_rendering_is_exact_and_publishes_host_skill_locations() {
         rustx::skills::SkillSnapshot::from_discovery(project_discovery(&workspace).discover());
     let rendered = render_skill_catalog(
         snapshot.catalog_entries(),
-        rustx::skills::SkillReadTool::Read,
+        rustx_transcript::context::code_mode::SkillReadTool::Read,
     );
     let skills_root = workspace.root().join(".agents/skills");
     let pdf = skills_root.join("pdf/SKILL.md").display().to_string();

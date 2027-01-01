@@ -19,7 +19,7 @@ it('Host capacity spans converter settlement and cleanup; cancellation cannot pu
   boundary.sandbox.mockImplementationOnce(async () => { entered.release(); await closed.promise; cleaning.release(); await cleaned.promise; return Buffer.from('%PDF-late'); }).mockResolvedValue(Buffer.from('%PDF-next'));
   try {
     const scope = await host.listWorkspaces();
-    const request = { target: { session_id: 's', conversation_id: 'c', runtime_incarnation: '1', attachment_id: 'a' }, source: { kind: 'artifact' as const, artifact_id: 'artifact_1' }, extension: 'docx' as const };
+    const request = { target: { node_id: 'node_00000000-0000-7000-8000-000000000001', session_id: 's', conversation_id: 'c', runtime_incarnation: '1', attachment_id: 'a' }, source: { kind: 'artifact' as const, artifact_id: 'artifact_1' }, extension: 'docx' as const };
     const controller = new AbortController();
     const work = host.previewDocument(scope, request, controller.signal), rejected = expect(work).rejects.toThrow();
     await entered.promise; controller.abort();

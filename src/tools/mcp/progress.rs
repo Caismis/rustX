@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use rmcp::model::ProgressNotificationParam;
 
 use super::invocation::McpProtocolContext;
-use crate::tools::limits::bound_tool_progress;
+use rustx_transcript::tools::limits::bound_tool_progress;
 
 #[cfg(test)]
 use super::test_sync;
@@ -520,11 +520,13 @@ pub(super) fn report_remote_progress(
     let Some(progress) = context.progress() else {
         return;
     };
-    progress.report(bound_tool_progress(crate::tools::types::ToolProgress {
-        message: notification.message,
-        completed: Some(notification.progress),
-        total: notification.total,
-    }));
+    progress.report(bound_tool_progress(
+        rustx_transcript::tools::types::ToolProgress {
+            message: notification.message,
+            completed: Some(notification.progress),
+            total: notification.total,
+        },
+    ));
 }
 
 pub(super) fn drain_remote_progress(

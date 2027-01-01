@@ -64,7 +64,7 @@ pub(super) fn validate(
 
 pub(super) async fn await_python_preparation(
     context: &super::WorkflowExecutionContext,
-    cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+    cancellation: &rustx_transcript::runtime::cancellation::ExecutionCancellation,
 ) {
     use rustx_execution_protocol::WorkspacePythonStatus;
     let Some(scope) = context.native.runtime.workspace().execution_scope() else {

@@ -1,63 +1,42 @@
-//! Issue #12 (M9a) — durable startup recovery and recovery classification.
-//!
-//! Every regression here builds an **exact committed prefix** in a file-backed
-//! `SQLite` conversation, drops the store (the "process died here" boundary),
-//! reopens the same database, and runs the real recovery pipeline over it.
-//! There is no sleep, no timer, and no timing assumption anywhere: the crash
-//! boundary is a `drop` and the reopen is a `SqliteConversationStore::open`.
-//!
-//! ```text
-//! open store -> commit the exact prefix -> drop -> reopen -> recover()
-//!            -> assert classification / reconciliation / idempotence
-//! ```
-//!
-//! What is asserted is always the same shape:
-//!
-//! ```text
-//! durable evidence -> deterministic classification -> bounded reconciliation
-//! ```
-//!
-//! and, above all, that **outcome unknown is never converted into retry,
-//! success, or ordinary failure**.
-//!
-//! Runtime-level restart regressions that need a driven model turn (headless
-//! auto-admission after restart, the Class B continuation, the attempt-id
-//! allocator across a restart) live beside the coordinator in
-//! `src/runtime/conversation_runtime.rs`, and the real-provider proof that a
-//! recovered runtime resends nothing lives in `tests/conformance/agent_loop.rs`.
+//! A root Host attaches to committed foreground work. Without an execution
+//! owner, passive recovery closes abandoned effects without repeating them.
 
-use rustx::durable::{CanonicalStore, InboxStore, JournalStore, ProjectionStore, RequestStore};
 use std::sync::Arc;
 
 use chrono::{DateTime, TimeZone, Utc};
-use rustx::context::ContextGeneration;
-use rustx::conversation::message_id_of;
-use rustx::durable::{ConversationStore, InboundDraft, SqliteConversationStore};
-use rustx::events::types::{
-    AttemptFailure, BackgroundTerminalState, RuntimeEvent, RuntimeEventEnvelope,
-    SubagentTerminalState,
-};
-use rustx::message::content::TextBlock;
-use rustx::message::types::{
-    AssistantContentBlock, AssistantMessageBlock, InboundKind, MessageBlock, ToolMessageBlock,
-    UserContentBlock, UserMessageBlock, UserSource,
-};
-use rustx::model::catalog::{ModelCapabilities, ModelCompat};
-use rustx::model::{
-    ModelFinishReason, ModelInvocationConfig, ModelProtocol, ModelRequestOwner, RequestIdentity,
-    RequestParams, RequestSnapshot,
-};
 use rustx::runtime::identity::{
     AgentId, AttemptId, CapabilityRevision, ConversationId, EventId, MessageId, SubagentId,
     ToolCallId, ToolExecutionId, ToolId, TurnId,
 };
-use rustx::runtime::recovery::{
-    AttemptRecoveryClass, KnownModelOutcome, RecoveryError, RecoveryEvidence, RecoveryPlan,
-    RecoveryReport, RequestOutcome, ResumeDisposition, recover,
+use rustx_events::types::{
+    AttemptFailure, BackgroundTerminalState, RuntimeEvent, RuntimeEventEnvelope,
+    SubagentTerminalState,
 };
-use rustx::runtime::types::{CancellationReason, RuntimeClock, RuntimeError, SystemClock};
-use rustx::tools::types::{ToolCall, ToolExecutionResult, ToolExecutionStatus};
+use rustx_model::capabilities::{ModelCapabilities, ModelCompat};
+use rustx_session::recovery::inspection::{Attachment, inspect, recover};
+use rustx_session::work::{Step, Task};
+use rustx_session::working_set::message_id_of;
+use rustx_session::{InboundDraft, Session};
+use rustx_transcript::context::assembly::ContextGeneration;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
+    AssistantContentBlock, AssistantMessageBlock, InboundKind, MessageBlock, ToolMessageBlock,
+    UserContentBlock, UserMessageBlock, UserSource,
+};
+use rustx_transcript::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
+use rustx_transcript::runtime::types::{
+    CancellationReason, RuntimeClock, RuntimeError, SystemClock,
+};
+use rustx_transcript::tools::types::{ToolCall, ToolExecutionResult, ToolExecutionStatus};
 use tempfile::TempDir;
+use {
+    rustx::model::RequestSnapshot,
+    rustx_declarations::model::protocol::ModelProtocol,
+    rustx_declarations::model::request_params::RequestParams,
+    rustx_model::invocation_config::ModelInvocationConfig,
+    rustx_model::snapshot::{ModelRequestOwner, RequestIdentity},
+    rustx_transcript::model::finish::ModelFinishReason,
+};
 
 const CONVERSATION: &str = "conv_913f99b1-8948-7c08-a391-6a5251940cc1";
 
@@ -92,8 +71,8 @@ impl Durable {
         Self { _dir: dir, path }
     }
 
-    fn open(&self) -> SqliteConversationStore {
-        SqliteConversationStore::open(conversation_id(), &self.path).expect("open durable store")
+    fn open(&self) -> Session {
+        Session::open(conversation_id(), &self.path).expect("open durable store")
     }
 }
 
@@ -148,9 +127,11 @@ fn success_result(body: &str) -> ToolExecutionResult {
         todo_effects: Vec::new(),
         deliveries: Vec::new(),
         status: ToolExecutionStatus::Success,
-        content: vec![rustx::tools::types::ToolResultContent::Text(TextBlock {
-            text: body.to_owned(),
-        })],
+        content: vec![rustx_transcript::tools::types::ToolResultContent::Text(
+            TextBlock {
+                text: body.to_owned(),
+            },
+        )],
         duration_ms: 7,
         exit_code: Some(0),
         artifacts: Vec::new(),
@@ -161,7 +142,7 @@ fn success_result(body: &str) -> ToolExecutionResult {
 }
 
 fn commit_recovery_tool_repair(
-    store: &SqliteConversationStore,
+    store: &Session,
     assistant_message_id: &str,
     block_index: u32,
     call_id: &str,
@@ -169,9 +150,9 @@ fn commit_recovery_tool_repair(
 ) {
     let message_id = MessageId::new(format!("{assistant_message_id}-recovered-tool-{call_id}"));
     let block = MessageBlock::Tool(ToolMessageBlock {
-        occurrence: rustx::message::types::ToolCallOccurrenceRef::new(
+        occurrence: rustx_transcript::message::types::ToolCallOccurrenceRef::new(
             rustx::runtime::identity::MessageId::new(assistant_message_id),
-            rustx::message::types::ContentBlockIndex::new(block_index),
+            rustx_transcript::message::types::ContentBlockIndex::new(block_index),
         ),
         id: message_id.clone(),
         tool_call_id: ToolCallId::new(call_id),
@@ -224,20 +205,20 @@ fn invocation(model: &str) -> ModelInvocationConfig {
 }
 
 fn snapshot_at(
-    store: &SqliteConversationStore,
+    store: &Session,
     attempt_id: &AttemptId,
     turn: &str,
     model: &str,
 ) -> RequestSnapshot {
     let head = store.load_head().expect("head");
     let mut snapshot = RequestSnapshot::new(
-        rustx::runtime::types::ApprovalMode::FullAccess,
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
         RequestIdentity {
             attempt_id: attempt_id.clone(),
             turn: TurnId::new(turn),
             retry_number: 0,
         },
-        rustx::context::resources::LedgerFrontier((head.revision).get()),
+        rustx_model::context::resources::LedgerFrontier((head.revision).get()),
         "the frozen effective system prompt".to_owned(),
         Vec::new(),
         rustx::runtime::RuntimeResourceRevision::new(1),
@@ -257,12 +238,12 @@ fn snapshot_at(
     snapshot
 }
 
-fn recover_reopened(durable: &Durable) -> RecoveryReport {
+fn recover_reopened(durable: &Durable) -> Attachment {
     let store = durable.open();
     recover(&store, &FixedClock).expect("recovery succeeds")
 }
 
-fn all_events(store: &SqliteConversationStore) -> Vec<RuntimeEvent> {
+fn all_events(store: &Session) -> Vec<RuntimeEvent> {
     let mut events = Vec::new();
     let mut cursor = None;
     loop {
@@ -293,6 +274,55 @@ fn terminal_count(events: &[RuntimeEvent], attempt_id: &AttemptId) -> usize {
         .count()
 }
 
+fn foreground(store: &Session, attempt: &AttemptId) -> Task {
+    let task = store
+        .dispatch_state(None)
+        .unwrap()
+        .task
+        .expect("foreground task");
+    assert_eq!(task.attempt.as_ref(), Some(attempt));
+    assert_eq!(store.open_work().unwrap().task.as_ref(), Some(&task));
+    task
+}
+
+fn assert_unowned_tools(
+    store: &Session,
+    attempt: &AttemptId,
+    started: &[&str],
+    pending: Option<(u32, &str)>,
+) {
+    let task = foreground(store, attempt);
+    assert_eq!(task.step, Step::Complete);
+    assert!(task.request.is_none());
+    assert_tool_evidence(store, started, pending);
+}
+
+fn assert_tool_evidence(store: &Session, started: &[&str], pending: Option<(u32, &str)>) {
+    let assistant = MessageId::new("assistant-1");
+    let expected: Vec<_> = pending
+        .into_iter()
+        .map(|(index, call)| {
+            (
+                ToolCallOccurrenceRef::new(assistant.clone(), ContentBlockIndex::new(index)),
+                ToolCallId::new(call),
+            )
+        })
+        .collect();
+    assert_eq!(
+        store.unsettled_canonical_tool_calls(None).unwrap(),
+        expected
+    );
+    let events = all_events(store);
+    let starts: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            RuntimeEvent::ToolExecutionStarted { tool_call_id, .. } => Some(tool_call_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(starts, started);
+}
+
 #[test]
 fn accepted_pending_inbound_survives_a_crash_unchanged() {
     let durable = Durable::new();
@@ -309,11 +339,10 @@ fn accepted_pending_inbound_survives_a_crash_unchanged() {
     assert_eq!(accepted.sequence.get(), 1);
 
     let report = recover_reopened(&durable);
-    assert_eq!(report.attempt_class(), &AttemptRecoveryClass::NotStarted);
-    assert_eq!(report.resume(), ResumeDisposition::PendingInboundOnly);
-    assert_eq!(report.pending_inbound(), 1);
+    assert!(report.before.task.is_none());
+    assert_eq!(report.pending_before, 1);
     assert!(
-        report.reconciliation().is_empty(),
+        report.committed.is_empty(),
         "an untouched pending item needs no recovery fact"
     );
 
@@ -367,12 +396,8 @@ fn a_seeded_lineage_owes_no_answer_for_its_bootstrap_prefix() {
     }
 
     let report = recover_reopened(&durable);
-    assert_eq!(
-        report.resume(),
-        ResumeDisposition::PendingInboundOnly,
-        "supplied history is context, never work this conversation accepted"
-    );
-    assert!(report.reconciliation().is_empty());
+    assert!(report.before.task.is_none(), "bootstrap history is context");
+    assert!(report.committed.is_empty());
 
     {
         let store = durable.open();
@@ -387,10 +412,14 @@ fn a_seeded_lineage_owes_no_answer_for_its_bootstrap_prefix() {
         };
         adopt_through(&store, batch.watermark);
     }
+    let store = durable.open();
+    let task = store.dispatch_state(None).unwrap().task.unwrap();
+    assert!(task.attempt.is_none());
+    assert!(matches!(task.step, Step::Begin { .. }));
+    let canonical = store.load_canonical().unwrap();
     assert_eq!(
-        recover_reopened(&durable).resume(),
-        ResumeDisposition::ContinueAdoptedTurn { goal: None },
-        "the lineage's own adopted turn is owed an answer"
+        store.task_input(task.adoptions()).unwrap(),
+        [canonical.last().unwrap().id().clone()]
     );
 }
 
@@ -410,17 +439,13 @@ fn crash_after_adoption_keeps_the_user_message_canonical_exactly_once() {
     };
 
     let report = recover_reopened(&durable);
-    assert_eq!(
-        report.pending_inbound(),
-        0,
-        "the adopted item is not pending"
-    );
-    assert!(report.reconciliation().is_empty());
+    assert_eq!(report.pending_before, 0, "the adopted item is not pending");
+    assert!(report.committed.is_empty());
 
     let store = durable.open();
     assert_eq!(
         store.load_pending().expect("pending"),
-        [] as [rustx::durable::PendingInboundItem; 0]
+        [] as [rustx_session::PendingInboundItem; 0]
     );
     let canonical = store.load_canonical().expect("canonical");
     let occurrences = canonical
@@ -439,7 +464,7 @@ fn crash_after_adoption_keeps_the_user_message_canonical_exactly_once() {
 }
 
 #[test]
-fn crash_before_request_start_is_class_b_and_permits_continuation() {
+fn attaching_before_request_start_preserves_the_attempt_and_its_input() {
     let durable = Durable::new();
     let attempt = AttemptId::for_conversation(&conversation_id(), 0);
     {
@@ -448,7 +473,7 @@ fn crash_before_request_start_is_class_b_and_permits_continuation() {
         let accepted = store.accept_inbound(human("answer me")).expect("accept");
         adopt_through(&store, accepted.sequence);
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 "attempt-started",
                 Some(attempt.clone()),
                 None,
@@ -460,27 +485,16 @@ fn crash_before_request_start_is_class_b_and_permits_continuation() {
     }
 
     let store = durable.open();
-    let evidence = RecoveryEvidence::reconstruct(&store).expect("evidence");
-    let plan = RecoveryPlan::classify(&evidence);
+    let task = foreground(&store, &attempt);
+    assert!(matches!(task.step, Step::Begin { .. }));
+    assert!(task.request.is_none());
     assert_eq!(
-        plan.attempt_class(),
-        &AttemptRecoveryClass::AdmittedWithoutExternalStart {
-            attempt_id: attempt.clone(),
-        },
-        "no external side effect crossed a start commit"
+        store.task_input(task.adoptions()).unwrap(),
+        [store.load_canonical().unwrap()[0].id().clone()]
     );
-    assert_eq!(
-        plan.resume(),
-        ResumeDisposition::ContinueAdoptedTurn { goal: None }
-    );
-    assert_eq!(RecoveryPlan::classify(&evidence), plan);
-
-    let report = plan.reconcile(&store, &FixedClock).expect("reconcile");
-    assert_eq!(
-        report.reconciliation().attempt_terminal.as_ref(),
-        Some(&attempt),
-        "the dead attempt receives an explicit interrupted recovery terminal"
-    );
+    let report = inspect(&store, &FixedClock, true).unwrap();
+    assert!(report.committed.is_empty());
+    assert_eq!(foreground(&store, &attempt), task);
     let events = all_events(&store);
     assert!(
         !events
@@ -494,98 +508,78 @@ fn crash_before_request_start_is_class_b_and_permits_continuation() {
             .any(|event| matches!(event, RuntimeEvent::ModelRequestFailed { .. })),
         "no fake provider failure is invented for lifecycle symmetry"
     );
-    assert_eq!(terminal_count(&events, &attempt), 1);
+    assert_eq!(terminal_count(&events, &attempt), 0);
     assert_eq!(store.load_canonical().expect("canonical").len(), 1);
     assert_eq!(
         store.load_pending().expect("pending"),
-        [] as [rustx::durable::PendingInboundItem; 0]
+        [] as [rustx_session::PendingInboundItem; 0]
     );
 }
 
 #[test]
-fn the_answer_obligation_survives_a_chain_of_recovery_terminals() {
+fn repeated_host_restarts_keep_one_adoption_and_one_attempt() {
     let durable = Durable::new();
-    let attempt_one = AttemptId::for_conversation(&conversation_id(), 0);
-    let attempt_two = AttemptId::for_conversation(&conversation_id(), 1);
-    {
+    let attempt = AttemptId::for_conversation(&conversation_id(), 0);
+
+    let input = {
         let store = durable.open();
         store.initialize(&[]).expect("bootstrap");
-        let accepted = store.accept_inbound(human("answer me")).expect("accept");
-        adopt_through(&store, accepted.sequence);
-        store
-            .append_event(envelope(
-                "attempt-started-1",
-                Some(attempt_one.clone()),
-                None,
-                RuntimeEvent::AttemptStarted {
-                    attempt_id: attempt_one.clone(),
-                },
-            ))
-            .expect("attempt started");
-    }
-
-    let first = recover_reopened(&durable);
-    assert_eq!(
-        first.resume(),
-        ResumeDisposition::ContinueAdoptedTurn { goal: None }
-    );
-    assert_eq!(
-        first.reconciliation().attempt_terminal.as_ref(),
-        Some(&attempt_one)
-    );
-
-    let repeated = recover_reopened(&durable);
-    assert_eq!(
-        repeated.attempt_class(),
-        &AttemptRecoveryClass::AlreadyTerminal,
-        "the interrupted attempt is absorbing"
-    );
-    assert_eq!(
-        repeated.resume(),
-        ResumeDisposition::ContinueAdoptedTurn { goal: None },
-        "the recovery terminal transferred the obligation instead of consuming it"
-    );
-    assert!(
-        repeated.reconciliation().is_empty(),
-        "a repeated recovery commits no second terminal"
-    );
-
-    {
+        let rustx_session::inbox::Submitted::Started(accepted, _) = store
+            .accept_and_start_attempt(human("answer me"), false)
+            .unwrap()
+        else {
+            panic!("ordinary input must start an attempt")
+        };
+        accepted.message_id
+    };
+    for restart in 0..3 {
         let store = durable.open();
-        store
-            .append_event(envelope(
-                "attempt-started-2",
-                Some(attempt_two.clone()),
-                None,
-                RuntimeEvent::AttemptStarted {
-                    attempt_id: attempt_two.clone(),
-                },
-            ))
-            .expect("attempt started");
+        let report = inspect(&store, &FixedClock, true).unwrap();
+        assert!(report.committed.is_empty());
+        assert_eq!(store.dispatch_state(None).unwrap().next_attempt, 1);
+        let task = foreground(&store, &attempt);
+        assert_eq!(task.interrupted_runs, restart);
+        assert!(matches!(task.step, Step::Prepare { .. }));
+        assert_eq!(task.adoptions().len(), 1);
+        let ready = task
+            .claim(
+                &store,
+                &AgentId::new("agent-parent"),
+                &FixedClock,
+                store.dispatch_state(None).unwrap().next_attempt,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(ready.attempt, attempt);
+        assert_eq!(ready.closed_turn, 0);
+        assert!(matches!(
+            ready.action,
+            rustx_session::claim::Action::Prepare
+        ));
+        assert_eq!(ready.input, std::slice::from_ref(&input));
+        let events = all_events(&store);
+        assert_eq!(terminal_count(&events, &attempt), 0);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, RuntimeEvent::AttemptStarted { .. }))
+                .count(),
+            1
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, RuntimeEvent::TurnStarted))
+                .count(),
+            1
+        );
     }
-
-    let second = recover_reopened(&durable);
-    assert_eq!(
-        second.attempt_class(),
-        &AttemptRecoveryClass::AdmittedWithoutExternalStart {
-            attempt_id: attempt_two.clone(),
-        }
-    );
-    assert_eq!(
-        second.resume(),
-        ResumeDisposition::ContinueAdoptedTurn { goal: None },
-        "the turn is still owed an answer after a second death"
-    );
-    assert_eq!(
-        second.reconciliation().attempt_terminal.as_ref(),
-        Some(&attempt_two)
-    );
 
     let store = durable.open();
     assert_eq!(store.load_canonical().expect("canonical").len(), 1);
     assert_eq!(
         store.load_pending().expect("pending"),
-        [] as [rustx::durable::PendingInboundItem; 0]
+        [] as [rustx_session::PendingInboundItem; 0]
     );
     let events = all_events(&store);
     assert!(
@@ -614,7 +608,7 @@ fn a_decided_terminal_still_consumes_the_answer_obligation() {
         let accepted = store.accept_inbound(human("answer me")).expect("accept");
         adopt_through(&store, accepted.sequence);
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 "attempt-started",
                 Some(attempt.clone()),
                 None,
@@ -624,7 +618,7 @@ fn a_decided_terminal_still_consumes_the_answer_obligation() {
             ))
             .expect("attempt started");
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 "attempt-cancelled",
                 Some(attempt.clone()),
                 None,
@@ -637,20 +631,13 @@ fn a_decided_terminal_still_consumes_the_answer_obligation() {
     }
 
     let report = recover_reopened(&durable);
-    assert_eq!(
-        report.attempt_class(),
-        &AttemptRecoveryClass::AlreadyTerminal
-    );
-    assert_eq!(
-        report.resume(),
-        ResumeDisposition::PendingInboundOnly,
-        "the runtime decided this turn was over; recovery does not reopen it"
-    );
-    assert!(report.reconciliation().is_empty());
+    assert!(report.before.task.is_none());
+    assert_eq!(terminal_count(&all_events(&durable.open()), &attempt), 1);
+    assert!(report.committed.is_empty());
 }
 
 #[test]
-fn a_known_outcome_terminal_transfers_the_obligation_of_a_later_adopted_turn() {
+fn adopting_after_a_completed_request_schedules_only_the_new_input() {
     let durable = Durable::new();
     let attempt = AttemptId::for_conversation(&conversation_id(), 0);
     {
@@ -659,7 +646,7 @@ fn a_known_outcome_terminal_transfers_the_obligation_of_a_later_adopted_turn() {
         let first = store.accept_inbound(human("first")).expect("accept");
         adopt_through(&store, first.sequence);
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 "attempt-started",
                 Some(attempt.clone()),
                 None,
@@ -668,13 +655,16 @@ fn a_known_outcome_terminal_transfers_the_obligation_of_a_later_adopted_turn() {
                 },
             ))
             .expect("attempt started");
+        store
+            .advance_turn(&attempt, 0, rustx_session::TurnStep::Start)
+            .unwrap();
         let snapshot = snapshot_at(&store, &attempt, "0", "model-a");
         let request_id = snapshot.request_id.clone();
         store
             .commit_model_turn_start(&[], &snapshot, fixed_time())
             .expect("request start");
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 "request-completed",
                 Some(attempt.clone()),
                 Some(TurnId::new("0")),
@@ -693,35 +683,26 @@ fn a_known_outcome_terminal_transfers_the_obligation_of_a_later_adopted_turn() {
         adopt_through(&store, second.sequence);
     }
 
-    let first = recover_reopened(&durable);
-    assert!(
-        matches!(
-            first.attempt_class(),
-            AttemptRecoveryClass::ExternalOutcomeKnown { .. }
-        ),
-        "the interrupted attempt carries a known external outcome: {:?}",
-        first.attempt_class()
-    );
-    assert_eq!(
-        first.resume(),
-        ResumeDisposition::ContinueAdoptedTurn { goal: None }
-    );
-    assert_eq!(
-        first.reconciliation().attempt_terminal.as_ref(),
-        Some(&attempt)
-    );
-
-    let repeated = recover_reopened(&durable);
-    assert_eq!(
-        repeated.resume(),
-        ResumeDisposition::ContinueAdoptedTurn { goal: None },
-        "the drained turn is still owed an answer after its attempt's recovery terminal"
-    );
-    assert!(repeated.reconciliation().is_empty());
+    for _ in 0..2 {
+        let store = durable.open();
+        let report = inspect(&store, &FixedClock, true).unwrap();
+        assert!(report.committed.is_empty());
+        let task = foreground(&store, &attempt);
+        assert!(matches!(task.step, Step::Begin { .. }));
+        let canonical = store.load_canonical().unwrap();
+        assert_eq!(canonical.len(), 2);
+        assert_eq!(
+            store.task_input(task.adoptions()).unwrap(),
+            [canonical[1].id().clone()]
+        );
+        let events = all_events(&store);
+        assert_eq!(terminal_count(&events, &attempt), 0);
+        assert_eq!(events.iter().filter(|e|matches!(e,RuntimeEvent::ModelRequestCompleted{request_id,..} if Some(request_id)==task.request.as_ref())).count(),1);
+    }
 }
 
 #[test]
-fn started_request_with_unknown_outcome_is_indeterminate_and_never_resent() {
+fn passive_recovery_never_resends_a_started_request_with_unknown_outcome() {
     let durable = Durable::new();
     let attempt = AttemptId::for_conversation(&conversation_id(), 0);
     let request_id;
@@ -734,7 +715,7 @@ fn started_request_with_unknown_outcome_is_indeterminate_and_never_resent() {
             .expect("accept");
         adopt_through(&store, accepted.sequence);
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 "attempt-started",
                 Some(attempt.clone()),
                 None,
@@ -743,6 +724,9 @@ fn started_request_with_unknown_outcome_is_indeterminate_and_never_resent() {
                 },
             ))
             .expect("attempt started");
+        store
+            .advance_turn(&attempt, 0, rustx_session::TurnStep::Start)
+            .unwrap();
         let snapshot = snapshot_at(&store, &attempt, "0", "model-before-restart");
         request_id = snapshot.request_id.clone();
         store
@@ -754,21 +738,16 @@ fn started_request_with_unknown_outcome_is_indeterminate_and_never_resent() {
     }
 
     let store = durable.open();
-    let evidence = RecoveryEvidence::reconstruct(&store).expect("evidence");
-    let plan = RecoveryPlan::classify(&evidence);
+    let task = foreground(&store, &attempt);
+    assert_eq!(task.request.as_ref(), Some(&request_id));
     assert_eq!(
-        plan.attempt_class(),
-        &AttemptRecoveryClass::IndeterminateExternalOutcome {
-            attempt_id: attempt.clone(),
-            model_request: Some(request_id.clone()),
-            tool_calls: Vec::new(),
-        },
+        task.step,
+        Step::Request {
+            poll: None,
+            correction: None
+        }
     );
-    assert_eq!(
-        plan.resume(),
-        ResumeDisposition::BlockedIndeterminate,
-        "an unknown provider outcome never authorizes a continuation"
-    );
+    assert_eq!(store.unsettled_canonical_tool_calls(None).unwrap().len(), 0);
 
     let reconstructed = store
         .reconstruct_model_request(&request_id)
@@ -779,11 +758,8 @@ fn started_request_with_unknown_outcome_is_indeterminate_and_never_resent() {
     );
     assert_eq!(reconstructed.invocation.model, "model-before-restart");
 
-    let report = plan.reconcile(&store, &FixedClock).expect("reconcile");
-    assert_eq!(
-        report.reconciliation().attempt_terminal.as_ref(),
-        Some(&attempt)
-    );
+    let report = recover(&store, &FixedClock).expect("reconcile");
+    assert_eq!(report.committed.attempt_terminal.as_ref(), Some(&attempt));
 
     let events = all_events(&store);
     assert_eq!(
@@ -829,7 +805,7 @@ fn started_request_with_unknown_outcome_is_indeterminate_and_never_resent() {
 
 #[test]
 #[allow(clippy::too_many_lines)]
-fn completed_model_request_before_assistant_commit_is_not_class_b() {
+fn completed_request_before_assistant_commit_preserves_the_completion_without_inventing_output() {
     let durable = Durable::new();
     let attempt = AttemptId::for_conversation(&conversation_id(), 0);
     let request_id;
@@ -841,7 +817,7 @@ fn completed_model_request_before_assistant_commit_is_not_class_b() {
             .expect("accept");
         adopt_through(&store, accepted.sequence);
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 "attempt-started",
                 Some(attempt.clone()),
                 None,
@@ -850,13 +826,16 @@ fn completed_model_request_before_assistant_commit_is_not_class_b() {
                 },
             ))
             .expect("attempt started");
+        store
+            .advance_turn(&attempt, 0, rustx_session::TurnStep::Start)
+            .unwrap();
         let snapshot = snapshot_at(&store, &attempt, "0", "model-before-restart");
         request_id = snapshot.request_id.clone();
         store
             .commit_model_turn_start(&[], &snapshot, fixed_time())
             .expect("request start");
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 "request-completed",
                 Some(attempt.clone()),
                 Some(TurnId::new("0")),
@@ -865,7 +844,7 @@ fn completed_model_request_before_assistant_commit_is_not_class_b() {
                         identity: snapshot.identity.clone(),
                     },
                     request_id: snapshot.request_id.clone(),
-                    finish_reason: rustx::model::ModelFinishReason::Stop,
+                    finish_reason: rustx_transcript::model::finish::ModelFinishReason::Stop,
                     usage: None,
                     generation: None,
                 },
@@ -874,41 +853,19 @@ fn completed_model_request_before_assistant_commit_is_not_class_b() {
     }
 
     let store = durable.open();
-    let evidence = RecoveryEvidence::reconstruct(&store).expect("evidence");
-    let plan = RecoveryPlan::classify(&evidence);
-    assert_eq!(
-        plan.attempt_class(),
-        &AttemptRecoveryClass::ExternalOutcomeKnown {
-            attempt_id: attempt.clone(),
-            model_request: Some(KnownModelOutcome {
-                request_id: Some(request_id.clone()),
-                outcome: RequestOutcome::Completed,
-            }),
-            tool_calls: Vec::new(),
-        },
-        "a durably completed model request is never 'never started'"
-    );
-    assert_ne!(
-        plan.attempt_class(),
-        &AttemptRecoveryClass::AdmittedWithoutExternalStart {
-            attempt_id: attempt.clone(),
-        },
-        "the completed request must never classify as Class B"
-    );
-    assert_eq!(
-        plan.resume(),
-        ResumeDisposition::PendingInboundOnly,
-        "no automatic continuation of the answered model turn"
-    );
+    let task = foreground(&store, &attempt);
+    assert_eq!(task.request.as_ref(), Some(&request_id));
+    assert_eq!(task.step, Step::Complete);
+    assert_eq!(store.unsettled_canonical_tool_calls(None).unwrap().len(), 0);
 
-    let report = plan.reconcile(&store, &FixedClock).expect("reconcile");
+    let report = recover(&store, &FixedClock).expect("reconcile");
     assert_eq!(
-        report.reconciliation().attempt_terminal.as_ref(),
+        report.committed.attempt_terminal.as_ref(),
         Some(&attempt),
         "the dead attempt settles exactly once"
     );
     assert!(
-        report.reconciliation().repaired_tool_results.is_empty(),
+        report.committed.repaired_tool_results.is_empty(),
         "no tool repair applies"
     );
 
@@ -960,7 +917,7 @@ fn failed_model_request_before_terminal_is_not_retried() {
         let accepted = store.accept_inbound(human("ask")).expect("accept");
         adopt_through(&store, accepted.sequence);
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 "attempt-started",
                 Some(attempt.clone()),
                 None,
@@ -969,13 +926,16 @@ fn failed_model_request_before_terminal_is_not_retried() {
                 },
             ))
             .expect("attempt started");
+        store
+            .advance_turn(&attempt, 0, rustx_session::TurnStep::Start)
+            .unwrap();
         let snapshot = snapshot_at(&store, &attempt, "0", "model-before-restart");
         request_id = snapshot.request_id.clone();
         store
             .commit_model_turn_start(&[], &snapshot, fixed_time())
             .expect("request start");
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 "request-failed",
                 Some(attempt.clone()),
                 Some(TurnId::new("0")),
@@ -984,10 +944,10 @@ fn failed_model_request_before_terminal_is_not_retried() {
                         identity: snapshot.identity.clone(),
                     },
                     request_id: snapshot.request_id.clone(),
-                    error: rustx::model::error::ModelError {
-                        kind: rustx::model::error::ModelErrorKind::ProviderError,
+                    error: rustx_model::error::ModelError {
+                        kind: rustx_model::error::ModelErrorKind::ProviderError,
                         message: "durable provider failure".to_owned(),
-                        retry_disposition: rustx::model::error::ModelRetryDisposition::Never,
+                        retry_disposition: rustx_model::error::ModelRetryDisposition::Never,
                         retry_after_ms: None,
                         provider_code: None,
                         context_overflow: None,
@@ -1003,38 +963,13 @@ fn failed_model_request_before_terminal_is_not_retried() {
     }
 
     let store = durable.open();
-    let evidence = RecoveryEvidence::reconstruct(&store).expect("evidence");
-    let plan = RecoveryPlan::classify(&evidence);
-    assert_eq!(
-        plan.attempt_class(),
-        &AttemptRecoveryClass::ExternalOutcomeKnown {
-            attempt_id: attempt.clone(),
-            model_request: Some(KnownModelOutcome {
-                request_id: Some(request_id),
-                outcome: RequestOutcome::Failed,
-            }),
-            tool_calls: Vec::new(),
-        },
-        "a durably failed model request is never 'never started'"
-    );
-    assert_ne!(
-        plan.attempt_class(),
-        &AttemptRecoveryClass::AdmittedWithoutExternalStart {
-            attempt_id: attempt.clone(),
-        },
-        "the durable failure must never authorize a Class-B continuation"
-    );
-    assert_eq!(
-        plan.resume(),
-        ResumeDisposition::PendingInboundOnly,
-        "no implicit generic retry"
-    );
+    let task = foreground(&store, &attempt);
+    assert_eq!(task.request.as_ref(), Some(&request_id));
+    assert_eq!(task.step, Step::Failed { poll: None });
+    assert_eq!(store.unsettled_canonical_tool_calls(None).unwrap().len(), 0);
 
-    let report = plan.reconcile(&store, &FixedClock).expect("reconcile");
-    assert_eq!(
-        report.reconciliation().attempt_terminal.as_ref(),
-        Some(&attempt)
-    );
+    let report = recover(&store, &FixedClock).expect("reconcile");
+    assert_eq!(report.committed.attempt_terminal.as_ref(), Some(&attempt));
 
     let events = all_events(&store);
     assert_eq!(
@@ -1084,7 +1019,7 @@ fn a_durable_attempt_terminal_is_never_created_twice() {
         let store = durable.open();
         store.initialize(&[]).expect("bootstrap");
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 "attempt-started",
                 Some(attempt.clone()),
                 None,
@@ -1094,13 +1029,13 @@ fn a_durable_attempt_terminal_is_never_created_twice() {
             ))
             .expect("attempt started");
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 "attempt-completed",
                 Some(attempt.clone()),
                 None,
                 RuntimeEvent::AttemptCompleted {
                     attempt_id: attempt.clone(),
-                    finish_reason: rustx::model::ModelFinishReason::Stop,
+                    finish_reason: rustx_transcript::model::finish::ModelFinishReason::Stop,
                 },
             ))
             .expect("attempt completed");
@@ -1108,13 +1043,9 @@ fn a_durable_attempt_terminal_is_never_created_twice() {
 
     for restart in 0..3 {
         let report = recover_reopened(&durable);
-        assert_eq!(
-            report.attempt_class(),
-            &AttemptRecoveryClass::AlreadyTerminal,
-            "restart #{restart} still observes the absorbing terminal"
-        );
+        assert!(report.before.task.is_none());
         assert!(
-            report.reconciliation().is_empty(),
+            report.committed.is_empty(),
             "restart #{restart} committed no new fact"
         );
         let store = durable.open();
@@ -1126,7 +1057,7 @@ fn a_durable_attempt_terminal_is_never_created_twice() {
     }
 
     let store = durable.open();
-    let refused = store.append_event(envelope(
+    let refused = store.append_fixture_event(envelope(
         "second-terminal",
         Some(attempt.clone()),
         None,
@@ -1137,7 +1068,7 @@ fn a_durable_attempt_terminal_is_never_created_twice() {
     assert!(
         matches!(
             refused,
-            Err(rustx::durable::ConversationStoreError::TerminalViolation(_))
+            Err(rustx_session::StoreError::TerminalViolation(_))
         ),
         "a conflicting second terminal is a typed durable violation: {refused:?}"
     );
@@ -1153,7 +1084,7 @@ fn started_tool_with_unknown_outcome_becomes_outcome_unknown_and_is_never_replay
             .initialize(&[user_block("msg-u0", "run the tool")])
             .expect("bootstrap");
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 "attempt-started",
                 Some(attempt.clone()),
                 None,
@@ -1178,7 +1109,7 @@ fn started_tool_with_unknown_outcome_becomes_outcome_unknown_and_is_never_replay
             )
             .expect("assistant tool-call turn");
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 "tool-started",
                 Some(attempt.clone()),
                 Some(TurnId::new("0")),
@@ -1191,20 +1122,10 @@ fn started_tool_with_unknown_outcome_becomes_outcome_unknown_and_is_never_replay
     }
 
     let store = durable.open();
-    let evidence = RecoveryEvidence::reconstruct(&store).expect("evidence");
-    let plan = RecoveryPlan::classify(&evidence);
+    assert_unowned_tools(&store, &attempt, &["call-1"], Some((0, "call-1")));
+    let report = recover(&store, &FixedClock).expect("reconcile");
     assert_eq!(
-        plan.attempt_class(),
-        &AttemptRecoveryClass::IndeterminateExternalOutcome {
-            attempt_id: attempt.clone(),
-            model_request: None,
-            tool_calls: vec![ToolCallId::new("call-1")],
-        },
-    );
-    assert_eq!(plan.resume(), ResumeDisposition::BlockedIndeterminate);
-    let report = plan.reconcile(&store, &FixedClock).expect("reconcile");
-    assert_eq!(
-        report.reconciliation().repaired_tool_results,
+        report.committed.repaired_tool_results,
         vec![ToolCallId::new("call-1")]
     );
 
@@ -1235,7 +1156,7 @@ fn started_tool_with_unknown_outcome_becomes_outcome_unknown_and_is_never_replay
         "the repaired unknown outcome is visible to the model"
     );
     assert!(
-        projection.byte_len() <= rustx::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES,
+        projection.byte_len() <= rustx_transcript::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES,
         "the model-facing repair stays within the tool-result byte budget"
     );
     let projection_text = projection.as_text();
@@ -1249,7 +1170,7 @@ fn started_tool_with_unknown_outcome_becomes_outcome_unknown_and_is_never_replay
     );
     let active_ids = store.load_head().expect("head").active_message_ids;
     let active = store.load_messages(&active_ids).expect("active");
-    rustx::conversation::recovery_safety(&active)
+    rustx_session::working_set::recovery_safety(&active)
         .expect("the reconciled Surface is at a safe boundary");
     assert_eq!(
         all_events(&store)
@@ -1261,9 +1182,7 @@ fn started_tool_with_unknown_outcome_becomes_outcome_unknown_and_is_never_replay
     );
 }
 
-#[test]
-#[allow(clippy::too_many_lines)]
-fn known_request_with_unknown_tool_outcome_stays_indeterminate() {
+fn interrupted_owned_tool() -> (Durable, AttemptId) {
     let durable = Durable::new();
     let attempt = AttemptId::for_conversation(&conversation_id(), 0);
     {
@@ -1272,7 +1191,7 @@ fn known_request_with_unknown_tool_outcome_stays_indeterminate() {
             .initialize(&[user_block("msg-u0", "run the tool")])
             .expect("bootstrap");
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 "attempt-started",
                 Some(attempt.clone()),
                 None,
@@ -1281,12 +1200,15 @@ fn known_request_with_unknown_tool_outcome_stays_indeterminate() {
                 },
             ))
             .expect("attempt started");
+        store
+            .advance_turn(&attempt, 0, rustx_session::TurnStep::Start)
+            .unwrap();
         let snapshot = snapshot_at(&store, &attempt, "0", "model-before-restart");
         store
             .commit_model_turn_start(&[], &snapshot, fixed_time())
             .expect("request start");
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 "request-completed",
                 Some(attempt.clone()),
                 Some(TurnId::new("0")),
@@ -1295,7 +1217,7 @@ fn known_request_with_unknown_tool_outcome_stays_indeterminate() {
                         identity: snapshot.identity.clone(),
                     },
                     request_id: snapshot.request_id.clone(),
-                    finish_reason: rustx::model::ModelFinishReason::ToolCalls,
+                    finish_reason: rustx_transcript::model::finish::ModelFinishReason::ToolCalls,
                     usage: None,
                     generation: None,
                 },
@@ -1316,7 +1238,7 @@ fn known_request_with_unknown_tool_outcome_stays_indeterminate() {
             )
             .expect("assistant tool-call turn");
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 "tool-started",
                 Some(attempt.clone()),
                 Some(TurnId::new("0")),
@@ -1328,26 +1250,121 @@ fn known_request_with_unknown_tool_outcome_stays_indeterminate() {
             .expect("tool started");
     }
 
+    (durable, attempt)
+}
+
+#[test]
+fn committed_tool_results_without_a_successor_never_reenter_tools() {
+    for repair in [false, true] {
+        let (durable, attempt) = interrupted_owned_tool();
+        {
+            let store = durable.open();
+            let tool = ToolCallId::new("call-1");
+            let result = std::sync::Arc::new(success_result("settled once"));
+            let (store, order) = if repair {
+                let mut order = store
+                    .active_tool_batch(&attempt, &MessageId::new("assistant-1"))
+                    .unwrap()
+                    .1;
+                store
+                    .complete_sibling(&mut order, 0, vec![], result.clone())
+                    .unwrap();
+                drop(store);
+                let reopened = durable.open();
+                let selection = reopened.dispatch_state(None).unwrap();
+                let ready = selection
+                    .task
+                    .unwrap()
+                    .claim(
+                        &reopened,
+                        &AgentId::new("worker"),
+                        &FixedClock,
+                        selection.next_attempt,
+                    )
+                    .unwrap()
+                    .unwrap();
+                let rustx_session::claim::Action::Tools(batch) = ready.action else {
+                    panic!("missing tool batch")
+                };
+                assert!(
+                    matches!(&batch.calls[..],[rustx_session::claim::Call::Completed(saved)] if saved==&result)
+                );
+                (reopened, batch.order)
+            } else {
+                let order = store
+                    .active_tool_batch(&attempt, &MessageId::new("assistant-1"))
+                    .unwrap()
+                    .1;
+                (store, order)
+            };
+            let message = ToolMessageBlock {
+                id: MessageId::new("result"),
+                occurrence: ToolCallOccurrenceRef::new(
+                    MessageId::new("assistant-1"),
+                    ContentBlockIndex::new(0),
+                ),
+                tool_call_id: tool,
+                tool_id: ToolId::new("tool-a"),
+                result,
+            };
+            store
+                .settle_tools(
+                    rustx_session::ToolRound {
+                        order,
+                        outputs: vec![rustx_session::ToolOutput {
+                            message,
+                            completion: (!repair).then(Vec::new),
+                        }],
+                        code_mode_store: None,
+                        advance: false,
+                    },
+                    rustx_session::hooks::ToolBatchHooks::None,
+                )
+                .unwrap();
+        }
+        let reopened = durable.open();
+        assert_eq!(
+            foreground(&reopened, &attempt).step,
+            Step::Complete,
+            "repair={repair}"
+        );
+        let selection = reopened.dispatch_state(None).unwrap();
+        assert!(
+            selection
+                .task
+                .unwrap()
+                .claim(
+                    &reopened,
+                    &AgentId::new("worker"),
+                    &FixedClock,
+                    selection.next_attempt
+                )
+                .unwrap()
+                .is_none()
+        );
+        assert!(reopened.dispatch_state(None).unwrap().task.is_none());
+        assert_tool_evidence(&reopened, &["call-1"], None);
+    }
+}
+
+#[test]
+fn a_completed_model_request_does_not_resolve_an_unknown_tool_outcome() {
+    let (durable, attempt) = interrupted_owned_tool();
     let store = durable.open();
-    let evidence = RecoveryEvidence::reconstruct(&store).expect("evidence");
-    let plan = RecoveryPlan::classify(&evidence);
+    let task = foreground(&store, &attempt);
     assert_eq!(
-        plan.attempt_class(),
-        &AttemptRecoveryClass::IndeterminateExternalOutcome {
-            attempt_id: attempt.clone(),
-            model_request: None,
-            tool_calls: vec![ToolCallId::new("call-1")],
-        },
-        "the unknown tool outcome dominates the known request outcome"
+        task.step,
+        Step::Tools {
+            assistant: MessageId::new("assistant-1"),
+            pre: None,
+            post: None,
+        }
     );
+    assert!(task.request.is_some());
+    assert_tool_evidence(&store, &["call-1"], Some((0, "call-1")));
+    let report = recover(&store, &FixedClock).expect("reconcile");
     assert_eq!(
-        plan.resume(),
-        ResumeDisposition::BlockedIndeterminate,
-        "no automatic continuation while a tool outcome is unknown"
-    );
-    let report = plan.reconcile(&store, &FixedClock).expect("reconcile");
-    assert_eq!(
-        report.reconciliation().repaired_tool_results,
+        report.committed.repaired_tool_results,
         vec![ToolCallId::new("call-1")],
         "the unknown call is repaired as outcome-unknown"
     );
@@ -1378,7 +1395,7 @@ fn mixed_sibling_batch_is_recovered_only_from_durable_evidence() {
             .initialize(&[user_block("msg-u0", "run three")])
             .expect("bootstrap");
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 "attempt-started",
                 Some(attempt.clone()),
                 None,
@@ -1403,7 +1420,7 @@ fn mixed_sibling_batch_is_recovered_only_from_durable_evidence() {
             .expect("assistant tool-call turn");
         for call in ["call-a", "call-b"] {
             store
-                .append_event(envelope(
+                .append_fixture_event(envelope(
                     &format!("tool-started-{call}"),
                     Some(attempt.clone()),
                     Some(TurnId::new("0")),
@@ -1415,7 +1432,7 @@ fn mixed_sibling_batch_is_recovered_only_from_durable_evidence() {
                 .expect("tool started");
         }
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 "tool-completed-b",
                 Some(attempt.clone()),
                 Some(TurnId::new("0")),
@@ -1431,7 +1448,7 @@ fn mixed_sibling_batch_is_recovered_only_from_durable_evidence() {
     let store = durable.open();
     let report = recover(&store, &FixedClock).expect("recovery");
     assert_eq!(
-        report.reconciliation().repaired_tool_results,
+        report.committed.repaired_tool_results,
         vec![
             ToolCallId::new("call-a"),
             ToolCallId::new("call-b"),
@@ -1464,7 +1481,7 @@ fn mixed_sibling_batch_is_recovered_only_from_durable_evidence() {
                 ToolCallId::new("call-c"),
                 ToolExecutionStatus::Cancelled {
                     reason: CancellationReason::ParentCancelled,
-                    phase: rustx::tools::types::ToolCancellationPhase::BeforeStart,
+                    phase: rustx_transcript::tools::types::ToolCancellationPhase::BeforeStart,
                 }
             ),
         ],
@@ -1486,7 +1503,7 @@ fn mixed_sibling_batch_is_recovered_only_from_durable_evidence() {
     );
     let active_ids = store.load_head().expect("head").active_message_ids;
     let active = store.load_messages(&active_ids).expect("active");
-    rustx::conversation::recovery_safety(&active).expect("safe boundary");
+    rustx_session::working_set::recovery_safety(&active).expect("safe boundary");
 }
 
 #[test]
@@ -1535,7 +1552,7 @@ fn known_foreground_tool_result_is_recovered_verbatim_and_never_replayed() {
             .initialize(&[user_block("msg-u0", "run the tool")])
             .expect("bootstrap");
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 "attempt-started",
                 Some(attempt.clone()),
                 None,
@@ -1559,7 +1576,7 @@ fn known_foreground_tool_result_is_recovered_verbatim_and_never_replayed() {
             )
             .expect("assistant tool-call turn");
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 "tool-started",
                 Some(attempt.clone()),
                 Some(TurnId::new("0")),
@@ -1570,7 +1587,7 @@ fn known_foreground_tool_result_is_recovered_verbatim_and_never_replayed() {
             ))
             .expect("tool started");
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 "tool-completed",
                 Some(attempt.clone()),
                 Some(TurnId::new("0")),
@@ -1584,35 +1601,14 @@ fn known_foreground_tool_result_is_recovered_verbatim_and_never_replayed() {
     }
 
     let store = durable.open();
-    let evidence = RecoveryEvidence::reconstruct(&store).expect("evidence");
-    let plan = RecoveryPlan::classify(&evidence);
-    assert_eq!(
-        plan.attempt_class(),
-        &AttemptRecoveryClass::ExternalOutcomeKnown {
-            attempt_id: attempt.clone(),
-            model_request: None,
-            tool_calls: vec![ToolCallId::new("call-1")],
-        },
-        "a started tool with a known outcome is external-outcome-known, never 'no external start'"
-    );
-    assert_ne!(
-        plan.attempt_class(),
-        &AttemptRecoveryClass::AdmittedWithoutExternalStart {
-            attempt_id: attempt.clone(),
-        },
-        "the known tool outcome must never claim no external work started"
-    );
-    assert_eq!(plan.resume(), ResumeDisposition::PendingInboundOnly);
+    assert_unowned_tools(&store, &attempt, &["call-1"], Some((0, "call-1")));
 
-    let report = plan.reconcile(&store, &FixedClock).expect("reconcile");
+    let report = recover(&store, &FixedClock).expect("reconcile");
     assert_eq!(
-        report.reconciliation().repaired_tool_results,
+        report.committed.repaired_tool_results,
         vec![ToolCallId::new("call-1")]
     );
-    assert_eq!(
-        report.reconciliation().attempt_terminal.as_ref(),
-        Some(&attempt)
-    );
+    assert_eq!(report.committed.attempt_terminal.as_ref(), Some(&attempt));
 
     let canonical = store.load_canonical().expect("canonical");
     let repaired = canonical
@@ -1644,7 +1640,7 @@ fn known_foreground_tool_result_is_recovered_verbatim_and_never_replayed() {
     );
     let active_ids = store.load_head().expect("head").active_message_ids;
     let active = store.load_messages(&active_ids).expect("active");
-    rustx::conversation::recovery_safety(&active).expect("safe boundary");
+    rustx_session::working_set::recovery_safety(&active).expect("safe boundary");
 }
 
 /// The current PR review finding, deterministically: a crash **after** the
@@ -1656,10 +1652,7 @@ fn known_foreground_tool_result_is_recovered_verbatim_and_never_replayed() {
 /// repair committed: ToolMessage(OutcomeUnknown) + ToolMessageCommitted   (no attempt terminal)
 /// CRASH #2
 /// ```
-///
-/// On restart the attempt is still non-terminal, but it must still be known
-/// to have crossed a tool external-start commit — never reclassified as the
-/// safe Class-B continuation.
+
 #[test]
 #[allow(clippy::too_many_lines)]
 fn second_crash_after_tool_repair_preserves_external_start_evidence() {
@@ -1671,7 +1664,7 @@ fn second_crash_after_tool_repair_preserves_external_start_evidence() {
             .initialize(&[user_block("msg-u0", "run the tool")])
             .expect("bootstrap");
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 "attempt-started",
                 Some(attempt.clone()),
                 None,
@@ -1695,7 +1688,7 @@ fn second_crash_after_tool_repair_preserves_external_start_evidence() {
             )
             .expect("assistant tool-call turn");
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 "tool-started",
                 Some(attempt.clone()),
                 Some(TurnId::new("0")),
@@ -1707,19 +1700,9 @@ fn second_crash_after_tool_repair_preserves_external_start_evidence() {
             .expect("tool started");
     }
 
-    let first = {
+    {
         let store = durable.open();
-        let evidence = RecoveryEvidence::reconstruct(&store).expect("evidence");
-        let plan = RecoveryPlan::classify(&evidence);
-        assert_eq!(
-            plan.attempt_class(),
-            &AttemptRecoveryClass::IndeterminateExternalOutcome {
-                attempt_id: attempt.clone(),
-                model_request: None,
-                tool_calls: vec![ToolCallId::new("call-1")],
-            },
-            "the first recovery still sees the unknown outcome"
-        );
+        assert_unowned_tools(&store, &attempt, &["call-1"], Some((0, "call-1")));
         commit_recovery_tool_repair(
             &store,
             "assistant-1",
@@ -1740,42 +1723,17 @@ fn second_crash_after_tool_repair_preserves_external_start_evidence() {
                 managed_output: None,
             },
         );
-        plan
-    };
-    drop(first);
+    }
 
     let store = durable.open();
-    let evidence = RecoveryEvidence::reconstruct(&store).expect("evidence");
-    let plan = RecoveryPlan::classify(&evidence);
-    assert_eq!(
-        plan.attempt_class(),
-        &AttemptRecoveryClass::IndeterminateExternalOutcome {
-            attempt_id: attempt.clone(),
-            model_request: None,
-            tool_calls: Vec::new(),
-        },
-        "the committed canonical repair does not erase the historical start"
-    );
-    assert_ne!(
-        plan.attempt_class(),
-        &AttemptRecoveryClass::AdmittedWithoutExternalStart {
-            attempt_id: attempt.clone(),
-        },
-        "the second crash must never turn the attempt into Class B"
-    );
-    assert_eq!(
-        plan.resume(),
-        ResumeDisposition::BlockedIndeterminate,
-        "the unknown external outcome still blocks automatic continuation"
-    );
-
-    let report = plan.reconcile(&store, &FixedClock).expect("reconcile");
+    assert_unowned_tools(&store, &attempt, &["call-1"], None);
+    let report = recover(&store, &FixedClock).expect("reconcile");
     assert!(
-        report.reconciliation().repaired_tool_results.is_empty(),
+        report.committed.repaired_tool_results.is_empty(),
         "the repair already committed; no second ToolResult is created"
     );
     assert_eq!(
-        report.reconciliation().attempt_terminal.as_ref(),
+        report.committed.attempt_terminal.as_ref(),
         Some(&attempt),
         "the second recovery writes the missing attempt terminal"
     );
@@ -1808,13 +1766,10 @@ fn second_crash_after_tool_repair_preserves_external_start_evidence() {
     for restart in 0..2 {
         let report = recover_reopened(&durable);
         assert!(
-            report.reconciliation().is_empty(),
+            report.committed.is_empty(),
             "restart #{restart} committed a new fact"
         );
-        assert_eq!(
-            report.attempt_class(),
-            &AttemptRecoveryClass::AlreadyTerminal
-        );
+        assert!(report.before.task.is_none());
         let store = durable.open();
         assert_eq!(terminal_count(&all_events(&store), &attempt), 1);
     }
@@ -1832,7 +1787,7 @@ fn second_crash_after_known_outcome_repair_preserves_external_start() {
             .initialize(&[user_block("msg-u0", "run the tool")])
             .expect("bootstrap");
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 "attempt-started",
                 Some(attempt.clone()),
                 None,
@@ -1870,7 +1825,7 @@ fn second_crash_after_known_outcome_repair_preserves_external_start() {
         .enumerate()
         {
             store
-                .append_event(envelope(
+                .append_fixture_event(envelope(
                     &format!("tool-fact-{index}"),
                     Some(attempt.clone()),
                     Some(TurnId::new("0")),
@@ -1882,34 +1837,13 @@ fn second_crash_after_known_outcome_repair_preserves_external_start() {
     }
 
     let store = durable.open();
-    let evidence = RecoveryEvidence::reconstruct(&store).expect("evidence");
-    let plan = RecoveryPlan::classify(&evidence);
-    assert_eq!(
-        plan.attempt_class(),
-        &AttemptRecoveryClass::ExternalOutcomeKnown {
-            attempt_id: attempt.clone(),
-            model_request: None,
-            tool_calls: Vec::new(),
-        },
-        "the attempt still had external execution; the outcome is durably known"
-    );
-    assert_ne!(
-        plan.attempt_class(),
-        &AttemptRecoveryClass::AdmittedWithoutExternalStart {
-            attempt_id: attempt.clone(),
-        },
-        "a committed repair result never means 'no external side effect crossed a start commit'"
-    );
-
-    let report = plan.reconcile(&store, &FixedClock).expect("reconcile");
+    assert_unowned_tools(&store, &attempt, &["call-1"], None);
+    let report = recover(&store, &FixedClock).expect("reconcile");
     assert!(
-        report.reconciliation().repaired_tool_results.is_empty(),
+        report.committed.repaired_tool_results.is_empty(),
         "no replay and no second ToolResult"
     );
-    assert_eq!(
-        report.reconciliation().attempt_terminal.as_ref(),
-        Some(&attempt)
-    );
+    assert_eq!(report.committed.attempt_terminal.as_ref(), Some(&attempt));
     let canonical = store.load_canonical().expect("canonical");
     let repaired = canonical
         .iter()
@@ -1944,7 +1878,7 @@ fn recovery_repairs_exact_occurrences_when_provider_ids_repeat_on_the_surface() 
         for (ordinal, owner) in [(0, "assistant-A"), (1, "assistant-B")] {
             let attempt = AttemptId::for_conversation(&conversation_id(), ordinal);
             store
-                .append_event(envelope(
+                .append_fixture_event(envelope(
                     &format!("start-{ordinal}"),
                     Some(attempt.clone()),
                     None,
@@ -1976,7 +1910,7 @@ fn recovery_repairs_exact_occurrences_when_provider_ids_repeat_on_the_surface() 
                     success_result("old-result"),
                 );
                 store
-                    .append_event(envelope(
+                    .append_fixture_event(envelope(
                         "terminal-A",
                         Some(attempt.clone()),
                         None,
@@ -1994,12 +1928,9 @@ fn recovery_repairs_exact_occurrences_when_provider_ids_repeat_on_the_surface() 
         }
     }
     let store = durable.open();
-    let evidence = RecoveryEvidence::reconstruct(&store).unwrap();
-    let report = RecoveryPlan::classify(&evidence)
-        .reconcile(&store, &FixedClock)
-        .unwrap();
+    let report = recover(&store, &FixedClock).unwrap();
     assert_eq!(
-        report.reconciliation().repaired_tool_results,
+        report.committed.repaired_tool_results,
         vec![ToolCallId::new("call-1")]
     );
     let canonical = store.load_canonical().unwrap();
@@ -2048,7 +1979,7 @@ fn recovery_preserves_surface_order_for_multiple_unsettled_assistants() {
     let store = durable.open();
     let report = recover(&store, &FixedClock).unwrap();
     assert_eq!(
-        report.reconciliation().repaired_tool_results,
+        report.committed.repaired_tool_results,
         vec![
             ToolCallId::new("first-call"),
             ToolCallId::new("second-call")
@@ -2070,7 +2001,7 @@ fn recovery_preserves_surface_order_for_multiple_unsettled_assistants() {
     assert_eq!(
         recover(&store, &FixedClock)
             .unwrap()
-            .reconciliation()
+            .committed
             .repaired_tool_results,
         [] as [rustx::runtime::ToolCallId; 0]
     );
@@ -2089,7 +2020,7 @@ fn historical_attempt_tool_evidence_never_aliases_the_unsettled_attempt() {
             .initialize(&[user_block("msg-u0", "turn one")])
             .expect("bootstrap");
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 "attempt-1-started",
                 Some(first.clone()),
                 None,
@@ -2113,7 +2044,7 @@ fn historical_attempt_tool_evidence_never_aliases_the_unsettled_attempt() {
             )
             .expect("assistant 1 tool-call turn");
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 "tool-started-1",
                 Some(first.clone()),
                 Some(TurnId::new("0")),
@@ -2124,7 +2055,7 @@ fn historical_attempt_tool_evidence_never_aliases_the_unsettled_attempt() {
             ))
             .expect("tool 1 started");
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 "attempt-1-failed",
                 Some(first.clone()),
                 None,
@@ -2141,7 +2072,7 @@ fn historical_attempt_tool_evidence_never_aliases_the_unsettled_attempt() {
         let accepted = store.accept_inbound(human("turn two")).expect("accept");
         adopt_through(&store, accepted.sequence);
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 "attempt-2-started",
                 Some(current.clone()),
                 None,
@@ -2153,24 +2084,14 @@ fn historical_attempt_tool_evidence_never_aliases_the_unsettled_attempt() {
     }
 
     let store = durable.open();
-    let evidence = RecoveryEvidence::reconstruct(&store).expect("evidence");
-    let plan = RecoveryPlan::classify(&evidence);
+    let task = foreground(&store, &current);
+    assert!(matches!(task.step, Step::Begin { .. }));
+    assert!(task.request.is_none());
+    assert_eq!(store.task_input(task.adoptions()).unwrap().len(), 1);
+    assert_eq!(store.unsettled_canonical_tool_calls(None).unwrap().len(), 1);
+    let report = recover(&store, &FixedClock).expect("reconcile");
     assert_eq!(
-        plan.attempt_class(),
-        &AttemptRecoveryClass::AdmittedWithoutExternalStart {
-            attempt_id: current.clone(),
-        },
-        "the historical attempt's unresolved tool never aliases the current attempt"
-    );
-    assert_eq!(
-        plan.resume(),
-        ResumeDisposition::ContinueAdoptedTurn { goal: None },
-        "the current attempt has zero external-start evidence of its own"
-    );
-
-    let report = plan.reconcile(&store, &FixedClock).expect("reconcile");
-    assert_eq!(
-        report.reconciliation().repaired_tool_results,
+        report.committed.repaired_tool_results,
         vec![ToolCallId::new("call-1")],
         "the settled attempt's incomplete turn is still repaired"
     );
@@ -2183,7 +2104,7 @@ fn historical_attempt_tool_evidence_never_aliases_the_unsettled_attempt() {
             }
             _ => None,
         })
-        .expect("the Class-D repair result");
+        .expect("the historical tool result");
     assert_eq!(
         repaired.status,
         ToolExecutionStatus::OutcomeUnknown {
@@ -2198,18 +2119,18 @@ fn historical_attempt_tool_evidence_never_aliases_the_unsettled_attempt() {
     );
 }
 
-fn commit_background_ownership(store: &SqliteConversationStore, execution: &ToolExecutionId) {
+fn commit_background_ownership(store: &Session, execution: &ToolExecutionId) {
     commit_job(
         store,
         execution,
-        rustx_types::tools::background::JobIntent::Continue,
+        rustx_transcript::tools::background::JobIntent::Continue,
     );
 }
 
 fn commit_job(
-    store: &SqliteConversationStore,
+    store: &Session,
     execution: &ToolExecutionId,
-    intent: rustx_types::tools::background::JobIntent,
+    intent: rustx_transcript::tools::background::JobIntent,
 ) {
     let execution = execution.clone();
     store
@@ -2222,7 +2143,7 @@ fn commit_job(
                     intent,
                     execution_id: execution,
                     job_id,
-                    invocation_id: rustx::tools::types::ToolInvocationId::Agent {
+                    invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                         call_id: ToolCallId::new("call-bg"),
                     },
                     tool_id: ToolId::new("tool-bg"),
@@ -2235,7 +2156,7 @@ fn commit_job(
 
 #[test]
 fn recovery_respects_the_original_job_intent() {
-    use rustx_types::tools::background::JobIntent;
+    use rustx_transcript::tools::background::JobIntent;
     for (intent, kind) in [
         (JobIntent::RecordOnly, InboundKind::Inject),
         (JobIntent::FailureOnly, InboundKind::QueuedMessage),
@@ -2249,7 +2170,7 @@ fn recovery_respects_the_original_job_intent() {
             commit_job(&store, &execution, intent);
         }
         let report = recover_reopened(&durable);
-        assert_eq!(report.background_classes()[0].evidence.intent, intent);
+        assert_eq!(report.before.background[0].intent, intent);
         let pending = durable.open().load_pending().unwrap();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].message.kind, kind);
@@ -2268,16 +2189,13 @@ fn nonterminal_background_work_is_terminalized_exactly_once_and_never_relaunched
 
     let report = recover_reopened(&durable);
     assert_eq!(
-        report.background_classes().len(),
+        report.before.background.len(),
         1,
         "the durably owned execution is classified"
     );
+    assert_eq!(report.before.background[0].execution_id, execution);
     assert_eq!(
-        report.background_classes()[0].evidence.execution_id,
-        execution
-    );
-    assert_eq!(
-        report.reconciliation().background_terminals,
+        report.committed.background_terminals,
         vec![execution.clone()]
     );
 
@@ -2309,10 +2227,10 @@ fn nonterminal_background_work_is_terminalized_exactly_once_and_never_relaunched
     for restart in 0..2 {
         let report = recover_reopened(&durable);
         assert!(
-            report.background_classes().is_empty(),
+            report.before.background.is_empty(),
             "restart #{restart} sees an absorbing background terminal"
         );
-        assert!(report.reconciliation().is_empty());
+        assert!(report.committed.is_empty());
         let store = durable.open();
         assert_eq!(
             store.load_pending().expect("pending").len(),
@@ -2333,7 +2251,7 @@ fn the_terminal_publication_boundary_recovers_differently_on_each_side() {
     }
     let report = recover_reopened(&before);
     assert_eq!(
-        report.reconciliation().background_terminals,
+        report.committed.background_terminals,
         vec![execution.clone()],
         "recovery owns the unpublished terminal"
     );
@@ -2377,10 +2295,10 @@ fn the_terminal_publication_boundary_recovers_differently_on_each_side() {
     }
     let report = recover_reopened(&after);
     assert!(
-        report.background_classes().is_empty(),
+        report.before.background.is_empty(),
         "an already-published terminal is absorbing"
     );
-    assert!(report.reconciliation().is_empty());
+    assert!(report.committed.is_empty());
     let store = after.open();
     assert_eq!(
         store.load_pending().expect("pending").len(),
@@ -2412,7 +2330,7 @@ fn repeated_restarts_settle_once_and_then_change_nothing() {
         let accepted = store.accept_inbound(human("ask")).expect("accept");
         adopt_through(&store, accepted.sequence);
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 "attempt-started",
                 Some(attempt.clone()),
                 None,
@@ -2421,6 +2339,9 @@ fn repeated_restarts_settle_once_and_then_change_nothing() {
                 },
             ))
             .expect("attempt started");
+        store
+            .advance_turn(&attempt, 0, rustx_session::TurnStep::Start)
+            .unwrap();
         let snapshot = snapshot_at(&store, &attempt, "0", "model-x");
         store
             .commit_model_turn_start(&[], &snapshot, fixed_time())
@@ -2429,12 +2350,9 @@ fn repeated_restarts_settle_once_and_then_change_nothing() {
     }
 
     let first = recover_reopened(&durable);
+    assert_eq!(first.committed.attempt_terminal.as_ref(), Some(&attempt));
     assert_eq!(
-        first.reconciliation().attempt_terminal.as_ref(),
-        Some(&attempt)
-    );
-    assert_eq!(
-        first.reconciliation().background_terminals,
+        first.committed.background_terminals,
         vec![execution.clone()]
     );
     let settled = {
@@ -2449,14 +2367,11 @@ fn repeated_restarts_settle_once_and_then_change_nothing() {
     for restart in 0..3 {
         let report = recover_reopened(&durable);
         assert!(
-            report.reconciliation().is_empty(),
+            report.committed.is_empty(),
             "restart #{restart} committed a new fact"
         );
-        assert_eq!(
-            report.attempt_class(),
-            &AttemptRecoveryClass::AlreadyTerminal
-        );
-        assert_eq!(report.background_classes(), []);
+        assert!(report.before.task.is_none());
+        assert_eq!(report.before.background, []);
         let store = durable.open();
         assert_eq!(all_events(&store), settled.0, "events unchanged");
         assert_eq!(store.load_pending().expect("pending"), settled.1);
@@ -2474,7 +2389,7 @@ fn recovered_identity_allocators_never_collide_with_durable_history() {
         for ordinal in 0..3 {
             let attempt = AttemptId::for_conversation(&conversation, ordinal);
             store
-                .append_event(envelope(
+                .append_fixture_event(envelope(
                     &format!("attempt-started-{ordinal}"),
                     Some(attempt.clone()),
                     None,
@@ -2484,13 +2399,13 @@ fn recovered_identity_allocators_never_collide_with_durable_history() {
                 ))
                 .expect("attempt started");
             store
-                .append_event(envelope(
+                .append_fixture_event(envelope(
                     &format!("attempt-completed-{ordinal}"),
                     Some(attempt.clone()),
                     None,
                     RuntimeEvent::AttemptCompleted {
                         attempt_id: attempt,
-                        finish_reason: rustx::model::ModelFinishReason::Stop,
+                        finish_reason: rustx_transcript::model::finish::ModelFinishReason::Stop,
                     },
                 ))
                 .expect("attempt completed");
@@ -2504,13 +2419,13 @@ fn recovered_identity_allocators_never_collide_with_durable_history() {
     }
 
     let report = recover_reopened(&durable);
+    let ordinal = durable.open().dispatch_state(None).unwrap().next_attempt;
     assert_eq!(
-        report.next_attempt_ordinal(),
-        3,
+        ordinal, 3,
         "the next attempt ordinal is past every durable one"
     );
-    assert_eq!(report.background_classes().len(), 4);
-    let next = AttemptId::for_conversation(&conversation, report.next_attempt_ordinal());
+    assert_eq!(report.before.background.len(), 4);
+    let next = AttemptId::for_conversation(&conversation, ordinal);
     for ordinal in 0..3 {
         assert_ne!(next, AttemptId::for_conversation(&conversation, ordinal));
     }
@@ -2523,7 +2438,7 @@ fn recovered_identity_allocators_never_collide_with_durable_history() {
 
     let store = durable.open();
     let already_durable = AttemptId::for_conversation(&conversation, 1);
-    let refused = store.append_event(envelope(
+    let refused = store.append_fixture_event(envelope(
         "attempt-started-reused",
         Some(already_durable.clone()),
         None,
@@ -2534,14 +2449,14 @@ fn recovered_identity_allocators_never_collide_with_durable_history() {
     assert!(
         matches!(
             refused,
-            Err(rustx::durable::ConversationStoreError::TerminalViolation(_))
+            Err(rustx_session::StoreError::TerminalViolation(_))
         ),
         "an attempt identity starts exactly once in durable authority: {refused:?}"
     );
 }
 
 #[test]
-fn the_recovery_fold_retains_only_unresolved_work() {
+fn only_unresolved_work_is_retained_across_attempts() {
     let durable = Durable::new();
     let conversation = conversation_id();
     {
@@ -2550,7 +2465,7 @@ fn the_recovery_fold_retains_only_unresolved_work() {
         for ordinal in 0..40 {
             let attempt = AttemptId::for_conversation(&conversation, ordinal);
             store
-                .append_event(envelope(
+                .append_fixture_event(envelope(
                     &format!("started-{ordinal}"),
                     Some(attempt.clone()),
                     None,
@@ -2559,12 +2474,15 @@ fn the_recovery_fold_retains_only_unresolved_work() {
                     },
                 ))
                 .expect("started");
+            store
+                .advance_turn(&attempt, 0, rustx_session::TurnStep::Start)
+                .unwrap();
             let snapshot = snapshot_at(&store, &attempt, "0", "model-x");
             store
                 .commit_model_turn_start(&[], &snapshot, fixed_time())
                 .expect("request start");
             store
-                .append_event(envelope(
+                .append_fixture_event(envelope(
                     &format!("request-completed-{ordinal}"),
                     Some(attempt.clone()),
                     Some(TurnId::new("0")),
@@ -2573,20 +2491,20 @@ fn the_recovery_fold_retains_only_unresolved_work() {
                             identity: snapshot.identity.clone(),
                         },
                         request_id: snapshot.request_id.clone(),
-                        finish_reason: rustx::model::ModelFinishReason::Stop,
+                        finish_reason: rustx_transcript::model::finish::ModelFinishReason::Stop,
                         usage: None,
                         generation: None,
                     },
                 ))
                 .expect("request completed");
             store
-                .append_event(envelope(
+                .append_fixture_event(envelope(
                     &format!("completed-{ordinal}"),
                     Some(attempt.clone()),
                     None,
                     RuntimeEvent::AttemptCompleted {
                         attempt_id: attempt,
-                        finish_reason: rustx::model::ModelFinishReason::Stop,
+                        finish_reason: rustx_transcript::model::finish::ModelFinishReason::Stop,
                     },
                 ))
                 .expect("completed");
@@ -2594,43 +2512,16 @@ fn the_recovery_fold_retains_only_unresolved_work() {
     }
 
     let store = durable.open();
-    let evidence = RecoveryEvidence::reconstruct(&store).expect("evidence");
-    let plan = RecoveryPlan::classify(&evidence);
-    assert_eq!(plan.attempt_class(), &AttemptRecoveryClass::AlreadyTerminal);
-    assert_eq!(plan.background_classes(), []);
-    assert_eq!(evidence.tool_repair_messages(), []);
-    assert_eq!(evidence.pending_inbound(), []);
-    assert_eq!(evidence.next_attempt_ordinal(), 40);
-    let report = plan.reconcile(&store, &FixedClock).expect("reconcile");
-    assert!(report.reconciliation().is_empty());
+    let evidence = inspect(&store, &FixedClock, true).unwrap();
+    assert!(evidence.before.task.is_none());
+    assert_eq!(evidence.before.background.len(), 0);
+    assert_eq!(evidence.committed.repaired_tool_results.len(), 0);
+    assert_eq!(evidence.pending_before, 0);
+    assert_eq!(store.dispatch_state(None).unwrap().next_attempt, 40);
+    let report = recover(&store, &FixedClock).expect("reconcile");
+    assert!(report.committed.is_empty());
 }
 
-/// The bounded-working-set correction: one non-terminal attempt that fully
-/// canonicalized **many** tool calls across multiple logical turns retains
-/// exactly one bounded attempt summary and **zero** detailed per-call repair
-/// evidence.
-///
-/// ```text
-/// AttemptStarted
-/// for call 0..N:
-///     AssistantMessageCommitted(call_N)   canonical
-///     ToolExecutionStarted(call_N)
-///     ToolExecutionCompleted(call_N)      durable exact result
-///     ToolMessageCommitted(call_N)        canonical ToolResult
-/// // no attempt terminal
-/// ```
-///
-/// After reconstruction the attempt must still know external tool work
-/// occurred (never Class B), while the recovery hot working set must not
-/// scale with the number of settled calls: every canonicalized call yields
-/// zero retained tool repairs. The durable *setup* cost is quadratic here
-/// because each canonical append rewrites the growing active Surface head
-/// (store design, not recovery); the fold property itself is structural — a
-/// `ToolMessageCommitted` releases the entry unconditionally — and the
-/// exact "1000 calls => 1 summary => 0 repairs" cardinality is asserted
-/// directly on the fold in `src/runtime/recovery.rs`
-/// (`a_long_settled_fold_retains_bounded_repair_evidence`), where no store
-/// makes the 1000-call prefix free.
 #[test]
 #[allow(clippy::too_many_lines)]
 fn a_long_settled_attempt_retains_bounded_repair_evidence() {
@@ -2641,7 +2532,7 @@ fn a_long_settled_attempt_retains_bounded_repair_evidence() {
         let store = durable.open();
         store.initialize(&[]).expect("bootstrap");
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 "attempt-started",
                 Some(attempt.clone()),
                 None,
@@ -2669,7 +2560,7 @@ fn a_long_settled_attempt_retains_bounded_repair_evidence() {
                 )
                 .expect("assistant tool-call turn");
             store
-                .append_event(envelope(
+                .append_fixture_event(envelope(
                     &format!("tool-started-{call}"),
                     Some(attempt.clone()),
                     Some(turn.clone()),
@@ -2680,7 +2571,7 @@ fn a_long_settled_attempt_retains_bounded_repair_evidence() {
                 ))
                 .expect("tool started");
             store
-                .append_event(envelope(
+                .append_fixture_event(envelope(
                     &format!("tool-completed-{call}"),
                     Some(attempt.clone()),
                     Some(turn.clone()),
@@ -2695,9 +2586,9 @@ fn a_long_settled_attempt_retains_bounded_repair_evidence() {
             store
                 .append_canonical_batch_with_events(
                     &[MessageBlock::Tool(ToolMessageBlock {
-                        occurrence: rustx::message::types::ToolCallOccurrenceRef::new(
+                        occurrence: rustx_transcript::message::types::ToolCallOccurrenceRef::new(
                             rustx::runtime::identity::MessageId::new(format!("assistant-{call}")),
-                            rustx::message::types::ContentBlockIndex::new(0),
+                            rustx_transcript::message::types::ContentBlockIndex::new(0),
                         ),
                         id: tool_message_id.clone(),
                         tool_call_id: call_id.clone(),
@@ -2719,65 +2610,56 @@ fn a_long_settled_attempt_retains_bounded_repair_evidence() {
     }
 
     let store = durable.open();
-    let evidence = RecoveryEvidence::reconstruct(&store).expect("evidence");
-    let plan = RecoveryPlan::classify(&evidence);
+    let task = foreground(&store, &attempt);
+    assert_eq!(task.step, Step::Complete);
+    assert!(task.request.is_none());
     assert_eq!(
-        plan.attempt_class(),
-        &AttemptRecoveryClass::ExternalOutcomeKnown {
-            attempt_id: attempt.clone(),
-            model_request: None,
-            tool_calls: Vec::new(),
-        },
-        "the non-terminal attempt still knows external tool work happened"
+        inspect(&store, &FixedClock, true)
+            .unwrap()
+            .committed
+            .repaired_tool_results
+            .len(),
+        0
     );
-    assert_ne!(
-        plan.attempt_class(),
-        &AttemptRecoveryClass::AdmittedWithoutExternalStart {
-            attempt_id: attempt.clone(),
-        },
-        "many canonicalized tool calls never regress the attempt to 'never externally started'"
+    assert_eq!(store.unsettled_canonical_tool_calls(None).unwrap().len(), 0);
+    let events = all_events(&store);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, RuntimeEvent::ToolExecutionCompleted { .. }))
+            .count(),
+        CALLS
     );
-    let report = plan.reconcile(&store, &FixedClock).expect("reconcile");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, RuntimeEvent::ToolMessageCommitted { .. }))
+            .count(),
+        CALLS
+    );
+    let report = recover(&store, &FixedClock).expect("reconcile");
     assert!(
-        report.reconciliation().repaired_tool_results.is_empty(),
+        report.committed.repaired_tool_results.is_empty(),
         "no tool repair applies to a fully canonicalized turn"
     );
     assert_eq!(
-        report.reconciliation().attempt_terminal.as_ref(),
+        report.committed.attempt_terminal.as_ref(),
         Some(&attempt),
         "recovery writes only the missing attempt terminal"
     );
     for restart in 0..2 {
         let report = recover_reopened(&durable);
         assert!(
-            report.reconciliation().is_empty(),
+            report.committed.is_empty(),
             "restart #{restart} committed a new fact"
         );
-        assert_eq!(
-            report.attempt_class(),
-            &AttemptRecoveryClass::AlreadyTerminal
-        );
+        assert!(report.before.task.is_none());
     }
 }
 
-/// The mixed unresolved batch keeps **unknown dominance** in the attempt
-/// summary.
-///
-/// ```text
-/// AttemptStarted
-/// call A: ToolExecutionStarted, ToolExecutionCompleted, ToolMessageCommitted
-/// call B: ToolExecutionStarted                         // no outcome
-/// ```
-///
-/// First reconstruction: the class is indeterminate (never "known results
-/// elsewhere hide one unknown started side effect"), and the repair map holds
-/// exactly the unresolved structurally relevant call B. After B's recovery
-/// `OutcomeUnknown` repair and a second crash before the attempt terminal, the
-/// repair map is empty — yet the attempt summary still classifies as
-/// external-start + unknown until the attempt terminal commits.
 #[test]
 #[allow(clippy::too_many_lines)]
-fn a_mixed_unresolved_batch_keeps_unknown_dominance_after_repair() {
+fn a_second_crash_preserves_the_unknown_result_beside_a_settled_sibling() {
     let durable = Durable::new();
     let attempt = AttemptId::for_conversation(&conversation_id(), 0);
     {
@@ -2786,7 +2668,7 @@ fn a_mixed_unresolved_batch_keeps_unknown_dominance_after_repair() {
             .initialize(&[user_block("msg-u0", "run two")])
             .expect("bootstrap");
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 "attempt-started",
                 Some(attempt.clone()),
                 None,
@@ -2825,7 +2707,7 @@ fn a_mixed_unresolved_batch_keeps_unknown_dominance_after_repair() {
         .enumerate()
         {
             store
-                .append_event(envelope(
+                .append_fixture_event(envelope(
                     &format!("call-a-fact-{index}"),
                     Some(attempt.clone()),
                     Some(TurnId::new("0")),
@@ -2837,9 +2719,9 @@ fn a_mixed_unresolved_batch_keeps_unknown_dominance_after_repair() {
         store
             .append_canonical_batch_with_events(
                 &[MessageBlock::Tool(ToolMessageBlock {
-                    occurrence: rustx::message::types::ToolCallOccurrenceRef::new(
+                    occurrence: rustx_transcript::message::types::ToolCallOccurrenceRef::new(
                         rustx::runtime::identity::MessageId::new("assistant-1"),
-                        rustx::message::types::ContentBlockIndex::new(0),
+                        rustx_transcript::message::types::ContentBlockIndex::new(0),
                     ),
                     id: tool_message_a.clone(),
                     tool_call_id: ToolCallId::new("call-a"),
@@ -2858,7 +2740,7 @@ fn a_mixed_unresolved_batch_keeps_unknown_dominance_after_repair() {
             )
             .expect("canonical ToolResult of A");
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 "call-b-started",
                 Some(attempt.clone()),
                 Some(TurnId::new("0")),
@@ -2871,22 +2753,7 @@ fn a_mixed_unresolved_batch_keeps_unknown_dominance_after_repair() {
     }
 
     let store = durable.open();
-    let evidence = RecoveryEvidence::reconstruct(&store).expect("evidence");
-    let plan = RecoveryPlan::classify(&evidence);
-    assert_eq!(
-        plan.attempt_class(),
-        &AttemptRecoveryClass::IndeterminateExternalOutcome {
-            attempt_id: attempt.clone(),
-            model_request: None,
-            tool_calls: vec![ToolCallId::new("call-b")],
-        },
-        "one unknown started side effect dominates the known settled sibling"
-    );
-    assert_eq!(
-        plan.resume(),
-        ResumeDisposition::BlockedIndeterminate,
-        "the unknown outcome blocks automatic continuation"
-    );
+    assert_unowned_tools(&store, &attempt, &["call-a", "call-b"], Some((1, "call-b")));
 
     commit_recovery_tool_repair(
         &store,
@@ -2908,46 +2775,38 @@ fn a_mixed_unresolved_batch_keeps_unknown_dominance_after_repair() {
             managed_output: None,
         },
     );
-    drop(plan);
+    drop(store);
 
     let store = durable.open();
-    let evidence = RecoveryEvidence::reconstruct(&store).expect("evidence");
-    let plan = RecoveryPlan::classify(&evidence);
+    assert_unowned_tools(&store, &attempt, &["call-a", "call-b"], None);
+    let canonical = store.load_canonical().unwrap();
+    let [_, _, MessageBlock::Tool(a), MessageBlock::Tool(b)] = canonical.as_slice() else {
+        panic!("expected both sibling results")
+    };
+    assert_eq!(a.tool_call_id, ToolCallId::new("call-a"));
     assert_eq!(
-        plan.attempt_class(),
-        &AttemptRecoveryClass::IndeterminateExternalOutcome {
-            attempt_id: attempt.clone(),
-            model_request: None,
-            tool_calls: Vec::new(),
-        },
-        "the committed OutcomeUnknown repair never resolves the old unknown outcome"
+        a.result.as_ref(),
+        &success_result("durably known output of A")
     );
-    assert_ne!(
-        plan.attempt_class(),
-        &AttemptRecoveryClass::AdmittedWithoutExternalStart {
-            attempt_id: attempt.clone(),
-        },
-        "the second crash must never turn the attempt into Class B"
-    );
-    assert_eq!(
-        plan.resume(),
-        ResumeDisposition::BlockedIndeterminate,
-        "the unknown external outcome still blocks continuation"
-    );
-    let report = plan.reconcile(&store, &FixedClock).expect("reconcile");
+    assert_eq!(b.tool_call_id, ToolCallId::new("call-b"));
+    assert!(matches!(
+        b.result.status,
+        ToolExecutionStatus::OutcomeUnknown { .. }
+    ));
+    let report = recover(&store, &FixedClock).expect("reconcile");
     assert!(
-        report.reconciliation().repaired_tool_results.is_empty(),
+        report.committed.repaired_tool_results.is_empty(),
         "no second repair is created"
     );
     assert_eq!(
-        report.reconciliation().attempt_terminal.as_ref(),
+        report.committed.attempt_terminal.as_ref(),
         Some(&attempt),
         "recovery writes only the missing attempt terminal"
     );
 }
 
 #[test]
-fn recovery_is_a_pure_function_of_durable_authority() {
+fn reads_preserve_foreground_work_until_passive_recovery_retires_it() {
     let durable = Durable::new();
     let attempt = AttemptId::for_conversation(&conversation_id(), 0);
     {
@@ -2956,7 +2815,7 @@ fn recovery_is_a_pure_function_of_durable_authority() {
         let accepted = store.accept_inbound(human("hello")).expect("accept");
         adopt_through(&store, accepted.sequence);
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 "attempt-started",
                 Some(attempt.clone()),
                 None,
@@ -2967,80 +2826,58 @@ fn recovery_is_a_pure_function_of_durable_authority() {
             .expect("attempt started");
     }
 
-    let first = {
-        let store = durable.open();
-        let evidence = RecoveryEvidence::reconstruct(&store).expect("evidence");
-        RecoveryPlan::classify(&evidence)
-    };
-    let second = {
-        let store = durable.open();
-        let evidence = RecoveryEvidence::reconstruct(&store).expect("evidence");
-        RecoveryPlan::classify(&evidence)
-    };
-    assert_eq!(first, second, "classification is deterministic");
+    let first = durable.open().open_work().unwrap();
+    let second = durable.open().open_work().unwrap();
+    assert_eq!(first, second, "opening a session leaves its task unchanged");
+    assert_eq!(first.task, Some(foreground(&durable.open(), &attempt)));
     let system: Arc<dyn RuntimeClock> = Arc::new(SystemClock);
     let store = durable.open();
-    let report = second
-        .reconcile(&store, system.as_ref())
-        .expect("reconcile");
-    assert_eq!(
-        report.reconciliation().attempt_terminal.as_ref(),
-        Some(&attempt)
-    );
+    let report = recover(&store, system.as_ref()).expect("reconcile");
+    assert_eq!(report.committed.attempt_terminal.as_ref(), Some(&attempt));
 }
 
 #[test]
-fn two_concurrently_unsettled_attempts_fail_recovery_closed() {
+fn a_second_unsettled_attempt_is_rejected_before_it_can_start() {
     let durable = Durable::new();
     let conversation = conversation_id();
+    let first = AttemptId::for_conversation(&conversation, 0);
+    let next = AttemptId::for_conversation(&conversation, 1);
+    let start = |id: &AttemptId| {
+        envelope(
+            &format!("started-{id}"),
+            Some(id.clone()),
+            None,
+            RuntimeEvent::AttemptStarted {
+                attempt_id: id.clone(),
+            },
+        )
+    };
     {
         let store = durable.open();
-        store.initialize(&[]).expect("bootstrap");
-        for ordinal in 0..2 {
-            let attempt = AttemptId::for_conversation(&conversation, ordinal);
-            store
-                .append_event(envelope(
-                    &format!("started-{ordinal}"),
-                    Some(attempt.clone()),
-                    None,
-                    RuntimeEvent::AttemptStarted {
-                        attempt_id: attempt,
-                    },
-                ))
-                .expect("attempt started");
-        }
+        store.initialize(&[]).unwrap();
+        store.append_fixture_event(start(&first)).unwrap();
+        assert!(matches!(
+            store.append_fixture_event(start(&next)),
+            Err(rustx_session::StoreError::TerminalViolation(_))
+        ));
+        assert_eq!(all_events(&store).len(), 1);
     }
-
     let store = durable.open();
-    let failure = recover(&store, &FixedClock).expect_err("recovery must fail closed");
-    let RecoveryError::Unrecoverable(detail) = failure else {
-        panic!("an incoherent attempt plane is unrecoverable, not a storage failure");
-    };
-    assert!(
-        detail.contains("non-terminal attempts"),
-        "the report names the violation: {detail}"
-    );
-    let events = all_events(&store);
-    for ordinal in 0..2 {
-        assert_eq!(
-            terminal_count(
-                &events,
-                &AttemptId::for_conversation(&conversation, ordinal)
-            ),
-            0,
-            "a failed recovery terminalizes nothing"
-        );
-    }
+    let report = recover(&store, &FixedClock).unwrap();
+    assert_eq!(report.committed.attempt_terminal.as_ref(), Some(&first));
+    assert_eq!(terminal_count(&all_events(&store), &first), 1);
+    store.append_fixture_event(start(&next)).unwrap();
+    assert_eq!(terminal_count(&all_events(&store), &next), 0);
 }
 
-fn commit_subagent_ownership(store: &SqliteConversationStore, subagent: &SubagentId) {
+fn commit_subagent_ownership(store: &Session, subagent: &SubagentId) {
     let event = envelope(
         &format!("subagent-committed-event:{subagent}"),
         None,
         None,
         RuntimeEvent::SubagentOwnershipCommitted {
             task_name: Some(
-                rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap(),
+                rustx_events::runtime::subagent::AgentTaskName::parse("explore_1").unwrap(),
             ),
             parent_agent_id: rustx::runtime::identity::AgentId::new("agent-parent"),
             admitted_authority: None,
@@ -3050,28 +2887,28 @@ fn commit_subagent_ownership(store: &SqliteConversationStore, subagent: &Subagen
             child_conversation_id: crate::identity_fixture::child_conversation_id(
                 subagent.as_str(),
             ),
-            origin: rustx::runtime::subagent::AgentActivationOrigin::CreationTool {
+            origin: rustx_events::runtime::subagent::AgentActivationOrigin::CreationTool {
                 delivery: None,
-                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new("call-sub"),
                 },
             },
             agent: "explore".to_owned(),
             definition_digest: "sha256:definition".to_owned(),
             profile_digest: "sha256:profile".to_owned(),
-            ownership: rustx::events::types::SubagentOwnershipKind::Normal,
+            ownership: rustx_events::types::SubagentOwnershipKind::Normal,
             workspace: std::path::PathBuf::from("/shared-workspace"),
         },
     );
     let (event, authority) = crate::agent_authority::admit_agent(event);
     store
-        .append_agent_admission(event, &authority)
+        .admit_agent_fixture(event, &authority)
         .expect("subagent ownership");
 }
 
-fn commit_workflow_ownership(store: &SqliteConversationStore, subagent: &SubagentId) {
+fn commit_workflow_ownership(store: &Session, subagent: &SubagentId) {
     store
-        .append_event(envelope(
+        .append_fixture_event(envelope(
             &format!("subagent-committed-event:{subagent}"),
             None,
             None,
@@ -3085,20 +2922,24 @@ fn commit_workflow_ownership(store: &SqliteConversationStore, subagent: &Subagen
                 child_conversation_id: crate::identity_fixture::child_conversation_id(
                     subagent.as_str(),
                 ),
-                origin: rustx::runtime::subagent::AgentActivationOrigin::Workflow {
-                    node_id: Box::new(rustx::runtime::workflow::WorkflowNodeInstance {
-                        block: rustx::runtime::workflow::WorkflowBlockInstance {
-                            run: rustx::runtime::workflow::WorkflowRunId {
+                origin: rustx_events::runtime::subagent::AgentActivationOrigin::Workflow {
+                    node_id: Box::new(rustx_transcript::runtime::workflow::WorkflowNodeInstance {
+                        block: rustx_transcript::runtime::workflow::WorkflowBlockInstance {
+                            run: rustx_transcript::runtime::workflow::WorkflowRunId {
                                 conversation_id: store.conversation_id().clone(),
                                 origin: (AttemptId::for_conversation(store.conversation_id(), 1))
                                     .into(),
                                 invocation: 1,
                             },
-                            definition: rustx::runtime::workflow::WorkflowDefinitionPath {
-                                workflow_id: rustx::runtime::workflow::WorkflowId::parse("fixture")
-                                    .unwrap(),
-                                blocks: Vec::new(),
-                            },
+                            definition:
+                                rustx_transcript::runtime::workflow::WorkflowDefinitionPath {
+                                    workflow_id:
+                                        rustx_transcript::runtime::workflow::WorkflowId::parse(
+                                            "fixture",
+                                        )
+                                        .unwrap(),
+                                    blocks: Vec::new(),
+                                },
                             invocations: vec![0],
                         },
                         node: "child".to_owned(),
@@ -3108,7 +2949,7 @@ fn commit_workflow_ownership(store: &SqliteConversationStore, subagent: &Subagen
                 agent: "reviewer".to_owned(),
                 definition_digest: "sha256:workflow-definition".to_owned(),
                 profile_digest: "sha256:profile".to_owned(),
-                ownership: rustx::events::types::SubagentOwnershipKind::Workflow,
+                ownership: rustx_events::types::SubagentOwnershipKind::Workflow,
                 workspace: std::path::PathBuf::from("/shared-workspace"),
             },
         ))
@@ -3127,31 +2968,24 @@ fn nonterminal_subagent_work_is_terminalized_exactly_once_and_never_relaunched()
 
     let report = recover_reopened(&durable);
     assert_eq!(
-        report.subagent_classes().len(),
+        report.before.subagents.len(),
         1,
         "the durably owned child is classified"
     );
-    assert_eq!(report.subagent_classes()[0].evidence.subagent_id, subagent);
-    assert_eq!(report.subagent_classes()[0].evidence.agent, "explore");
+    assert_eq!(report.before.subagents[0].subagent_id, subagent);
+    assert_eq!(report.before.subagents[0].agent, "explore");
     assert_eq!(
-        report.subagent_classes()[0].evidence.definition_digest,
+        report.before.subagents[0].definition_digest,
         "sha256:definition"
     );
     // Issue #258: the EFFECTIVE execution profile identity is a durable
     // execution fact too. An authorized invocation override may have
     // specialized this child away from its role's defaults, so recovery
     // restores exactly the committed value and never recomputes anything.
+    assert_eq!(report.before.subagents[0].profile_digest, "sha256:profile");
+    assert_eq!(report.committed.subagent_terminals, vec![subagent.clone()]);
     assert_eq!(
-        report.subagent_classes()[0].evidence.profile_digest,
-        "sha256:profile"
-    );
-    assert_eq!(
-        report.reconciliation().subagent_terminals,
-        vec![subagent.clone()]
-    );
-    assert_eq!(
-        report.highest_subagent_ordinal(),
-        1,
+        report.before.highest_subagent_ordinal, 1,
         "the ordinal watermark is recovered from durable evidence"
     );
 
@@ -3183,10 +3017,10 @@ fn nonterminal_subagent_work_is_terminalized_exactly_once_and_never_relaunched()
     for restart in 0..2 {
         let report = recover_reopened(&durable);
         assert!(
-            report.subagent_classes().is_empty(),
+            report.before.subagents.is_empty(),
             "restart #{restart} sees an absorbing subagent terminal"
         );
-        assert!(report.reconciliation().is_empty());
+        assert!(report.committed.is_empty());
         let store = durable.open();
         assert_eq!(
             store.load_pending().expect("pending").len(),
@@ -3207,15 +3041,12 @@ fn nonterminal_workflow_child_is_settled_without_parent_notification() {
     }
 
     let report = recover_reopened(&durable);
-    assert_eq!(report.subagent_classes().len(), 1);
+    assert_eq!(report.before.subagents.len(), 1);
     assert_eq!(
-        report.subagent_classes()[0].evidence.ownership,
-        rustx::events::types::SubagentOwnershipKind::Workflow
+        report.before.subagents[0].ownership,
+        rustx_events::types::SubagentOwnershipKind::Workflow
     );
-    assert_eq!(
-        report.reconciliation().subagent_terminals,
-        vec![subagent.clone()]
-    );
+    assert_eq!(report.committed.subagent_terminals, vec![subagent.clone()]);
 
     let store = durable.open();
     let events = all_events(&store);
@@ -3238,8 +3069,8 @@ fn nonterminal_workflow_child_is_settled_without_parent_notification() {
     );
 
     let report = recover_reopened(&durable);
-    assert_eq!(report.subagent_classes(), []);
-    assert!(report.reconciliation().is_empty());
+    assert_eq!(report.before.subagents, []);
+    assert!(report.committed.is_empty());
 }
 
 #[test]
@@ -3264,17 +3095,16 @@ fn a_durably_settled_subagent_needs_no_recovery() {
     }
 
     let report = recover_reopened(&durable);
-    assert_eq!(report.subagent_classes(), []);
-    assert!(report.reconciliation().is_empty());
+    assert_eq!(report.before.subagents, []);
+    assert!(report.committed.is_empty());
     assert_eq!(
-        report.highest_subagent_ordinal(),
-        1,
+        report.before.highest_subagent_ordinal, 1,
         "the watermark still reseeds from settled evidence"
     );
 }
 
 fn adopt_through(
-    store: &SqliteConversationStore,
+    store: &Session,
     watermark: rustx::runtime::inbound::InboundSequence,
 ) -> Vec<MessageBlock> {
     store

@@ -1,5 +1,5 @@
-import type { ViewSources, TraceRecord, WorkflowTraceNode } from '../../../../protocol/app-server/v108';
-export type { WorkflowTraceNode } from '../../../../protocol/app-server/v108';
+import type { ViewSources, TraceRecord, WorkflowTraceNode } from '../../../../protocol/app-server/v109';
+export type { WorkflowTraceNode } from '../../../../protocol/app-server/v109';
 import { sameTraceStep } from '../../../../protocol/app-server/trace-identity';
 import type { TraceFieldReader } from '../../client/trace';
 import type { TraceReadErrorKind } from '../../client/trace-errors';

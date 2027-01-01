@@ -16,20 +16,25 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::stream::unfold;
-use rustx::model::{
-    ModelAdapter, ModelError, ModelErrorKind, ModelEvent, ModelProtocol, ModelRequest,
-    ModelStreamItem, ModelStreamProgress,
-};
-use rustx::runtime::CancellationSignal;
 use rustx::runtime::identity::ToolCallId;
-use rustx::tools::ToolProgressCapability;
-use rustx::tools::executor::{
-    ToolExecutionContext, ToolExecutionHandle, ToolExecutor, ToolRegistry,
-};
-use rustx::tools::types::{
+use rustx_transcript::runtime::cancellation::CancellationSignal;
+use rustx_transcript::tools::deadline::ToolProgressCapability;
+use rustx_transcript::tools::types::{
     ToolCall, ToolDefinition, ToolExecutionResult, ToolExecutionStatus, ToolInvocation,
 };
 use tokio::sync::watch;
+use {
+    rustx::tools::executor::{ToolExecutionContext, ToolExecutor, ToolRegistry},
+    rustx_host::tools::ToolExecutionHandle,
+};
+use {
+    rustx_declarations::model::protocol::ModelProtocol,
+    rustx_host::adapter::ModelAdapter,
+    rustx_model::error::{ModelError, ModelErrorKind},
+    rustx_model::event::ModelEvent,
+    rustx_model::stream::{ModelStreamItem, ModelStreamProgress},
+    rustx_model::types::ModelRequest,
+};
 
 #[derive(Debug, Clone)]
 pub enum FakeStep {
@@ -148,7 +153,7 @@ impl FakeModel {
                     error: ModelError {
                         kind: ModelErrorKind::ProviderError,
                         message: "fake model script exhausted".to_owned(),
-                        retry_disposition: rustx::model::error::ModelRetryDisposition::Never,
+                        retry_disposition: rustx_model::error::ModelRetryDisposition::Never,
                         retry_after_ms: None,
                         provider_code: None,
                         context_overflow: None,
@@ -170,7 +175,7 @@ impl ModelAdapter for FakeModel {
         &self,
         request: ModelRequest,
         cancellation: CancellationSignal,
-    ) -> rustx::model::ModelStream {
+    ) -> rustx_model::stream::ModelStream {
         self.parked.send_replace(false);
         self.parks.send_replace(0);
         self.streams_started.send_modify(|count| *count += 1);
@@ -216,7 +221,7 @@ impl ModelAdapter for FakeModel {
                                         kind: ModelErrorKind::Cancelled,
                                         message: "fake model cancelled".to_owned(),
                                         retry_disposition:
-                                            rustx::model::error::ModelRetryDisposition::Never,
+                                            rustx_model::error::ModelRetryDisposition::Never,
                                         retry_after_ms: None,
                                         provider_code: None,
                                         context_overflow: None,
@@ -384,11 +389,13 @@ impl ToolExecutor for FakeTool {
             Box::pin(async move {
                 started.send_replace(true);
                 for index in 0..progress_reports {
-                    context.progress.report(rustx::tools::types::ToolProgress {
-                        message: Some(format!("progress {index}")),
-                        completed: None,
-                        total: None,
-                    });
+                    context
+                        .progress
+                        .report(rustx_transcript::tools::types::ToolProgress {
+                            message: Some(format!("progress {index}")),
+                            completed: None,
+                            total: None,
+                        });
                 }
                 let outcome = 'outcome: {
                     for (index, gate) in phase_gates.iter().enumerate() {
@@ -403,11 +410,13 @@ impl ToolExecutor for FakeTool {
                             }
                         }
                         if let Some(report) = phase_reports.get(index) {
-                            context.progress.report(rustx::tools::types::ToolProgress {
-                                message: Some(report.clone()),
-                                completed: None,
-                                total: None,
-                            });
+                            context
+                                .progress
+                                .report(rustx_transcript::tools::types::ToolProgress {
+                                    message: Some(report.clone()),
+                                    completed: None,
+                                    total: None,
+                                });
                         }
                     }
                     if let Some(release) = release.as_mut() {
@@ -442,8 +451,8 @@ fn cancelled_execution_result() -> ToolExecutionResult {
         todo_effects: Vec::new(),
         deliveries: Vec::new(),
         status: ToolExecutionStatus::Cancelled {
-            reason: rustx::runtime::types::CancellationReason::UserRequested,
-            phase: rustx::tools::types::ToolCancellationPhase::DuringExecution,
+            reason: rustx_transcript::runtime::types::CancellationReason::UserRequested,
+            phase: rustx_transcript::tools::types::ToolCancellationPhase::DuringExecution,
         },
         content: Vec::new(),
         duration_ms: 0,
@@ -459,17 +468,17 @@ fn cancelled_execution_result() -> ToolExecutionResult {
 pub fn inbound_message(
     id: &str,
     text: &str,
-    source: rustx::message::types::UserSource,
-) -> rustx::message::types::UserMessageBlock {
-    rustx::message::types::UserMessageBlock {
+    source: rustx_transcript::message::types::UserSource,
+) -> rustx_transcript::message::types::UserMessageBlock {
+    rustx_transcript::message::types::UserMessageBlock {
         id: rustx::runtime::identity::MessageId::new(id),
-        content: vec![rustx::message::types::UserContentBlock::Text(
-            rustx::message::content::TextBlock {
+        content: vec![rustx_transcript::message::types::UserContentBlock::Text(
+            rustx_transcript::message::content::TextBlock {
                 text: text.to_owned(),
             },
         )],
         source,
-        kind: rustx::message::types::InboundKind::Message,
+        kind: rustx_transcript::message::types::InboundKind::Message,
         timestamp: Some(
             chrono::DateTime::parse_from_rfc3339("2026-08-09T12:00:00Z")
                 .expect("fixed timestamp")
@@ -491,20 +500,20 @@ pub fn tool_call_events(index: u32, call: &ScriptedCall) -> Vec<ModelEvent> {
     let arguments = call.arguments.clone();
     vec![
         ModelEvent::ToolCallStarted {
-            block_index: rustx::message::types::ContentBlockIndex::new(index),
-            call: rustx::tools::types::ToolCallStart {
+            block_index: rustx_transcript::message::types::ContentBlockIndex::new(index),
+            call: rustx_transcript::tools::types::ToolCallStart {
                 id: ToolCallId::new(call.id),
                 tool_id: rustx::runtime::identity::ToolId::new(call.tool_id),
                 name: call.name.to_owned(),
             },
         },
         ModelEvent::ToolCallArgumentsDelta {
-            block_index: rustx::message::types::ContentBlockIndex::new(index),
+            block_index: rustx_transcript::message::types::ContentBlockIndex::new(index),
             call_id: ToolCallId::new(call.id),
             arguments_delta: serde_json::to_string(&arguments).expect("serialize arguments"),
         },
         ModelEvent::ToolCallCompleted {
-            block_index: rustx::message::types::ContentBlockIndex::new(index),
+            block_index: rustx_transcript::message::types::ContentBlockIndex::new(index),
             call: ToolCall {
                 id: ToolCallId::new(call.id),
                 tool_id: rustx::runtime::identity::ToolId::new(call.tool_id),
@@ -518,7 +527,7 @@ pub fn tool_call_events(index: u32, call: &ScriptedCall) -> Vec<ModelEvent> {
 
 #[must_use]
 pub fn success_result(text: &str) -> ToolExecutionResult {
-    rustx::durable::sqlite::test_support::success_result(text)
+    rustx_session::sqlite::test_support::success_result(text)
 }
 
 #[must_use]
@@ -526,7 +535,7 @@ pub fn failed_result(error: &str) -> ToolExecutionResult {
     ToolExecutionResult {
         todo_effects: Vec::new(),
         deliveries: Vec::new(),
-        status: rustx::tools::types::ToolExecutionStatus::Failed {
+        status: rustx_transcript::tools::types::ToolExecutionStatus::Failed {
             error: error.to_owned(),
         },
         content: Vec::new(),
@@ -537,52 +546,4 @@ pub fn failed_result(error: &str) -> ToolExecutionResult {
         workflow: None,
         managed_output: None,
     }
-}
-
-pub fn classification_history_messages() -> Vec<rustx::message::types::MessageBlock> {
-    use rustx::message::TextBlock;
-    use rustx::message::types::{
-        AssistantContentBlock, AssistantMessageBlock, ContentBlockIndex, InboundKind, MessageBlock,
-        ToolCallOccurrenceRef, ToolMessageBlock, UserContentBlock, UserMessageBlock, UserSource,
-    };
-    use rustx::runtime::identity::{MessageId, ToolCallId, ToolId};
-    vec![
-        MessageBlock::User(UserMessageBlock {
-            id: MessageId::new("classify-user"),
-            content: vec![UserContentBlock::Text(TextBlock {
-                text: "User data".into(),
-            })],
-            source: UserSource::Human,
-            kind: InboundKind::Message,
-            timestamp: None,
-        }),
-        MessageBlock::Assistant(AssistantMessageBlock {
-            aborted: false,
-            id: MessageId::new("classify-assistant"),
-            content: vec![AssistantContentBlock::Text(TextBlock {
-                text: "Assistant data".into(),
-            })],
-        }),
-        MessageBlock::Assistant(AssistantMessageBlock {
-            aborted: false,
-            id: MessageId::new("classify-proposal"),
-            content: vec![AssistantContentBlock::ToolCall(rustx::tools::ToolCall {
-                id: ToolCallId::new("historical-call"),
-                tool_id: ToolId::new("tool"),
-                name: "tool".into(),
-                arguments: serde_json::json!({}),
-                arguments_error: None,
-            })],
-        }),
-        MessageBlock::Tool(ToolMessageBlock {
-            id: MessageId::new("classify-tool"),
-            tool_call_id: ToolCallId::new("historical-call"),
-            tool_id: ToolId::new("tool"),
-            occurrence: ToolCallOccurrenceRef::new(
-                MessageId::new("classify-proposal"),
-                ContentBlockIndex::new(0),
-            ),
-            result: success_result("Tool data").into(),
-        }),
-    ]
 }

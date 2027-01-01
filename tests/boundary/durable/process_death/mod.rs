@@ -37,7 +37,7 @@
 //!
 //! # Why the child is this test binary
 //!
-//! The child must run the real `ConversationRuntime`, the real durable store,
+//! The child must run the real `SessionDriver`, the real durable store,
 //! the real Tool Plane, the real publication plane, and the real filesystem
 //! resource loader — while also using two `cfg(test)`-only seams: the
 //! process-death boundaries and the scripted provider adapter. Neither seam
@@ -56,10 +56,12 @@
 //! - [`conformance`] — the boundary matrix itself, one test per proven
 //!   invariant, mirroring `docs/process-death-conformance.md`.
 
+mod checkpoints;
 pub(crate) mod child;
 pub(crate) mod conformance;
 pub(crate) mod harness;
 mod physical_settlement;
+mod rebuild;
 mod script;
 mod title;
 mod workflow_snapshot;

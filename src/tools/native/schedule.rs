@@ -1,13 +1,12 @@
 use super::registration::{NativeToolRegistration, input_schema};
 use super::support::{failed_result, success_json};
-use crate::message::types::ToolCallOccurrenceRef;
 use crate::runtime::identity::ConversationId;
 use crate::scheduler::{
     ScheduleCommand, ScheduleCommandResult, ScheduleCreate, ScheduleEdit, ScheduleId,
     ScheduleMutation,
 };
-use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
-use crate::tools::types::{
+use rustx_transcript::message::types::ToolCallOccurrenceRef;
+use rustx_transcript::tools::types::{
     ToolDefinition, ToolExecutionPolicy, ToolInvocation, ToolInvocationId, ToolOrigin,
     ToolReplayPolicy,
 };
@@ -15,6 +14,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
+use {
+    crate::tools::executor::{ToolExecutionContext, ToolExecutor},
+    rustx_host::tools::ToolExecutionHandle,
+};
 
 pub(crate) const NAMES: [&str; 4] = [
     "schedule_create",
@@ -185,16 +188,16 @@ impl ToolExecutor for ScheduleExecutor {
             cancellation,
         )
     }
-    fn progress_capability(&self) -> crate::tools::deadline::ToolProgressCapability {
-        crate::tools::deadline::ToolProgressCapability::None
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::None
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::message::types::ContentBlockIndex;
     use crate::runtime::identity::{AttemptId, MessageId};
+    use rustx_transcript::message::types::ContentBlockIndex;
 
     #[test]
     fn script_children_have_stable_distinct_commands_only_under_their_own_parent() {

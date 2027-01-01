@@ -11,31 +11,31 @@ use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
-use rustx::durable::ConversationStore;
-use rustx::events::types::{RuntimeEvent, SubagentTerminalState};
-use rustx::message::types::{
+use rustx::runtime::driver::{ConversationContextConfig, SessionConfig, SessionDriver};
+use rustx::runtime::identity::{AgentId, ConversationId, SubagentId, ToolCallId};
+use rustx::tools::executor::ToolRegistry;
+use rustx_events::types::{RuntimeEvent, SubagentTerminalState};
+use rustx_model::deadline::ModelTimeoutPolicy;
+use rustx_model::error::{ModelError, ModelErrorKind, ModelRetryDisposition};
+use rustx_model::event::ModelEvent;
+use rustx_transcript::message::types::{
     ContentBlockIndex, InboundKind, MessageBlock, UserContentBlock, UserSource,
 };
-use rustx::model::ModelTimeoutPolicy;
-use rustx::model::error::{ModelError, ModelErrorKind, ModelRetryDisposition};
-use rustx::model::event::ModelEvent;
-use rustx::model::finish::ModelFinishReason;
-use rustx::runtime::conversation_runtime::{
-    ConversationContextConfig, ConversationRuntime, RuntimeConversationConfig,
-};
-use rustx::runtime::identity::{AgentId, ConversationId, SubagentId, ToolCallId};
-use rustx::runtime::types::{CancellationReason, SystemClock};
-use rustx::runtime::{ManualMonotonicClock, MonotonicClock};
-use rustx::tools::executor::ToolRegistry;
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::runtime::monotonic::{ManualMonotonicClock, MonotonicClock};
+use rustx_transcript::runtime::types::{CancellationReason, SystemClock};
 use support::fake::{FakeModel, FakeStep, FakeTool, fake_model};
 
-use crate::runtime::cancellation::CancellationSignal;
 use crate::runtime::inbound::ConversationInboundMailbox;
 use crate::runtime::subagent::process::StagedChild;
-use crate::runtime::subagent::{
-    ResolvedSubagentSpec, SubagentAccepted, SubagentActivity, SubagentExecutionProfile,
-    SubagentName, SubagentObserver, SubagentRegistry, SubagentRegistryConfig, SubagentSnapshot,
-    SubagentSpawnPlan, SubagentStartOutcome, SubagentStartSpec, SubagentState,
+use rustx_transcript::runtime::cancellation::CancellationSignal;
+use {
+    crate::runtime::subagent::{
+        ResolvedSubagentSpec, SubagentAccepted, SubagentActivity, SubagentExecutionProfile,
+        SubagentObserver, SubagentRegistry, SubagentRegistryConfig, SubagentSnapshot,
+        SubagentSpawnPlan, SubagentStartOutcome, SubagentStartSpec, SubagentState,
+    },
+    rustx_events::runtime::subagent::SubagentName,
 };
 
 mod interaction_read;
@@ -54,8 +54,9 @@ fn inherited_policy() -> ModelTimeoutPolicy {
     )
 }
 
-fn inherited_tool_deadline_policy() -> rustx::tools::deadline::ToolExecutionDeadlinePolicy {
-    rustx::tools::deadline::ToolExecutionDeadlinePolicy::new(
+fn inherited_tool_deadline_policy() -> rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy
+{
+    rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy::new(
         Duration::from_secs(42),
         Some(Duration::from_secs(2)),
     )
@@ -111,10 +112,10 @@ fn answer_script(answer: &str) -> Vec<FakeStep> {
 }
 
 struct ChildFixture {
-    runtime: ConversationRuntime,
-    host: rustx::runtime_client::RuntimeClientHost,
+    runtime: SessionDriver,
+    host: rustx::session_view::ViewHost,
     model: Arc<FakeModel>,
-    store: Arc<dyn ConversationStore>,
+    store: Arc<rustx_session::Session>,
     clock: Arc<ManualMonotonicClock>,
 }
 
@@ -192,7 +193,7 @@ async fn child_fixture_with_activation_for_approval(
         initial_messages,
         dir.path().join("child-artifacts"),
         Some(activation),
-        rustx::runtime::ApprovalMode::Plan,
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::Plan,
     )
     .await
 }
@@ -246,7 +247,7 @@ async fn child_fixture_scoped_at(
         initial_messages,
         storage,
         activation,
-        rustx::runtime::ApprovalMode::FullAccess,
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
     )
     .await
 }
@@ -260,23 +261,20 @@ async fn child_fixture_scoped_at_with_mode(
     initial_messages: Vec<MessageBlock>,
     storage: impl Into<ChildFixtureStorage>,
     activation: Option<SubagentId>,
-    approval_mode: rustx::runtime::ApprovalMode,
+    approval_mode: rustx_declarations::runtime::permission::mode::ExecutionPermissionMode,
 ) -> ChildFixture {
     let workspace = dir.path().join("child-workspace");
     std::fs::create_dir_all(&workspace).expect("child workspace");
     let storage = storage.into();
-    let mut config =
-        rustx::tools::runtime::ConversationRuntimeConfig::new(&workspace, storage.artifacts)
-            .with_extensions(rustx::extensions::NativeAgentExtensions::with_agent_status(
-                rustx::context::AgentStatusConfig::default(),
-            ));
+    let mut config = rustx::tools::runtime::ToolRuntimeConfig::new(&workspace, storage.artifacts)
+        .with_extensions(rustx::extensions::NativeAgentExtensions::with_agent_status(
+            rustx::context::AgentStatusConfig::default(),
+        ));
     if let Some(path) = storage.database {
         std::fs::create_dir_all(path.parent().unwrap()).expect("Session directory");
-        let store = rustx::durable::SqliteConversationStore::open(conversation_id.clone(), &path)
+        let store = rustx_session::Session::open(conversation_id.clone(), &path)
             .expect("child Conversation in the Session store");
-        config.durable_binding = Some(rustx::durable::ConversationStoreBinding::new(Arc::new(
-            store,
-        )));
+        config.durable_binding = Some(Arc::new(store));
     }
     let tool_runtime = rustx::tools::runtime::ConversationToolRuntime::from_config(
         conversation_id.clone(),
@@ -305,19 +303,20 @@ async fn child_fixture_scoped_at_with_mode(
     let candidate = capability.prepare_candidate().await.expect("candidate");
     capability.commit(candidate).expect("capability commit");
     let model = fake_model(scripts);
-    let adapter: Arc<dyn rustx::model::ModelAdapter> = model.clone();
+    let adapter: Arc<dyn rustx_host::adapter::ModelAdapter> = model.clone();
     let clock = Arc::new(ManualMonotonicClock::new());
-    let runtime = ConversationRuntime::with_test_monotonic_clock(
-        RuntimeConversationConfig {
+    let runtime = SessionDriver::with_test_monotonic_clock(
+        SessionConfig {
             explicit_model: true,
             agent_id: AgentId::new("agent-child-138"),
             model: support::model::scripted_session_model(adapter),
             approval_mode,
             model_timeout_policy: inherited_policy(),
-            tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
+            tool_deadline_policy:
+                rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy::default(),
             context: ConversationContextConfig {
                 status_clock: std::sync::Arc::new(rustx::context::SystemClock),
-                estimator: Arc::new(rustx::context::DefaultTokenEstimator),
+                estimator: Arc::new(rustx_host::tokens::DefaultTokenEstimator),
                 status_engine: Some(rustx::context::AgentStatusEngine::default()),
             },
             tool_runtime: tool_runtime.clone(),
@@ -332,21 +331,19 @@ async fn child_fixture_scoped_at_with_mode(
             clock: None,
             initial_messages,
             subagents: None,
-            role: crate::runtime::conversation_runtime::ConversationRole::SubagentChild,
+            role: crate::runtime::ConversationRole::SubagentChild,
         },
         Arc::clone(&clock) as Arc<dyn MonotonicClock>,
     )
     .expect("child runtime composition");
-    let config = rustx::runtime_client::RuntimeClientHostConfig {
+    let config = rustx::session_view::ViewHostConfig {
         runtime: runtime.clone(),
     };
     let host = match activation {
-        Some(activation) => {
-            rustx::runtime_client::RuntimeClientHost::new_for_activation(config, activation)
-        }
-        None => rustx::runtime_client::RuntimeClientHost::new(config),
+        Some(activation) => rustx::session_view::ViewHost::new_for_activation(config, activation),
+        None => rustx::session_view::ViewHost::new(config),
     }
-    .expect("live child Runtime Client host");
+    .expect("live child session view host");
     runtime.activate();
     let store = tool_runtime.durable_store();
     ChildFixture {
@@ -397,14 +394,14 @@ fn resolved_child_spec(agent: &str) -> ResolvedSubagentSpec {
 }
 
 fn child_ask_user_tools() -> ToolRegistry {
-    let policy = rustx::tools::types::ToolInvocationPolicy::default();
+    let policy = rustx_transcript::tools::types::ToolInvocationPolicy::default();
     let definition = crate::tools::native::subagent_child_definition("ask_user_question", policy)
         .expect("ask_user_question is a child-plane capability");
     let mut tools = ToolRegistry::new();
     rustx::tools::native::register_subagent_child_tools(
         &mut tools,
         &[definition],
-        rustx_types::tools::types::TerminalPolicy::Background,
+        rustx_transcript::tools::types::TerminalPolicy::Background,
     )
     .expect("explicit ask_user_question selection materializes");
     tools
@@ -412,10 +409,10 @@ fn child_ask_user_tools() -> ToolRegistry {
 
 fn child_approval_tools() -> (
     ToolRegistry,
-    tokio::sync::watch::Receiver<Vec<rustx::tools::types::ToolInvocation>>,
+    tokio::sync::watch::Receiver<Vec<rustx_transcript::tools::types::ToolInvocation>>,
     tokio::sync::watch::Receiver<bool>,
 ) {
-    let definition = rustx::tools::types::ToolDefinition {
+    let definition = rustx_transcript::tools::types::ToolDefinition {
         output_schema: None,
         id: rustx::runtime::identity::ToolId::new("tool-approved"),
         name: "approved_tool".to_owned(),
@@ -427,9 +424,9 @@ fn child_approval_tools() -> (
             "additionalProperties": false
         })
         .into(),
-        execution_policy: rustx::tools::types::ToolExecutionPolicy::ForegroundOnly,
-        replay_policy: rustx::tools::types::ToolReplayPolicy::Never,
-        origin: rustx::tools::types::ToolOrigin::Host {
+        execution_policy: rustx_transcript::tools::types::ToolExecutionPolicy::ForegroundOnly,
+        replay_policy: rustx_transcript::tools::types::ToolReplayPolicy::Never,
+        origin: rustx_transcript::tools::types::ToolOrigin::Host {
             namespace: None,
             name: "approved_tool".into(),
         },
@@ -443,10 +440,12 @@ fn child_approval_tools() -> (
     let mut tools = ToolRegistry::new();
     let mut registration =
         rustx::tools::executor::ToolRegistration::plain(definition, Arc::new(tool));
-    registration.resource_permissions = Some(rustx::runtime::permission::ResourcePermissionSet {
-        plan: rustx::runtime::permission::ResourcePermissionValue::Ask,
-        ..Default::default()
-    });
+    registration.resource_permissions = Some(
+        rustx_declarations::runtime::permission::resource::ResourcePermissionSet {
+            plan: rustx_declarations::runtime::permission::resource::ResourcePermissionValue::Ask,
+            ..Default::default()
+        },
+    );
     tools.register_registration(registration).unwrap();
     (tools, calls, started)
 }
@@ -466,7 +465,7 @@ impl rustx::runtime::identity::UuidV7Generator for WiredIdentities {
 struct ParentPlane {
     identities: Arc<WiredIdentities>,
     registry: SubagentRegistry,
-    store: Arc<dyn ConversationStore>,
+    store: Arc<rustx_session::Session>,
     parent_agent_id: AgentId,
     runtime_root: std::path::PathBuf,
 }
@@ -479,17 +478,18 @@ fn standalone_parent_plane(dir: &tempfile::TempDir, conversation: &str) -> Paren
     let runtime_root = product.root().to_path_buf();
     let conversation_id = ConversationId::new(conversation);
     let store = Arc::new(
-        rustx::durable::SqliteConversationStore::in_memory(conversation_id.clone())
-            .expect("in-memory store"),
+        rustx_session::Session::in_memory(conversation_id.clone()).expect("in-memory store"),
     );
-    let mailbox = ConversationInboundMailbox::over_store(store.clone());
+    let mailbox = ConversationInboundMailbox::for_session(store.clone());
     let identities = Arc::new(WiredIdentities::default());
     let registry = SubagentRegistry::new(SubagentRegistryConfig {
         conversation_id,
         agent_id: AgentId::new("agent-parent-138"),
         mailbox,
         clock: Arc::new(SystemClock),
-        monotonic_clock: Arc::new(rustx::runtime::ManualMonotonicClock::new()),
+        monotonic_clock: Arc::new(
+            rustx_transcript::runtime::monotonic::ManualMonotonicClock::new(),
+        ),
         spawn: test_spawn_plan(&runtime_root),
         workspace: {
             let workspace = dir.path().join("parent-workspace");
@@ -502,7 +502,7 @@ fn standalone_parent_plane(dir: &tempfile::TempDir, conversation: &str) -> Paren
     ParentPlane {
         identities,
         registry,
-        store: store as Arc<dyn ConversationStore>,
+        store,
         parent_agent_id: AgentId::new("agent-parent-138"),
         runtime_root,
     }
@@ -510,7 +510,7 @@ fn standalone_parent_plane(dir: &tempfile::TempDir, conversation: &str) -> Paren
 
 struct ParentRuntimePlane {
     plane: ParentPlane,
-    runtime: ConversationRuntime,
+    runtime: SessionDriver,
     model: Arc<FakeModel>,
 }
 
@@ -526,7 +526,7 @@ async fn parent_runtime_plane(
         false,
         false,
         None,
-        crate::runtime::conversation_runtime::ConversationRole::Root,
+        crate::runtime::ConversationRole::Root,
     )
     .await
     .0
@@ -536,7 +536,7 @@ async fn parent_runtime_host_plane(
     dir: &tempfile::TempDir,
     conversation: &str,
     parent_scripts: Vec<Vec<FakeStep>>,
-) -> (ParentRuntimePlane, rustx::runtime_client::RuntimeClientHost) {
+) -> (ParentRuntimePlane, rustx::session_view::ViewHost) {
     let (plane, host) = compose_parent_runtime_plane(
         dir,
         conversation,
@@ -544,7 +544,7 @@ async fn parent_runtime_host_plane(
         true,
         false,
         None,
-        crate::runtime::conversation_runtime::ConversationRole::Root,
+        crate::runtime::ConversationRole::Root,
     )
     .await;
     (plane, host.expect("the host plane composes the host"))
@@ -555,8 +555,8 @@ async fn parent_runtime_host_plane_for_activation(
     conversation: &str,
     parent_scripts: Vec<Vec<FakeStep>>,
     activation: SubagentId,
-    role: crate::runtime::conversation_runtime::ConversationRole,
-) -> (ParentRuntimePlane, rustx::runtime_client::RuntimeClientHost) {
+    role: crate::runtime::ConversationRole,
+) -> (ParentRuntimePlane, rustx::session_view::ViewHost) {
     let (plane, host) = compose_parent_runtime_plane(
         dir,
         conversation,
@@ -578,11 +578,8 @@ async fn compose_parent_runtime_plane(
     with_host: bool,
     with_goal: bool,
     activation: Option<SubagentId>,
-    role: crate::runtime::conversation_runtime::ConversationRole,
-) -> (
-    ParentRuntimePlane,
-    Option<rustx::runtime_client::RuntimeClientHost>,
-) {
+    role: crate::runtime::ConversationRole,
+) -> (ParentRuntimePlane, Option<rustx::session_view::ViewHost>) {
     let conversation_id = ConversationId::new(conversation);
     let workspace = dir.path().join("parent-workspace");
     std::fs::create_dir_all(&workspace).expect("parent workspace");
@@ -598,7 +595,7 @@ async fn compose_parent_runtime_plane(
     };
     let tool_runtime = rustx::tools::runtime::ConversationToolRuntime::from_config(
         conversation_id.clone(),
-        rustx::tools::runtime::ConversationRuntimeConfig::new(
+        rustx::tools::runtime::ToolRuntimeConfig::new(
             &workspace,
             dir.path().join("parent-artifacts"),
         )
@@ -637,14 +634,16 @@ async fn compose_parent_runtime_plane(
         agent_id: AgentId::new("agent-parent-138"),
         mailbox: tool_runtime.mailbox(),
         clock: Arc::new(SystemClock),
-        monotonic_clock: Arc::new(rustx::runtime::ManualMonotonicClock::new()),
+        monotonic_clock: Arc::new(
+            rustx_transcript::runtime::monotonic::ManualMonotonicClock::new(),
+        ),
         spawn: test_spawn_plan(&runtime_root),
         workspace: std::path::PathBuf::from(&workspace),
         max_active: 4,
     })
     .with_identity_generator(identities.clone());
     let model = fake_model(parent_scripts);
-    let adapter: Arc<dyn rustx::model::ModelAdapter> = model.clone();
+    let adapter: Arc<dyn rustx_host::adapter::ModelAdapter> = model.clone();
     let profile = crate::local_runtime::agent_resources::parse(
         "---\ndescription: Inspect a task\ncapabilities: []\n---\n\nReview",
     )
@@ -658,16 +657,18 @@ async fn compose_parent_runtime_plane(
         .unwrap(),
     ])
     .unwrap();
-    let runtime_config = RuntimeConversationConfig {
+    let runtime_config = SessionConfig {
         explicit_model: true,
         agent_id: AgentId::new("agent-parent-138"),
         model: support::model::scripted_session_model(adapter),
-        approval_mode: rustx::runtime::ApprovalMode::FullAccess,
+        approval_mode:
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
         model_timeout_policy: inherited_policy(),
-        tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
+        tool_deadline_policy:
+            rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy::default(),
         context: ConversationContextConfig {
             status_clock: std::sync::Arc::new(rustx::context::SystemClock),
-            estimator: Arc::new(rustx::context::DefaultTokenEstimator),
+            estimator: Arc::new(rustx_host::tokens::DefaultTokenEstimator),
             status_engine: Some(rustx::context::AgentStatusEngine::default()),
         },
         tool_runtime: tool_runtime.clone(),
@@ -688,23 +689,23 @@ async fn compose_parent_runtime_plane(
         role,
     };
     let runtime = if activation.is_some() {
-        ConversationRuntime::with_test_monotonic_clock(
+        SessionDriver::with_test_monotonic_clock(
             runtime_config,
             Arc::new(ManualMonotonicClock::new()),
         )
     } else {
-        ConversationRuntime::new(runtime_config)
+        SessionDriver::new(runtime_config)
     }
     .expect("parent runtime composition");
     let host = with_host.then(|| {
-        let config = rustx::runtime_client::RuntimeClientHostConfig {
+        let config = rustx::session_view::ViewHostConfig {
             runtime: runtime.clone(),
         };
         match activation {
             Some(activation) => {
-                rustx::runtime_client::RuntimeClientHost::new_for_activation(config, activation)
+                rustx::session_view::ViewHost::new_for_activation(config, activation)
             }
-            None => rustx::runtime_client::RuntimeClientHost::new(config),
+            None => rustx::session_view::ViewHost::new(config),
         }
         .expect("runtime client host composition")
     });
@@ -758,7 +759,7 @@ async fn launch_wired_child_for_approval(
         None,
         "true",
         ObservationWiring::Live,
-        rustx::runtime::ApprovalMode::Plan,
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::Plan,
     )
     .await
 }
@@ -776,7 +777,7 @@ async fn launch_wired_child_with_shell(
         None,
         shell,
         ObservationWiring::Live,
-        rustx::runtime::ApprovalMode::FullAccess,
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
     )
     .await
 }
@@ -788,7 +789,7 @@ async fn launch_wired_child_full(
     context: Option<&str>,
     shell: &str,
     observation_wiring: ObservationWiring,
-    approval_mode: rustx::runtime::ApprovalMode,
+    approval_mode: rustx_declarations::runtime::permission::mode::ExecutionPermissionMode,
 ) -> WiredChild {
     let (driver_end, child_end) = tokio::net::UnixStream::pair().expect("control pair");
     let (observation_driver_end, observation_child_end) = match observation_wiring {
@@ -840,16 +841,17 @@ async fn launch_wired_child_full(
                 task_name: None,
                 authority: crate::runtime::subagent::DurableAgentAuthority {
                     title: "Explore task".into(),
-                    execution_policy: crate::runtime::subagent::InheritedExecutionPolicy::default(),
+                    execution_policy:
+                        rustx_events::runtime::subagent::InheritedExecutionPolicy::default(),
                     resolved: resolved_child_spec("conformance"),
                 },
                 admission: crate::runtime::subagent::ActivationAdmission {
                     attachments: Vec::new(),
                     task: task.into(),
                     context: context.map(Into::into),
-                    origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
+                    origin: rustx_events::runtime::subagent::AgentActivationOrigin::CreationTool {
                         delivery: None,
-                        invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                        invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                             call_id: ToolCallId::new("call-138"),
                         },
                     },
@@ -904,18 +906,16 @@ async fn launch_wired_child_full(
     }
 }
 
-async fn send_runtime_client_request<W>(
-    writer: &mut W,
-    request: rustx::runtime_client::RuntimeClientRequest,
-) where
+async fn send_session_view_request<W>(writer: &mut W, request: rustx::session_view::InspectionQuery)
+where
     W: tokio::io::AsyncWrite + Unpin,
 {
-    let mut record = serde_json::to_vec(&request).expect("Runtime Client request JSON");
+    let mut record = serde_json::to_vec(&request).expect("session view request JSON");
     record.push(b'\n');
     writer
         .write_all(&record)
         .await
-        .expect("Runtime Client request transport");
+        .expect("session view request transport");
 }
 
 type LiveInspectionLines = tokio::io::Lines<tokio::io::BufReader<tokio::net::unix::OwnedReadHalf>>;
@@ -933,9 +933,9 @@ async fn connect_live_inspection(
 async fn live_inspection_call(
     lines: &mut LiveInspectionLines,
     writer: &mut tokio::net::unix::OwnedWriteHalf,
-    request: rustx::runtime_client::RuntimeClientRequest,
-) -> rustx::runtime_client::RuntimeClientResponse {
-    send_runtime_client_request(writer, request).await;
+    request: rustx::session_view::InspectionQuery,
+) -> rustx::session_view::InspectionReply {
+    send_session_view_request(writer, request).await;
     let line = tokio::time::timeout(LIVENESS, lines.next_line())
         .await
         .expect("live inspection response liveness")
@@ -945,42 +945,32 @@ async fn live_inspection_call(
 }
 
 fn attachment_checkpoint(
-    attachment: &rustx::runtime_client::RuntimeAttachment,
-) -> rustx::runtime_client::checkpoint::RuntimeClientCheckpoint {
-    let response =
-        attachment.handle_request(rustx::runtime_client::RuntimeClientRequest::CheckpointGet {
-            id: rustx::runtime_client::RequestId::new(9_000_001),
-        });
-    let Some(rustx::runtime_client::RuntimeClientResult::Checkpoint { checkpoint }) =
-        response.result
-    else {
-        panic!("bounded attachment checkpoint: {response:?}")
-    };
-    *checkpoint
+    attachment: &rustx::session_view::RuntimeAttachment,
+) -> rustx::session_view::checkpoint::ViewCheckpoint {
+    attachment.checkpoint().unwrap()
 }
 
 async fn live_inspection_snapshot(
     lines: &mut LiveInspectionLines,
     writer: &mut tokio::net::unix::OwnedWriteHalf,
     id: u64,
-) -> rustx::runtime_client::RuntimeClientSnapshot {
+) -> rustx::session_view::ViewSnapshot {
     let response = live_inspection_call(
         lines,
         writer,
-        rustx::runtime_client::RuntimeClientRequest::CheckpointGet {
-            id: rustx::runtime_client::RequestId::new(id),
+        rustx::session_view::InspectionQuery::CheckpointGet {
+            id: rustx::session_view::RequestId::new(id),
         },
     )
     .await;
-    let Some(rustx::runtime_client::RuntimeClientResult::Checkpoint { checkpoint }) =
-        response.result
+    let Some(rustx::session_view::InspectionAnswer::Checkpoint { checkpoint }) = response.result
     else {
         panic!("live inspection returned an unexpected snapshot result: {response:?}");
     };
     checkpoint.snapshot
 }
 
-fn journal(store: &Arc<dyn ConversationStore>) -> Vec<RuntimeEvent> {
+fn journal(store: &Arc<rustx_session::Session>) -> Vec<RuntimeEvent> {
     let mut all = Vec::new();
     let mut cursor = None;
     loop {
@@ -997,7 +987,7 @@ fn journal(store: &Arc<dyn ConversationStore>) -> Vec<RuntimeEvent> {
 }
 
 async fn await_journal_fact(
-    store: &Arc<dyn ConversationStore>,
+    store: &Arc<rustx_session::Session>,
     count: usize,
     predicate: impl Fn(&RuntimeEvent) -> bool,
     description: &str,
@@ -1037,17 +1027,17 @@ async fn await_snapshot(
 }
 
 async fn await_root_interaction(
-    attachment: &crate::runtime_client::RuntimeAttachment,
-    subscription: &rustx::runtime_client::ViewSubscription,
-    predicate: impl Fn(&rustx::runtime::RoutedInteraction) -> bool,
+    attachment: &crate::session_view::RuntimeAttachment,
+    subscription: &rustx::session_view::ViewSubscription,
+    predicate: impl Fn(&rustx_events::runtime::interaction::RoutedInteraction) -> bool,
     description: &str,
-) -> rustx::runtime::RoutedInteraction {
+) -> rustx_events::runtime::interaction::RoutedInteraction {
     tokio::time::timeout(LIVENESS, async {
         loop {
             match subscription.next().await {
-                rustx::runtime_client::ViewDelivery::View(view) => {
+                rustx::session_view::ViewDelivery::View(view) => {
                     for interaction in &view.snapshot.pending_interactions {
-                        let routed = rustx::runtime::RoutedInteraction {
+                        let routed = rustx_events::runtime::interaction::RoutedInteraction {
                             interaction: interaction.interaction.clone(),
                             source: interaction.source.clone(),
                             request: interaction_read::body(attachment, interaction).await,
@@ -1057,15 +1047,15 @@ async fn await_root_interaction(
                         }
                     }
                 }
-                rustx::runtime_client::ViewDelivery::Unavailable { message } => {
+                rustx::session_view::ViewDelivery::Unavailable { message } => {
                     panic!("observation source unavailable: {message}")
                 }
 
-                rustx::runtime_client::ViewDelivery::Closed
-                | rustx::runtime_client::ViewDelivery::Exhausted => {
+                rustx::session_view::ViewDelivery::Closed
+                | rustx::session_view::ViewDelivery::Exhausted => {
                     panic!("{description}: root interaction subscription closed")
                 }
-                rustx::runtime_client::ViewDelivery::Pending => {
+                rustx::session_view::ViewDelivery::Pending => {
                     unreachable!("ViewSubscription::next never returns Pending")
                 }
             }
@@ -1076,14 +1066,14 @@ async fn await_root_interaction(
 }
 
 async fn await_root_interaction_removed(
-    subscription: &rustx::runtime_client::ViewSubscription,
-    target: &rustx::runtime::InteractionRef,
+    subscription: &rustx::session_view::ViewSubscription,
+    target: &rustx_events::runtime::interaction::InteractionRef,
     description: &str,
 ) {
     tokio::time::timeout(LIVENESS, async {
         loop {
             match subscription.next().await {
-                rustx::runtime_client::ViewDelivery::View(view) => {
+                rustx::session_view::ViewDelivery::View(view) => {
                     let pending = &view.snapshot.pending_interactions;
                     if view.collections.iter().any(|frontier| {
                         frontier.domain == "pending_interactions"
@@ -1093,15 +1083,15 @@ async fn await_root_interaction_removed(
                         return;
                     }
                 }
-                rustx::runtime_client::ViewDelivery::Unavailable { message } => {
+                rustx::session_view::ViewDelivery::Unavailable { message } => {
                     panic!("observation source unavailable: {message}")
                 }
 
-                rustx::runtime_client::ViewDelivery::Closed
-                | rustx::runtime_client::ViewDelivery::Exhausted => {
+                rustx::session_view::ViewDelivery::Closed
+                | rustx::session_view::ViewDelivery::Exhausted => {
                     panic!("{description}: root interaction subscription closed")
                 }
-                rustx::runtime_client::ViewDelivery::Pending => {
+                rustx::session_view::ViewDelivery::Pending => {
                     unreachable!("ViewSubscription::next never returns Pending")
                 }
             }
@@ -1235,8 +1225,8 @@ async fn the_child_spec_carries_the_frozen_timeout_policy() {
         &AgentId::new("agent-child"),
         &AgentId::new("agent-parent"),
         &resolved_child_spec("conformance"),
-        rustx::runtime::ApprovalMode::Plan,
-        rustx::runtime::subagent::InheritedExecutionPolicy {
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::Plan,
+        rustx_events::runtime::subagent::InheritedExecutionPolicy {
             model_timeout: inherited_policy(),
             tool_deadline: inherited_tool_deadline_policy(),
         },
@@ -1257,7 +1247,7 @@ async fn the_child_spec_carries_the_frozen_timeout_policy() {
     );
     assert_ne!(
         spec.tool_deadline_policy,
-        rustx::tools::deadline::ToolExecutionDeadlinePolicy::default(),
+        rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy::default(),
         "the test policy is distinctive: a default-policy regression is observable"
     );
 }
@@ -1286,7 +1276,7 @@ async fn tool_free_child_receives_the_final_instruction_after_wire_staging() {
         None,
         "true",
         ObservationWiring::Live,
-        rustx::runtime::ApprovalMode::FullAccess,
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
     )
     .await;
     let settled = plane
@@ -1304,7 +1294,7 @@ async fn tool_free_child_receives_the_final_instruction_after_wire_staging() {
     assert_eq!(requests.len(), 1);
     assert_eq!(message, &task);
     assert!(requests[0].messages.iter().any(|input| matches!(input,
-        rustx::model::input::ModelInputMessage::Canonical(MessageBlock::User(user))
+        rustx_model::input::ModelInputMessage::Canonical(MessageBlock::User(user))
         if user.content.iter().any(|content| matches!(content, UserContentBlock::Text(text) if text.text == task))
     )));
     child.runtime.shutdown().await.unwrap();
@@ -1317,13 +1307,13 @@ async fn long_delegation_survives_reap_in_child_history_and_the_frozen_request()
     let mut tools = ToolRegistry::new();
     let read = crate::tools::native::subagent_child_definition(
         "read",
-        crate::tools::types::ToolInvocationPolicy::default(),
+        rustx_transcript::tools::types::ToolInvocationPolicy::default(),
     )
     .unwrap();
     crate::tools::native::register_subagent_child_tools(
         &mut tools,
         &[read],
-        rustx_types::tools::types::TerminalPolicy::Background,
+        rustx_transcript::tools::types::TerminalPolicy::Background,
     )
     .unwrap();
     let child = child_fixture(
@@ -1343,7 +1333,7 @@ async fn long_delegation_survives_reap_in_child_history_and_the_frozen_request()
         Some(&context),
         "true",
         ObservationWiring::Live,
-        rustx::runtime::ApprovalMode::FullAccess,
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
     )
     .await;
     let settled = plane
@@ -1369,7 +1359,7 @@ async fn long_delegation_survives_reap_in_child_history_and_the_frozen_request()
             .unwrap()
             .to_owned();
         assert!(requests[0].messages.iter().any(|input| matches!(input,
-            rustx::model::input::ModelInputMessage::Canonical(MessageBlock::User(user))
+            rustx_model::input::ModelInputMessage::Canonical(MessageBlock::User(user))
                 if user.content.iter().any(|content| matches!(content, UserContentBlock::Text(text) if text.text.contains(&path)))
         )));
         let mut remaining = expected.as_str();
@@ -1507,7 +1497,7 @@ async fn failed_attempt_publication_stays_child_local() {
                     .content
                     .iter()
                     .filter_map(|block| match block {
-                        rustx::message::types::AssistantContentBlock::Text(text) => {
+                        rustx_transcript::message::types::AssistantContentBlock::Text(text) => {
                             Some(text.text.as_str())
                         }
                         _ => None,
@@ -1547,7 +1537,7 @@ async fn retry_exhaustion_publishes_one_bounded_failure_without_child_content() 
             }),
             FakeStep::Emit(ModelEvent::ToolCallStarted {
                 block_index: ContentBlockIndex::new(2),
-                call: rustx::tools::types::ToolCallStart {
+                call: rustx_transcript::tools::types::ToolCallStart {
                     id: ToolCallId::new("call-secret"),
                     tool_id: rustx::runtime::identity::ToolId::new("tool-secret"),
                     name: "secret".to_owned(),
@@ -2231,15 +2221,8 @@ async fn child_questionnaire_routes_through_root_without_parent_mediation() {
         Vec::new(),
     )
     .await;
-    let (attachment, initialized) = host
-        .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-        .expect("root Runtime Client attaches");
-    let cursor = match initialized {
-        rustx::runtime_client::RuntimeClientResult::Initialized { .. } => {
-            attachment_checkpoint(&attachment).cursor
-        }
-        other => panic!("root attach result: {other:?}"),
-    };
+    let attachment = host.attach().expect("root session view attaches");
+    let cursor = { attachment_checkpoint(&attachment).cursor };
     let subscription = attachment
         .subscribe_view(cursor)
         .expect("root event subscription");
@@ -2288,7 +2271,7 @@ async fn child_questionnaire_routes_through_root_without_parent_mediation() {
         |interaction| {
             matches!(
                 &interaction.request.kind,
-                rustx::runtime::InteractionKind::Questionnaire { .. }
+                rustx_events::runtime::interaction::InteractionKind::Questionnaire { .. }
             )
         },
         "the child questionnaire",
@@ -2296,7 +2279,7 @@ async fn child_questionnaire_routes_through_root_without_parent_mediation() {
     .await;
     assert!(matches!(
         &routed.source,
-        rustx::runtime::InteractionSource::Subagent {
+        rustx_events::runtime::interaction::InteractionSource::Subagent {
             subagent_id,
             child_conversation_id,
             ..
@@ -2305,32 +2288,24 @@ async fn child_questionnaire_routes_through_root_without_parent_mediation() {
     ));
     assert_eq!(routed.interaction, routed.request.interaction_ref());
 
-    let response = rustx::runtime::InteractionResponse::Questionnaire {
-        response: rustx::runtime::QuestionnaireResponse::Submitted(
-            rustx::runtime::QuestionnaireSubmission {
-                answers: vec![rustx::runtime::QuestionnaireAnswerEntry {
+    let response = rustx_events::runtime::interaction::InteractionResponse::Questionnaire {
+        response: rustx_events::interaction::QuestionnaireResponse::Submitted(
+            rustx_events::interaction::QuestionnaireSubmission {
+                answers: vec![rustx_events::interaction::QuestionnaireAnswerEntry {
                     question_index: 0,
-                    answer: rustx::runtime::QuestionnaireAnswer::Option(
-                        rustx::runtime::OptionAnswer { option_index: 0 },
+                    answer: rustx_events::interaction::QuestionnaireAnswer::Option(
+                        rustx_events::interaction::OptionAnswer { option_index: 0 },
                     ),
                 }],
             },
         ),
     };
     let response_result = attachment
-        .handle_request_async(
-            rustx::runtime_client::RuntimeClientRequest::InteractionRespond {
-                id: rustx::runtime_client::RequestId::new(184),
-                interaction: routed.interaction.clone(),
-                response,
-            },
-        )
+        .respond_interaction(&routed.interaction, response)
         .await;
     assert!(matches!(
-        response_result.result,
-        Some(rustx::runtime_client::RuntimeClientResult::InteractionResponseAccepted {
-            interaction
-        }) if interaction == routed.interaction
+        response_result.ok(),
+        Some(interaction) if interaction == routed.interaction
     ));
 
     await_journal_fact(
@@ -2340,7 +2315,7 @@ async fn child_questionnaire_routes_through_root_without_parent_mediation() {
             matches!(
                 event,
                 RuntimeEvent::InteractionSettled {
-                    settlement: rustx::events::interaction::InteractionSettlement::QuestionnaireSubmitted { .. },
+                    settlement: rustx_events::interaction::InteractionSettlement::QuestionnaireSubmitted { .. },
                     ..
                 }
             )
@@ -2404,7 +2379,7 @@ async fn child_questionnaire_routes_through_root_without_parent_mediation() {
         .expect("root projection");
     assert_eq!(
         root_snapshot.pending_interactions,
-        [] as [crate::observation::interaction::RuntimeClientInteractionHeader; 0]
+        [] as [crate::observation::interaction::ViewInteractionHeader; 0]
     );
 
     attachment.detach();
@@ -2421,15 +2396,8 @@ async fn child_approval_allow_routes_to_child_and_runs_exact_invocation() {
         Vec::new(),
     )
     .await;
-    let (attachment, initialized) = host
-        .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-        .expect("root Runtime Client attaches");
-    let cursor = match initialized {
-        rustx::runtime_client::RuntimeClientResult::Initialized { .. } => {
-            attachment_checkpoint(&attachment).cursor
-        }
-        other => panic!("root attach result: {other:?}"),
-    };
+    let attachment = host.attach().expect("root session view attaches");
+    let cursor = { attachment_checkpoint(&attachment).cursor };
     let subscription = attachment
         .subscribe_view(cursor)
         .expect("root event subscription");
@@ -2463,15 +2431,15 @@ async fn child_approval_allow_routes_to_child_and_runs_exact_invocation() {
         |interaction| {
             matches!(
                 &interaction.request.kind,
-                rustx::runtime::InteractionKind::Approval { .. }
+                rustx_events::runtime::interaction::InteractionKind::Approval { .. }
             )
         },
         "the child approval",
     )
     .await;
     match &routed.request.kind {
-        rustx::runtime::InteractionKind::Approval {
-            invocation_id: rustx::tools::types::ToolInvocationId::Agent { call_id },
+        rustx_events::runtime::interaction::InteractionKind::Approval {
+            invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent { call_id },
             tool_id,
             tool_name,
             arguments,
@@ -2491,7 +2459,7 @@ async fn child_approval_allow_routes_to_child_and_runs_exact_invocation() {
     }
     assert!(matches!(
         &routed.source,
-        rustx::runtime::InteractionSource::Subagent {
+        rustx_events::runtime::interaction::InteractionSource::Subagent {
             subagent_id,
             child_conversation_id,
             ..
@@ -2504,21 +2472,16 @@ async fn child_approval_allow_routes_to_child_and_runs_exact_invocation() {
         "routing the pending child approval does not invoke the parent model"
     );
     let response_result = attachment
-        .handle_request_async(
-            rustx::runtime_client::RuntimeClientRequest::InteractionRespond {
-                id: rustx::runtime_client::RequestId::new(1841),
-                interaction: routed.interaction.clone(),
-                response: rustx::runtime::InteractionResponse::Approval {
-                    decision: rustx::runtime::ApprovalDecision::Allow,
-                },
+        .respond_interaction(
+            &routed.interaction,
+            rustx_events::runtime::interaction::InteractionResponse::Approval {
+                decision: rustx_events::runtime::interaction::ApprovalDecision::Allow,
             },
         )
         .await;
     assert!(matches!(
-        response_result.result,
-        Some(rustx::runtime_client::RuntimeClientResult::InteractionResponseAccepted {
-            interaction
-        }) if interaction == routed.interaction
+        response_result.ok(),
+        Some(interaction) if interaction == routed.interaction
     ));
 
     let child_events = await_journal_fact(
@@ -2543,13 +2506,13 @@ async fn child_approval_allow_routes_to_child_and_runs_exact_invocation() {
         .expect("approval tool call observation");
     assert_eq!(
         calls[0],
-        rustx::tools::types::ToolInvocation {
-            id: rustx::tools::types::ToolInvocationId::Agent {
+        rustx_transcript::tools::types::ToolInvocation {
+            id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new("call-approval-allow")
             },
             tool_id: rustx::runtime::identity::ToolId::new("tool-approved"),
             tool_name: "approved_tool".into(),
-            mode: rustx::tools::types::ToolInvocationMode::Foreground,
+            mode: rustx_transcript::tools::types::ToolInvocationMode::Foreground,
             arguments: invocation_arguments,
         }
     );
@@ -2559,7 +2522,7 @@ async fn child_approval_allow_routes_to_child_and_runs_exact_invocation() {
             matches!(
                 event,
                 RuntimeEvent::InteractionSettled {
-                    settlement: rustx::events::interaction::InteractionSettlement::Approved,
+                    settlement: rustx_events::interaction::InteractionSettlement::Approved,
                     ..
                 }
             )
@@ -2616,15 +2579,8 @@ async fn child_approval_deny_routes_to_child_and_never_starts_executor() {
         Vec::new(),
     )
     .await;
-    let (attachment, initialized) = host
-        .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-        .expect("root Runtime Client attaches");
-    let cursor = match initialized {
-        rustx::runtime_client::RuntimeClientResult::Initialized { .. } => {
-            attachment_checkpoint(&attachment).cursor
-        }
-        other => panic!("root attach result: {other:?}"),
-    };
+    let attachment = host.attach().expect("root session view attaches");
+    let cursor = { attachment_checkpoint(&attachment).cursor };
     let subscription = attachment
         .subscribe_view(cursor)
         .expect("root event subscription");
@@ -2657,7 +2613,7 @@ async fn child_approval_deny_routes_to_child_and_never_starts_executor() {
         |interaction| {
             matches!(
                 &interaction.request.kind,
-                rustx::runtime::InteractionKind::Approval { .. }
+                rustx_events::runtime::interaction::InteractionKind::Approval { .. }
             )
         },
         "the child denial approval",
@@ -2665,23 +2621,18 @@ async fn child_approval_deny_routes_to_child_and_never_starts_executor() {
     .await;
 
     let response_result = attachment
-        .handle_request_async(
-            rustx::runtime_client::RuntimeClientRequest::InteractionRespond {
-                id: rustx::runtime_client::RequestId::new(1842),
-                interaction: routed.interaction.clone(),
-                response: rustx::runtime::InteractionResponse::Approval {
-                    decision: rustx::runtime::ApprovalDecision::Deny {
-                        reason: "human denied this child invocation".to_owned(),
-                    },
+        .respond_interaction(
+            &routed.interaction,
+            rustx_events::runtime::interaction::InteractionResponse::Approval {
+                decision: rustx_events::runtime::interaction::ApprovalDecision::Deny {
+                    reason: "human denied this child invocation".to_owned(),
                 },
             },
         )
         .await;
     assert!(matches!(
-        response_result.result,
-        Some(rustx::runtime_client::RuntimeClientResult::InteractionResponseAccepted {
-            interaction
-        }) if interaction == routed.interaction
+        response_result.ok(),
+        Some(interaction) if interaction == routed.interaction
     ));
 
     let child_events = await_journal_fact(
@@ -2691,7 +2642,7 @@ async fn child_approval_deny_routes_to_child_and_never_starts_executor() {
             matches!(
                 event,
                 RuntimeEvent::InteractionSettled {
-                    settlement: rustx::events::interaction::InteractionSettlement::Denied { .. },
+                    settlement: rustx_events::interaction::InteractionSettlement::Denied { .. },
                     ..
                 }
             )
@@ -2732,15 +2683,8 @@ async fn routed_interaction_survives_root_detach_and_reconnect() {
         Vec::new(),
     )
     .await;
-    let (first, initialized) = host
-        .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-        .expect("first root Runtime Client attaches");
-    let cursor = match initialized {
-        rustx::runtime_client::RuntimeClientResult::Initialized { .. } => {
-            attachment_checkpoint(&first).cursor
-        }
-        other => panic!("first attach result: {other:?}"),
-    };
+    let first = host.attach().expect("first root session view attaches");
+    let cursor = { attachment_checkpoint(&first).cursor };
     let subscription = first
         .subscribe_view(cursor)
         .expect("first root event subscription");
@@ -2770,7 +2714,7 @@ async fn routed_interaction_survives_root_detach_and_reconnect() {
         |interaction| {
             matches!(
                 &interaction.request.kind,
-                rustx::runtime::InteractionKind::Questionnaire { .. }
+                rustx_events::runtime::interaction::InteractionKind::Questionnaire { .. }
             )
         },
         "the reconnect questionnaire",
@@ -2795,16 +2739,8 @@ async fn routed_interaction_survives_root_detach_and_reconnect() {
         "detach does not synthesize a child settlement"
     );
 
-    let (second, initialized) = host
-        .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-        .expect("reattach root Runtime Client");
-    assert!(
-        matches!(
-            initialized,
-            rustx::runtime_client::RuntimeClientResult::Initialized { .. }
-        ),
-        "reattach did not initialize"
-    );
+    let second = host.attach().expect("reattach root session view");
+
     let snapshot = attachment_checkpoint(&second).snapshot;
     assert!(
         snapshot
@@ -2815,30 +2751,25 @@ async fn routed_interaction_survives_root_detach_and_reconnect() {
     );
 
     let response_result = second
-        .handle_request_async(
-            rustx::runtime_client::RuntimeClientRequest::InteractionRespond {
-                id: rustx::runtime_client::RequestId::new(1843),
-                interaction: routed.interaction.clone(),
-                response: rustx::runtime::InteractionResponse::Questionnaire {
-                    response: rustx::runtime::QuestionnaireResponse::Submitted(
-                        rustx::runtime::QuestionnaireSubmission {
-                            answers: vec![rustx::runtime::QuestionnaireAnswerEntry {
-                                question_index: 0,
-                                answer: rustx::runtime::QuestionnaireAnswer::Option(
-                                    rustx::runtime::OptionAnswer { option_index: 0 },
-                                ),
-                            }],
-                        },
-                    ),
-                },
+        .respond_interaction(
+            &routed.interaction,
+            rustx_events::runtime::interaction::InteractionResponse::Questionnaire {
+                response: rustx_events::interaction::QuestionnaireResponse::Submitted(
+                    rustx_events::interaction::QuestionnaireSubmission {
+                        answers: vec![rustx_events::interaction::QuestionnaireAnswerEntry {
+                            question_index: 0,
+                            answer: rustx_events::interaction::QuestionnaireAnswer::Option(
+                                rustx_events::interaction::OptionAnswer { option_index: 0 },
+                            ),
+                        }],
+                    },
+                ),
             },
         )
         .await;
     assert!(matches!(
-        response_result.result,
-        Some(rustx::runtime_client::RuntimeClientResult::InteractionResponseAccepted {
-            interaction
-        }) if interaction == routed.interaction
+        response_result.ok(),
+        Some(interaction) if interaction == routed.interaction
     ));
     await_journal_fact(
         &child.store,
@@ -2869,15 +2800,8 @@ async fn mixed_child_interactions_route_by_full_identity_without_cross_talk() {
         Vec::new(),
     )
     .await;
-    let (attachment, initialized) = host
-        .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-        .expect("root Runtime Client attaches");
-    let cursor = match initialized {
-        rustx::runtime_client::RuntimeClientResult::Initialized { .. } => {
-            attachment_checkpoint(&attachment).cursor
-        }
-        other => panic!("root attach result: {other:?}"),
-    };
+    let attachment = host.attach().expect("root session view attaches");
+    let cursor = { attachment_checkpoint(&attachment).cursor };
     let subscription = attachment
         .subscribe_view(cursor)
         .expect("root event subscription");
@@ -2923,7 +2847,7 @@ async fn mixed_child_interactions_route_by_full_identity_without_cross_talk() {
             parent.plane.store.conversation_id(),
             2,
         )),
-        rustx::runtime::ApprovalMode::Plan,
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::Plan,
     )
     .await;
     let first = launch_wired_child(&parent.plane, &child_one, "mixed questionnaire").await;
@@ -2935,32 +2859,32 @@ async fn mixed_child_interactions_route_by_full_identity_without_cross_talk() {
         let mut interactions = Vec::new();
         while interactions.len() < 2 {
             match subscription.next().await {
-                rustx::runtime_client::ViewDelivery::View(view) => {
+                rustx::session_view::ViewDelivery::View(view) => {
                     interactions.clear();
                     for interaction in &view.snapshot.pending_interactions {
                         if matches!(
                             &interaction.source,
-                            rustx::runtime::InteractionSource::Subagent { subagent_id, .. }
+                            rustx_events::runtime::interaction::InteractionSource::Subagent { subagent_id, .. }
                                 if subagent_id.as_str() == first.accepted.subagent_id.as_str()
                                     || subagent_id.as_str() == second.accepted.subagent_id.as_str()
                         ) {
                             assert!(interactions.iter().all(
-                                |known: &crate::observation::interaction::RuntimeClientInteractionHeader|
+                                |known: &crate::observation::interaction::ViewInteractionHeader|
                                     known.interaction != interaction.interaction
                             ));
                             interactions.push(interaction.clone());
                         }
                     }
                 }
-                rustx::runtime_client::ViewDelivery::Unavailable { message } => {
+                rustx::session_view::ViewDelivery::Unavailable { message } => {
                     panic!("observation source unavailable: {message}")
                 }
 
-                rustx::runtime_client::ViewDelivery::Closed
-                | rustx::runtime_client::ViewDelivery::Exhausted => {
+                rustx::session_view::ViewDelivery::Closed
+                | rustx::session_view::ViewDelivery::Exhausted => {
                     panic!("mixed interaction subscription closed")
                 }
-                rustx::runtime_client::ViewDelivery::Pending => {
+                rustx::session_view::ViewDelivery::Pending => {
                     unreachable!("ViewSubscription::next never returns Pending")
                 }
             }
@@ -2975,7 +2899,7 @@ async fn mixed_child_interactions_route_by_full_identity_without_cross_talk() {
         .find(|interaction| {
             matches!(
                 interaction.kind,
-                rustx::observation::interaction::RuntimeClientInteractionKind::Questionnaire
+                rustx::observation::interaction::ViewInteractionKind::Questionnaire
             )
         })
         .cloned()
@@ -2985,7 +2909,7 @@ async fn mixed_child_interactions_route_by_full_identity_without_cross_talk() {
         .find(|interaction| {
             matches!(
                 interaction.kind,
-                rustx::observation::interaction::RuntimeClientInteractionKind::Approval
+                rustx::observation::interaction::ViewInteractionKind::Approval
             )
         })
         .cloned()
@@ -2996,56 +2920,46 @@ async fn mixed_child_interactions_route_by_full_identity_without_cross_talk() {
         interaction_read::body(&attachment, &questionnaire)
             .await
             .kind,
-        rustx::runtime::InteractionKind::Questionnaire { .. }
+        rustx_events::runtime::interaction::InteractionKind::Questionnaire { .. }
     ));
     assert!(matches!(
         interaction_read::body(&attachment, &approval).await.kind,
-        rustx::runtime::InteractionKind::Approval { .. }
+        rustx_events::runtime::interaction::InteractionKind::Approval { .. }
     ));
     assert_ne!(questionnaire.interaction, approval.interaction);
 
     let approval_result = attachment
-        .handle_request_async(
-            rustx::runtime_client::RuntimeClientRequest::InteractionRespond {
-                id: rustx::runtime_client::RequestId::new(1844),
-                interaction: approval.interaction.clone(),
-                response: rustx::runtime::InteractionResponse::Approval {
-                    decision: rustx::runtime::ApprovalDecision::Allow,
-                },
+        .respond_interaction(
+            &approval.interaction,
+            rustx_events::runtime::interaction::InteractionResponse::Approval {
+                decision: rustx_events::runtime::interaction::ApprovalDecision::Allow,
             },
         )
         .await;
     assert!(matches!(
-        approval_result.result,
-        Some(rustx::runtime_client::RuntimeClientResult::InteractionResponseAccepted {
-            interaction
-        }) if interaction == approval.interaction
+        approval_result.ok(),
+        Some(interaction) if interaction == approval.interaction
     ));
     let questionnaire_result = attachment
-        .handle_request_async(
-            rustx::runtime_client::RuntimeClientRequest::InteractionRespond {
-                id: rustx::runtime_client::RequestId::new(1845),
-                interaction: questionnaire.interaction.clone(),
-                response: rustx::runtime::InteractionResponse::Questionnaire {
-                    response: rustx::runtime::QuestionnaireResponse::Submitted(
-                        rustx::runtime::QuestionnaireSubmission {
-                            answers: vec![rustx::runtime::QuestionnaireAnswerEntry {
-                                question_index: 0,
-                                answer: rustx::runtime::QuestionnaireAnswer::Option(
-                                    rustx::runtime::OptionAnswer { option_index: 0 },
-                                ),
-                            }],
-                        },
-                    ),
-                },
+        .respond_interaction(
+            &questionnaire.interaction,
+            rustx_events::runtime::interaction::InteractionResponse::Questionnaire {
+                response: rustx_events::interaction::QuestionnaireResponse::Submitted(
+                    rustx_events::interaction::QuestionnaireSubmission {
+                        answers: vec![rustx_events::interaction::QuestionnaireAnswerEntry {
+                            question_index: 0,
+                            answer: rustx_events::interaction::QuestionnaireAnswer::Option(
+                                rustx_events::interaction::OptionAnswer { option_index: 0 },
+                            ),
+                        }],
+                    },
+                ),
             },
         )
         .await;
     assert!(matches!(
-        questionnaire_result.result,
-        Some(rustx::runtime_client::RuntimeClientResult::InteractionResponseAccepted {
-            interaction
-        }) if interaction == questionnaire.interaction
+        questionnaire_result.ok(),
+        Some(interaction) if interaction == questionnaire.interaction
     ));
 
     await_journal_fact(
@@ -3055,7 +2969,7 @@ async fn mixed_child_interactions_route_by_full_identity_without_cross_talk() {
             matches!(
                 event,
                 RuntimeEvent::InteractionSettled {
-                    settlement: rustx::events::interaction::InteractionSettlement::QuestionnaireSubmitted { .. },
+                    settlement: rustx_events::interaction::InteractionSettlement::QuestionnaireSubmitted { .. },
                     ..
                 }
             )
@@ -3126,7 +3040,7 @@ async fn mixed_child_interactions_route_by_full_identity_without_cross_talk() {
         .expect("root snapshot");
     assert_eq!(
         snapshot.pending_interactions,
-        [] as [crate::observation::interaction::RuntimeClientInteractionHeader; 0]
+        [] as [crate::observation::interaction::ViewInteractionHeader; 0]
     );
 
     attachment.detach();
@@ -3153,15 +3067,8 @@ async fn child_death_removes_only_its_routed_interactions() {
         Vec::new(),
     )
     .await;
-    let (attachment, initialized) = host
-        .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-        .expect("root Runtime Client attaches");
-    let cursor = match initialized {
-        rustx::runtime_client::RuntimeClientResult::Initialized { .. } => {
-            attachment_checkpoint(&attachment).cursor
-        }
-        other => panic!("root attach result: {other:?}"),
-    };
+    let attachment = host.attach().expect("root session view attaches");
+    let cursor = { attachment_checkpoint(&attachment).cursor };
     let subscription = attachment
         .subscribe_view(cursor)
         .expect("root event subscription");
@@ -3209,32 +3116,32 @@ async fn child_death_removes_only_its_routed_interactions() {
         let mut interactions = Vec::new();
         while interactions.len() < 2 {
             match subscription.next().await {
-                rustx::runtime_client::ViewDelivery::View(view) => {
+                rustx::session_view::ViewDelivery::View(view) => {
                     interactions.clear();
                     for interaction in &view.snapshot.pending_interactions {
                         if matches!(
                             &interaction.source,
-                            rustx::runtime::InteractionSource::Subagent { subagent_id, .. }
+                            rustx_events::runtime::interaction::InteractionSource::Subagent { subagent_id, .. }
                                 if subagent_id.as_str() == first_wired.accepted.subagent_id.as_str()
                                     || subagent_id.as_str() == second_wired.accepted.subagent_id.as_str()
                         ) {
                             assert!(interactions.iter().all(
-                                |known: &crate::observation::interaction::RuntimeClientInteractionHeader|
+                                |known: &crate::observation::interaction::ViewInteractionHeader|
                                     known.interaction != interaction.interaction
                             ));
                             interactions.push(interaction.clone());
                         }
                     }
                 }
-                rustx::runtime_client::ViewDelivery::Unavailable { message } => {
+                rustx::session_view::ViewDelivery::Unavailable { message } => {
                     panic!("observation source unavailable: {message}")
                 }
 
-                rustx::runtime_client::ViewDelivery::Closed
-                | rustx::runtime_client::ViewDelivery::Exhausted => {
+                rustx::session_view::ViewDelivery::Closed
+                | rustx::session_view::ViewDelivery::Exhausted => {
                     panic!("child-death interaction subscription closed")
                 }
-                rustx::runtime_client::ViewDelivery::Pending => {
+                rustx::session_view::ViewDelivery::Pending => {
                     unreachable!("ViewSubscription::next never returns Pending")
                 }
             }
@@ -3248,7 +3155,7 @@ async fn child_death_removes_only_its_routed_interactions() {
         .find(|interaction| {
             matches!(
                 &interaction.source,
-                rustx::runtime::InteractionSource::Subagent { subagent_id, .. }
+                rustx_events::runtime::interaction::InteractionSource::Subagent { subagent_id, .. }
                     if subagent_id.as_str() == first_wired.accepted.subagent_id.as_str()
             )
         })
@@ -3259,7 +3166,7 @@ async fn child_death_removes_only_its_routed_interactions() {
         .find(|interaction| {
             matches!(
                 &interaction.source,
-                rustx::runtime::InteractionSource::Subagent { subagent_id, .. }
+                rustx_events::runtime::interaction::InteractionSource::Subagent { subagent_id, .. }
                     if subagent_id.as_str() == second_wired.accepted.subagent_id.as_str()
             )
         })
@@ -3313,48 +3220,40 @@ async fn child_death_removes_only_its_routed_interactions() {
     );
 
     let stale_response = attachment
-        .handle_request_async(
-            rustx::runtime_client::RuntimeClientRequest::InteractionRespond {
-                id: rustx::runtime_client::RequestId::new(1846),
-                interaction: dead_interaction.interaction.clone(),
-                response: rustx::runtime::InteractionResponse::Questionnaire {
-                    response: rustx::runtime::QuestionnaireResponse::Declined,
-                },
+        .respond_interaction(
+            &dead_interaction.interaction,
+            rustx_events::runtime::interaction::InteractionResponse::Questionnaire {
+                response: rustx_events::interaction::QuestionnaireResponse::Declined,
             },
         )
         .await;
     assert!(matches!(
-        stale_response.error,
-        Some(rustx::runtime_client::RuntimeClientError::InteractionNotPending {
+        stale_response.err(),
+        Some(rustx::session_view::ViewError::InteractionNotPending {
             interaction
         }) if interaction == dead_interaction.interaction
     ));
 
     let surviving_response = attachment
-        .handle_request_async(
-            rustx::runtime_client::RuntimeClientRequest::InteractionRespond {
-                id: rustx::runtime_client::RequestId::new(1847),
-                interaction: surviving_interaction.interaction.clone(),
-                response: rustx::runtime::InteractionResponse::Questionnaire {
-                    response: rustx::runtime::QuestionnaireResponse::Submitted(
-                        rustx::runtime::QuestionnaireSubmission {
-                            answers: vec![rustx::runtime::QuestionnaireAnswerEntry {
-                                question_index: 0,
-                                answer: rustx::runtime::QuestionnaireAnswer::Option(
-                                    rustx::runtime::OptionAnswer { option_index: 0 },
-                                ),
-                            }],
-                        },
-                    ),
-                },
+        .respond_interaction(
+            &surviving_interaction.interaction,
+            rustx_events::runtime::interaction::InteractionResponse::Questionnaire {
+                response: rustx_events::interaction::QuestionnaireResponse::Submitted(
+                    rustx_events::interaction::QuestionnaireSubmission {
+                        answers: vec![rustx_events::interaction::QuestionnaireAnswerEntry {
+                            question_index: 0,
+                            answer: rustx_events::interaction::QuestionnaireAnswer::Option(
+                                rustx_events::interaction::OptionAnswer { option_index: 0 },
+                            ),
+                        }],
+                    },
+                ),
             },
         )
         .await;
     assert!(matches!(
-        surviving_response.result,
-        Some(rustx::runtime_client::RuntimeClientResult::InteractionResponseAccepted {
-            interaction
-        }) if interaction == surviving_interaction.interaction
+        surviving_response.ok(),
+        Some(interaction) if interaction == surviving_interaction.interaction
     ));
     let surviving_snapshot = parent
         .plane
@@ -3429,13 +3328,8 @@ async fn root_detach_preserves_headless_child_publication_and_routed_cancellatio
         Vec::new(),
     )
     .await;
-    let (attachment, initialized) = host
-        .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-        .expect("root Runtime Client attaches");
-    match initialized {
-        rustx::runtime_client::RuntimeClientResult::Initialized { .. } => {}
-        other => panic!("root attach result: {other:?}"),
-    }
+    let attachment = host.attach().expect("root session view attaches");
+    {}
 
     let (release_model, model_released) = support::fake::model_release();
     let (tools, calls, executor_started) = child_approval_tools();
@@ -3468,7 +3362,7 @@ async fn root_detach_preserves_headless_child_publication_and_routed_cancellatio
         Vec::new(),
         dir.path().join("child-artifacts"),
         None,
-        rustx::runtime::ApprovalMode::Plan,
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::Plan,
     )
     .await;
 
@@ -3485,16 +3379,8 @@ async fn root_detach_preserves_headless_child_publication_and_routed_cancellatio
     .expect("child publication reaches root with zero attachments");
     assert!(calls.borrow().is_empty());
     assert!(!*executor_started.borrow());
-    let (reconnected, initialized) = host
-        .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-        .expect("reconnect");
-    assert!(
-        matches!(
-            initialized,
-            rustx::runtime_client::RuntimeClientResult::Initialized { .. }
-        ),
-        "snapshot"
-    );
+    let reconnected = host.attach().expect("reconnect");
+
     let snapshot = attachment_checkpoint(&reconnected).snapshot;
     assert_eq!(snapshot.pending_interactions.len(), 1);
     let interaction = snapshot.pending_interactions[0].interaction.clone();
@@ -3521,7 +3407,7 @@ async fn root_detach_preserves_headless_child_publication_and_routed_cancellatio
     );
     assert_eq!(
         parent.plane.registry.pending_interaction_head().head,
-        [] as [crate::observation::interaction::RuntimeClientInteractionHeader; 0]
+        [] as [crate::observation::interaction::ViewInteractionHeader; 0]
     );
     reconnected.detach();
     child.runtime.shutdown().await.expect("child drains");
@@ -3628,7 +3514,7 @@ async fn tool_activity_projects_identity_scoped_progress_and_counts_executions()
         common::tool_policies(
             "probe",
             "tool-probe",
-            rustx::tools::types::ToolExecutionPolicy::ForegroundOnly,
+            rustx_transcript::tools::types::ToolExecutionPolicy::ForegroundOnly,
         ),
         support::fake::success_result("probe done"),
     );
@@ -3638,7 +3524,7 @@ async fn tool_activity_projects_identity_scoped_progress_and_counts_executions()
         common::tool_policies(
             "scan",
             "tool-scan",
-            rustx::tools::types::ToolExecutionPolicy::ForegroundOnly,
+            rustx_transcript::tools::types::ToolExecutionPolicy::ForegroundOnly,
         ),
         support::fake::success_result("scan done"),
     );
@@ -3735,7 +3621,7 @@ async fn tool_activity_projects_identity_scoped_progress_and_counts_executions()
                 crate::runtime::subagent::activity::SubagentToolRepresentative {
                     tool_call_id: ToolCallId::new("call-scan"),
                     tool_id: rustx::runtime::identity::ToolId::new("tool-scan"),
-                    progress: Some(rustx::tools::types::ToolProgress {
+                    progress: Some(rustx_transcript::tools::types::ToolProgress {
                         message: Some("progress 2".to_owned()),
                         completed: None,
                         total: None,
@@ -3816,7 +3702,7 @@ async fn parallel_tool_group_never_projects_neutral_while_a_sibling_runs() {
         common::tool_policies(
             "probe-a",
             "tool-probe-a",
-            rustx::tools::types::ToolExecutionPolicy::ForegroundOnly,
+            rustx_transcript::tools::types::ToolExecutionPolicy::ForegroundOnly,
         ),
         support::fake::success_result("a done"),
     );
@@ -3826,7 +3712,7 @@ async fn parallel_tool_group_never_projects_neutral_while_a_sibling_runs() {
         common::tool_policies(
             "probe-b",
             "tool-probe-b",
-            rustx::tools::types::ToolExecutionPolicy::ForegroundOnly,
+            rustx_transcript::tools::types::ToolExecutionPolicy::ForegroundOnly,
         ),
         support::fake::success_result("b done"),
         &["b phase 2"],
@@ -4092,7 +3978,7 @@ async fn the_observation_consumer_topology_never_changes_child_execution() {
     struct ExecutionRecord {
         requests: Vec<serde_json::Value>,
         retries: usize,
-        tool_calls: Vec<rustx::tools::types::ToolInvocation>,
+        tool_calls: Vec<rustx_transcript::tools::types::ToolInvocation>,
         event_kinds: Vec<String>,
     }
 
@@ -4140,7 +4026,7 @@ async fn the_observation_consumer_topology_never_changes_child_execution() {
             common::tool_policies(
                 "scan",
                 "tool-scan",
-                rustx::tools::types::ToolExecutionPolicy::ForegroundOnly,
+                rustx_transcript::tools::types::ToolExecutionPolicy::ForegroundOnly,
             ),
             support::fake::success_result("scan done"),
         );
@@ -4185,7 +4071,7 @@ async fn the_observation_consumer_topology_never_changes_child_execution() {
             None,
             "true",
             wiring,
-            rustx::runtime::ApprovalMode::FullAccess,
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
         )
         .await;
         let subagent_id = wired.accepted.subagent_id.clone();
@@ -4291,7 +4177,7 @@ async fn the_observation_consumer_topology_never_changes_child_execution() {
                             assert!(
                                 matches!(
                                     message,
-                                    rustx::model::input::ModelInputMessage::Canonical(
+                                    rustx_model::input::ModelInputMessage::Canonical(
                                         MessageBlock::User(user)
                                     ) if matches!(user.source, UserSource::Agent { .. })
                                 ),
@@ -4434,7 +4320,7 @@ async fn a_stalled_parent_projection_coalesces_activity_and_converges() {
         common::tool_policies(
             "scan",
             "tool-scan",
-            rustx::tools::types::ToolExecutionPolicy::ForegroundOnly,
+            rustx_transcript::tools::types::ToolExecutionPolicy::ForegroundOnly,
         ),
         support::fake::success_result("scan done"),
     );
@@ -4593,16 +4479,15 @@ async fn a_stalled_parent_projection_coalesces_activity_and_converges() {
 }
 
 async fn await_child_view<T>(
-    subscription: &rustx::runtime_client::ViewSubscription,
+    subscription: &rustx::session_view::ViewSubscription,
     conversation: &ConversationId,
     activation: &SubagentId,
     description: &str,
-    predicate: impl Fn(&rustx::runtime_client::checkpoint::RuntimeClientCheckpoint) -> Option<T>,
+    predicate: impl Fn(&rustx::session_view::checkpoint::ViewCheckpoint) -> Option<T>,
 ) -> T {
     tokio::time::timeout(LIVENESS, async {
         loop {
-            let rustx::runtime_client::ViewDelivery::View(record) = subscription.next().await
-            else {
+            let rustx::session_view::ViewDelivery::View(record) = subscription.next().await else {
                 panic!("{description}: Child publication stopped or requires repair");
             };
             assert_eq!(&record.read_cut.conversation_id, conversation);
@@ -4634,7 +4519,7 @@ async fn foreground_tool_progress_projects_live_and_returns_to_neutral() {
         common::tool_policies(
             "phased",
             "tool-phased",
-            rustx::tools::types::ToolExecutionPolicy::ForegroundOnly,
+            rustx_transcript::tools::types::ToolExecutionPolicy::ForegroundOnly,
         ),
         support::fake::success_result("phased done"),
         &["phase 1", "phase 2"],
@@ -4705,12 +4590,12 @@ async fn foreground_tool_progress_projects_live_and_returns_to_neutral() {
     assert_eq!(initial.state, SubagentState::Running);
     assert_eq!(initial.observation.counters.tool_executions, 0);
 
-    let (progress_observer, _) = child
+    let progress_observer = child
         .host
-        .attach_read_only(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
+        .attach_read_only()
         .expect("read-only Child publication observer");
     let progress_views = progress_observer
-        .subscribe_view(rustx::runtime_client::RuntimeClientCursor::new(0))
+        .subscribe_view(rustx::session_view::ViewCursor::new(0))
         .expect("Child native publication subscription");
     let (progress_attempt, progress_occurrence) = await_child_view(
         &progress_views,
@@ -4734,7 +4619,7 @@ async fn foreground_tool_progress_projects_live_and_returns_to_neutral() {
     .await;
     assert!(matches!(
         progress_occurrence.locator,
-        rustx::observation::content::CanonicalContentLocator::ByLedgerPosition { .. }
+        rustx_observation::content::CanonicalContentLocator::ByLedgerPosition { .. }
     ));
 
     gates[0].send_replace(true);
@@ -4793,7 +4678,7 @@ async fn foreground_tool_progress_projects_live_and_returns_to_neutral() {
     );
 
     // The retained internal inspection route: the child-owned read-only
-    // Runtime Client JSONL endpoint on the identity-derived Unix socket,
+    // JSONL endpoint on the identity-derived Unix socket,
     // attached while the child is still running. The durable store
     // intentionally has no progress fact yet, so only the child's live
     // projection can answer the snapshot below.
@@ -4813,13 +4698,12 @@ async fn foreground_tool_progress_projects_live_and_returns_to_neutral() {
     let response = live_inspection_call(
         &mut client_lines,
         &mut client_writer,
-        rustx::runtime_client::RuntimeClientRequest::Initialize {
-            id: rustx::runtime_client::RequestId::new(1),
-            protocol_version: rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION,
+        rustx::session_view::InspectionQuery::Identity {
+            id: rustx::session_view::RequestId::new(1),
         },
     )
     .await;
-    let rustx::runtime_client::RuntimeClientResult::Initialized {
+    let rustx::session_view::InspectionAnswer::Identity {
         conversation_id: attached_id,
         ..
     } = response.result.expect("live inspection initialized")
@@ -4831,41 +4715,30 @@ async fn foreground_tool_progress_projects_live_and_returns_to_neutral() {
         "the exact running child"
     );
 
-    for (id, request) in [
-        (
-            2,
-            rustx::runtime_client::RuntimeClientRequest::CancelCurrentAttempt {
-                id: rustx::runtime_client::RequestId::new(2),
-            },
-        ),
-        (
-            3,
-            rustx::runtime_client::RuntimeClientRequest::SubmitInbound {
-                id: rustx::runtime_client::RequestId::new(3),
-                content: vec![rustx::message::types::UserContentBlock::Text(
-                    rustx::message::content::TextBlock {
-                        text: "an inspector must not start a turn".to_owned(),
-                    },
-                )],
-            },
-        ),
+    for query in [
+        serde_json::json!({"id":2,"method":"cancel_current_attempt"}),
+        serde_json::json!({"id":3,"method":"submit_inbound","content":[]}),
     ] {
-        let response = live_inspection_call(&mut client_lines, &mut client_writer, request).await;
-        assert_eq!(response.id.get(), id);
-        assert!(matches!(
-            response.error,
-            Some(rustx::runtime_client::RuntimeClientError::InvalidState { message })
-                if message == "conversation inspection is read-only"
-        ));
+        let (mut rejected, mut writer) = connect_live_inspection(&socket_path).await;
+        let mut record = serde_json::to_vec(&query).unwrap();
+        record.push(b'\n');
+        writer.write_all(&record).await.unwrap();
+        let line = tokio::time::timeout(LIVENESS, rejected.next_line())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            line.is_none(),
+            "unexpected command reply for {query}: {line:?}"
+        );
     }
-
     let snapshot = live_inspection_snapshot(&mut client_lines, &mut client_writer, 4).await;
     let Some(attempt) = snapshot.attempt.as_ref() else {
         panic!("the live inspection snapshot has no running attempt");
     };
     assert!(matches!(
         &attempt.phase,
-        rustx::runtime_client::RuntimeClientAttemptPhase::Running
+        rustx::session_view::ViewAttemptPhase::Running
     ));
     assert!(
         attempt.foreground.iter().any(|execution| {
@@ -4889,34 +4762,21 @@ async fn foreground_tool_progress_projects_live_and_returns_to_neutral() {
     let response = live_inspection_call(
         &mut client_lines,
         &mut client_writer,
-        rustx::runtime_client::RuntimeClientRequest::Initialize {
-            id: rustx::runtime_client::RequestId::new(5),
-            protocol_version: rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION,
+        rustx::session_view::InspectionQuery::Identity {
+            id: rustx::session_view::RequestId::new(5),
         },
     )
     .await;
     assert!(matches!(
         response.result,
-        Some(rustx::runtime_client::RuntimeClientResult::Initialized { ref conversation_id, .. })
+        Some(rustx::session_view::InspectionAnswer::Identity { ref conversation_id, .. })
             if *conversation_id == child_conversation_id
     ));
     let snapshot = live_inspection_snapshot(&mut client_lines, &mut client_writer, 6).await;
     assert!(matches!(
         snapshot.attempt.as_ref().map(|attempt| &attempt.phase),
-        Some(rustx::runtime_client::RuntimeClientAttemptPhase::Running)
+        Some(rustx::session_view::ViewAttemptPhase::Running)
     ));
-    let response = live_inspection_call(
-        &mut client_lines,
-        &mut client_writer,
-        rustx::runtime_client::RuntimeClientRequest::Detach {
-            id: rustx::runtime_client::RequestId::new(7),
-        },
-    )
-    .await;
-    assert_eq!(
-        response.result,
-        Some(rustx::runtime_client::RuntimeClientResult::Detached)
-    );
     drop(client_lines);
     drop(client_writer);
     assert_eq!(
@@ -5059,7 +4919,7 @@ async fn a_fresh_request_after_a_retry_projects_retry_zero() {
         common::tool_policies(
             "probe",
             "tool-probe",
-            rustx::tools::types::ToolExecutionPolicy::ForegroundOnly,
+            rustx_transcript::tools::types::ToolExecutionPolicy::ForegroundOnly,
         ),
         support::fake::success_result("probe done"),
     )
@@ -5149,7 +5009,7 @@ async fn activity_frames_commit_no_parent_journal_facts() {
         common::tool_policies(
             "scan",
             "tool-scan",
-            rustx::tools::types::ToolExecutionPolicy::ForegroundOnly,
+            rustx_transcript::tools::types::ToolExecutionPolicy::ForegroundOnly,
         ),
         support::fake::success_result("scan done"),
     );
@@ -5245,7 +5105,7 @@ async fn child_activity_never_enters_the_parent_model_context() {
         common::tool_policies(
             "scan178",
             "tool-178-secret",
-            rustx::tools::types::ToolExecutionPolicy::BackgroundOnly,
+            rustx_transcript::tools::types::ToolExecutionPolicy::BackgroundOnly,
         ),
         support::fake::success_result("SCAN-178-RESULT"),
     );
@@ -5295,7 +5155,7 @@ async fn child_activity_never_enters_the_parent_model_context() {
     await_serve(wired.serve).await;
     let child_requests = child.model.requests();
     assert_eq!(child_requests.len(), 3);
-    let carries_result = |request: &rustx::model::ModelRequest| {
+    let carries_result = |request: &rustx_model::types::ModelRequest| {
         serde_json::to_string(request)
             .expect("child request json")
             .contains("SCAN-178-RESULT")
@@ -5338,7 +5198,7 @@ async fn child_activity_never_enters_the_parent_model_context() {
                 assert!(
                     matches!(
                         message,
-                        rustx::model::input::ModelInputMessage::Canonical(
+                        rustx_model::input::ModelInputMessage::Canonical(
                             MessageBlock::User(user)
                         ) if matches!(user.source, UserSource::Agent { .. })
                     ),
@@ -5423,7 +5283,7 @@ async fn the_successful_answer_never_enters_the_observation_plane() {
         );
     }
 
-    let view = crate::runtime_client::projection::views::agent_view(
+    let view = crate::session_view::projection::views::agent_view(
         &plane
             .registry
             .agent_snapshot(&settled.child_agent_id)
@@ -5433,7 +5293,7 @@ async fn the_successful_answer_never_enters_the_observation_plane() {
     let serialized = serde_json::to_string(&view).expect("client view json");
     assert!(
         !serialized.contains(ANSWER),
-        "the Runtime Client subagent view never carries the answer: {serialized}"
+        "the session view subagent view never carries the answer: {serialized}"
     );
     assert_eq!(view.detail, None);
     assert_eq!(
@@ -5505,16 +5365,8 @@ async fn snapshot_repair_serves_the_latest_subagent_observation() {
     .await
     .expect("the host projection folds the activity observation");
 
-    let (attachment, initialized) = host
-        .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-        .expect("attach");
-    assert!(
-        matches!(
-            initialized,
-            rustx::runtime_client::RuntimeClientResult::Initialized { .. }
-        ),
-        "attach initializes: {initialized:?}"
-    );
+    let attachment = host.attach().expect("attach");
+
     let snapshot = attachment_checkpoint(&attachment).snapshot;
     let view = snapshot
         .agents
@@ -5539,15 +5391,7 @@ async fn snapshot_repair_serves_the_latest_subagent_observation() {
         rustx::runtime::subagent::SubagentState::Running
     );
 
-    let response =
-        attachment.handle_request(rustx::runtime_client::RuntimeClientRequest::CheckpointGet {
-            id: rustx::runtime_client::RequestId::new(1),
-        });
-    let Some(rustx::runtime_client::RuntimeClientResult::Checkpoint { checkpoint }) =
-        response.result
-    else {
-        panic!("checkpoint succeeds: {response:?}");
-    };
+    let checkpoint = attachment.checkpoint().unwrap();
     assert_eq!(
         checkpoint
             .snapshot
@@ -5612,7 +5456,7 @@ async fn the_snapshot_projects_only_the_frozen_execution_profile() {
         );
     }
 
-    let view = crate::runtime_client::projection::views::agent_view(
+    let view = crate::session_view::projection::views::agent_view(
         &plane
             .registry
             .agent_snapshot(&snapshot.child_agent_id)
@@ -5683,11 +5527,11 @@ fn child_parent_authored_texts(child: &ChildFixture) -> Vec<String> {
         .collect()
 }
 
-fn request_carries_user_text(request: &rustx::model::ModelRequest, wanted: &str) -> bool {
+fn request_carries_user_text(request: &rustx_model::types::ModelRequest, wanted: &str) -> bool {
     request.messages.iter().any(|message| {
         matches!(
             message,
-            rustx::model::input::ModelInputMessage::Canonical(MessageBlock::User(user))
+            rustx_model::input::ModelInputMessage::Canonical(MessageBlock::User(user))
                 if user.content.iter().any(|content| matches!(
                     content,
                     UserContentBlock::Text(text) if text.text == wanted
@@ -5720,9 +5564,9 @@ async fn a_steer_is_consumed_by_the_same_child_conversation_and_agent_loop() {
         .send_message(
             &wired.accepted.child_agent_id,
             "Focus on cancellation ownership and ignore TUI code.",
-            crate::runtime::subagent::AgentActivationOrigin::ClientControl,
+            rustx_events::runtime::subagent::AgentActivationOrigin::ClientControl,
             rustx::runtime::subagent::ActivationPermissions::new(
-                rustx::runtime::types::ApprovalMode::FullAccess,
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                 &std::collections::BTreeMap::new(),
             ),
             CancellationSignal::new(),
@@ -5825,9 +5669,9 @@ async fn accepted_steers_are_observed_in_their_durable_acceptance_order() {
             .send_message(
                 &wired.accepted.child_agent_id,
                 message,
-                crate::runtime::subagent::AgentActivationOrigin::ClientControl,
+                rustx_events::runtime::subagent::AgentActivationOrigin::ClientControl,
                 rustx::runtime::subagent::ActivationPermissions::new(
-                    rustx::runtime::types::ApprovalMode::FullAccess,
+                    rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                     &std::collections::BTreeMap::new(),
                 ),
                 CancellationSignal::new(),
@@ -5877,7 +5721,7 @@ async fn goal350_subagent_terminal_publication_wakes_next_continuation() {
         false,
         true,
         None,
-        crate::runtime::conversation_runtime::ConversationRole::Root,
+        crate::runtime::ConversationRole::Root,
     )
     .await;
     let (finish, wait) = support::fake::model_release();
@@ -5899,7 +5743,7 @@ async fn goal350_subagent_terminal_publication_wakes_next_continuation() {
         .unwrap();
     parent
         .runtime
-        .control_goal(rustx::goal::GoalControl::Create {
+        .control_goal(rustx_events::goal_lifecycle::GoalControl::Create {
             objective: "Use the child result".into(),
             budget: 2,
         })
@@ -5907,7 +5751,7 @@ async fn goal350_subagent_terminal_publication_wakes_next_continuation() {
     parent.runtime.admit_now_for_test();
     assert_eq!(
         parent.model.requests(),
-        [] as [crate::model::types::ModelRequest; 0]
+        [] as [rustx_model::types::ModelRequest; 0]
     );
     assert_eq!(
         parent

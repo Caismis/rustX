@@ -6,7 +6,7 @@ struct RecoveryObligation {
     index: Option<usize>,
     agent_id: Option<super::AgentId>,
     conversation: super::ConversationId,
-    origin: Option<super::AgentActivationOrigin>,
+    origin: Option<rustx_events::runtime::subagent::AgentActivationOrigin>,
     unreserved: bool,
 }
 
@@ -59,6 +59,16 @@ impl super::RegistryState {
 }
 
 impl SubagentRegistry {
+    fn recovery_pass(&self, obligations: &[RecoveryObligation]) -> RecoveryPass {
+        RecoveryPass {
+            registry: self.clone(),
+            activations: obligations
+                .iter()
+                .map(|obligation| obligation.activation.clone())
+                .collect(),
+        }
+    }
+
     pub(super) fn finish_physical_reservation(
         &self,
         conversation: &super::ConversationId,
@@ -190,12 +200,17 @@ impl SubagentRegistry {
                         record.child_conversation_id.clone(),
                         None,
                     )
-                } else if let Some((agent_id, agent)) = state.agents.iter().find(|(_, agent)| {
-                    agent
-                        .resuming
-                        .as_ref()
-                        .is_some_and(|r| r.activation_id == activation)
-                }) {
+                } else if let Some((agent_id, agent)) = state
+                    .resuming_agents
+                    .iter()
+                    .map(|id| (id, &state.agents[id]))
+                    .find(|(_, agent)| {
+                        agent
+                            .resuming
+                            .as_ref()
+                            .is_some_and(|r| r.activation_id == activation)
+                    })
+                {
                     (
                         Some(state.index[&agent.latest_activation]),
                         Some(agent_id.clone()),
@@ -234,8 +249,8 @@ impl SubagentRegistry {
         &self,
         agent_id: &super::AgentId,
         activation: &super::SubagentId,
-        origin: Option<&super::AgentActivationOrigin>,
-    ) -> crate::events::types::RuntimeEventEnvelope {
+        origin: Option<&rustx_events::runtime::subagent::AgentActivationOrigin>,
+    ) -> rustx_events::types::RuntimeEventEnvelope {
         match origin {
             None => super::super::physical_settlement_event(
                 &self.config.conversation_id,
@@ -248,7 +263,7 @@ impl SubagentRegistry {
                 agent_id,
                 activation,
                 origin,
-                crate::events::types::AgentActivationAdmissionPhase::RolledBack {
+                rustx_events::types::AgentActivationAdmissionPhase::RolledBack {
                     physical_settlement_proven: true,
                 },
                 self.config.clock.now(),
@@ -312,13 +327,7 @@ impl SubagentRegistry {
 
     pub(crate) fn reconcile_recovered_settlements(&self) {
         let obligations = self.capture_recovery_obligations();
-        let _pass = RecoveryPass {
-            registry: self.clone(),
-            activations: obligations
-                .iter()
-                .map(|obligation| obligation.activation.clone())
-                .collect(),
-        };
+        let _pass = self.recovery_pass(&obligations);
         for RecoveryObligation {
             activation,
             index,
@@ -344,6 +353,21 @@ impl SubagentRegistry {
                 continue;
             };
             if unreserved {
+                let watermark = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .recovery_watermark;
+                if activation
+                    .conversation_ordinal(&self.config.conversation_id)
+                    .is_some_and(|ordinal| ordinal <= watermark)
+                {
+                    super::super::physical_recovery::install_owned(
+                        &self.config.spawn,
+                        &conversation,
+                        &activation,
+                    );
+                }
                 self.settle_unreserved_allocation(
                     &activation,
                     &conversation,
@@ -391,7 +415,7 @@ impl SubagentRegistry {
                         .completion
                         .send_replace(super::agents::AdmissionSettlement::RolledBack);
                 }
-                state.failed_admissions.remove(&agent_id);
+                state.resuming_agents.remove(&agent_id);
             } else {
                 state.records[index].physical_settlement_proven = true;
             }

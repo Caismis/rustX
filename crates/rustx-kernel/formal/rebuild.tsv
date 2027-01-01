@@ -1,0 +1,12 @@
+corrective	corrective	1	1	1	0	0	0	0	0	0
+compact	compact	1	1	0	0	0	0	0	0	0
+activate	activate	1	1	0	1	0	0	0	0	0
+prepared	prepared	1	1	0	1	1	0	0	0	0
+corrected	request	2	1	1	0	0	0	0	0	1
+compacted	request	2	1	0	1	1	0	0	1	0
+exhausted	failed	2	2	1	0	0	0	0	0	1
+interrupted	retry	2	2	1	0	0	1	0	0	1
+repeated	failed	3	3	1	0	0	1	1	0	1
+combined	done	3	2	1	1	1	0	0	1	1
+rollback	request	1	0	0	0	0	0	0	0	0
+limit	failed	1	1	0	1	0	0	0	0	0

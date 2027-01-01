@@ -23,7 +23,10 @@ fn child_capacity_is_a_positive_generation_policy() {
 #[test]
 fn minimal_configuration_parses() {
     let config = CurrentRuntimeConfig::from_toml_slice(MINIMAL.as_bytes()).expect("valid");
-    assert_eq!(config.approval_mode, crate::runtime::ApprovalMode::Plan);
+    assert_eq!(
+        config.approval_mode,
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::Plan
+    );
     assert!(!config.agent.extensions.time.enabled);
     assert!(
         config
@@ -202,7 +205,7 @@ fn command_deadline_distinguishes_fallback_from_identical_host_cap() {
             CurrentRuntimeConfig::from_toml_slice(format!("{MINIMAL}\n{suffix}").as_bytes())
                 .unwrap();
         let policy = config.tool_deadline_policy().unwrap();
-        let inherited: crate::tools::deadline::ToolExecutionDeadlinePolicy =
+        let inherited: rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy =
             serde_json::from_value(serde_json::to_value(policy).unwrap()).unwrap();
         assert_eq!(
             inherited.for_command(requested).hard_deadline,
@@ -219,11 +222,11 @@ fn tool_deadline_policy_defaults_when_omitted() {
         .expect("default deadline policy");
     assert_eq!(
         policy,
-        crate::tools::deadline::ToolExecutionDeadlinePolicy::default()
+        rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy::default()
     );
     assert_eq!(
         policy.hard_deadline,
-        crate::tools::deadline::DEFAULT_TOOL_HARD_DEADLINE
+        rustx_transcript::tools::deadline::DEFAULT_TOOL_HARD_DEADLINE
     );
     assert_eq!(policy.idle_liveness, None);
 }
@@ -297,7 +300,7 @@ approval_mode = "full_access""#,
     let config = CurrentRuntimeConfig::from_toml_slice(json.as_bytes()).expect("valid");
     assert_eq!(
         config.approval_mode,
-        crate::runtime::ApprovalMode::FullAccess
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess
     );
 }
 
@@ -407,7 +410,7 @@ fn role_discovery_is_separate_from_authored_concurrency() {
     assert_eq!(config.subagents.max_concurrent, 7);
     assert_eq!(
         config.agent.agents,
-        [] as [crate::runtime::subagent::SubagentName; 0]
+        [] as [rustx_events::runtime::subagent::SubagentName; 0]
     );
     let legacy = MINIMAL.replace("[agent]", "[agent]\nagents = []");
     assert!(CurrentRuntimeConfig::from_toml_slice(legacy.as_bytes()).is_err());

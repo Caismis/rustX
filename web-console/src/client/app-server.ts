@@ -2,7 +2,7 @@ import { dequal } from 'dequal/lite';
 import { retainJobProgress } from './job-observation';
 import { RecoveryBackoff } from './recovery';
 import {newerThreadStatus, statusPage, statusPageSize, ThreadStatusNotifications} from '../../../protocol/app-server/thread-status';
-import type {ThreadStatusEntry} from '../../../protocol/app-server/v108';
+import type {ThreadStatusEntry} from '../../../protocol/app-server/v109';
 import {credentialSubprotocol} from '../../../protocol/app-server/auth';
 import {randomUuid} from '../../../protocol/app-server/random';
 import { ServerCallbacks, type HostToolHandler, type ProviderRequest } from '../../../protocol/app-server/callbacks';
@@ -28,17 +28,17 @@ import { ModelSelection } from './model-selection';
 import { Interactions } from './interactions';
 import { SessionUploads, uploadFileRefKey, uploadReceiptKey, type UploadAttachmentKey } from './session-uploads';
 import { ConfigurationObservations } from './configuration-observations';
-import { sameTarget } from '../../../protocol/app-server/attachment-identity';
+import { inputTarget, sameTarget, sameInputTarget } from '../../../protocol/app-server/attachment-identity';
 import { SessionExportController } from "./session-export";
 import { detachTraceTransport, refreshTrace, replaceTrace, restoreTraceSelection, traceInterestBatches, traceInterests } from './trace';
 import type {
-  TraceToolLocator, PendingInboundRef, AttachmentTarget, GoalMutation, GoalRef, InteractionRef, InteractionResponse, MethodResult, Notification,
-  Request1, Response, RuntimeClientSnapshot, RuntimeClientCheckpoint,
-  UserInputBlock, UploadReceipt, UploadedFile, SessionModelConfig, RuntimeClientInteractionHeader,
-} from '../../../protocol/app-server/v108';
+  TraceToolLocator, PendingInboundRef, SessionInputTarget, AttachmentTarget, GoalMutation, GoalRef, InteractionRef, InteractionResponse, MethodResult, Notification,
+  Request1, Response, ViewSnapshot, ViewCheckpoint,
+  UserInputBlock, UploadReceipt, UploadedFile, SessionModelConfig, ViewInteractionHeader,
+} from '../../../protocol/app-server/v109';
 import { transferUpload } from '../../../protocol/app-server/upload';
 import { refreshTranscript, replaceTranscript, type TurnSelection } from './transcript';
-import { RequestPipeline } from './request-pipeline';
+import { acceptedSubmission, RequestPipeline } from './request-pipeline';
 import { ToolCatalogReads } from './tool-catalog';
 import { RequestAdmissionDeferred, RequestNotDispatched, RpcFailure, isOutcomeUncertain } from './errors';
 import { type CancellationTarget, type ClientView, type ConnectionState, type OperationAdmission, type SessionView, type SessionSummary, type Socket, type SocketFactory, type Submission } from './contracts';
@@ -52,6 +52,14 @@ function retryableObservation(error: unknown) {
   return kind === 'observation_unavailable' || kind === 'request_capacity';
 }
 
+function attachedTotals(view: SessionView, conversationId?: string): SessionView['statisticsPreview'] {
+  const statistics = view.snapshot?.transcript.statistics;
+  const cut = view.checkpoint?.read_cut;
+  if (conversationId && statistics && cut?.conversation_id === conversationId) {
+    return { conversationId, statistics, cut, occupancy: view.snapshot?.context?.occupancy };
+  }
+}
+
 function requiresAttachment(entry?: ThreadStatusEntry | null) {
   return entry?.status.type === 'active' || entry?.status.type === 'systemError';
 }
@@ -61,6 +69,14 @@ interface SessionAdmissionOwner { readonly admit: SessionAdmission }
 interface SessionRefresh { readonly work: Promise<void>; dirty: boolean }
 /** One native rustX connection. All retained snapshots are replaceable read caches.
  * Runtime events fold below React; snapshots initialize or repair exact attachments. */
+type InputResult = Extract<MethodResult, { type: 'inbound_accepted' | 'turn_input_accepted' }>;
+type SendOptions = {
+  acknowledged?: (result: InputResult) => void;
+  rejected?: (reason?: string) => void;
+  dispatchCurrent?: (() => boolean) | OperationAdmission;
+  destination?: SessionInputTarget;
+};
+
 export class AppServerClient {
   readonly agentMeters = new AgentMeters(async (target, id, current) => {
     let acknowledged = false;
@@ -247,7 +263,7 @@ export class AppServerClient {
     this.state = { ...this.state, ...patch };
     for (const listener of this.listeners) listener();
   }
-  observeJobRows(id: string, rows: NonNullable<RuntimeClientSnapshot['jobs']>, current: () => boolean) {
+  observeJobRows(id: string, rows: NonNullable<ViewSnapshot['jobs']>, current: () => boolean) {
     const known = this.state.views[id]?.jobPreview;
     if (!known || !current()) return;
     const jobPreview = retainJobProgress(known, rows);
@@ -285,13 +301,17 @@ export class AppServerClient {
       && (!view.nodeId || !view.summary || view.nodeId === view.summary.active_node)
       ? { ...recent, history: { ...recent.history, loading: true, initialLoading: true, page: { ...recent.history.page, source_cut: undefined } } }
       : undefined;
+    // After resume acknowledges, the last checkpoint lives in the preview
+    // until its replacement arrives. Another disconnect can interrupt that handoff.
+    const conversationId = view.snapshot?.conversation_id ?? view.preview?.conversationId;
+    const retained = !changedNode && conversationId && conversationId === facts.nodeConversationId && view.history
+      ? { conversationId, history: view.history, statuses: view.snapshot?.statuses ?? view.preview?.statuses } : undefined;
     const preview = readingSelection ? display : opening && previous?.facts.passiveHistory && view.preview?.conversationId === facts.nodeConversationId && !view.preview?.history.loading ? view.preview
-      : recent && recent.conversationId === facts.nodeConversationId ? recent
-      : view.snapshot && view.snapshot.conversation_id === facts.nodeConversationId && view.history?.window
-        ? { conversationId: view.snapshot.conversation_id, history: view.history } : undefined;
+      : recent && recent.conversationId === facts.nodeConversationId ? recent : retained;
     const tracePreview = opening && readingSelection && !changedNode && view.tracePreview
       ? { ...view.tracePreview, cache: { ...detachTraceTransport(view.tracePreview.cache), epoch: view.tracePreview.cache.epoch + 1 } }
       : undefined;
+    const capacity = facts.passiveHistory === 'capacity' && !previous?.facts.passiveHistory;
     const retiredClaim = !!previous?.facts.target && !facts.target;
     const attached = context.attachmentResult && context.attachmentResult !== previous?.attachmentResult && facts.attachmentObservation;
     const result = context.attachmentResult;
@@ -314,13 +334,14 @@ export class AppServerClient {
         turnOutline: undefined, turnNavigation: undefined,
       } : {}),
       ...(changedNode ? { readingBookmark: undefined, selectedInteraction: undefined, questionnaireDraftKeys: undefined, threadStatus: undefined, snapshot: undefined, checkpoint: undefined, jobPreview: undefined, cursor: undefined, history: undefined, trace: undefined, preview: undefined, statisticsPreview: undefined, tracePreview: undefined } : {}),
+      ...(capacity && retained ? { preview: undefined } : {}),
       ...(browsing ? { closed: undefined, statisticsPreview: undefined } : {}),
       ...(facts.nodeConversationId && view.preview && facts.nodeConversationId !== view.preview.conversationId ? { preview: undefined } : {}),
-      ...(opening ? { readingBookmark: changedNode ? undefined : readingBookmark, closed: undefined, modelIntent: undefined, cancellation: undefined, preview, statisticsPreview: undefined, tracePreview } : {}),
+      ...(opening ? { readingBookmark: changedNode ? undefined : readingBookmark, closed: undefined, modelIntent: undefined, cancellation: undefined, preview, statisticsPreview: retained ? view.statisticsPreview : undefined, tracePreview } : {}),
       ...(facts.attachmentIntent === 'released' ? { modelMutation: undefined, modelIntent: undefined, cancellation: undefined } : {}),
       ...(attached && result ? { threadStatus: undefined, snapshot: undefined, checkpoint: undefined, jobPreview: undefined, cursor: undefined, observationState: 'attached' as const,
         preview: view.preview?.conversationId === result.target.conversation_id ? view.preview : undefined, tracePreview: undefined,
-        statisticsPreview: !changedNode && view.statisticsPreview?.conversationId === result.target.conversation_id ? view.statisticsPreview : undefined,
+        statisticsPreview: !changedNode && view.statisticsPreview?.conversationId === result.target.conversation_id ? view.statisticsPreview : attachedTotals(view, retained?.conversationId),
         history: readingHistory ? { ...readingHistory, loading: false, initialLoading: false, error: undefined } : undefined,
         turnOutline: undefined, turnNavigation: undefined } : {}),
     };
@@ -335,11 +356,15 @@ export class AppServerClient {
     this.publish({ views: { ...this.state.views, [id]: projection } });
     const coldIdentityEstablished = !!facts.nodeId && !!facts.nodeConversationId
       && !readingSelection && (opening || context.active?.command.observe && context.selection !== previous?.selection || facts.nodeId !== previous?.facts.nodeId || facts.nodeConversationId !== previous?.facts.nodeConversationId);
-    if (browsing || facts.passiveHistory && !previous?.facts.passiveHistory && projection.readingBookmark?.message) {
+    // A reconnect already displays the last checkpoint. Refresh from the new
+    // checkpoint unless capacity refusal leaves us with durable history only.
+    if (browsing || capacity && (projection.readingBookmark?.message || retained)) {
       void this.cold.readHistoryPreview(id, undefined, this.recentHistory.get(id)?.preview.history.page.source_cut?.read.journal);
-    } else if (coldIdentityEstablished && isDurableColdRead(projection)) {
-      if (!projection.readingBookmark?.message) void this.cold.readHistoryPreview(id, context.active?.command.work);
-      void this.cold.readMetadata(id, () => true);
+    } else if (coldIdentityEstablished && !retained && isDurableColdRead(projection)) {
+      const conversation = facts.nodeConversationId;
+      const status = conversation && (this.statusNotifications.latest(conversation) ?? projection.summary?.thread_status);
+      const unloaded = !!status && status.threadId === conversation && status.status.type === 'notLoaded';
+      void this.cold.previewOpening(id, context.active?.command.work, unloaded);
     }
     if (attached && result) {
       const status = this.state.views[id]?.threadStatus;
@@ -363,12 +388,12 @@ export class AppServerClient {
       return this.request(operation, expected, undefined, admission);
     };
     return {
-      resolveNode: async (current, admission) => {
-        const result = await this.request({ method: 'session/read', params: { session_id: id } }, 'session', undefined, admission ?? current);
+      resolveNode: async (current, admission, browse) => {
+        const result = await this.request({ method: 'session/read', params: { session_id: id, ...(browse && { browse }) } }, 'session', undefined, admission ?? current);
         if (result.session.id !== id) throw new Error('Mismatched Session identity.');
         const conversation = result.session.active_conversation_id;
         const status = this.statusNotifications.latest(conversation) ?? this.state.sessions.find(row => row.thread_id === conversation)?.thread_status;
-        return { node: result.session.active_node, conversation, observable: result.idle_history === true && !requiresAttachment(status) };
+        return { node: result.session.active_node, conversation, historyOwnership: requiresAttachment(status) ? undefined : result.idle_history_generation ?? undefined };
       },
       conversation: async (node, current) => {
         const { node: found } = await this.request({ method: 'session/node', params: { session_id: id, node_id: node } }, 'node', undefined, current);
@@ -397,7 +422,23 @@ export class AppServerClient {
           if (status.target && sameTarget(status.target, target)) await detach();
         }
       },
-      switchNode: async (target, node_id, admission) => (await native({ method: 'session/switchNode', params: { target, node_id } }, 'session', admission)).session,
+      switchNode: async (target, node_id, admission, branch) => {
+        if (!branch) {
+          if (!target) throw new Error('No attached node to switch.');
+          return (await native({ method: 'session/switchNode', params: { target, node_id } }, 'session', admission)).session;
+        }
+        const result = await native({ method: 'session/submitBranch', params: branch.params }, 'branch_accepted', admission)
+          .catch(async error => {
+            if (!isOutcomeUncertain(error) || !admission.current()) throw error;
+            const receipt = await this.branchReceipt(id, branch.params.correlation).catch(() => undefined);
+            if (!receipt || !admission.current()) throw error;
+            if (receipt.type === 'branch_receipt_missing') throw error;
+            this.publish({ uncertain: this.state.uncertain.filter(item => item.branchCorrelation !== branch.params.correlation) });
+            return receipt;
+          });
+        branch.accepted(result);
+        return result.session;
+      },
       delete: async (expected_target_revision, admission) => (await native({ method: 'session/delete', params: { session_id: id, expected_target_revision } }, 'deletion', admission)).result,
       recover: async admission => (await native({ method: 'session/recoverDeletion', params: { session_id: id } }, 'deletion', admission)).result,
       inspectDeletion: async current => (await this.request({ method: 'session/deletePreview', params: { session_id: id } }, 'deletion', undefined, current)).result,
@@ -406,7 +447,7 @@ export class AppServerClient {
         const saved = this.state.views[id]?.readingBookmark;
         const bookmark = saved?.conversationId === result.target.conversation_id ? saved : undefined;
         this.setSession(id, { observationState: 'checkpointLoading' });
-        let checkpoint: RuntimeClientCheckpoint;
+        let checkpoint: ViewCheckpoint;
         try {
           checkpoint = (await this.request({ method: 'session/checkpoint', params: { target: result.target, trace_records: [] } }, 'checkpoint', undefined, current)).checkpoint;
         } catch (error) {
@@ -456,6 +497,7 @@ export class AppServerClient {
       refresh: () => this.refresh(id),
       classify: error => error instanceof RequestNotDispatched ? 'unsent' : isOutcomeUncertain(error) ? 'uncertain'
         : error instanceof RpcFailure && (error.error.data?.kind === 'residency_capacity' || error.error.data?.kind === 'attachment_capacity') ? 'capacity'
+        : error instanceof RpcFailure && error.error.data?.kind === 'invalid_state' ? 'invalid-state'
         : error instanceof RpcFailure ? error.error.data?.kind === 'stale_attachment' ? 'stale-route' : 'refused' : 'local',
     };
   }
@@ -477,11 +519,6 @@ export class AppServerClient {
     if (!owner) throw new Error('No Web attachment admission owner.');
     const allowed = await owner.admit(id, valid);
     return allowed && valid() && { current: () => allowed.current() && valid(), validate: allowed.validate };
-  }
-  async recordSubmissionIntent(id: string, node: string, current: () => boolean): Promise<void> {
-    const admitted = await this.admitSessionOperation(id, current);
-    if (!admitted) throw new RequestNotDispatched('Workspace admission changed before submission intent. No operation was sent.');
-    await this.request({ method: 'session/submissionIntent', params: { session_id: id, node_id: node } }, 'submission_intent_accepted', undefined, admitted);
   }
   rememberSession(id: string) {
     if (this.state.views[id]) return;
@@ -527,7 +564,7 @@ export class AppServerClient {
     this.publish({ configuration: {}, configurationObservation: {}, sourceRepairs: {}, endpoint: url.href, dialOrigin: new URL(dial ?? url.href).origin, connection: transition === 'reconnect' ? 'reconnecting' : 'connecting', capabilities: undefined, error: undefined });
     committed?.();
     try {
-      const socket = this.socketFactory(dial ?? url.href, ['rustx.app-server.v108', credentialSubprotocol(token)]);
+      const socket = this.socketFactory(dial ?? url.href, ['rustx.app-server.v109', credentialSubprotocol(token)]);
       this.socket = socket;
       this.interrupted = interrupted;
       await new Promise<void>((resolve, reject) => {
@@ -551,12 +588,12 @@ export class AppServerClient {
         };
       });
       const hello = await this.request({ method: 'initialize', params: {
-        protocol_version: 108, client: { name: 'rustx-web-console', version: '0.1.0' },
+        protocol_version: 109, client: { name: 'rustx-web-console', version: '0.1.0' },
         presentation: { images: true, questionnaires: true, reviews: true },
       } }, 'initialized');
       if (!this.current(generation)) return;
-      if (!hello.authority_id || hello.protocol_version !== 108 || !hello.capabilities.multi_session || !hello.capabilities.headless_interactions || !hello.capabilities.shared_writable_clients) {
-        throw new Error('Incompatible App Server protocol or capabilities. Protocol v108 with native multi-Session, headless interactions, and shared writable admission is required.');
+      if (!hello.authority_id || hello.protocol_version !== 109 || !hello.capabilities.multi_session || !hello.capabilities.headless_interactions || !hello.capabilities.shared_writable_clients) {
+        throw new Error('Incompatible App Server protocol or capabilities. Protocol v109 with native multi-Session, headless interactions, and shared writable admission is required.');
       }
       if (this.state.authorityId && this.state.authorityId !== hello.authority_id) {
         try { this.admitAuthorityReplacement(); }
@@ -583,6 +620,24 @@ export class AppServerClient {
       }
       if (!this.current(generation)) return;
       this.publish({ connection: 'connected', ...(statusEpoch === this.statusRepairEpoch ? { threadStatusSynchronized: true } : {}) });
+      for (const operation of this.state.uncertain) {
+        if (operation.sessionId && operation.inputId) this.repairInputReceipts(operation.sessionId);
+        if (operation.sessionId && operation.forkCorrelation) {
+          const fork = await this.forkReceipt(operation.sessionId, operation.forkCorrelation);
+          if (!this.current(generation)) return;
+          if (fork) void this.listSessions().catch(() => {});
+        }
+        if (!operation.sessionId || !operation.branchCorrelation) continue;
+        const id = operation.sessionId;
+        const receipt = await this.branchReceipt(id, operation.branchCorrelation).catch(() => undefined);
+        if (!this.current(generation)) return;
+        if (receipt?.type === 'branch_accepted') {
+          this.publish({ uncertain: this.state.uncertain.filter(item => item !== operation) });
+          if (this.state.views[id]?.lifecycle && !this.state.views[id]?.closed) {
+            void this.attach(id, receipt.session.active_node).catch(() => {});
+          }
+        }
+      }
       this.lifecycles.reconnect();
       for (const view of Object.values(this.state.views)) {
         if (view.attachmentIntent !== 'wanted') continue;
@@ -807,12 +862,12 @@ export class AppServerClient {
     return true;
   }
 
-  private applyObservation(id: string, checkpoint: RuntimeClientCheckpoint, journalThrough: bigint) {
+  private applyObservation(id: string, checkpoint: ViewCheckpoint, journalThrough: bigint) {
     const view = this.state.views[id];
     if (!view?.snapshot) return;
     const previousSnapshot = view.snapshot;
     const next = checkpoint.snapshot;
-    for (const field of Object.keys(next) as (keyof RuntimeClientSnapshot)[]) {
+    for (const field of Object.keys(next) as (keyof ViewSnapshot)[]) {
       if (dequal(next[field], previousSnapshot[field])) Object.assign(next, {[field]: previousSnapshot[field]});
     }
     if (view.checkpoint) {
@@ -934,9 +989,9 @@ export class AppServerClient {
     setSession: (id, patch) => this.setSession(id, patch),
   });
   pendingInteractions(id: string) { return this.interactions.pendingInteractions(id); }
-  interactionBody(id: string, header: RuntimeClientInteractionHeader) { return this.interactions.interactionBody(id, header); }
+  interactionBody(id: string, header: ViewInteractionHeader) { return this.interactions.interactionBody(id, header); }
   selectInteraction(id: string, selectedInteraction: InteractionRef) { this.setSession(id, { selectedInteraction }); }
-  loadInteractionBody(id: string, header: RuntimeClientInteractionHeader) { return this.interactions.loadInteractionBody(id, header); }
+  loadInteractionBody(id: string, header: ViewInteractionHeader) { return this.interactions.loadInteractionBody(id, header); }
   nextApprovalPage(...args: Parameters<Interactions['nextApprovalPage']>) { return this.interactions.nextApprovalPage(...args); }
   answer(id: string, interaction: InteractionRef, response?: InteractionResponse) { return this.interactions.answer(id, interaction, response); }
   private readonly uploads = new SessionUploads({
@@ -1141,7 +1196,7 @@ export class AppServerClient {
     const current = () => navigationCurrent() && this.state.connection === 'connected' && this.state.generation === generation;
     const admission = await this.admitSessionOperation(id, current);
     if (!admission || !current()) throw new RequestNotDispatched('Workspace authority changed before initialization retry.');
-    await this.request({ method: 'session/retryInitialization', params: { session_id: id, node_id: null } }, 'submission_intent_accepted', undefined, admission);
+    await this.request({ method: 'session/retryInitialization', params: { session_id: id, node_id: null } }, 'initialization_retry_accepted', undefined, admission);
   }
   async browseHistory(id: string, current: () => boolean, attached?: (target: AttachmentTarget) => void): Promise<boolean> {
     if (!current()) return false;
@@ -1177,6 +1232,13 @@ export class AppServerClient {
       await opening;
     }
     await this.waitForAttachment(id, scope);
+  }
+  routeCreated(session: { id: string; node: string; conversation: string }, current: () => boolean): Promise<AttachmentTarget> {
+    return new Promise((resolve, reject) => {
+      void this.lifecycles.command(session.id, {
+        kind: 'open', node: session.node, conversation: session.conversation, current, routed: resolve,
+      }).then(() => reject(new RequestNotDispatched('Created Session was retired before opening.')), reject);
+    });
   }
   async attach(id: string, nodeId?: string, navigationCurrent: () => boolean = () => true, attached?: (target: AttachmentTarget) => void): Promise<void> {
     if (!navigationCurrent()) return;
@@ -1276,33 +1338,43 @@ export class AppServerClient {
   private readonly inputRepairs = new Set<string>();
   /** Application-owned settlement, retained only while its bounded uncertain
    * operation exists. A repaired receipt is the same evidence as a direct ACK. */
-  private readonly inputAcknowledgements = new Map<string, {authorityId: string | undefined; conversationId: string; acknowledge: NonNullable<Parameters<AppServerClient['send']>[4]>}>();
+  private readonly inputAcknowledgements = new Map<string, {authorityId: string | undefined; conversationId: string; content: UserInputBlock[]; acknowledge?: SendOptions['acknowledged']; rejected?: SendOptions['rejected']}>();
   private repairInputReceipts(id:string) {
-    const target=this.state.views[id]?.target,generation=this.state.generation;
-    if(!target)return;
+    const generation=this.state.generation;
     for(const operation of this.state.uncertain) {
-      if(operation.sessionId!==id||operation.conversationId!==target.conversation_id||!operation.inputId||this.inputRepairs.has(operation.id))continue;
+      if(operation.sessionId!==id||!operation.conversationId||!operation.inputNodeId||!operation.inputId||this.inputRepairs.has(operation.id))continue;
+      const target = {session_id:id, node_id:operation.inputNodeId, conversation_id: operation.conversationId};
+      // Dismissing a diagnostic stops future lookups. The read already in
+      // flight still belongs to the original draft until this generation ends.
+      const inputId = operation.inputId;
+      const owner = this.inputAcknowledgements.get(inputId);
       this.inputRepairs.add(operation.id);
-      void this.request({method:'inbound/submissionLookup',params:{target,inputId:operation.inputId}},'inbound_submission')
+      void this.request({method:'inbound/submissionLookup',params:{target,inputId}},'inbound_submission')
         .then(({acceptance,gate})=>{
-          if (!this.current(generation) || !sameTarget(this.state.views[id]?.target,target)) return;
-          if (gate?.status === 'rejected' || gate?.status === 'unconsumed') {
-            this.inputAcknowledgements.delete(operation.inputId!);
-            this.publish({uncertain:this.state.uncertain.filter(value=>value.id!==operation.id)});
+          if (!this.current(generation)) return;
+          if (!acceptance && gate?.status !== 'rejected' && gate?.status !== 'unconsumed') return;
+          this.inputAcknowledgements.delete(inputId);
+          if (owner && owner.authorityId === this.state.authorityId && owner.conversationId === target.conversation_id) {
+            try {
+              if (acceptance) owner.acknowledge?.({type:'inbound_accepted', ...acceptance});
+              else owner.rejected?.(gate?.status === 'rejected' ? gate.reason : undefined);
+            } catch (error) { console.error('App Server receipt observer failed', error); }
+          }
+          if (!this.current(generation)) return;
+          const uncertain = this.state.uncertain.filter(value => value.id !== operation.id);
+          const view = this.state.views[id];
+          const selected = view?.target ? sameInputTarget(view.target, target)
+            : view?.nodeId === target.node_id && view.nodeConversationId === target.conversation_id && view.attachmentIntent === 'wanted';
+          if (!acceptance || !selected || !owner || owner.authorityId !== this.state.authorityId || owner.conversationId !== target.conversation_id) {
+            this.publish({ uncertain });
             return;
           }
-          if(acceptance&&this.current(generation)&&sameTarget(this.state.views[id]?.target,target)) {
-            const owner=this.inputAcknowledgements.get(operation.inputId!);
-            if(owner&&owner.authorityId===this.state.authorityId&&owner.conversationId===target.conversation_id) {
-              this.inputAcknowledgements.delete(operation.inputId!);
-              try { owner.acknowledge({type:'inbound_accepted',...acceptance}); }
-              catch(error) { console.error('App Server recovered acknowledgement observer failed',error); }
-            }
-            if(!this.current(generation)||!sameTarget(this.state.views[id]?.target,target))return;
-            const view=this.state.views[id],submissions=view.submissions??[];
-            this.publish({uncertain:this.state.uncertain.filter(value=>value.id!==operation.id),views:{...this.state.views,[id]:{...view,submissions:submissions.some(value=>value.messageId===acceptance.message_id)?submissions:[...submissions,{messageId:acceptance.message_id,placement:'transcript'}]}}});
-            this.settleSubmissions(id);
-          }
+          const submissions = view.submissions ?? [];
+          this.publish({ uncertain, views: { ...this.state.views, [id]: { ...view,
+            submissions: submissions.some(value => value.messageId === acceptance.message_id)
+              ? submissions : [...submissions, acceptedSubmission(acceptance.message_id, owner.content, operation.method)],
+          } } });
+          this.settleSubmissions(id);
         }).catch(()=>{}).finally(()=>this.inputRepairs.delete(operation.id));
     }
   }
@@ -1315,15 +1387,15 @@ export class AppServerClient {
     const view = this.state.views[target.session_id];
     if (!sameTarget(view?.target, target) || view?.attachmentNodeId !== nodeId) throw new Error('Node does not own the current attachment.');
   }
-  async send(id: string, text: string, receipts: readonly UploadReceipt[] = [], delivery: 'send' | 'steer' | 'queue' = 'send', acknowledged?: (result: Extract<MethodResult, { type: 'inbound_accepted' | 'turn_input_accepted' }>) => void, dispatchCurrent?: () => boolean) {
+  async send(id: string, text: string, receipts: readonly UploadReceipt[] = [], delivery: 'send' | 'steer' | 'queue' = 'send', options: SendOptions = {}) {
     if (receipts.some(receipt => receipt.session_id !== id)) throw new Error('Invalid Session upload receipts.');
     const content: UserInputBlock[] = [
       ...receipts.map(receipt => ({ type: 'upload' as const, ...receipt })),
       ...(text ? [{ type: 'text' as const, text }] : []),
     ];
-    return this.sendContent(id, content, delivery, acknowledged, dispatchCurrent);
+    return this.sendContent(id, content, delivery, options);
   }
-  async sendContent(id: string, content: UserInputBlock[], delivery: 'send' | 'steer' | 'queue' = 'send', acknowledged?: (result: Extract<MethodResult, { type: 'inbound_accepted' | 'turn_input_accepted' }>) => void, dispatchCurrent?: () => boolean) {
+  async sendContent(id: string, content: UserInputBlock[], delivery: 'send' | 'steer' | 'queue' = 'send', { acknowledged, rejected, dispatchCurrent, destination }: SendOptions = {}) {
     const generation = this.state.generation;
     const attempt = this.state.views[id]?.snapshot?.attempt;
     const expectedTurnId = attempt && ['admitted', 'running'].includes(attempt.phase.type) ? attempt.attempt_id : undefined;
@@ -1331,24 +1403,39 @@ export class AppServerClient {
     if (preparation) await preparation;
     if (!this.current(generation)) throw new Error('Connection changed before sending.');
     if (this.state.views[id]?.modelIntent) throw new Error(this.state.views[id].modelIntent?.error ?? 'Model selection is not ready.');
-    if (this.state.views[id].modelMutation) throw new Error('Reread native model state before sending.');
-    const target = this.target(id);
+    if (this.state.views[id]?.modelMutation) throw new Error('Reread native model state before sending.');
+    const attachment = destination ? undefined : this.target(id);
+    if (attachment && !this.lifecycles.controls(id,this.state.views[id]?.attachmentObservation)) {
+      throw new RequestNotDispatched('Attachment control authority was revoked.', 'stale_scope');
+    }
+    const target = inputTarget(destination ?? attachment!);
+    if (target.session_id !== id) throw new RequestNotDispatched('Submission belongs to another Session.');
+    const current = () => {
+      const view = this.state.views[id];
+      return this.current(generation) && !view?.deleting &&
+        (!attachment || sameTarget(attachment,view?.target) && this.lifecycles.controls(id, view?.attachmentObservation)) &&
+        (!view?.nodeId || view.nodeId === target.node_id) &&
+        (!view?.nodeConversationId || view.nodeConversationId === target.conversation_id) &&
+        (typeof dispatchCurrent === 'function' ? dispatchCurrent() : dispatchCurrent?.current() ?? true);
+    };
+    const admission = typeof dispatchCurrent === 'object' ? {...dispatchCurrent,current} : current;
     const inputId=randomUuid();
-    if(acknowledged)this.inputAcknowledgements.set(inputId,{authorityId:this.state.authorityId,conversationId:target.conversation_id,acknowledge:acknowledged});
+    this.inputAcknowledgements.set(inputId,{content,authorityId:this.state.authorityId,conversationId:target.conversation_id,acknowledge:acknowledged,rejected});
     const acknowledge: typeof acknowledged = result => { this.inputAcknowledgements.delete(inputId); acknowledged?.(result); };
-    const settled = this.holdDelivery(target);
+    const settled = attachment && this.holdDelivery(attachment);
     try {
       if (delivery === 'steer') {
         if (!expectedTurnId) throw new RequestNotDispatched('The attempt is no longer active.', 'stale_scope');
-        return await this.request({ method:'turn/steer', params:{target,content,expectedTurnId,inputId} }, 'turn_input_accepted', acknowledge, dispatchCurrent);
+        return await this.request({ method:'turn/steer', params:{target,content,expectedTurnId,inputId} }, 'turn_input_accepted', acknowledge, admission);
       }
       if (delivery !== 'queue') {
-        return await this.request({ method:'turn/start', params:{target,content,inputId} }, 'turn_input_accepted', acknowledge, dispatchCurrent);
+        return await this.request({ method:'turn/start', params:{target,content,inputId} }, 'turn_input_accepted', acknowledge, admission);
       }
-      return await this.request({ method:'inbound/queue', params:{target,content,inputId} }, 'inbound_accepted', acknowledge, dispatchCurrent);
+      return await this.request({ method:'inbound/queue', params:{target,content,inputId} }, 'inbound_accepted', acknowledge, admission);
     } finally {
-      settled();
-      if(!this.state.uncertain.some(operation=>operation.inputId===inputId))this.inputAcknowledgements.delete(inputId);
+      settled?.();
+      if (!this.state.uncertain.some(operation=>operation.inputId===inputId)) this.inputAcknowledgements.delete(inputId);
+      else if (this.current(generation) && this.state.connection === 'connected') this.repairInputReceipts(id);
     }
   }
   private publishInbound(id: string, accepted?: Submission) {
@@ -1377,12 +1464,12 @@ export class AppServerClient {
     }
     this.uploads.pruneAttachments(id, activeReceipts, activeFiles);
   }
-  observeFollowups(view: SessionView, rows: NonNullable<RuntimeClientSnapshot['inbound']['followups']>) {
+  observeFollowups(view: SessionView, rows: NonNullable<ViewSnapshot['inbound']['followups']>) {
     if (this.state.views[view.id]?.snapshot?.inbound !== view.snapshot?.inbound ||
         !this.isAttachmentObservationCurrent(view.id, view.attachmentObservation)) return;
     this.settleSubmissions(view.id, rows);
   }
-  private settleSubmissions(id: string, page: NonNullable<RuntimeClientSnapshot['inbound']['followups']> = []) {
+  private settleSubmissions(id: string, page: NonNullable<ViewSnapshot['inbound']['followups']> = []) {
     if (!this.lifecycles.observe(id)) return;
     const view = this.state.views[id];
     if (!view?.snapshot || (!view.sendingSubmissions?.length && !view.submissions?.length)) return;
@@ -1449,8 +1536,48 @@ export class AppServerClient {
       if (!target || !this.deliveries.has(target)) return this.releaseDisplay(id);
     }));
   }
+  private async forkReceipt(session_id: string, correlation: string) {
+    const result = await this.request({ method: 'session/forkReceipt', params: { session_id, correlation } },
+      ['session_transition', 'fork_receipt_missing']).catch(() => undefined);
+    if (result?.type !== 'session_transition') return;
+    this.publish({ uncertain: this.state.uncertain.filter(item => item.forkCorrelation !== correlation) });
+    return result;
+  }
+
+  async forkSession(params: Omit<Extract<Request1, { method: 'thread/fork' }>['params'], 'correlation' | 'numbered_title'>, admission: OperationAdmission | (() => boolean)) {
+    const correlation = randomUuid();
+    const generation = this.state.generation;
+    try {
+      return await this.request({ method: 'thread/fork', params: { ...params, correlation, numbered_title: true } }, 'session_transition', undefined, admission);
+    } catch (error) {
+      if (!isOutcomeUncertain(error) || !this.current(generation)) throw error;
+      const receipt = await this.forkReceipt(params.session_id, correlation);
+      if (!receipt) throw error;
+      return receipt;
+    }
+  }
+
+  private branchReceipt(session_id: string, correlation: string) {
+    return this.request({ method: 'session/branchReceipt', params: { session_id, correlation } }, ['branch_accepted', 'branch_receipt_missing']);
+  }
+  async submitBranch(params: Omit<Extract<Request1, { method: 'session/submitBranch' }>['params'], 'correlation'>, current: () => boolean) {
+    const { session_id: id, node_id: node } = params.target;
+    let accepted: Extract<MethodResult, { type: 'branch_accepted' }> | undefined;
+    await this.lifecycles.command(id, { kind: 'switch', node, current, branch: {
+      params: { ...params, correlation: randomUuid() },
+      accepted: result => { accepted = result; },
+    } }, true);
+    if (!accepted) throw new Error('Branch submission retired.');
+    return accepted;
+  }
   switchNode(id: string, nodeId: string, current: () => boolean = () => true): Promise<void> {
-    return this.lifecycles.command(id, { kind: 'switch', node: nodeId, current }, true).then(() => {});
+    const target = this.state.views[id]?.target;
+    return this.lifecycles.command(id, { kind: 'switch', node: nodeId, current }, true).then(() => {}, async error => {
+      if (error instanceof RpcFailure && error.error.data?.kind === 'invalid_state' && target === this.state.views[id]?.target) {
+        await this.refresh(id);
+      }
+      throw error;
+    });
   }
   private retireObservationWork(id: string) {
     this.cancelObservationRetry(id);

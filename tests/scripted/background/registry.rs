@@ -9,38 +9,43 @@ use support::request;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustx::agent::{AgentCancellation, AgentExecution, AgentExecutionResult};
-use rustx::events::types::{AttemptOutcome, RuntimeEvent};
-use rustx::events::{RecordingEventSink, RuntimeEventSink};
-use rustx::message::types::{MessageBlock, ToolMessageBlock};
-use rustx::model::event::ModelEvent;
-use rustx::model::finish::ModelFinishReason;
 use rustx::runtime::identity::{ConversationId, ToolCallId, ToolExecutionId, ToolId};
 use rustx::runtime::inbound::ConversationInboundMailbox;
-use rustx::runtime::types::CancellationReason;
-use rustx::tools::ToolProgressCapability;
 use rustx::tools::artifacts::ArtifactStore;
-use rustx::tools::background::{
-    BackgroundDispatchOutcome, BackgroundExecutionSnapshot, BackgroundLifecycle,
-    BackgroundResources, ConversationBackgroundRegistry,
-};
-use rustx::tools::executor::{
-    ToolExecutionContext, ToolExecutionHandle, ToolExecutor, ToolRegistry,
-};
 use rustx::tools::runtime::ConversationToolRuntime;
-use rustx::tools::types::{
+use rustx::tools::workspace::Workspace;
+use rustx_events::types::{AttemptOutcome, RuntimeEvent};
+use rustx_model::event::ModelEvent;
+use rustx_transcript::message::types::{MessageBlock, ToolMessageBlock};
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::runtime::types::CancellationReason;
+use rustx_transcript::tools::deadline::ToolProgressCapability;
+use rustx_transcript::tools::types::{
     ToolCall, ToolExecutionPolicy, ToolExecutionResult, ToolExecutionStatus, ToolInvocation,
     ToolInvocationMode, ToolProgress, ToolResultContent,
 };
-use rustx::tools::workspace::Workspace;
 use support::fake::{
     FakeModel, FakeStep, FakeTool, ScriptedCall, fake_model, success_result, tool_call_events,
+};
+use {
+    rustx::agent::{AgentExecution, AgentExecutionResult},
+    rustx_host::cancellation::AgentCancellation,
+};
+use {
+    rustx::tools::background::{
+        BackgroundDispatchOutcome, BackgroundResources, ConversationBackgroundRegistry,
+    },
+    rustx_transcript::tools::background::{BackgroundExecutionSnapshot, BackgroundLifecycle},
+};
+use {
+    rustx::tools::executor::{ToolExecutionContext, ToolExecutor, ToolRegistry},
+    rustx_host::tools::ToolExecutionHandle,
 };
 
 #[derive(Debug, Clone, Copy)]
 struct FixedRuntimeClock(chrono::DateTime<chrono::Utc>);
 
-impl rustx::runtime::RuntimeClock for FixedRuntimeClock {
+impl rustx_transcript::runtime::types::RuntimeClock for FixedRuntimeClock {
     fn now(&self) -> chrono::DateTime<chrono::Utc> {
         self.0
     }
@@ -130,7 +135,7 @@ impl ToolExecutor for ControlledExecutor {
                                 deliveries: Vec::new(),
                                 status: ToolExecutionStatus::Cancelled {
                                     reason: CancellationReason::UserRequested,
-                                    phase: rustx::tools::types::ToolCancellationPhase::DuringExecution,
+                                    phase: rustx_transcript::tools::types::ToolCancellationPhase::DuringExecution,
                                 },
                                 content: Vec::new(),
                                 duration_ms: 0,
@@ -159,7 +164,7 @@ impl ToolExecutor for ControlledExecutor {
 
 fn background_invocation(tool: &str) -> ToolInvocation {
     ToolInvocation {
-        id: rustx::tools::types::ToolInvocationId::Agent {
+        id: rustx_transcript::tools::types::ToolInvocationId::Agent {
             call_id: ToolCallId::new("call-1"),
         },
         tool_id: ToolId::new(format!("tool-{tool}")),
@@ -173,21 +178,15 @@ struct BackgroundFixture {
     _dir: tempfile::TempDir,
     registry: ConversationBackgroundRegistry,
     mailbox: ConversationInboundMailbox,
-    sink: Option<RecordingEventSink>,
 }
 
 fn background_fixture(conversation_id: &str) -> BackgroundFixture {
-    background_fixture_with_sink(conversation_id, true)
-}
-
-fn background_fixture_with_sink(conversation_id: &str, with_sink: bool) -> BackgroundFixture {
     let dir = tempfile::tempdir().expect("temp dir");
     let workspace_root = dir.path().join("workspace");
     std::fs::create_dir_all(&workspace_root).expect("workspace");
     let artifacts = dir.path().join("artifacts");
     let conversation = ConversationId::new(conversation_id);
     let mailbox = ConversationInboundMailbox::new(conversation.clone());
-    let sink = with_sink.then(RecordingEventSink::new);
     let resources = BackgroundResources {
         mailbox: mailbox.clone(),
         workspace: Workspace::new(&workspace_root).expect("workspace"),
@@ -198,15 +197,11 @@ fn background_fixture_with_sink(conversation_id: &str, with_sink: bool) -> Backg
         )
         .expect("managed tool output"),
         clock: Arc::new(FixedRuntimeClock(utc("2026-08-09T12:00:00Z"))),
-        event_sink: sink
-            .clone()
-            .map(|sink| Arc::new(sink) as Arc<dyn RuntimeEventSink>),
     };
     BackgroundFixture {
         _dir: dir,
         registry: ConversationBackgroundRegistry::new(conversation, resources),
         mailbox,
-        sink,
     }
 }
 
@@ -231,7 +226,7 @@ fn cancelled() -> ToolExecutionResult {
         deliveries: Vec::new(),
         status: ToolExecutionStatus::Cancelled {
             reason: CancellationReason::UserRequested,
-            phase: rustx::tools::types::ToolCancellationPhase::DuringExecution,
+            phase: rustx_transcript::tools::types::ToolCancellationPhase::DuringExecution,
         },
         content: Vec::new(),
         duration_ms: 0,
@@ -255,7 +250,10 @@ async fn dispatch_to_terminal(fixture: &BackgroundFixture) -> ToolExecutionId {
         )
         .expect("prepare");
     let outcome = registry
-        .commit_dispatch(prepared, &rustx::runtime::CancellationSignal::new())
+        .commit_dispatch(
+            prepared,
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+        )
         .expect("dispatch commits");
     let BackgroundDispatchOutcome::Accepted { execution_id, .. } = outcome else {
         panic!("accepted");
@@ -303,7 +301,10 @@ async fn runner_cannot_begin_before_commit_gate() {
         "the runner must not begin before the commit gate"
     );
     let outcome = registry
-        .commit_dispatch(prepared, &rustx::runtime::CancellationSignal::new())
+        .commit_dispatch(
+            prepared,
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+        )
         .expect("dispatch commits");
     assert!(matches!(
         outcome,
@@ -324,7 +325,7 @@ async fn cancellation_before_ownership_commit_rolls_back() {
             rustx::tools::environment::ToolEnvironment::new(),
         )
         .expect("prepare");
-    let attempt_cancellation = rustx::runtime::CancellationSignal::new();
+    let attempt_cancellation = rustx_transcript::runtime::cancellation::CancellationSignal::new();
     attempt_cancellation.cancel();
     let outcome = registry
         .commit_dispatch(prepared, &attempt_cancellation)
@@ -362,7 +363,7 @@ async fn ownership_commit_wins_over_later_attempt_cancellation() {
             rustx::tools::environment::ToolEnvironment::new(),
         )
         .expect("prepare");
-    let attempt_cancellation = rustx::runtime::CancellationSignal::new();
+    let attempt_cancellation = rustx_transcript::runtime::cancellation::CancellationSignal::new();
     let outcome = registry
         .commit_dispatch(prepared, &attempt_cancellation)
         .expect("dispatch commits");
@@ -413,9 +414,9 @@ async fn natural_completion_wins_over_later_cancel() {
         .select_pending_batch()
         .expect("select")
         .expect("one batch");
-    assert_eq!(batch.items().len(), 1);
+    assert_eq!(batch.items.len(), 1);
     assert_eq!(
-        batch.items()[0].message().id.as_str(),
+        batch.items[0].message.id.as_str(),
         format!("background-{execution_id}-terminal"),
         "deterministic terminal message identity"
     );
@@ -451,7 +452,10 @@ async fn cancel_before_completion_wins_settlement() {
         )
         .expect("prepare");
     let outcome = registry
-        .commit_dispatch(prepared, &rustx::runtime::CancellationSignal::new())
+        .commit_dispatch(
+            prepared,
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+        )
         .expect("dispatch commits");
     let BackgroundDispatchOutcome::Accepted { execution_id, .. } = outcome else {
         panic!("accepted");
@@ -466,7 +470,7 @@ async fn cancel_before_completion_wins_settlement() {
         .select_pending_batch()
         .expect("select")
         .expect("one batch");
-    assert_eq!(batch.items().len(), 1);
+    assert_eq!(batch.items.len(), 1);
 }
 
 #[tokio::test]
@@ -482,7 +486,10 @@ async fn repeated_cancel_is_idempotent() {
         )
         .expect("prepare");
     let outcome = registry
-        .commit_dispatch(prepared, &rustx::runtime::CancellationSignal::new())
+        .commit_dispatch(
+            prepared,
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+        )
         .expect("dispatch commits");
     let BackgroundDispatchOutcome::Accepted { execution_id, .. } = outcome else {
         panic!("accepted");
@@ -512,7 +519,10 @@ async fn starting_can_be_cancelled() {
         )
         .expect("prepare");
     let outcome = registry
-        .commit_dispatch(prepared, &rustx::runtime::CancellationSignal::new())
+        .commit_dispatch(
+            prepared,
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+        )
         .expect("dispatch commits");
     let BackgroundDispatchOutcome::Accepted { execution_id, .. } = outcome else {
         panic!("accepted");
@@ -534,7 +544,7 @@ async fn starting_can_be_cancelled() {
         terminal.result.expect("result").status,
         ToolExecutionStatus::Cancelled {
             reason: CancellationReason::UserRequested,
-            phase: rustx::tools::types::ToolCancellationPhase::BeforeStart,
+            phase: rustx_transcript::tools::types::ToolCancellationPhase::BeforeStart,
         }
     );
 }
@@ -552,9 +562,9 @@ async fn one_terminal_transition_and_one_publication_only() {
         .select_pending_batch()
         .expect("select")
         .expect("one batch");
-    assert_eq!(batch.items().len(), 1);
+    assert_eq!(batch.items.len(), 1);
     assert_eq!(
-        batch.items()[0].message().id.as_str(),
+        batch.items[0].message.id.as_str(),
         format!("background-{execution_id}-terminal")
     );
     let _ = fixture
@@ -596,7 +606,10 @@ async fn background_progress_updates_the_latest_snapshot() {
         )
         .expect("prepare");
     let outcome = registry
-        .commit_dispatch(prepared, &rustx::runtime::CancellationSignal::new())
+        .commit_dispatch(
+            prepared,
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+        )
         .expect("dispatch commits");
     let BackgroundDispatchOutcome::Accepted { execution_id, .. } = outcome else {
         panic!("accepted");
@@ -612,27 +625,8 @@ async fn background_progress_updates_the_latest_snapshot() {
         }),
         "only the latest bounded progress snapshot is retained"
     );
-    let progress_events = fixture
-        .sink
-        .as_ref()
-        .expect("sink attached")
-        .events()
-        .into_iter()
-        .filter(|event| matches!(event, RuntimeEvent::ToolExecutionProgress { .. }))
-        .collect::<Vec<_>>();
-    assert_eq!(progress_events.len(), 2);
-    assert!(matches!(
-        &progress_events[0],
-        RuntimeEvent::ToolExecutionProgress {
-            tool_call_id,
-            tool_id,
-            execution_id: Some(reported),
-            progress,
-        } if tool_call_id.as_str() == "call-1"
-            && tool_id.as_str() == "tool-bash"
-            && reported == &execution_id
-            && progress.message.as_deref() == Some("compiling workspace")
-    ));
+    assert_eq!(snapshot.tool_id.as_str(), "tool-bash");
+    assert_eq!(snapshot.execution_id, execution_id);
     release.send_replace(true);
     wait_for_state(&registry, &execution_id, BackgroundLifecycle::Succeeded).await;
 }
@@ -780,7 +774,7 @@ async fn background_completion_after_attempt_terminal_does_not_alter_the_attempt
         vec![
             FakeStep::Emit(started()),
             FakeStep::Emit(ModelEvent::TextDelta {
-                block_index: rustx::message::types::ContentBlockIndex::new(0),
+                block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
                 text: "done".to_owned(),
             }),
             FakeStep::Emit(done(ModelFinishReason::Stop)),
@@ -836,9 +830,9 @@ async fn background_completion_after_attempt_terminal_does_not_alter_the_attempt
         .select_pending_batch()
         .expect("select")
         .expect("terminal batch");
-    assert_eq!(batch.items().len(), 1);
+    assert_eq!(batch.items.len(), 1);
     assert_eq!(
-        batch.items()[0].message().id.as_str(),
+        batch.items[0].message.id.as_str(),
         format!("background-{execution_id}-terminal")
     );
     assert_eq!(
@@ -885,7 +879,7 @@ async fn terminal_inbound_before_snapshot_joins_the_batch() {
         vec![
             FakeStep::Emit(started()),
             FakeStep::Emit(ModelEvent::TextDelta {
-                block_index: rustx::message::types::ContentBlockIndex::new(0),
+                block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
                 text: "done".to_owned(),
             }),
             FakeStep::Emit(done(ModelFinishReason::Stop)),
@@ -970,7 +964,10 @@ async fn job_tools_output_and_kill() {
         )
         .expect("prepare");
     let outcome = registry
-        .commit_dispatch(prepared, &rustx::runtime::CancellationSignal::new())
+        .commit_dispatch(
+            prepared,
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+        )
         .expect("dispatch commits");
     let BackgroundDispatchOutcome::Accepted { execution_id, .. } = outcome else {
         panic!("accepted");
@@ -1070,7 +1067,7 @@ fn job_control_is_never_background_dispatchable() {
 
 #[test]
 fn agent_status_background_section_rendering() {
-    use rustx::context::status::{
+    use rustx_transcript::context::status::{
         AgentStatus, AgentStatusSection, AgentStatusSectionData, AgentStatusSectionId,
         render_agent_status,
     };
@@ -1117,7 +1114,9 @@ fn agent_status_background_section_rendering() {
             AgentStatusSection {
                 id: AgentStatusSectionId::new("temporal"),
                 data: AgentStatusSectionData::Temporal {
-                    reasons: vec![rustx_types::context::status::TimeReminderReason::FirstRequest],
+                    reasons: vec![
+                        rustx_transcript::context::status::TimeReminderReason::FirstRequest,
+                    ],
                     current_time: utc("2026-08-09T12:00:00Z"),
                     timezone: None,
                 },
@@ -1125,7 +1124,7 @@ fn agent_status_background_section_rendering() {
             AgentStatusSection {
                 id: AgentStatusSectionId::new("background_execution"),
                 data: AgentStatusSectionData::BackgroundExecution {
-                    evidence: rustx_types::context::status::WorkEvidence::default(),
+                    evidence: rustx_transcript::context::status::WorkEvidence::default(),
                     executions: background,
                     omitted_count: 0,
                 },
@@ -1176,7 +1175,10 @@ async fn agent_status_active_snapshot_excludes_terminal_entries() {
         )
         .expect("prepare");
     let outcome = registry
-        .commit_dispatch(prepared, &rustx::runtime::CancellationSignal::new())
+        .commit_dispatch(
+            prepared,
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+        )
         .expect("dispatch commits");
     let BackgroundDispatchOutcome::Accepted { execution_id, .. } = outcome else {
         panic!("accepted");
@@ -1208,7 +1210,7 @@ impl rustx::agent::lifecycle::PreToolPolicy for OrderedBackgroundAdmission {
     fn evaluate<'a>(
         &'a self,
         view: &'a rustx::agent::lifecycle::PreToolView<'a>,
-        _cancellation: &'a rustx::runtime::cancellation::ExecutionCancellation,
+        _cancellation: &'a rustx_transcript::runtime::cancellation::ExecutionCancellation,
     ) -> futures_util::future::BoxFuture<
         'a,
         Result<rustx::agent::lifecycle::PreToolDecision, rustx::agent::lifecycle::LifecycleError>,
@@ -1271,7 +1273,7 @@ async fn assert_terminal_inbound_status(reverse_order: bool) {
             FakeStep::Emit(started()),
             FakeStep::ParkUntilReleased(model_release_rx),
             FakeStep::Emit(ModelEvent::TextDelta {
-                block_index: rustx::message::types::ContentBlockIndex::new(0),
+                block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
                 text: "turn two".to_owned(),
             }),
             FakeStep::Emit(done(ModelFinishReason::Stop)),
@@ -1279,7 +1281,7 @@ async fn assert_terminal_inbound_status(reverse_order: bool) {
         vec![
             FakeStep::Emit(started()),
             FakeStep::Emit(ModelEvent::TextDelta {
-                block_index: rustx::message::types::ContentBlockIndex::new(0),
+                block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
                 text: "turn three".to_owned(),
             }),
             FakeStep::Emit(done(ModelFinishReason::Stop)),
@@ -1415,9 +1417,9 @@ async fn assert_terminal_inbound_status(reverse_order: bool) {
                 Some(MessageBlock::User(user))
                     if matches!(
                         &user.kind,
-                        rustx::message::types::InboundKind::Context(
-                            rustx::message::types::ContextKind::AgentStatus(metadata)
-                        ) if metadata.contains(rustx::context::AgentStatusModuleId::Background)
+                        rustx_transcript::message::types::InboundKind::Context(
+                            rustx_transcript::message::types::ContextKind::AgentStatus(metadata)
+                        ) if metadata.contains(rustx_transcript::message::types::AgentStatusModuleId::Background)
                     )
             )
         }));
@@ -1430,13 +1432,13 @@ async fn assert_terminal_inbound_status(reverse_order: bool) {
             Some(MessageBlock::User(user))
                 if matches!(
                     &user.kind,
-                    rustx::message::types::InboundKind::Context(
-                        rustx::message::types::ContextKind::AgentStatus(metadata)
-                    ) if metadata.contains(rustx::context::AgentStatusModuleId::Background)
+                    rustx_transcript::message::types::InboundKind::Context(
+                        rustx_transcript::message::types::ContextKind::AgentStatus(metadata)
+                    ) if metadata.contains(rustx_transcript::message::types::AgentStatusModuleId::Background)
                 ) =>
             {
                 user.content.first().and_then(|content| match content {
-                    rustx::message::types::UserContentBlock::Text(text) => Some(text.text.clone()),
+                    rustx_transcript::message::types::UserContentBlock::Text(text) => Some(text.text.clone()),
                     _ => None,
                 })
             }
@@ -1467,7 +1469,7 @@ async fn assert_terminal_inbound_status(reverse_order: bool) {
         .iter()
         .find_map(|message| message.as_canonical()?.agent_status_metadata())
         .unwrap();
-    assert!(initial.contains(rustx::context::AgentStatusModuleId::Time));
+    assert!(initial.contains(rustx_transcript::message::types::AgentStatusModuleId::Time));
     assert!(
         terminal_inbound
             .messages
@@ -1506,7 +1508,7 @@ async fn foreground_tool_continuation_reuses_initial_time() {
         vec![
             FakeStep::Emit(started()),
             FakeStep::Emit(ModelEvent::TextDelta {
-                block_index: rustx::message::types::ContentBlockIndex::new(0),
+                block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
                 text: "done".to_owned(),
             }),
             FakeStep::Emit(done(ModelFinishReason::Stop)),
@@ -1546,14 +1548,14 @@ async fn foreground_tool_continuation_reuses_initial_time() {
 
 #[test]
 fn background_status_accounting() {
-    use rustx::context::engine::ContextConfig;
-    use rustx::context::status::{
+    use rustx_host::tokens::DefaultTokenEstimator;
+    use rustx_model::context::engine::ContextConfig;
+    use rustx_transcript::context::status::{
         AgentStatus, AgentStatusSection, AgentStatusSectionData, AgentStatusSectionId,
         render_agent_status,
     };
-    use rustx::context::tokens::DefaultTokenEstimator;
-    use rustx::context::{ContextEngine, TokenEstimator as _};
-    let estimator: Arc<dyn rustx::context::TokenEstimator> = Arc::new(DefaultTokenEstimator);
+    use {rustx::context::ContextEngine, rustx_host::tokens::TokenEstimator as _};
+    let estimator: Arc<dyn rustx_host::tokens::TokenEstimator> = Arc::new(DefaultTokenEstimator);
     let engine = ContextEngine::new(
         ContextConfig {
             context_window_tokens: 10_000,
@@ -1570,7 +1572,9 @@ fn background_status_accounting() {
             AgentStatusSection {
                 id: AgentStatusSectionId::new("temporal"),
                 data: AgentStatusSectionData::Temporal {
-                    reasons: vec![rustx_types::context::status::TimeReminderReason::FirstRequest],
+                    reasons: vec![
+                        rustx_transcript::context::status::TimeReminderReason::FirstRequest,
+                    ],
                     current_time: utc("2026-08-09T12:00:00Z"),
                     timezone: None,
                 },
@@ -1578,7 +1582,7 @@ fn background_status_accounting() {
             AgentStatusSection {
                 id: AgentStatusSectionId::new("background_execution"),
                 data: AgentStatusSectionData::BackgroundExecution {
-                    evidence: rustx_types::context::status::WorkEvidence::default(),
+                    evidence: rustx_transcript::context::status::WorkEvidence::default(),
                     executions: vec![BackgroundExecutionSnapshot {
                         job_id: crate::runtime::identity::JobId::new(1003).unwrap(),
                         bash: None,
@@ -1597,14 +1601,14 @@ fn background_status_accounting() {
         ],
     });
     let with_status = engine.build_projection_input(
-        rustx::conversation::SurfaceRevision::INITIAL,
+        rustx_session::working_set::SurfaceRevision::INITIAL,
         vec![].into(),
         &[],
         None,
         &rendered,
     );
     let without_status = engine.build_projection_input(
-        rustx::conversation::SurfaceRevision::INITIAL,
+        rustx_session::working_set::SurfaceRevision::INITIAL,
         vec![].into(),
         &[],
         None,
@@ -1615,7 +1619,7 @@ fn background_status_accounting() {
         without_status.fingerprint(),
         "the background section changes the projection fingerprint"
     );
-    let tools: Vec<rustx::tools::types::ModelToolDefinition> = Vec::new();
+    let tools: Vec<rustx_transcript::tools::types::ModelToolDefinition> = Vec::new();
     let estimator = DefaultTokenEstimator;
     assert!(
         estimator.estimate_selected(
@@ -1661,9 +1665,9 @@ impl ToolExecutor for SettlementOnlyExecutor {
                 context.cancellation.cancelled().await;
                 match result.status {
                     ToolExecutionStatus::OutcomeUnknown { detail } => {
-                        rustx::tools::executor::ToolSettlement::Unconfirmed { detail }
+                        rustx_host::tools::ToolSettlement::Unconfirmed { detail }
                     }
-                    _ => rustx::tools::executor::ToolSettlement::Confirmed(result),
+                    _ => rustx_host::tools::ToolSettlement::Confirmed(result),
                 }
             }),
         )
@@ -1675,83 +1679,81 @@ impl ToolExecutor for SettlementOnlyExecutor {
 
 #[tokio::test]
 async fn issue206_background_consumes_typed_settlement_without_completion() {
-    for with_sink in [false, true] {
-        for (status, expected) in [
-            (ToolExecutionStatus::Success, BackgroundLifecycle::Succeeded),
-            (
-                ToolExecutionStatus::Failed {
-                    error: "timeout cancelled aborted".into(),
-                },
-                BackgroundLifecycle::Failed,
-            ),
-            (
-                ToolExecutionStatus::Denied {
-                    reason: "policy".into(),
-                },
-                BackgroundLifecycle::Denied,
-            ),
-            (cancelled().status, BackgroundLifecycle::Cancelled),
-            (ToolExecutionStatus::TimedOut, BackgroundLifecycle::TimedOut),
-            (
-                ToolExecutionStatus::OutcomeUnknown {
-                    detail: "dispatched external effect".into(),
-                },
-                BackgroundLifecycle::OutcomeUnknown,
-            ),
-        ] {
-            let fixture = background_fixture_with_sink(
-                "conv_1dd9f9ed-fd1d-725a-891a-4defef22e7c3",
-                with_sink,
-            );
-            let (started, mut started_rx) = tokio::sync::watch::channel(false);
-            let mut result = success();
-            result.status = status;
-            let executor: Arc<dyn ToolExecutor> = Arc::new(SettlementOnlyExecutor {
-                started,
-                result: result.clone(),
-            });
-            let prepared = fixture
-                .registry
-                .prepare_dispatch(
-                    &background_invocation("probe"),
-                    &executor,
-                    rustx::tools::environment::ToolEnvironment::new(),
-                )
-                .expect("prepare");
-            let BackgroundDispatchOutcome::Accepted { execution_id, .. } = fixture
-                .registry
-                .commit_dispatch(prepared, &rustx::runtime::CancellationSignal::new())
-                .expect("commit")
-            else {
-                panic!("accepted");
-            };
-            await_background_started(&mut started_rx, "split completion started").await;
-            let _ = fixture.registry.cancel(&execution_id);
-            let _ = fixture.registry.cancel(&execution_id);
-            let terminal = tokio::time::timeout(
-                Duration::from_secs(5),
-                fixture.registry.wait_until_terminal(&execution_id),
+    for (status, expected) in [
+        (ToolExecutionStatus::Success, BackgroundLifecycle::Succeeded),
+        (
+            ToolExecutionStatus::Failed {
+                error: "timeout cancelled aborted".into(),
+            },
+            BackgroundLifecycle::Failed,
+        ),
+        (
+            ToolExecutionStatus::Denied {
+                reason: "policy".into(),
+            },
+            BackgroundLifecycle::Denied,
+        ),
+        (cancelled().status, BackgroundLifecycle::Cancelled),
+        (ToolExecutionStatus::TimedOut, BackgroundLifecycle::TimedOut),
+        (
+            ToolExecutionStatus::OutcomeUnknown {
+                detail: "dispatched external effect".into(),
+            },
+            BackgroundLifecycle::OutcomeUnknown,
+        ),
+    ] {
+        let fixture = background_fixture("conv_1dd9f9ed-fd1d-725a-891a-4defef22e7c3");
+        let (started, mut started_rx) = tokio::sync::watch::channel(false);
+        let mut result = success();
+        result.status = status;
+        let executor: Arc<dyn ToolExecutor> = Arc::new(SettlementOnlyExecutor {
+            started,
+            result: result.clone(),
+        });
+        let prepared = fixture
+            .registry
+            .prepare_dispatch(
+                &background_invocation("probe"),
+                &executor,
+                rustx::tools::environment::ToolEnvironment::new(),
             )
-            .await
-            .expect("settlement does not await completion")
-            .expect("terminal snapshot");
-            assert_eq!(terminal.state, expected);
-            assert_eq!(
-                terminal.result.as_ref().expect("typed result").status,
-                result.status
-            );
-            fixture.registry.finish(&execution_id, &success());
-            let _ = fixture.registry.cancel(&execution_id);
-            assert_eq!(fixture.registry.snapshot(&execution_id), Some(terminal));
-            let batch = fixture
-                .mailbox
-                .select_pending_batch()
-                .expect("mailbox")
-                .expect("terminal inbound");
-            assert_eq!(batch.items().len(), 1, "one absorbing terminal publication");
-            let json = serde_json::to_string(batch.items()[0].message()).expect("terminal JSON");
-            assert!(json.contains(expected.name()));
-        }
+            .expect("prepare");
+        let BackgroundDispatchOutcome::Accepted { execution_id, .. } = fixture
+            .registry
+            .commit_dispatch(
+                prepared,
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+            )
+            .expect("commit")
+        else {
+            panic!("accepted");
+        };
+        await_background_started(&mut started_rx, "split completion started").await;
+        let _ = fixture.registry.cancel(&execution_id);
+        let _ = fixture.registry.cancel(&execution_id);
+        let terminal = tokio::time::timeout(
+            Duration::from_secs(5),
+            fixture.registry.wait_until_terminal(&execution_id),
+        )
+        .await
+        .expect("settlement does not await completion")
+        .expect("terminal snapshot");
+        assert_eq!(terminal.state, expected);
+        assert_eq!(
+            terminal.result.as_ref().expect("typed result").status,
+            result.status
+        );
+        fixture.registry.finish(&execution_id, &success());
+        let _ = fixture.registry.cancel(&execution_id);
+        assert_eq!(fixture.registry.snapshot(&execution_id), Some(terminal));
+        let batch = fixture
+            .mailbox
+            .select_pending_batch()
+            .expect("mailbox")
+            .expect("terminal inbound");
+        assert_eq!(batch.items.len(), 1, "one absorbing terminal publication");
+        let json = serde_json::to_string(&batch.items[0].message).expect("terminal JSON");
+        assert!(json.contains(expected.name()));
     }
 }
 
@@ -1786,7 +1788,10 @@ async fn issue206_background_panic_keeps_registry_settlement_authority() {
         .expect("prepare");
     let BackgroundDispatchOutcome::Accepted { execution_id, .. } = fixture
         .registry
-        .commit_dispatch(prepared, &rustx::runtime::CancellationSignal::new())
+        .commit_dispatch(
+            prepared,
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+        )
         .expect("commit")
     else {
         panic!("accepted");
@@ -1801,7 +1806,7 @@ async fn issue206_background_panic_keeps_registry_settlement_authority() {
     assert_eq!(terminal.state, BackgroundLifecycle::OutcomeUnknown);
     assert_eq!(
         fixture.registry.active_snapshot(),
-        [] as [crate::tools::background::BackgroundExecutionSnapshot; 0]
+        [] as [rustx_transcript::tools::background::BackgroundExecutionSnapshot; 0]
     );
     fixture.registry.finish(&execution_id, &success());
     assert_eq!(fixture.registry.snapshot(&execution_id), Some(terminal));
@@ -1811,7 +1816,7 @@ async fn issue206_background_panic_keeps_registry_settlement_authority() {
             .select_pending_batch()
             .expect("mailbox")
             .expect("terminal inbound")
-            .items()
+            .items
             .len(),
         1
     );
@@ -1833,7 +1838,10 @@ async fn bash_presentation_survives_background_start_and_terminal_snapshot() {
         )
         .unwrap();
     let BackgroundDispatchOutcome::Accepted { execution_id, .. } = registry
-        .commit_dispatch(prepared, &rustx::runtime::CancellationSignal::new())
+        .commit_dispatch(
+            prepared,
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+        )
         .unwrap()
     else {
         panic!("accepted")

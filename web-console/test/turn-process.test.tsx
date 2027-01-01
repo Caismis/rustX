@@ -1,13 +1,13 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { TurnProcessView, RuntimeClientTranscriptEntry } from '../../protocol/app-server/v108';
+import type { TurnProcessView, ViewTranscriptEntry } from '../../protocol/app-server/v109';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { isFinalTurnMessage, turnProcesses } from '../src/bindings/turn-process';
 import { snapshot } from './fixture';
 afterEach(cleanup);
 const process = (attempt = 'a', final = 'final'): TurnProcessView => ({attempt_id_source:null, conversation_id: 'c', attempt_id: attempt, final_message_locator:null,final_message_id_deferred:false,final_message_id_source:null,final_message_id: final, outcome: 'completed', control_cursor: '1', message_count: 2, tool_call_count: 0 });
-const row = (id: string, owner?: TurnProcessView, reasoning = false): RuntimeClientTranscriptEntry => ({ cursor: id, turn_process: owner, item: { type: 'message', message: { role: 'assistant', id, content: [...(reasoning ? [{ type: 'reasoning' as const, text: `Thought ${id}` }] : []), { type: 'text', text: `Answer ${id}` }] } } });
-const user: RuntimeClientTranscriptEntry = { cursor: 'u', item: { type: 'message', message: { role: 'user', id: 'u', source: 'human', content: [{ type: 'text', text: 'steering' }] } } };
+const row = (id: string, owner?: TurnProcessView, reasoning = false): ViewTranscriptEntry => ({ cursor: id, turn_process: owner, item: { type: 'message', message: { role: 'assistant', id, content: [...(reasoning ? [{ type: 'reasoning' as const, text: `Thought ${id}` }] : []), { type: 'text', text: `Answer ${id}` }] } } });
+const user: ViewTranscriptEntry = { cursor: 'u', item: { type: 'message', message: { role: 'user', id: 'u', source: 'human', content: [{ type: 'text', text: 'steering' }] } } };
 it('folds only native completed membership across steering and interleaved Attempts, leaving final and live work visible', () => {
   const entries = [row('first', process(), true), user, row('live', undefined, true), row('second', process(), true), row('final', process(), true)];
   const before = JSON.stringify(entries);
@@ -56,7 +56,7 @@ it.each([0, 1, 3])('counts %i exact native tool occurrences, not result bodies o
   expect([...groups.groups.values()][0].tools).toBe(count);
 });
 it('a page beginning at a suppressed Tool result retains a reachable process disclosure and final answer', () => {
-  const result: RuntimeClientTranscriptEntry = { cursor: 'result', turn_process: process(), item: { type: 'message', message: { role: 'tool', id: 'result', occurrence: { assistant_message_id: 'earlier-call', block_index: 0 }, tool_call_id: 'call', tool_id: 'bash', result: { status: { type: 'success' }, duration_ms: "1", content: [] } } } };
+  const result: ViewTranscriptEntry = { cursor: 'result', turn_process: process(), item: { type: 'message', message: { role: 'tool', id: 'result', occurrence: { assistant_message_id: 'earlier-call', block_index: 0 }, tool_call_id: 'call', tool_id: 'bash', result: { status: { type: 'success' }, duration_ms: "1", content: [] } } } };
   render(<AgentTranscript snapshot={{ ...snapshot(), transcript: { entries: [result, row('final', process())] } }}/>);
   expect(screen.getByRole('button', { name: 'Worked' })).toBeTruthy();
   expect(screen.getByText('Answer final').closest('[hidden]')).toBeNull();
@@ -115,9 +115,9 @@ it.each(['failed', 'cancelled', 'timed_out', 'limit_exceeded'] as const)('native
   const first = row('reasoning-and-call', owner, true); first.cursor = '2';
   if (first.item.type === 'message' && first.item.message.role === 'assistant') first.item.message.content.push({ type: 'tool_call', id: 'call', tool_id: 'bash', name: 'bash', arguments: { command: 'pwd' } });
   first.tool_calls = [{committed_result_deferred:false,occurrence:{locator:{type:'by_message_id' as const,message_id:'reasoning-and-call'},block_index:2},assembly_complete:true, message_id: 'reasoning-and-call', block_index: 2, call_id: 'call', tool_id: 'bash', name: 'bash', state: { type: 'assembled', arguments: "{\"command\":\"pwd\"}" } }];
-  const result: RuntimeClientTranscriptEntry = { cursor: '3', turn_process: owner, item: { type: 'message', message: { role: 'tool', id: 'result', occurrence: { assistant_message_id: 'reasoning-and-call', block_index: 2 }, tool_call_id: 'call', tool_id: 'bash', result: { status: { type: 'success' }, duration_ms: "1", content: [] } } } };
+  const result: ViewTranscriptEntry = { cursor: '3', turn_process: owner, item: { type: 'message', message: { role: 'tool', id: 'result', occurrence: { assistant_message_id: 'reasoning-and-call', block_index: 2 }, tool_call_id: 'call', tool_id: 'bash', result: { status: { type: 'success' }, duration_ms: "1", content: [] } } } };
   const intermediate = row('intermediate', owner); intermediate.cursor = '4';
-  const terminal: RuntimeClientTranscriptEntry = { cursor: '5', turn_process: owner, item: { type: 'attempt_terminal', turn: owner } };
+  const terminal: ViewTranscriptEntry = { cursor: '5', turn_process: owner, item: { type: 'attempt_terminal', turn: owner } };
   const label = outcome === 'cancelled' ? 'Cancelled' : 'Failed';
   const state = { ...snapshot(), conversation_id: 'c' };
   const ui = render(<AgentTranscript snapshot={{ ...state, transcript: { entries: [terminal] } }}/>);
@@ -143,7 +143,7 @@ it.each(['failed', 'cancelled', 'timed_out', 'limit_exceeded'] as const)('native
   expect(screen.getByText('Answer reasoning-and-call').closest('[data-chat-turn-owner]')?.getAttribute('data-chat-turn-owner')).toBe(`turn:${identity}`);
   fireEvent.click(control);
   expect(screen.getByText('Answer intermediate').closest('[hidden]')).toBeNull();
-  const reconstructed = JSON.parse(JSON.stringify([first, result, intermediate, terminal])) as RuntimeClientTranscriptEntry[];
+  const reconstructed = JSON.parse(JSON.stringify([first, result, intermediate, terminal])) as ViewTranscriptEntry[];
   const later = row('later', { ...process('later', 'later'), control_cursor: '6' }); later.cursor = '6';
   ui.rerender(<AgentTranscript snapshot={{ ...state, transcript: { entries: [...reconstructed, later] } }}/>);
   expect(screen.getByRole('button', { name: label })).toBe(control);
@@ -181,7 +181,7 @@ it('a settled Turn first shown from its canonical head folds behind its disclosu
   const owner = { ...process('image', 'final'), tool_call_count: 1 };
   const call = { role: 'assistant' as const, id: 'call', content: [{ type: 'reasoning' as const, text: 'Thought call' }, { type: 'text' as const, text: 'Answer call' }] };
   const final = { role: 'assistant' as const, id: 'final', content: [{ type: 'text' as const, text: 'Answer final' }] };
-  const descriptor = (message: typeof call): import('../../protocol/app-server/v108').RuntimeClientMessageDescriptor => ({
+  const descriptor = (message: typeof call): import('../../protocol/app-server/v109').ViewMessageDescriptor => ({
     identity: message.id, locator: { type: 'by_message_id', message_id: message.id }, role: 'assistant', kind: 'message', block_count: String(message.content.length),
     tool_call_count: '0', tool_calls: [], turn_process: owner, completed_response: null, content: [], collections: [] });
   const state = { ...snapshot(), conversation_id: 'c', messages: [call, final] };
@@ -204,9 +204,9 @@ it('a settled Turn first shown from its canonical head folds behind its disclosu
 
 it('folds an actionable subagent report in the process without creating a human steering break', () => {
   const owner = process();
-  const first: RuntimeClientTranscriptEntry = { cursor: '1', turn_process: owner, item: { type: 'message',
+  const first: ViewTranscriptEntry = { cursor: '1', turn_process: owner, item: { type: 'message',
     message: { role: 'assistant', id: 'start', content: [{ type: 'reasoning', text: 'Waiting' }] } } };
-  const report: RuntimeClientTranscriptEntry = { cursor: '2', inbound: { trigger: 'actionable', followup: false },
+  const report: ViewTranscriptEntry = { cursor: '2', inbound: { trigger: 'actionable', followup: false },
     item: { type: 'message', message: { role: 'user', id: 'report', source: { agent: { agent_id: 'reviewer' } },
       content: [{ type: 'text', text: 'Review failed' }] } } };
   const entries = [first, report, row('final', owner, true)];
@@ -221,7 +221,7 @@ it('folds an actionable subagent report in the process without creating a human 
 
 it('keeps live steps inline and adds a single turn disclosure on completion', () => {
   const owner = { ...process(), outcome: 'running' as const };
-  const frame = (entries: RuntimeClientTranscriptEntry[]) => <AgentTranscript snapshot={{ ...snapshot(), conversation_id: 'c', transcript: { entries } }}/>;
+  const frame = (entries: ViewTranscriptEntry[]) => <AgentTranscript snapshot={{ ...snapshot(), conversation_id: 'c', transcript: { entries } }}/>;
   const ui = render(frame([row('1', owner, true)]));
   expect(ui.container.querySelector('[data-turn-process]')).toBeNull();
   ui.rerender(frame([row('1', owner, true), row('2', owner, true)]));

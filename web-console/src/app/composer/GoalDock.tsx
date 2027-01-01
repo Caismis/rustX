@@ -6,7 +6,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Menu } from '../../presentation/primitives/Menu';
 import { Modal } from '../../presentation/primitives/Modal';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import type { GoalMutation, GoalRef, RuntimeClientGoalSnapshot } from '../../../../protocol/app-server/v108';
+import type { GoalMutation, GoalRef, ViewGoalSnapshot } from '../../../../protocol/app-server/v109';
 import type { GoalDockState } from '../../bindings/composer-context';
 import type { GoalControlOutcome } from '../../client/contracts';
 import {
@@ -43,7 +43,7 @@ export function GoalDock({ state, observation, disabled, mutate, loadObjective }
   loadObjective?: (expected: GoalRef) => Promise<string>;
 }) {
   const tx = useTranslation();
-  const STATUS: Record<RuntimeClientGoalSnapshot['phase'], string> = {
+  const STATUS: Record<ViewGoalSnapshot['phase'], string> = {
   active: tx('agent:copy.active'), paused: tx('agent:copy.paused'), blocked: tx('agent:copy.blocked'), complete: tx('agent:copy.complete'),
 };
   const AWAITING: Record<Awaiting['kind'], string> = {

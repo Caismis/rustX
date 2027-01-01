@@ -51,7 +51,7 @@ use sha2::Digest;
 
 use crate::runtime::identity::McpServerId;
 use crate::tools::mcp::{McpServerBinding, McpTransportConfig};
-use crate::tools::types::ToolInvocationPolicy;
+use rustx_transcript::tools::types::ToolInvocationPolicy;
 
 #[cfg(any(test, feature = "test-support"))]
 mod fixture_store;
@@ -94,11 +94,11 @@ pub const REQUIREMENTS_FILE: &str = "requirements.txt";
 /// Optional package-local resource permission document.
 ///
 /// Same authoring shape as an MCP server permissions document: a source-default
-/// [`ResourcePermissionSet`](crate::runtime::permission::ResourcePermissionSet) under `permissions`, plus exact-tool exceptions
+/// [`ResourcePermissionSet`](rustx_declarations::runtime::permission::resource::ResourcePermissionSet) under `permissions`, plus exact-tool exceptions
 /// under `tools.<name>.permissions`. Absent means product/matrix defaults.
 pub const PERMISSIONS_FILE: &str = "permissions.toml";
 
-pub use rustx_types::tools::python::PythonToolError;
+use rustx_declarations::tools::python::PythonToolError;
 
 /// Package-local permission authoring document (`permissions.toml`).
 ///
@@ -110,7 +110,8 @@ pub use rustx_types::tools::python::PythonToolError;
 pub struct ManagedPythonPermissionsDocument {
     /// Source-default three-mode permission object.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
+    pub permissions:
+        Option<rustx_declarations::runtime::permission::resource::ResourcePermissionSet>,
     /// Exact-tool permission exceptions keyed by remote tool name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tools: BTreeMap<String, crate::local_runtime::config::McpToolPermissionDocument>,
@@ -126,8 +127,9 @@ pub struct PythonToolPackage {
     source_digest: String,
     pub(crate) watch_directories: Option<Vec<PathBuf>>,
     requirements: Vec<String>,
-    permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
-    tool_permissions: BTreeMap<String, crate::runtime::permission::ResourcePermissionSet>,
+    permissions: Option<rustx_declarations::runtime::permission::resource::ResourcePermissionSet>,
+    tool_permissions:
+        BTreeMap<String, rustx_declarations::runtime::permission::resource::ResourcePermissionSet>,
 }
 
 #[derive(Debug, Clone)]
@@ -178,7 +180,11 @@ impl ClientSource {
         endpoint: &Arc<crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint>,
         scope: rustx_execution_protocol::mcp::PythonSourceScope,
     ) -> Result<Arc<Self>, PythonToolError> {
-        let unavailable = || PythonToolError::Storage("Client source authority unavailable".into());
+        let unavailable = || {
+            rustx_declarations::tools::python::PythonToolError::Storage(
+                "Client source authority unavailable".into(),
+            )
+        };
         Ok(Arc::new(Self {
             runtime: tokio::runtime::Handle::try_current().map_err(|_| unavailable())?,
             endpoint: endpoint.clone(),
@@ -193,7 +199,7 @@ impl ClientSource {
 
     async fn prepare(
         &self,
-        cancellation: &crate::runtime::CancellationSignal,
+        cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
     ) -> Result<(), String> {
         use rustx_execution_protocol::{
             ReadError,
@@ -250,24 +256,25 @@ impl PythonSource {
         &self,
         relative: &Path,
         destination: &Path,
-        cancellation: &crate::runtime::CancellationSignal,
+        cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
     ) -> Result<(), PythonToolError> {
         use std::os::unix::fs::FileExt;
-        let (offset, length, permissions) = self
-            .entries
-            .get(relative)
-            .ok_or_else(|| PythonToolError::Storage("unknown captured Python file".into()))?;
-        std::fs::create_dir_all(
-            destination
-                .parent()
-                .ok_or_else(|| PythonToolError::Storage("destination has no parent".into()))?,
-        )
+        let (offset, length, permissions) = self.entries.get(relative).ok_or_else(|| {
+            rustx_declarations::tools::python::PythonToolError::Storage(
+                "unknown captured Python file".into(),
+            )
+        })?;
+        std::fs::create_dir_all(destination.parent().ok_or_else(|| {
+            rustx_declarations::tools::python::PythonToolError::Storage(
+                "destination has no parent".into(),
+            )
+        })?)
         .map_err(io_error)?;
         let mut output = std::fs::File::create_new(destination).map_err(io_error)?;
         let mut copied = 0;
-        let mut buffer = vec![0; crate::package_io::CHUNK_BYTES];
+        let mut buffer = vec![0; rustx_packages::package_io::CHUNK_BYTES];
         while copied < *length {
-            crate::package_io::check_cancelled(cancellation).map_err(io_error)?;
+            rustx_packages::package_io::check_cancelled(cancellation).map_err(io_error)?;
             let count =
                 usize::try_from((*length - copied).min(buffer.len() as u64)).map_err(io_error)?;
             let read = self
@@ -275,7 +282,7 @@ impl PythonSource {
                 .read_at(&mut buffer[..count], offset + copied)
                 .map_err(io_error)?;
             if read == 0 {
-                return Err(PythonToolError::Storage(
+                return Err(rustx_declarations::tools::python::PythonToolError::Storage(
                     "captured Python file was truncated".into(),
                 ));
             }
@@ -285,7 +292,7 @@ impl PythonSource {
         output
             .set_permissions(permissions.clone())
             .map_err(io_error)?;
-        crate::package_io::check_cancelled(cancellation).map_err(io_error)
+        rustx_packages::package_io::check_cancelled(cancellation).map_err(io_error)
     }
 }
 
@@ -293,16 +300,20 @@ impl PythonToolPackage {
     #[cfg(not(test))]
     pub(crate) fn inspect_authoring(root: &Path, name: &str) -> Result<Self, PythonToolError> {
         validate_identifier(name)?;
-        let directory = crate::package_io::PackageDirectory::open(root).map_err(io_error)?;
+        let directory =
+            rustx_packages::package_io::PackageDirectory::open(root).map_err(io_error)?;
         for required in [SERVER_FILE, REQUIREMENTS_FILE] {
             directory.file(Path::new(required)).map_err(|_| {
-                PythonToolError::InvalidPackage(format!(
+                rustx_declarations::tools::python::PythonToolError::InvalidPackage(format!(
                     "package {name:?} has no readable {required}"
                 ))
             })?;
         }
         let (permissions, tool_permissions) = match directory.file(Path::new(PERMISSIONS_FILE)) {
-            Ok(_) => parse_permissions_document(root, &PythonToolError::InvalidPackage)?,
+            Ok(_) => parse_permissions_document(
+                root,
+                &rustx_declarations::tools::python::PythonToolError::InvalidPackage,
+            )?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (None, BTreeMap::new()),
             Err(error) => return Err(io_error(error)),
         };
@@ -331,7 +342,9 @@ impl PythonToolPackage {
         let (permissions, tool_permissions) = permissions.map_or_else(
             || Ok((None, BTreeMap::new())),
             |bytes| {
-                parse_permissions_bytes(bytes, &|reason| PythonToolError::InvalidPackage(reason))
+                parse_permissions_bytes(bytes, &|reason| {
+                    rustx_declarations::tools::python::PythonToolError::InvalidPackage(reason)
+                })
             },
         )?;
         Ok(Self {
@@ -376,7 +389,7 @@ impl PythonToolPackage {
 
     pub(crate) async fn prepare_on_client(
         &self,
-        cancellation: &crate::runtime::CancellationSignal,
+        cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
     ) -> Option<Result<McpServerBinding, String>> {
         let PackageSource::Client(owner) = &self.source else {
             return None;
@@ -451,14 +464,17 @@ impl PythonToolPackage {
     /// Source-default three-mode permission object authored in
     /// [`PERMISSIONS_FILE`], when present.
     #[must_use]
-    pub const fn permissions(&self) -> Option<crate::runtime::permission::ResourcePermissionSet> {
+    pub const fn permissions(
+        &self,
+    ) -> Option<rustx_declarations::runtime::permission::resource::ResourcePermissionSet> {
         self.permissions
     }
     /// Exact-tool permission exceptions authored in [`PERMISSIONS_FILE`].
     #[must_use]
     pub fn tool_permissions(
         &self,
-    ) -> &BTreeMap<String, crate::runtime::permission::ResourcePermissionSet> {
+    ) -> &BTreeMap<String, rustx_declarations::runtime::permission::resource::ResourcePermissionSet>
+    {
         &self.tool_permissions
     }
 }
@@ -490,15 +506,18 @@ thread_local! {
 pub(crate) fn discover_package(
     root: &Path,
     name: &str,
-    cancellation: &crate::runtime::CancellationSignal,
+    cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
 ) -> Result<PythonToolPackage, PythonToolError> {
     #[cfg(test)]
     PACKAGE_PARSE_COUNT.with(|count| count.set(count.get() + 1));
     let invalid = |message: String| {
-        PythonToolError::InvalidPackage(format!("package {name:?} ({}): {message}", root.display()))
+        rustx_declarations::tools::python::PythonToolError::InvalidPackage(format!(
+            "package {name:?} ({}): {message}",
+            root.display()
+        ))
     };
     let requirements_error = |error| match error {
-        PythonToolError::InvalidPackage(message) => {
+        rustx_declarations::tools::python::PythonToolError::InvalidPackage(message) => {
             invalid(format!("{REQUIREMENTS_FILE}: {message}"))
         }
         other => other,
@@ -514,7 +533,9 @@ pub(crate) fn discover_package(
         return Err(invalid("package entry is not a directory".to_owned()));
     }
     validate_identifier(name).map_err(|error| match error {
-        PythonToolError::InvalidPackage(message) => invalid(message),
+        rustx_declarations::tools::python::PythonToolError::InvalidPackage(message) => {
+            invalid(message)
+        }
         other => other,
     })?;
     let mut files = collect_files(root, cancellation)?;
@@ -554,8 +575,8 @@ fn take_permissions_document(
     invalid: &impl Fn(String) -> PythonToolError,
 ) -> Result<
     (
-        Option<crate::runtime::permission::ResourcePermissionSet>,
-        BTreeMap<String, crate::runtime::permission::ResourcePermissionSet>,
+        Option<rustx_declarations::runtime::permission::resource::ResourcePermissionSet>,
+        BTreeMap<String, rustx_declarations::runtime::permission::resource::ResourcePermissionSet>,
     ),
     PythonToolError,
 > {
@@ -570,11 +591,11 @@ fn take_permissions_document(
 fn capture_package_source(
     root: &Path,
     files: &[PathBuf],
-    cancellation: &crate::runtime::CancellationSignal,
+    cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
     requirements_error: impl Fn(PythonToolError) -> PythonToolError,
 ) -> Result<(PythonSource, String, Vec<String>), PythonToolError> {
     let mut source_file = tempfile::tempfile().map_err(io_error)?;
-    let directory = crate::package_io::PackageDirectory::open(root).map_err(io_error)?;
+    let directory = rustx_packages::package_io::PackageDirectory::open(root).map_err(io_error)?;
     let mut hash = sha2::Sha256::new();
     hash.update(b"rustx:managed-python-source:v2\0");
     let mut entries = BTreeMap::new();
@@ -588,20 +609,21 @@ fn capture_package_source(
         let name = path.as_os_str().as_encoded_bytes();
         hash.update((name.len() as u64).to_be_bytes());
         hash.update(name);
-        let evidence = crate::package_io::stream(&directory, path, cancellation, |bytes| {
-            source_file.write_all(bytes)?;
-            if path == Path::new(REQUIREMENTS_FILE)
-                && let Err(message) = requirements.push(bytes, &source_file)
-            {
-                parsing_error = Some(message);
-                return Err(std::io::Error::other("invalid requirements"));
-            }
-            Ok(())
-        })
-        .map_err(|error| match parsing_error {
-            Some(error) => requirements_error(error),
-            None => io_error(error),
-        })?;
+        let evidence =
+            rustx_packages::package_io::stream(&directory, path, cancellation, |bytes| {
+                source_file.write_all(bytes)?;
+                if path == Path::new(REQUIREMENTS_FILE)
+                    && let Err(message) = requirements.push(bytes, &source_file)
+                {
+                    parsing_error = Some(message);
+                    return Err(std::io::Error::other("invalid requirements"));
+                }
+                Ok(())
+            })
+            .map_err(|error| match parsing_error {
+                Some(error) => requirements_error(error),
+                None => io_error(error),
+            })?;
         hash.update(evidence.metadata.len().to_be_bytes());
         hash.update(evidence.digest);
         let metadata = evidence.metadata;
@@ -609,9 +631,11 @@ fn capture_package_source(
             path.clone(),
             (offset, metadata.len(), metadata.permissions()),
         );
-        offset = offset
-            .checked_add(metadata.len())
-            .ok_or_else(|| PythonToolError::Storage("captured package length overflow".into()))?;
+        offset = offset.checked_add(metadata.len()).ok_or_else(|| {
+            rustx_declarations::tools::python::PythonToolError::Storage(
+                "captured package length overflow".into(),
+            )
+        })?;
     }
     let source_digest = format!("sha256:{}", hex_digest(&hash.finalize()));
     let source = PythonSource {
@@ -643,8 +667,8 @@ fn parse_permissions_document(
     invalid: &impl Fn(String) -> PythonToolError,
 ) -> Result<
     (
-        Option<crate::runtime::permission::ResourcePermissionSet>,
-        BTreeMap<String, crate::runtime::permission::ResourcePermissionSet>,
+        Option<rustx_declarations::runtime::permission::resource::ResourcePermissionSet>,
+        BTreeMap<String, rustx_declarations::runtime::permission::resource::ResourcePermissionSet>,
     ),
     PythonToolError,
 > {
@@ -662,8 +686,8 @@ fn parse_permissions_bytes(
     invalid: &impl Fn(String) -> PythonToolError,
 ) -> Result<
     (
-        Option<crate::runtime::permission::ResourcePermissionSet>,
-        BTreeMap<String, crate::runtime::permission::ResourcePermissionSet>,
+        Option<rustx_declarations::runtime::permission::resource::ResourcePermissionSet>,
+        BTreeMap<String, rustx_declarations::runtime::permission::resource::ResourcePermissionSet>,
     ),
     PythonToolError,
 > {
@@ -680,44 +704,50 @@ fn parse_permissions_bytes(
 #[cfg(any(test, feature = "test-support"))]
 fn collect_files(
     root: &Path,
-    cancellation: &crate::runtime::CancellationSignal,
+    cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
 ) -> Result<Vec<PathBuf>, PythonToolError> {
     fn walk(
-        directory: &crate::package_io::PackageDirectory,
+        directory: &rustx_packages::package_io::PackageDirectory,
         prefix: &Path,
         files: &mut Vec<PathBuf>,
         remaining: &mut usize,
         depth: usize,
-        cancellation: &crate::runtime::CancellationSignal,
+        cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
     ) -> Result<(), PythonToolError> {
-        crate::package_io::check_cancelled(cancellation).map_err(io_error)?;
+        rustx_packages::package_io::check_cancelled(cancellation).map_err(io_error)?;
         if depth > 64 {
-            return Err(PythonToolError::InvalidPackage(
-                "package nesting exceeds 64".into(),
-            ));
+            return Err(
+                rustx_declarations::tools::python::PythonToolError::InvalidPackage(
+                    "package nesting exceeds 64".into(),
+                ),
+            );
         }
         for name in directory.names(1024).map_err(io_error)? {
             *remaining = remaining.checked_sub(1).ok_or_else(|| {
-                PythonToolError::InvalidPackage("package exceeds 4096 entries".into())
+                rustx_declarations::tools::python::PythonToolError::InvalidPackage(
+                    "package exceeds 4096 entries".into(),
+                )
             })?;
             let path = prefix.join(&name);
             if path.to_str().is_none() {
-                return Err(PythonToolError::InvalidPackage(
-                    "package paths must be valid UTF-8".into(),
-                ));
+                return Err(
+                    rustx_declarations::tools::python::PythonToolError::InvalidPackage(
+                        "package paths must be valid UTF-8".into(),
+                    ),
+                );
             }
             if let Ok(child) = directory.child(name.as_os_str()) {
                 walk(&child, &path, files, remaining, depth + 1, cancellation)?;
             } else {
                 // Includes symlinks, FIFOs and unsupported entry kinds: the
                 // opened descriptor, not a prior path check, decides.
-                directory.file(&name).map_err(|e| PythonToolError::InvalidPackage(format!("package entry {} is not a regular file or directory (symlinks are rejected): {e}", path.display())))?;
+                directory.file(&name).map_err(|e| rustx_declarations::tools::python::PythonToolError::InvalidPackage(format!("package entry {} is not a regular file or directory (symlinks are rejected): {e}", path.display())))?;
                 files.push(path);
             }
         }
         Ok(())
     }
-    let directory = crate::package_io::PackageDirectory::open(root).map_err(io_error)?;
+    let directory = rustx_packages::package_io::PackageDirectory::open(root).map_err(io_error)?;
     let mut files = Vec::new();
     walk(
         &directory,
@@ -731,7 +761,7 @@ fn collect_files(
     Ok(files)
 }
 
-pub(crate) use rustx_types::tools::python::validate_identifier;
+use rustx_declarations::tools::python::validate_identifier;
 
 #[cfg(any(test, feature = "test-support"))]
 fn parse_requirement(line: &str, number: usize) -> Result<String, String> {
@@ -766,7 +796,7 @@ fn parse_requirement(line: &str, number: usize) -> Result<String, String> {
 #[cfg(test)]
 fn parse_requirements(bytes: &[u8], _package_root: &Path) -> Result<Vec<String>, String> {
     let invalid = |error| match error {
-        PythonToolError::InvalidPackage(message) => message,
+        rustx_declarations::tools::python::PythonToolError::InvalidPackage(message) => message,
         other => other.to_string(),
     };
     let mut file = tempfile::tempfile().unwrap();
@@ -830,17 +860,18 @@ fn safe_pep508_diagnostic(errors: &[chumsky::error::Simple<'_, char>]) -> String
 fn source_digest(
     root: &Path,
     files: &[PathBuf],
-    cancellation: &crate::runtime::CancellationSignal,
+    cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
 ) -> Result<String, PythonToolError> {
-    let directory = crate::package_io::PackageDirectory::open(root).map_err(io_error)?;
+    let directory = rustx_packages::package_io::PackageDirectory::open(root).map_err(io_error)?;
     let mut hash = sha2::Sha256::new();
     hash.update(b"rustx:managed-python-source:v2\0");
     for path in files {
         let name = path.as_os_str().as_encoded_bytes();
         hash.update((name.len() as u64).to_be_bytes());
         hash.update(name);
-        let evidence = crate::package_io::stream(&directory, path, cancellation, |_| Ok(()))
-            .map_err(io_error)?;
+        let evidence =
+            rustx_packages::package_io::stream(&directory, path, cancellation, |_| Ok(()))
+                .map_err(io_error)?;
         hash.update(evidence.metadata.len().to_be_bytes());
         hash.update(evidence.digest);
     }
@@ -858,5 +889,5 @@ fn hex_digest(bytes: &[u8]) -> String {
 }
 
 fn io_error(error: impl std::fmt::Display) -> PythonToolError {
-    PythonToolError::Storage(error.to_string())
+    rustx_declarations::tools::python::PythonToolError::Storage(error.to_string())
 }

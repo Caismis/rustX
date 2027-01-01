@@ -1,4 +1,3 @@
-use crate::durable::{CanonicalStore, JournalStore};
 mod agents;
 mod authored_paths;
 mod compiler_models;
@@ -15,6 +14,10 @@ mod scoped;
 mod templates;
 mod tools;
 use super::*;
+use rustx_transcript::runtime::workflow::{
+    WORKFLOW_OUTPUT_TOOL_NAME, WorkflowExecutionOutcome, WorkflowIdError, WorkflowRunOrigin,
+    test_instance,
+};
 use serde_json::json;
 use std::sync::{Arc, Barrier};
 use std::thread;
@@ -23,14 +26,9 @@ use std::thread;
 use crate::capabilities::CapabilitySnapshot;
 
 #[cfg(unix)]
-#[cfg(unix)]
-use crate::model::catalog::{MapCredentialEnvironment, ModelCatalog, ModelRef};
-#[cfg(unix)]
 use crate::model::invocation::ModelBindingRegistry;
 #[cfg(unix)]
 use crate::model::session::SessionModelConfig;
-#[cfg(unix)]
-use crate::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
 #[cfg(unix)]
 use crate::runtime::identity::{
     AgentId, CapabilityRevision, ConversationId, RuntimeResourceRevision,
@@ -42,8 +40,6 @@ use crate::runtime::subagent::{
     NamedAgentDefinition, SubagentRegistry, SubagentRegistryConfig, SubagentSpawnPlan,
 };
 #[cfg(unix)]
-use crate::runtime::types::{ApprovalMode, CancellationReason, SystemClock};
-#[cfg(unix)]
 use crate::skills::SkillSnapshot;
 #[cfg(unix)]
 use crate::tools::environment::ToolEnvironment;
@@ -51,6 +47,19 @@ use crate::tools::environment::ToolEnvironment;
 use crate::tools::executor::ToolRegistry;
 #[cfg(unix)]
 use crate::tools::mcp::McpRuntimeLeaseAuthority;
+#[cfg(unix)]
+use rustx_transcript::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
+#[cfg(unix)]
+#[cfg(unix)]
+use {
+    crate::model::catalog::{MapCredentialEnvironment, ModelCatalog},
+    rustx_declarations::model::catalog::ModelRef,
+};
+#[cfg(unix)]
+use {
+    rustx_declarations::runtime::permission::mode::ExecutionPermissionMode as ApprovalMode,
+    rustx_transcript::runtime::types::{CancellationReason, SystemClock},
+};
 
 fn returns(node: &str, fields: &[&str]) -> Value {
     let outputs = fields
@@ -171,7 +180,7 @@ fn base_definition(
 ) -> WorkflowDefinition {
     WorkflowDefinition {
         description: "Test workflow".to_owned(),
-        timeout_seconds: rustx_types::Seconds::from_millis(600_000),
+        timeout_seconds: rustx_execution_protocol::Seconds::from_millis(600_000),
         permissions: None,
         block: WorkflowBlock {
             input: schema(json!({"task": {"type": "string"}}), &["task"]),
@@ -229,7 +238,7 @@ chat_reasoning_replay = "omit"
 struct WorkflowTestPlane {
     dir: tempfile::TempDir,
     registry: SubagentRegistry,
-    store: Arc<crate::durable::SqliteConversationStore>,
+    store: Arc<rustx_session::Session>,
     conversation_id: ConversationId,
     runtime_root: std::path::PathBuf,
 }
@@ -243,8 +252,7 @@ fn workflow_test_plane(max_active: usize) -> WorkflowTestPlane {
     std::fs::create_dir_all(&runtime_root).expect("workflow runtime root");
     let conversation_id = ConversationId::new("conv_fb777980-3e94-78c5-879a-296623a08f02");
     let store = Arc::new(
-        crate::durable::SqliteConversationStore::in_memory(conversation_id.clone())
-            .expect("workflow store"),
+        rustx_session::Session::in_memory(conversation_id.clone()).expect("workflow store"),
     );
     workflow_test_plane_with_store(dir, conversation_id, store, max_active)
 }
@@ -253,18 +261,20 @@ fn workflow_test_plane(max_active: usize) -> WorkflowTestPlane {
 fn workflow_test_plane_with_store(
     dir: tempfile::TempDir,
     conversation_id: ConversationId,
-    store: Arc<crate::durable::SqliteConversationStore>,
+    store: Arc<rustx_session::Session>,
     max_active: usize,
 ) -> WorkflowTestPlane {
     let workspace = dir.path().join("workspace");
     let runtime_root = dir.path().join("subagents");
-    let mailbox = crate::runtime::inbound::ConversationInboundMailbox::over_store(store.clone());
+    let mailbox = crate::runtime::inbound::ConversationInboundMailbox::for_session(store.clone());
     let registry = SubagentRegistry::new(SubagentRegistryConfig {
         conversation_id: conversation_id.clone(),
         agent_id: AgentId::new("workflow-test-parent"),
         mailbox,
         clock: Arc::new(SystemClock),
-        monotonic_clock: Arc::new(crate::runtime::ManualMonotonicClock::new()),
+        monotonic_clock: Arc::new(
+            rustx_transcript::runtime::monotonic::ManualMonotonicClock::new(),
+        ),
         spawn: SubagentSpawnPlan {
             session_id: crate::runtime::identity::SessionId::new(
                 "ses_01900000-0000-7000-8000-000000000001",
@@ -307,7 +317,9 @@ fn workflow_test_context_for_generation(
     instructions: &str,
     workflow_catalog: WorkflowCatalog,
     approval_mode: ApprovalMode,
-    reviewer_permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
+    reviewer_permissions: Option<
+        rustx_declarations::runtime::permission::resource::ResourcePermissionSet,
+    >,
 ) -> crate::runtime::workflow::WorkflowExecutionContext {
     let model_catalog = ModelCatalog::from_toml_slice(WORKFLOW_TEST_MODELS.as_bytes())
         .expect("workflow test model catalog");
@@ -325,7 +337,7 @@ fn workflow_test_context_for_generation(
             description: "Workflow test reviewer".to_owned(),
             instructions: instructions.to_owned(),
             model: Some(SessionModelConfig::of(model.clone())),
-            tools: crate::capabilities::selection::ToolSelectionDocument::default(),
+            tools: rustx_declarations::capabilities::selection::ToolSelectionDocument::default(),
             skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
             hooks: std::collections::BTreeMap::new(),
             inherit_project_instructions: false,
@@ -378,13 +390,15 @@ fn workflow_test_context_for_generation(
             plane.dir.path().join("artifacts"),
         )
         .expect("workflow test tool runtime"),
-        clock: std::sync::Arc::new(crate::runtime::ManualMonotonicClock::new()),
-        leaf_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
-        execution: crate::runtime::interaction::InteractionExecution::Attempt {
+        clock: std::sync::Arc::new(
+            rustx_transcript::runtime::monotonic::ManualMonotonicClock::new(),
+        ),
+        leaf_policy: rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy::default(),
+        execution: rustx_events::runtime::interaction::InteractionExecution::Attempt {
             attempt_id,
             turn: 1,
         },
-        descendants: crate::tools::invocation::NativeChildScope::default(),
+        descendants: rustx_host::tools::NativeChildScope::default(),
     });
     crate::runtime::workflow::WorkflowExecutionContext::new(agent, services)
 }
@@ -516,7 +530,7 @@ fn parallel_test_program(keys: &[&str]) -> Arc<WorkflowProgram> {
     Arc::new(
         compile_test(WorkflowDefinition {
             description: "Sibling fanout".into(),
-            timeout_seconds: rustx_types::Seconds::from_millis(600_000),
+            timeout_seconds: rustx_execution_protocol::Seconds::from_millis(600_000),
             permissions: None,
             block: WorkflowBlock {
                 input: schema(json!({"task":{"type":"string"}}), &["task"]),
@@ -569,7 +583,7 @@ fn return_only_program() -> Arc<WorkflowProgram> {
         WorkflowProgram::compile(
             WorkflowId::parse("event_journal_workflow").expect("event workflow id"),
             WorkflowDefinition {
-                timeout_seconds: rustx_types::Seconds::from_millis(600_000),
+                timeout_seconds: rustx_execution_protocol::Seconds::from_millis(600_000),
                 permissions: None,
                 description: "Event journal test workflow".to_owned(),
                 block: WorkflowBlock {
@@ -685,7 +699,7 @@ async fn workflow_distinguishes_committed_physical_failure_from_abandoned_public
         );
         assert!(matches!(
             error.execution_status(),
-            crate::tools::types::ToolExecutionStatus::OutcomeUnknown { .. }
+            rustx_transcript::tools::types::ToolExecutionStatus::OutcomeUnknown { .. }
         ));
         let snapshot = plane.registry.all_snapshots().pop().unwrap();
         assert!(!snapshot.is_settled());
@@ -971,7 +985,7 @@ async fn workflow_deadline_interrupts_idle_parallel_children_and_drains() {
     let mut zulu = stage_workflow_child(&plane);
     let runtime = workflow_runtime(&plane);
     let mut context = workflow_test_context(&plane);
-    let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
+    let clock = Arc::new(rustx_transcript::runtime::monotonic::ManualMonotonicClock::new());
     Arc::get_mut(&mut context.native).unwrap().clock = clock.clone();
     let program = parallel_test_program(&["alpha", "zulu"]);
     let (_, cancellation) = workflow_cancellation();
@@ -997,7 +1011,7 @@ async fn workflow_deadline_interrupts_idle_parallel_children_and_drains() {
         let error = task.await.unwrap().unwrap_err();
         assert!(matches!(
             error.execution_status(),
-            crate::tools::types::ToolExecutionStatus::TimedOut
+            rustx_transcript::tools::types::ToolExecutionStatus::TimedOut
         ));
     })
     .await
@@ -1012,7 +1026,7 @@ async fn workflow_branches_share_one_elapsed_budget() {
     let plane = workflow_test_plane(2);
     for (total, elapsed) in [(600, 510), (3600, 3510)] {
         let mut context = workflow_test_context(&plane);
-        let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
+        let clock = Arc::new(rustx_transcript::runtime::monotonic::ManualMonotonicClock::new());
         Arc::get_mut(&mut context.native).unwrap().clock = clock.clone();
         let (_, cancellation) = workflow_cancellation();
         let execution = context.start_timer(&cancellation, std::time::Duration::from_secs(total));
@@ -1144,11 +1158,11 @@ async fn workflow_run_and_future_invocation_keep_separate_program_snapshots() {
     )
     .unwrap();
     future.model_timeout_policy.response_start_timeout_seconds =
-        rustx_types::Seconds::from_millis(41_000);
+        rustx_execution_protocol::Seconds::from_millis(41_000);
     future.tool_deadline_policy.hard_deadline_seconds =
-        Some(rustx_types::Seconds::from_millis(42_000));
+        Some(rustx_execution_protocol::Seconds::from_millis(42_000));
     plane.registry.publish_configuration(&future);
-    let new_policy = crate::runtime::subagent::InheritedExecutionPolicy {
+    let new_policy = rustx_events::runtime::subagent::InheritedExecutionPolicy {
         model_timeout: future.timeout_policy().unwrap(),
         tool_deadline: future.tool_deadline_policy().unwrap(),
     };
@@ -1611,7 +1625,7 @@ fn compiles_an_agent_branch_return_dag() {
         &["passed", "summary"],
     );
     let definition = WorkflowDefinition {
-        timeout_seconds: rustx_types::Seconds::from_millis(600_000),
+        timeout_seconds: rustx_execution_protocol::Seconds::from_millis(600_000),
         permissions: None,
         description: "Review".to_owned(),
         block: WorkflowBlock {
@@ -1671,7 +1685,7 @@ fn workflow_output_is_not_a_valid_workflow_identity() {
 #[test]
 fn rejects_branch_without_boolean_condition_or_complete_ports() {
     let definition = WorkflowDefinition {
-        timeout_seconds: rustx_types::Seconds::from_millis(600_000),
+        timeout_seconds: rustx_execution_protocol::Seconds::from_millis(600_000),
         permissions: None,
         description: "Branch".to_owned(),
         block: WorkflowBlock {
@@ -1817,7 +1831,7 @@ fn rejects_branch_without_complete_ports() {
         }],
     };
     let missing_ports = WorkflowDefinition {
-        timeout_seconds: rustx_types::Seconds::from_millis(600_000),
+        timeout_seconds: rustx_execution_protocol::Seconds::from_millis(600_000),
         permissions: None,
         description: "Branch".to_owned(),
         block: WorkflowBlock {
@@ -1961,7 +1975,7 @@ fn rejects_path_dependent_values_and_return_schema_mismatches() {
 fn rejects_nested_schema_mismatches_and_optional_nested_references() {
     let optional_input = WorkflowDefinition {
         description: "Optional nested input".to_owned(),
-        timeout_seconds: rustx_types::Seconds::from_millis(600_000),
+        timeout_seconds: rustx_execution_protocol::Seconds::from_millis(600_000),
         permissions: None,
         block: WorkflowBlock {
             input: schema(
@@ -2117,11 +2131,11 @@ fn workflow_output_latch_is_exactly_once_and_cancel_is_terminal() {
         latch.submit(json!({"passed": false})),
         WorkflowOutputSubmission::Stale
     );
-    assert!(!latch.cancel(crate::runtime::types::CancellationReason::UserRequested));
+    assert!(!latch.cancel(rustx_transcript::runtime::types::CancellationReason::UserRequested));
     assert_eq!(latch.committed_value(), Some(json!({"passed": true})));
 
     let cancelled = WorkflowOutputLatch::new(output_schema).expect("latch");
-    assert!(cancelled.cancel(crate::runtime::types::CancellationReason::UserRequested));
+    assert!(cancelled.cancel(rustx_transcript::runtime::types::CancellationReason::UserRequested));
     assert_eq!(
         cancelled.submit(json!({"passed": true})),
         WorkflowOutputSubmission::Stale
@@ -2132,7 +2146,7 @@ fn workflow_output_latch_is_exactly_once_and_cancel_is_terminal() {
             .expect("latch");
     assert!(matches!(
         bounded.submit(json!({
-            "summary": "x".repeat(crate::runtime::workflow::MAX_VALUE_BYTES)
+            "summary": "x".repeat(rustx_transcript::runtime::workflow::MAX_VALUE_BYTES)
         })),
         WorkflowOutputSubmission::Invalid(message) if message.contains("bounded value size")
     ));
@@ -2156,7 +2170,7 @@ fn workflow_output_and_cancellation_have_one_linearized_winner() {
         let cancel_barrier = Arc::clone(&barrier);
         let cancel = thread::spawn(move || {
             cancel_barrier.wait();
-            cancel_latch.cancel(crate::runtime::types::CancellationReason::UserRequested)
+            cancel_latch.cancel(rustx_transcript::runtime::types::CancellationReason::UserRequested)
         });
         let submission = submit.join().expect("submission thread");
         let cancelled = cancel.join().expect("cancellation thread");
@@ -2196,7 +2210,6 @@ fn workflow_event_ids_are_stable_and_distinct_per_fact() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn workflow_snapshot_start_failure_never_alters_execution_outcome() {
-    use crate::durable::{JournalStore, ObservationStore};
     use crate::runtime::subagent::ipc::ChildResultStatus;
 
     let plane = workflow_test_plane(1);
@@ -2296,7 +2309,6 @@ async fn workflow_snapshot_start_failure_never_alters_execution_outcome() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines)]
 async fn workflow_concurrent_admission_layout_race_preserves_each_run_snapshot() {
-    use crate::durable::{JournalStore, ObservationStore};
     use crate::runtime::subagent::ipc::ChildResultStatus;
 
     let plane = workflow_test_plane(2);

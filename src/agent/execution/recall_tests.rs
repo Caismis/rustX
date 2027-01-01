@@ -2,35 +2,30 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use rustx_durable::history::ConversationHistoryScope;
-use rustx_durable::{CanonicalStore, ProjectionStore, SqliteConversationStore};
-use rustx_types::capabilities::selection::SourceExposure;
-use rustx_types::context::checkpoint::{CheckpointCandidate, CheckpointItem, CheckpointMessage};
-use rustx_types::message::content::TextBlock;
-use rustx_types::message::types::{
-    ContentBlockIndex, InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
-};
-use rustx_types::model::deadline::ModelTimeoutPhase;
-use rustx_types::model::error::ModelError;
-use rustx_types::model::event::ModelEvent;
-use rustx_types::model::finish::ModelFinishReason;
-use rustx_types::model::input::{ModelInputMessage, RequestOnlyModelContext};
-use rustx_types::model::projected::{
+use rustx_declarations::capabilities::selection::{CodeMode, SourceExposure};
+use rustx_identity::{AttemptId, CheckpointId, ConversationId, MessageId, ToolCallId, ToolId};
+use rustx_model::context::checkpoint::{CheckpointCandidate, CheckpointItem, CheckpointMessage};
+use rustx_model::deadline::ModelTimeoutPhase;
+use rustx_model::error::ModelError;
+use rustx_model::event::ModelEvent;
+use rustx_model::input::{ModelInputMessage, RequestOnlyModelContext};
+use rustx_model::projected::{
     CanonicalMessageRef, DerivedModelMessage, ProjectedMessage, ProjectedUserKind,
     SemanticTransformation,
 };
-use rustx_types::runtime::identity::{
-    AttemptId, CheckpointId, ConversationId, MessageId, ToolCallId, ToolId,
+use rustx_session::Session;
+use rustx_session::history::ConversationHistoryScope;
+use rustx_session::sqlite::test_support::{child_conversation_id, own_normal_subagent};
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
+    ContentBlockIndex, InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
 };
+use rustx_transcript::model::finish::ModelFinishReason;
 
 use super::test_fixtures::{ScriptedAdapter, request, runtime};
 use super::{AgentExecution, AgentExecutionRequest};
-use crate::agent::cancellation::AgentCancellation;
 use crate::agent::lifecycle::AttemptLifecycle;
 use crate::capabilities::AgentActivation;
-use crate::conversation::ConversationState;
-use crate::events::types::AttemptOutcome;
-use crate::runtime::CancellationSignal;
 use crate::runtime::inbound::{FreshInboundTurn, InitialTurnTrigger};
 use crate::runtime::recall::{
     ConversationRecallExecutionContext, ConversationSearchBackend, ConversationSearchBackendError,
@@ -38,15 +33,20 @@ use crate::runtime::recall::{
     PrecheckTermsRequest, ScopedConversationSearchPage, ScopedConversationSearchRequest,
     SearchCatchUpBudget, SearchCatchUpReport, SearchMessageRole,
 };
-use crate::runtime::types::CancellationReason;
 use crate::scripted_suites::common::{capability_lease_with, tool_runtime_with_store};
-use crate::tools::deadline::ToolProgressCapability;
-use crate::tools::executor::{
-    ToolExecutionContext, ToolExecutionHandle, ToolExecutor, ToolRegistration, ToolRegistry,
-};
-use crate::tools::types::{
+use rustx_events::types::AttemptOutcome;
+use rustx_host::cancellation::AgentCancellation;
+use rustx_session::working_set::WorkingSet;
+use rustx_transcript::runtime::cancellation::CancellationSignal;
+use rustx_transcript::runtime::types::CancellationReason;
+use rustx_transcript::tools::deadline::ToolProgressCapability;
+use rustx_transcript::tools::types::{
     ToolCall, ToolCallStart, ToolDefinition, ToolExecutionPolicy, ToolExecutionResult,
     ToolExecutionStatus, ToolInvocation, ToolOrigin, ToolReplayPolicy,
+};
+use {
+    crate::tools::executor::{ToolExecutionContext, ToolExecutor, ToolRegistration, ToolRegistry},
+    rustx_host::tools::ToolExecutionHandle,
 };
 
 fn human_message(id: &str, text: &str) -> MessageBlock {
@@ -174,7 +174,7 @@ impl RecallProbeTool {
                 steer_on_call,
             }),
             |args| Ok(args.clone()),
-            crate::tools::deadline::ForegroundPolicy::Leaf,
+            rustx_transcript::tools::deadline::ForegroundPolicy::Leaf,
             None,
             BTreeMap::new(),
         )
@@ -247,7 +247,7 @@ fn history_tool_registry(
 }
 
 fn activation_with_history_exposure(exposure: SourceExposure) -> AgentActivation {
-    use rustx_types::capabilities::selection::CodeMode;
+    use rustx_declarations::capabilities::selection::CodeMode;
     let mut activation = AgentActivation::default();
     activation.profile.tools.mode = match exposure {
         SourceExposure::Direct => CodeMode::Direct,
@@ -258,11 +258,11 @@ fn activation_with_history_exposure(exposure: SourceExposure) -> AgentActivation
 }
 
 fn commit_prefix_compaction(
-    store: &SqliteConversationStore,
+    store: &Session,
     conv_id: &ConversationId,
     checkpoint_id: &str,
     retire_count: usize,
-    declared_tools: Vec<rustx_types::tools::types::ModelToolDefinition>,
+    declared_tools: Vec<rustx_transcript::tools::types::ModelToolDefinition>,
 ) {
     let history = store.projected_history().expect("history");
     let parent = store.projection_head().expect("head");
@@ -306,8 +306,8 @@ fn commit_prefix_compaction(
     };
     let mut commit =
         crate::scripted_suites::support::context::checkpoint_commit_fixture(store, candidate, None);
-    commit.direct = rustx_durable::DirectDeclarations {
-        mode: rustx_types::capabilities::selection::CodeMode::Direct,
+    commit.direct = rustx_session::DirectDeclarations {
+        mode: CodeMode::Direct,
         tools: declared_tools,
     };
     store.commit_projection(commit).expect("commit projection");
@@ -362,7 +362,7 @@ fn text_turn(text: &str) -> Vec<ModelEvent> {
     ]
 }
 
-fn request_has_pointers(request: &crate::model::types::ModelRequest) -> bool {
+fn request_has_pointers(request: &rustx_model::types::ModelRequest) -> bool {
     request.messages.iter().any(|message| {
         matches!(
             message,
@@ -376,7 +376,7 @@ fn execution_request(
     adapter: &Arc<ScriptedAdapter>,
     conv_id: ConversationId,
     attempt_id: &str,
-    conversation: ConversationState,
+    conversation: WorkingSet,
     fresh_ids: Vec<MessageId>,
 ) -> AgentExecutionRequest {
     let mut req = request(adapter);
@@ -393,7 +393,7 @@ async fn run_uncompacted_phase(
     conv_id: &ConversationId,
     backend: &Arc<CountingSearchBackend>,
 ) -> String {
-    let store = Arc::new(SqliteConversationStore::in_memory(conv_id.clone()).unwrap());
+    let store = Arc::new(Session::in_memory(conv_id.clone()).unwrap());
     let tr = tool_runtime_with_store(conv_id_str, Some(store));
     assert!(
         tr.bind_conversation_search(backend.clone()).is_ok(),
@@ -416,7 +416,7 @@ async fn run_uncompacted_phase(
             &adapter,
             conv_id.clone(),
             "attempt-uncompacted",
-            ConversationState::from_messages(vec![initial_msg]).unwrap(),
+            WorkingSet::from_messages(vec![initial_msg]).unwrap(),
             vec![MessageId::new("msg-uncompacted")],
         ),
         lease,
@@ -448,12 +448,9 @@ async fn run_compacted_execution(
     backend: Arc<CountingSearchBackend>,
     steered_text: Option<&str>,
     scripts: Vec<Vec<ModelEvent>>,
-) -> (
-    Arc<SqliteConversationStore>,
-    Vec<crate::model::types::ModelRequest>,
-) {
+) -> (Arc<Session>, Vec<rustx_model::types::ModelRequest>) {
     let conv_id = ConversationId::new(conv_id_str);
-    let store = Arc::new(SqliteConversationStore::in_memory(conv_id.clone()).unwrap());
+    let store = Arc::new(Session::in_memory(conv_id.clone()).unwrap());
     let retired = human_message("retired-msg-1", "Earlier recover_existing discussion");
     let current = human_message(current_id, "optimize recover_existing");
     store
@@ -478,7 +475,7 @@ async fn run_compacted_execution(
     );
     let adapter = Arc::new(ScriptedAdapter::new(scripts));
     let mut ctx_rt = runtime(&adapter);
-    ctx_rt.native_system.tool_mode = rustx_types::capabilities::selection::CodeMode::Direct;
+    ctx_rt.native_system.tool_mode = CodeMode::Direct;
     ctx_rt.native_system.history_guidance = SourceExposure::Direct;
     let cancel = AgentCancellation::new(CancellationReason::UserRequested);
     let result = AgentExecution::new(
@@ -486,7 +483,7 @@ async fn run_compacted_execution(
             &adapter,
             conv_id.clone(),
             attempt_id,
-            ConversationState::from_messages(vec![retired, current]).unwrap(),
+            WorkingSet::from_messages(vec![retired, current]).unwrap(),
             vec![MessageId::new(current_id)],
         ),
         lease,
@@ -585,7 +582,7 @@ async fn assert_exposure_recall_authority(
     backend: Arc<CountingSearchBackend>,
     exposure: SourceExposure,
 ) {
-    let store = Arc::new(SqliteConversationStore::in_memory(conv_id.clone()).unwrap());
+    let store = Arc::new(Session::in_memory(conv_id.clone()).unwrap());
     let user_msg = human_message("msg-wave-1", "check history");
     store
         .initialize(std::slice::from_ref(&user_msg))
@@ -613,7 +610,7 @@ async fn assert_exposure_recall_authority(
         SourceExposure::CodeMode => (
             tool_call_script(
                 "call-cm",
-                crate::tools::code_mode::TOOL_ID,
+                rustx_transcript::tools::types::CODE_MODE_TOOL_ID,
                 crate::tools::code_mode::NAME,
                 r#"{"code":"return await tools.conversation_search({});"}"#,
             ),
@@ -628,7 +625,7 @@ async fn assert_exposure_recall_authority(
             &adapter,
             conv_id.clone(),
             attempt_id,
-            ConversationState::from_messages(vec![user_msg]).unwrap(),
+            WorkingSet::from_messages(vec![user_msg]).unwrap(),
             vec![MessageId::new("msg-wave-1")],
         ),
         lease,
@@ -696,40 +693,23 @@ async fn direct_and_code_mode_receive_identical_recall_authority_and_exclusions(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn report_only_turn_skips_precheck_for_direct_and_code_mode() {
     use crate::runtime::identity::{AgentId, SubagentId};
-    use rustx_durable::RequestStore;
-    use rustx_durable::sqlite::test_support::{
-        child_conversation_id, freeze_test_input, own_normal_subagent, progress_request_snapshot,
-    };
 
     for exposure in [SourceExposure::Direct, SourceExposure::CodeMode] {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("report-only.sqlite");
         let parent_id = ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
-        let parent = SqliteConversationStore::open(parent_id.clone(), &path).expect("open parent");
+        let parent = Session::open(parent_id.clone(), &path).expect("open parent");
         let activation_id = SubagentId::for_conversation(&parent_id, 1);
         own_normal_subagent(&parent, &activation_id, &AgentId::new("agent-recall"));
         let child_id = child_conversation_id(activation_id.as_str());
 
-        let store =
-            Arc::new(SqliteConversationStore::open(child_id.clone(), &path).expect("child"));
+        let store = Arc::new(Session::open(child_id.clone(), &path).expect("child"));
         let retired = human_message("retired-msg-1", "Earlier recover_existing discussion");
         let current = human_message("msg-report-only", "optimize recover_existing");
         store
             .initialize(&[retired.clone(), current.clone()])
             .expect("init child");
-        for ordinal in 1..=99_usize {
-            let mut snapshot = progress_request_snapshot(
-                "previous",
-                &ordinal.to_string(),
-                0,
-                store.load_head().unwrap().revision,
-                vec![],
-            );
-            freeze_test_input(&store, &mut snapshot, &[]);
-            store
-                .commit_model_turn_start(&[], &snapshot, chrono::Utc::now())
-                .unwrap();
-        }
+        crate::scripted_suites::durable::seed_completed_requests(&store, 99, &[]);
         assert!(store.activation_budget().unwrap().unwrap().report_only());
 
         let tr = tool_runtime_with_store(child_id.as_str(), Some(store.clone()));
@@ -752,8 +732,8 @@ async fn report_only_turn_skips_precheck_for_direct_and_code_mode() {
         let adapter = Arc::new(ScriptedAdapter::new(vec![text_turn("final report")]));
         let mut ctx_rt = runtime(&adapter);
         ctx_rt.native_system.tool_mode = match exposure {
-            SourceExposure::Direct => rustx_types::capabilities::selection::CodeMode::Direct,
-            SourceExposure::CodeMode => rustx_types::capabilities::selection::CodeMode::CodeOnly,
+            SourceExposure::Direct => CodeMode::Direct,
+            SourceExposure::CodeMode => CodeMode::CodeOnly,
             SourceExposure::Disabled => unreachable!(),
         };
         ctx_rt.native_system.history_guidance = exposure;
@@ -763,12 +743,15 @@ async fn report_only_turn_skips_precheck_for_direct_and_code_mode() {
                 &adapter,
                 child_id,
                 "attempt-report-only",
-                ConversationState::from_messages(vec![retired, current]).unwrap(),
+                WorkingSet::from_messages(vec![retired, current]).unwrap(),
                 vec![MessageId::new("msg-report-only")],
             ),
             lease,
             &cancel,
-            crate::scripted_suites::support::default_execution_policy(),
+            crate::agent::execution::AgentExecutionRuntimePolicy {
+                role: crate::runtime::ConversationRole::SubagentChild,
+                ..crate::scripted_suites::support::default_execution_policy()
+            },
             ctx_rt,
             &tr,
             AttemptLifecycle::full_access(),
@@ -787,6 +770,10 @@ async fn report_only_turn_skips_precheck_for_direct_and_code_mode() {
             backend.calls(),
             0,
             "report_only turn must make 0 precheck calls for {exposure:?}"
+        );
+        assert!(
+            adapter.requests()[0].tools.is_empty(),
+            "report-only child must have no actions"
         );
         assert!(
             !request_has_pointers(&adapter.requests()[0]),

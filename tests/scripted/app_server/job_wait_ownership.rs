@@ -14,16 +14,16 @@ async fn scheduler85_review_job_wait_cannot_block_unload_or_replacement() {
             let target = super::protocol::attach(&connection, &f, 0).await;
             let runtime = f.manager.configuration_runtime(&target.session_id).unwrap();
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let invocation = crate::tools::types::ToolInvocation {
-                id: crate::tools::types::ToolInvocationId::Agent { call_id: ToolCallId::new("unbounded-bash") },
+            let invocation = rustx_transcript::tools::types::ToolInvocation {
+                id: rustx_transcript::tools::types::ToolInvocationId::Agent { call_id: ToolCallId::new("unbounded-bash") },
                 tool_id: ToolId::new("tool-bash"), tool_name: "bash".into(),
-                mode: crate::tools::types::ToolInvocationMode::Background,
+                mode: rustx_transcript::tools::types::ToolInvocationMode::Background,
                 arguments: serde_json::json!({"command": format!("exec 9<>/dev/tcp/127.0.0.1/{}; printf '%s\n' \"$BASHPID\" >&9; exec /bin/sleep 3600", listener.local_addr().unwrap().port())}),
             };
             let background = runtime.tool_runtime().background();
-            let signal = crate::runtime::CancellationSignal::new();
-            let cancellation = crate::runtime::ExecutionCancellation::detached(
-                signal.clone(), crate::runtime::types::CancellationReason::UserRequested,
+            let signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
+            let cancellation = rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+                signal.clone(), rustx_transcript::runtime::types::CancellationReason::UserRequested,
             );
             let prepared = background.prepare_native_bash(
                 &invocation, crate::tools::environment::ToolEnvironment::new(), &cancellation,
@@ -54,7 +54,7 @@ async fn scheduler85_review_job_wait_cannot_block_unload_or_replacement() {
                 bounded(retirement).await.unwrap().unwrap();
             } else { finished.unwrap().unwrap().unwrap(); }
             let reply = bounded(wait).await;
-            assert!(matches!(reply.produced(), crate::app_server::protocol::Response::Success(success) if matches!(&success.result, crate::app_server::protocol::MethodResult::JobOutcome { job_id, state: crate::tools::background::BackgroundLifecycle::Cancelled } if job_id == &execution_id)));
+            assert!(matches!(reply.produced(), crate::app_server::protocol::Response::Success(success) if matches!(&success.result, crate::app_server::protocol::MethodResult::JobOutcome { job_id, state: rustx_transcript::tools::background::BackgroundLifecycle::Cancelled } if job_id == &execution_id)));
             assert_eq!(nix::sys::signal::kill(pid, None), Err(nix::errno::Errno::ESRCH));
             drop(runtime);
             let loaded = f.manager.load(&target.session_id, None).await.unwrap();

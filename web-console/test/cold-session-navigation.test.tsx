@@ -70,15 +70,15 @@ for (const origin of ['session', 'workflows'] as const) for (const settlement of
     expect(f.sourceIntake.snapshot()).toBe(sourceFiles);
     expect(server.client.target('A')).toBe(f.target);
     expect(server.client.getSnapshot().views.A.snapshot?.attempt).toBe(f.attempt);
-    expect(server.requests.filter(row => row.request.method === 'session/submissionIntent')).toHaveLength(0);
+    expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(0);
     expect(server.requests.filter(row => ['session/detach', 'turn/interrupt', 'session/switchNode'].includes(row.request.method))).toEqual([]);
 
     fireEvent.change(f.editor(), { target: { value: 'Only Session B receives this new input' } });
     await act(async () => fireEvent.change(f.ui.getByLabelText('Attach files'), { target: { files: [new File(['B'], 'B-owned.txt')] } }));
     expect(server.requests.filter(row => row.request.method === 'session/uploadPrepare')).toHaveLength(1);
     await act(async () => fireEvent.click(f.ui.getByRole('button', { name: 'Send' })));
-    const intent = await server.waitFor('session/submissionIntent', 1);
-    expect(intent.params).toEqual({ session_id: 'B', node_id: 'node-B' });
+    expect(server.requests.filter(row=>row.request.method==='turn/start')).toEqual([]);
+
     expect(server.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(sourceInput ? 1 : 0);
     expect(server.requests.filter(row => row.request.method === 'session/uploadPrepare')).toHaveLength(1);
     expect(f.sourceIntake.snapshot()).toBe(sourceFiles);
@@ -142,7 +142,7 @@ it.each(['failure', 'cancel'] as const)('cold navigation %s retains B local file
   expect(f.ui.getByText('B-local.txt')).toBeTruthy();
   expect(server.client.getSnapshot().views.A.target).toBeUndefined();
   server.held.delete('thread/resume');
-  expect(server.requests.filter(row => ['session/submissionIntent', 'turn/start', 'inbound/queue', 'turn/steer'].includes(row.request.method))).toEqual([]);
+  expect(server.requests.filter(row => ['turn/start', 'inbound/queue', 'turn/steer'].includes(row.request.method))).toEqual([]);
   await act(async () => fireEvent.click(f.ui.getByRole('button', { name: 'Open Session A' })));
   expect(f.editor().value).toBe(''); expect(f.ui.queryByText('B-local.txt')).toBeNull();
   expect(server.client.attachmentIntakes.size).toBe(1);
@@ -153,7 +153,7 @@ it.each(['failure', 'cancel'] as const)('cold navigation %s retains B local file
     expect(f.editor().value).toBe('A explicit replacement editor');
     expect(server.claims()).toEqual([server.client.target('A')]);
     expect(f.ui.queryByText('B-local.txt')).toBeNull();
-    expect(server.requests.filter(row => ['session/submissionIntent', 'turn/start', 'inbound/queue', 'turn/steer'].includes(row.request.method))).toEqual([]);
+    expect(server.requests.filter(row => ['turn/start', 'inbound/queue', 'turn/steer'].includes(row.request.method))).toEqual([]);
   }
 });
 
@@ -162,12 +162,12 @@ it('a Server refusal of the cold Session submission intent preserves the unsent 
   server.held.add('thread/resume');
   await act(async () => fireEvent.click(f.ui.getByRole('button', { name: 'Open Session B' })));
   await server.waitFor('thread/resume', 2);
-  server.handlers.set('session/submissionIntent', () => { throw new RpcFailure({ code: -32000, message: 'Workspace is unavailable' }); });
+  server.handlers.set('turn/start', () => { throw new RpcFailure({ code: -32000, message: 'Workspace is unavailable' }); });
   fireEvent.change(f.editor(), { target: { value: 'Must remain an unsent B draft' } });
   await act(async () => fireEvent.click(f.ui.getByRole('button', { name: 'Send' })));
   await waitFor(() => expect(firstSubmissions(server.client).draft('1')?.phase).toBe('failed'));
-  expect(server.requests.filter(row => row.request.method === 'session/submissionIntent')).toHaveLength(1);
-  expect(server.requests.filter(row => ['turn/start', 'inbound/queue', 'turn/steer', 'session/uploadPrepare'].includes(row.request.method))).toEqual([]);
+  expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(1);
+  expect(server.requests.filter(row => ['inbound/queue', 'turn/steer', 'session/uploadPrepare'].includes(row.request.method))).toEqual([]);
   expect(server.client.target('A')).toBe(f.target);
   expect(f.editor().value).toBe('Must remain an unsent B draft');
 });
@@ -182,7 +182,7 @@ it.each(['immediate reconnect', 'settled disconnect and reopened Settings', 'rec
   server.held.add('session/read');
   await act(async () => fireEvent.click(f.ui.getByRole('button', { name: 'Open Session B' })));
   const metadata = await server.waitFor('session/read', reads + 1);
-  expect(metadata.params).toEqual({ session_id: 'B' });
+  expect(metadata.params).toEqual({ session_id: 'B', browse: true });
   expect(server.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(1);
   expect(f.ui.container.querySelector('[data-shell-route]')?.getAttribute('data-shell-route')).toBe('session-draft');
   expect(f.editor().disabled).toBe(false);
@@ -224,7 +224,7 @@ it.each(['immediate reconnect', 'settled disconnect and reopened Settings', 'rec
   expect(f.editor().value).toBe('B draft survives its connection generation');
   expect(f.ui.queryByText('A-owned.txt')).toBeNull();
   expect(f.ui.getByText('B-local.txt')).toBeTruthy();
-  expect(server.requests.filter(row => ['session/submissionIntent', 'turn/start', 'inbound/queue', 'turn/steer', 'turn/interrupt'].includes(row.request.method))).toEqual([]);
+  expect(server.requests.filter(row => ['turn/start', 'inbound/queue', 'turn/steer', 'turn/interrupt'].includes(row.request.method))).toEqual([]);
   await waitFor(() => expect(f.editor().disabled).toBe(false));
   expect(f.ui.container.querySelector('[data-shell-route]')?.getAttribute('data-shell-route')).toBe('session');
   await act(async () => oldSocket.deliver(lateMetadata));
@@ -267,7 +267,7 @@ it.each(['lost Attach ACK', 'known Attach refusal', 'released before Attach'] as
     expect(f.ui.container.querySelector('[data-shell-route]')?.getAttribute('data-shell-route')).toBe('session-draft');
     expect(f.editor().value).toBe('B remains an unsent local draft');
     expect(f.ui.getByText('B-uncommitted.txt')).toBeTruthy();
-    expect(server.requests.filter(row => ['session/submissionIntent', 'turn/start', 'inbound/queue', 'turn/steer', 'turn/interrupt'].includes(row.request.method))).toEqual([]);
+    expect(server.requests.filter(row => ['turn/start', 'inbound/queue', 'turn/steer', 'turn/interrupt'].includes(row.request.method))).toEqual([]);
   };
   expectUnopened();
   if (late) { await act(async () => oldSocket.deliver(late)); expectUnopened(); }
@@ -276,7 +276,7 @@ it.each(['lost Attach ACK', 'known Attach refusal', 'released before Attach'] as
   await waitFor(() => expect(f.ui.container.querySelector('[data-shell-route]')?.getAttribute('data-shell-route')).toBe('session'));
   expect(f.editor().value).toBe('B remains an unsent local draft');
   expect(server.requests.filter(row => row.request.method === 'thread/resume' && server.sessionForThread(row.request.params.threadId) === 'B')).toHaveLength(outcome === 'released before Attach' ? 1 : 2);
-  expect(server.requests.filter(row => ['session/submissionIntent', 'turn/start', 'inbound/queue', 'turn/steer'].includes(row.request.method))).toEqual([]);
+  expect(server.requests.filter(row => ['turn/start', 'inbound/queue', 'turn/steer'].includes(row.request.method))).toEqual([]);
 });
 
 it('admitted cold recovery renews B input interest before its Attach ACK without manufacturing another Open', async () => {
@@ -301,12 +301,12 @@ it('admitted cold recovery renews B input interest before its Attach ACK without
   expect(f.editor().value).toBe('Explicit B input while recovery remains cold');
   expect(f.sourceOwner.snapshot()!.incarnation).toBe(incarnation);
   expect(f.ui.getByText('B-recovered.txt')).toBeTruthy();
-  expect(server.requests.filter(row => ['session/submissionIntent', 'turn/start', 'inbound/queue', 'turn/steer'].includes(row.request.method))).toEqual([]);
+  expect(server.requests.filter(row => ['turn/start', 'inbound/queue', 'turn/steer'].includes(row.request.method))).toEqual([]);
   await act(async () => oldSocket.deliver(lateMetadata));
   await act(async () => fireEvent.click(f.ui.getByRole('button', { name: 'Send' })));
-  const intent = await server.waitFor('session/submissionIntent', 1);
-  expect(intent.params).toEqual({ session_id: 'B', node_id: 'node-B' });
-  expect(server.requests.filter(row => row.request.method === 'turn/start' || row.request.method === 'session/uploadPrepare')).toEqual([]);
+
+
+  expect(server.requests.filter(row => row.request.method === 'session/uploadPrepare')).toEqual([]);
   expect(server.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(2);
   await act(async () => server.reply(recovered[0].request));
   const input = await server.waitFor('turn/start', 1);
@@ -320,7 +320,7 @@ it('admitted cold recovery renews B input interest before its Attach ACK without
   await waitFor(() => expect(f.ui.container.querySelector('[data-shell-route]')?.getAttribute('data-shell-route')).toBe('session'));
   expect(f.editor().value).toBe('');
   expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(1);
-  expect(server.requests.filter(row => row.request.method === 'session/submissionIntent')).toHaveLength(1);
+  expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(1);
   expect(server.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(2);
   expect(server.requests.filter(row => row.request.method === 'session/uploadPrepare')).toHaveLength(1);
   expect(server.requests.filter(row => ['turn/interrupt', 'turn/steer'].includes(row.request.method))).toEqual([]);
@@ -384,7 +384,7 @@ it.each(['same target', 'newer Session'] as const)('Refresh observation restores
     { threadId: 'conversation-A' }, { threadId: 'conversation-B' }, ...(selected === 'A' ? [{ threadId: 'conversation-A' }] : []),
   ]);
   expect(server.requests.filter(row => row.request.method === 'session/uploadPrepare')).toHaveLength(1);
-  expect(server.requests.filter(row => ['session/submissionIntent', 'turn/start', 'inbound/queue', 'turn/steer', 'turn/interrupt', 'session/switchNode'].includes(row.request.method))).toEqual([]);
+  expect(server.requests.filter(row => ['turn/start', 'inbound/queue', 'turn/steer', 'turn/interrupt', 'session/switchNode'].includes(row.request.method))).toEqual([]);
 });
 
 it('opens settled history for editing and starts only one turn on explicit Send', async () => {
@@ -401,15 +401,15 @@ it('opens settled history for editing and starts only one turn on explicit Send'
   expect(f.ui.queryByText('Resume chat')).toBeNull();
   expect(f.ui.getByRole('button', { name: 'Edit message' }).hasAttribute('disabled')).toBe(false);
   expect(f.editor().disabled).toBe(false);
-  expect(calls().filter(method => ['thread/resume', 'session/checkpoint', 'session/subscribe', 'session/submissionIntent', 'turn/start'].includes(method))).toEqual([]);
+  expect(calls().filter(method => ['thread/resume', 'session/checkpoint', 'session/subscribe', 'turn/start'].includes(method))).toEqual([]);
   fireEvent.change(f.editor(), { target: { value: 'Continue here' } });
   const send = f.ui.getByRole('button', { name: 'Send' });
   await act(async () => { fireEvent.click(send); fireEvent.click(send); });
   const open = await server.waitFor('thread/resume', 2);
-  expect(calls()).not.toContain('turn/start');
+  expect(calls()).toContain('turn/start');
   await act(async () => server.reply(open));
   await waitFor(() => expect(calls()).toContain('turn/start'));
-  expect(calls().filter(method => ['session/submissionIntent', 'thread/resume', 'turn/start'].includes(method))).toEqual(['session/submissionIntent', 'thread/resume', 'turn/start']);
+  expect(calls().filter(method => ['thread/resume', 'turn/start'].includes(method))).toEqual(['turn/start','thread/resume']);
   const turn = await server.waitFor('turn/start', 1);
   expect(turn.params).toMatchObject({ target: { session_id: 'B', conversation_id: history.conversation_id } });
   expect(JSON.stringify(turn.params)).toContain('Continue here');
@@ -426,7 +426,7 @@ it.each(['leave', 'disconnect', 'branch change'] as const)('retires a Send from 
   fireEvent.change(f.editor(), { target: { value: 'Never replay my draft' } });
   await act(async () => fireEvent.click(f.ui.getByRole('button', { name: 'Send' })));
   const metadata = await server.waitFor('session/read', previous + 1);
-  expect(count('session/submissionIntent')).toBe(1);
+  expect(count('turn/start')).toBe(1);
   server.held.delete('session/read');
   if (interruption === 'disconnect') {
     const old = server.socket;
@@ -439,8 +439,8 @@ it.each(['leave', 'disconnect', 'branch change'] as const)('retires a Send from 
     await act(async () => server.reply(metadata));
   }
   await waitFor(() => expect(firstSubmissions(server.client).session('B')?.phase).not.toBe('attaching'));
-  expect(count('session/submissionIntent')).toBe(1);
-  expect(server.requests.filter(row => ['turn/start', 'inbound/queue', 'turn/steer', 'session/uploadPrepare', 'session/branch'].includes(row.request.method))).toEqual([]);
+  expect(count('turn/start')).toBe(1);
+  expect(server.requests.filter(row => ['inbound/queue', 'turn/steer', 'session/uploadPrepare', 'session/branch'].includes(row.request.method))).toEqual([]);
 });
 
 it.each(['unsent', 'refused', 'uncertain'])('keeps an observed %s draft on its original branch across switches and reconnects', async phase => {
@@ -454,7 +454,7 @@ it.each(['unsent', 'refused', 'uncertain'])('keeps an observed %s draft on its o
   const submission = () => firstSubmissions(server.client).session('B')?.phase;
   const outcome = phase === 'uncertain' ? 'uncertain' : 'failed';
   if (phase !== 'unsent') {
-    const method = phase === 'uncertain' ? 'turn/start' : 'session/submissionIntent';
+    const method = 'turn/start';
     server.handlers.set(method, () => {
       if (phase === 'uncertain') throw new RpcFailure({ code: -32000, message: 'Response lost', data: { kind: 'outcome_unknown' } });
       throw new RpcFailure({ code: -32000, message: 'Workspace is unavailable' });
@@ -481,13 +481,13 @@ it.each(['unsent', 'refused', 'uncertain'])('keeps an observed %s draft on its o
     await waitFor(() => expect(server.client.getSnapshot().views.B.passiveHistory).toBe('observing'));
     expect(server.client.getSnapshot().views.B.nodeId).toBe(node);
   }
-  if (phase === 'uncertain') await reopen('changed');
+  if (phase !== 'unsent') await reopen('changed');
   else await reconnect('changed');
   expect(f.editor().value).toBe('');
   expect(f.ui.queryByText('branch-file.txt')).toBeNull();
   expect(f.editor().readOnly).toBe(false);
   fireEvent.change(f.editor(), { target: { value: 'Only for the second branch' } });
-  const dispatched = phase === 'uncertain' ? 1 : 0;
+  const dispatched = phase !== 'unsent' ? 1 : 0;
   if (phase !== 'unsent') {
     await act(async () => fireEvent.click(f.ui.getByRole('button', { name: 'Send' })));
     await waitFor(() => expect(submission()).toBe('admitted'));
@@ -520,21 +520,21 @@ it.each(['checkpoint', 'subscribe', 'refusal'] as const)('first send while openi
   const observation = await server.waitFor(method, before + 1);
   expect(send.isConnected).toBe(true);
   expect(send.hasAttribute('disabled')).toBe(false);
-  if (phase === 'refusal') server.handlers.set('session/submissionIntent', () => { throw new RpcFailure({ code: -32000, message: 'Workspace is unavailable' }); });
+  if (phase === 'refusal') server.handlers.set('turn/start', () => { throw new RpcFailure({ code: -32000, message: 'Workspace is unavailable' }); });
   await act(async () => { fireEvent.click(send); fireEvent.click(send); });
-  const intent = await server.waitFor('session/submissionIntent', 1);
-  expect(intent.params).toEqual({ session_id: 'B', node_id: 'node-B' });
-  expect(count('turn/start')).toBe(0);
+  const intent = await server.waitFor('turn/start', 1);
+  expect(intent.params).toMatchObject({target:{ session_id: 'B', node_id: 'node-B' }});
+  expect(count('turn/start')).toBe(1);
   await act(async () => server.reply(observation));
   if (phase === 'refusal') {
     await waitFor(() => expect(firstSubmissions(server.client).session('B')?.phase).toBe('failed'));
     expect(f.editor().value).toBe('Stop before output');
-    expect(count('turn/start')).toBe(0);
+    expect(count('turn/start')).toBe(1);
   } else {
     await waitFor(() => expect(count('turn/start')).toBe(1));
     expect((await server.waitFor('turn/start', 1)).params).toMatchObject({ target: { session_id: 'B' }, content: [{ type: 'text', text: 'Stop before output' }] });
   }
-  expect(count('session/submissionIntent')).toBe(1);
+  expect(count('turn/start')).toBe(1);
   expect(count('thread/resume')).toBe(2);
   expect(count('turn/steer') + count('inbound/queue')).toBe(0);
 });
@@ -590,7 +590,7 @@ it.each(['download', 'preview', 'branch change', 'leave', 'settings', 'host repl
     expect(download).not.toHaveBeenCalled();
     expect(preview).not.toHaveBeenCalled();
   }
-  expect(server.requests.filter(row => ['session/submissionIntent', 'turn/start'].includes(row.request.method))).toEqual([]);
+  expect(server.requests.filter(row => ['turn/start'].includes(row.request.method))).toEqual([]);
 });
 
 it('restores the correct idle draft when reopening a released session', async () => {

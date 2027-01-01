@@ -1,16 +1,17 @@
 use crate::launch_fixture::LaunchFixture;
 use std::sync::Arc;
 
-use rustx::capabilities::ToolSourceId;
 use rustx::local_runtime::composition::LocalRuntimeDependencies;
-use rustx::model::catalog::{MapCredentialEnvironment, ModelRef};
 use rustx::model::session::SessionModelConfig;
 use rustx::runtime::identity::McpServerId;
-use rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION;
-use rustx::runtime_client::settings::{
+use rustx_declarations::capabilities::source::ToolSourceId;
+use {
+    rustx::model::catalog::MapCredentialEnvironment, rustx_declarations::model::catalog::ModelRef,
+};
+
+use rustx::session_view::settings::{
     EffectiveAgentStatusExtension, EffectiveBackgroundStatus, EffectivePlugins, EffectiveTimeStatus,
 };
-use rustx::runtime_client::types::{RequestId, RuntimeClientRequest, RuntimeClientResult};
 
 const MODELS: &str = r#"[providers.local]
 protocol = "openai_chat_completions"
@@ -96,10 +97,10 @@ fn model(reference: &str) -> SessionModelConfig {
 }
 
 fn capability_tools(
-    endpoint: &rustx::runtime_client::endpoint::RuntimeClientEndpoint,
-    header: &rustx::runtime_client::checkpoint::CheckpointPage,
+    endpoint: &rustx::session_view::RuntimeAttachment,
+    header: &rustx::session_view::checkpoint::CheckpointPage,
     field: &str,
-) -> Vec<rustx::observation::capability_source::RuntimeClientTool> {
+) -> Vec<rustx::observation::capability_source::ViewTool> {
     let domain = format!("capabilities.{field}");
     let frontier = header
         .collections
@@ -109,15 +110,9 @@ fn capability_tools(
     let mut offset = 0;
     let mut tools = Vec::new();
     loop {
-        let response = endpoint.handle_request(RuntimeClientRequest::CheckpointPageGet {
-            id: RequestId::new(50),
-            cut: header.read_cut.clone(),
-            domain: domain.clone(),
-            offset,
-            limit: 32,
-        });
-        let Some(RuntimeClientResult::CheckpointPage { page }) = response.result else {
-            panic!("exact capability page error: {:?}", response.error);
+        let response = endpoint.checkpoint_page(&header.read_cut, &domain, offset, 32);
+        let Ok(page) = response else {
+            panic!("exact capability page error: {:?}", response.err());
         };
         assert_eq!(page.read_cut, header.read_cut);
 
@@ -299,17 +294,8 @@ async fn resume_recomposes_current_runtime_and_preserves_only_session_model() {
     assert!(prompt.contains("<name>new-skill</name>"));
     assert_ne!(snapshot.available_tools().tools(), []);
 
-    let resumed_endpoint = resumed.endpoint();
-    let resumed_initialized = resumed_endpoint.handle_request(RuntimeClientRequest::Initialize {
-        id: RequestId::new(3),
-        protocol_version: RUNTIME_CLIENT_PROTOCOL_VERSION,
-    });
-    let initialized_checkpoint = match resumed_initialized.result {
-        Some(RuntimeClientResult::Initialized { .. }) => {
-            resumed.host().checkpoint().expect("bounded checkpoint")
-        }
-        other => panic!("initialize returned an unexpected result: {other:?}"),
-    };
+    let resumed_endpoint = resumed.host().attach().unwrap();
+    let initialized_checkpoint = resumed_endpoint.checkpoint().unwrap();
     assert_eq!(
         initialized_checkpoint
             .read_cut
@@ -328,14 +314,9 @@ async fn resume_recomposes_current_runtime_and_preserves_only_session_model() {
         }),
         "cold resource changes inject no synthetic conversation message"
     );
-    let capability_view = resumed_endpoint.handle_request(RuntimeClientRequest::CapabilityGet {
-        id: RequestId::new(5),
-    });
-    let Some(RuntimeClientResult::DomainPage {
-        page: capability_page,
-    }) = capability_view.result
-    else {
-        panic!("bounded capability error: {:?}", capability_view.error);
+    let capability_view = resumed_endpoint.capability();
+    let Ok(capability_page) = capability_view else {
+        panic!("bounded capability error: {:?}", capability_view.err());
     };
     assert_eq!(capability_page.total, 1);
     assert_eq!(capability_page.read_cut, initialized_checkpoint.read_cut);
@@ -350,24 +331,20 @@ async fn resume_recomposes_current_runtime_and_preserves_only_session_model() {
     );
     assert_ne!(
         available_tools,
-        [] as [rustx::observation::capability_source::RuntimeClientTool; 0]
+        [] as [rustx::observation::capability_source::ViewTool; 0]
     );
     assert!(!available_tools.iter().any(|tool| tool.name == "todo_write"));
     let submitted = resumed_endpoint
-        .handle_request_async(RuntimeClientRequest::SubmitInbound {
-            id: RequestId::new(6),
-            content: vec![rustx::message::types::UserContentBlock::Text(
-                rustx::message::content::TextBlock {
+        .submit_inbound(vec![
+            rustx_transcript::message::types::UserContentBlock::Text(
+                rustx_transcript::message::content::TextBlock {
                     text: "resume work".to_owned(),
                 },
-            )],
-        })
+            ),
+        ])
         .await;
     assert!(
-        matches!(
-            submitted.result,
-            Some(RuntimeClientResult::InboundAccepted { .. })
-        ),
+        submitted.is_ok(),
         "unexpected SubmitInbound response: {submitted:?}"
     );
     drop(snapshot);
@@ -512,7 +489,7 @@ model = "local/model-a"
 }
 
 fn projected_extensions(
-    runtime: &rustx::local_runtime::composition::LocalConversationRuntime,
+    runtime: &rustx::local_runtime::composition::LocalSessionDriver,
 ) -> Option<EffectivePlugins> {
     runtime
         .host()
@@ -526,7 +503,7 @@ fn projected_extensions(
 fn composed(time: bool, timezone: Option<chrono_tz::Tz>, background: bool) -> EffectivePlugins {
     EffectivePlugins {
         goal: Some(rustx::extensions::GoalExtensionConfig {
-            exposure: Some(rustx::extensions::ToolExposure::CodeMode),
+            exposure: Some(rustx_declarations::capabilities::selection::ToolExposure::CodeMode),
         }),
         agent_status: Some(EffectiveAgentStatusExtension {
             time: EffectiveTimeStatus {
@@ -537,7 +514,7 @@ fn composed(time: bool, timezone: Option<chrono_tz::Tz>, background: bool) -> Ef
                 enabled: background,
             },
         }),
-        todo: Some(rustx::runtime_client::settings::EffectiveTodoExtension {}),
+        todo: Some(rustx::session_view::settings::EffectiveTodoExtension {}),
     }
 }
 
@@ -562,7 +539,7 @@ async fn ext256_a_live_root_projects_its_frozen_effective_extension_composition(
     std::fs::write(&config_path, format!("{source}\n{MODELS}")).unwrap();
     let fixture = paths(root.path(), &config_path);
 
-    let live = rustx::local_runtime::composition::LocalConversationRuntime::compose(
+    let live = rustx::local_runtime::composition::LocalSessionDriver::compose(
         &(fixture).resolve(),
         &dependencies(),
     )
@@ -588,7 +565,7 @@ async fn ext256_a_live_root_projects_its_frozen_effective_extension_composition(
 
     assert_eq!(
         snapshot.settings_evidence,
-        rustx::runtime_client::settings::SettingsEvidence::LiveSession
+        rustx::session_view::settings::SettingsEvidence::LiveSession
     );
     assert!(
         snapshot.statuses.is_empty(),
@@ -625,7 +602,7 @@ async fn ext256_a_live_root_projects_its_frozen_effective_extension_composition(
         .expect("join the original composition");
     drop(live);
 
-    let empty = rustx::local_runtime::composition::LocalConversationRuntime::compose(
+    let empty = rustx::local_runtime::composition::LocalSessionDriver::compose(
         &paths(root.path(), &config_path).resolve(),
         &dependencies(),
     )

@@ -1,5 +1,5 @@
 use super::{PluginBoundary, PluginDiagnostic, PluginDiagnosticCode};
-use rustx_types::plugins::valid_plugin_name;
+use rustx_declarations::plugins::valid_plugin_name;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 

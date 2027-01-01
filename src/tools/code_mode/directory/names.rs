@@ -1,5 +1,8 @@
 use super::{Catalog, HostError, Source, SourceExposure, SourceToolSelection, Tool, diagnostic};
-use crate::tools::{mcp, native, types::ToolDefinition};
+use {
+    crate::tools::{mcp, native},
+    rustx_transcript::tools::types::ToolDefinition,
+};
 
 pub(crate) fn group(definition: &ToolDefinition) -> &'static str {
     let name = definition.name.as_str();

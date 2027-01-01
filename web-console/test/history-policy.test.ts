@@ -1,9 +1,9 @@
 import { afterEach, expect, it } from 'vitest';
-import type { RuntimeClientTranscriptEntry } from '../../protocol/app-server/v108';
+import type { ViewTranscriptEntry } from '../../protocol/app-server/v109';
 import { Server, snapshot, readingWindow } from './fixture';
 import { transcriptWindowReady, traceWindowReady } from '../src/client/history-policy';
 import { traceRecord } from './trace-fixture';
-const entry = (n: number): RuntimeClientTranscriptEntry => ({ cursor: String(n), item: { type: 'message', message: { role: 'assistant', id: `m${n}`, content: [{ type: 'text', text: `Message ${n}` }] } }, turn_process: {
+const entry = (n: number): ViewTranscriptEntry => ({ cursor: String(n), item: { type: 'message', message: { role: 'assistant', id: `m${n}`, content: [{ type: 'text', text: `Message ${n}` }] } }, turn_process: {
  conversation_id: 'conversation-A', attempt_id: `attempt-${Math.floor(n / 10)}`, control_cursor: String(n), outcome: 'completed', message_count: 1, tool_call_count: 0,
  final_message_locator: null, final_message_id_deferred: false, final_message_id_source: null,
 } });

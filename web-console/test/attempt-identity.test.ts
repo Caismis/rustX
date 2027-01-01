@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import type { AttemptIdentitySource, RuntimeClientTranscriptEntry, TurnProcessView } from '../../protocol/app-server/v108';
+import type { AttemptIdentitySource, ViewTranscriptEntry, TurnProcessView } from '../../protocol/app-server/v109';
 import { attemptIdentitySourceKey, attemptOwnerKey } from '../../protocol/app-server/attempt-identity';
 import { turnProcesses } from '../src/bindings/turn-process';
 import { turnPresentation } from '../src/bindings/turn-presentation';
@@ -9,7 +9,7 @@ const source:AttemptIdentitySource={type:'journal',domain:'journal.41',field:{se
 const process=(attempt_id_source:AttemptIdentitySource):TurnProcessView=>({conversation_id:'original-owner',attempt_id:null,attempt_id_source,
   final_message_id:null,final_message_locator:null,final_message_id_deferred:false,final_message_id_source:null,
   outcome:'incomplete_at_cut',control_cursor:'1',message_count:2,tool_call_count:0});
-const row=(cursor:string,owner:TurnProcessView):RuntimeClientTranscriptEntry=>({cursor,turn_process:owner,item:{type:'message',message:{role:'assistant',id:`member-${cursor}`,content:[{type:'reasoning',text:'original member'}]}}});
+const row=(cursor:string,owner:TurnProcessView):ViewTranscriptEntry=>({cursor,turn_process:owner,item:{type:'message',message:{role:'assistant',id:`member-${cursor}`,content:[{type:'reasoning',text:'original member'}]}}});
 
 it('T14 shared selected owner identity is closed, stable under property reordering, and never aliases null owners',()=>{
   const key=attemptOwnerKey(process(source));

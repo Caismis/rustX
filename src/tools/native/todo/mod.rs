@@ -1,16 +1,19 @@
 mod input;
 
-use crate::message::content::TextBlock;
-use crate::tools::deadline::ToolProgressCapability;
-use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
 use crate::tools::native::input::decode;
 use crate::tools::native::registration::{NativeToolRegistration, input_schema};
 use crate::tools::native::support::failed_result;
-use crate::tools::todo::{TODO_TOOL_ID, TodoMutationError};
-use crate::tools::types::{
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::tools::deadline::ToolProgressCapability;
+use rustx_transcript::tools::types::{
     ToolDefinition, ToolExecutionPolicy, ToolExecutionResult, ToolExecutionStatus, ToolInvocation,
     ToolOrigin, ToolReplayPolicy, ToolResultContent,
 };
+use {
+    crate::tools::executor::{ToolExecutionContext, ToolExecutor},
+    rustx_host::tools::ToolExecutionHandle,
+};
+use {crate::tools::todo::TodoMutationError, rustx_transcript::tools::todo::TODO_TOOL_ID};
 
 use input::TodoInput;
 
@@ -24,7 +27,7 @@ pub(super) fn definition() -> ToolDefinition {
     ToolDefinition {
         output_schema: Some(
             crate::tools::native::registration::output_schema::<
-                rustx_types::tools::todo::TodoSnapshot,
+                rustx_transcript::tools::todo::TodoSnapshot,
             >()
             .into(),
         ),
@@ -68,7 +71,7 @@ impl ToolExecutor for TodoExecutor {
                 if let Some(output) = context.programmatic_output {
                     output.publish(
                         None,
-                        rustx_types::tools::invocation::ProgrammaticResultContent::Complete {
+                        rustx_transcript::tools::invocation::ProgrammaticResultContent::Complete {
                             structured_content: Some(
                                 serde_json::to_value(&effect.snapshot).expect("typed task list"),
                             ),

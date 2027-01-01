@@ -1,4 +1,3 @@
-use crate::durable::JournalStore;
 mod agent_bootstrap;
 mod agent_duration;
 mod agent_recovery;
@@ -26,18 +25,18 @@ use super::super::ipc::{ChildFrame, ChildResultStatus, ParentFrame, ResultFrame}
 use super::super::ipc::{DelegationFrame, WireText};
 use super::super::process::StagedChild;
 use super::*;
-use crate::capabilities::selection::ExactToolSelector;
-use crate::durable::ConversationStore;
+use rustx_declarations::capabilities::selection::ExactToolSelector;
+
 use crate::runtime::ToolCallId;
-use crate::runtime::types::{CancellationReason, SystemClock};
+use rustx_transcript::runtime::types::{CancellationReason, SystemClock};
 
 struct TestPlane {
     dir: tempfile::TempDir,
     registry: SubagentRegistry,
-    store: Arc<crate::durable::SqliteConversationStore>,
+    store: Arc<rustx_session::Session>,
     conversation_id: ConversationId,
     runtime_root: std::path::PathBuf,
-    monotonic_clock: Arc<crate::runtime::ManualMonotonicClock>,
+    monotonic_clock: Arc<rustx_transcript::runtime::monotonic::ManualMonotonicClock>,
 }
 
 fn plane(max_active: usize) -> TestPlane {
@@ -52,17 +51,14 @@ fn plane_with_storage(max_active: usize, on_disk: bool) -> TestPlane {
     std::fs::create_dir_all(&runtime_root).expect("runtime root");
     let conversation_id = ConversationId::new("conv_5d71cacf-35af-790f-8022-fe16cd1b9fe0");
     let store = Arc::new(if on_disk {
-        crate::durable::SqliteConversationStore::open(
-            conversation_id.clone(),
-            &dir.path().join("parent.sqlite"),
-        )
-        .expect("on-disk store")
+        rustx_session::Session::open(conversation_id.clone(), &dir.path().join("parent.sqlite"))
+            .expect("on-disk store")
     } else {
-        crate::durable::SqliteConversationStore::in_memory(conversation_id.clone())
-            .expect("in-memory store")
+        rustx_session::Session::in_memory(conversation_id.clone()).expect("in-memory store")
     });
-    let mailbox = ConversationInboundMailbox::over_store(store.clone());
-    let monotonic_clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
+    let mailbox = ConversationInboundMailbox::for_session(store.clone());
+    let monotonic_clock =
+        Arc::new(rustx_transcript::runtime::monotonic::ManualMonotonicClock::new());
     let registry = SubagentRegistry::new(SubagentRegistryConfig {
         conversation_id: conversation_id.clone(),
         agent_id: AgentId::new("agent-parent"),
@@ -262,28 +258,29 @@ fn spec(task: &str) -> SubagentStartSpec {
         task_name: None,
         authority: crate::runtime::subagent::DurableAgentAuthority {
             title: "Explore task".into(),
-            execution_policy: crate::runtime::subagent::InheritedExecutionPolicy::default(),
+            execution_policy: rustx_events::runtime::subagent::InheritedExecutionPolicy::default(),
             resolved: resolved("explore"),
         },
         admission: crate::runtime::subagent::ActivationAdmission {
             attachments: Vec::new(),
             task: task.into(),
             context: None,
-            origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
+            origin: rustx_events::runtime::subagent::AgentActivationOrigin::CreationTool {
                 delivery: None,
-                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new("call-1"),
                 },
             },
             terminal: SubagentTerminalMode::Normal,
-            approval_mode: crate::runtime::types::ApprovalMode::FullAccess,
+            approval_mode:
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
         },
     }
 }
 
 fn workflow_spec(conversation: &ConversationId, task: &str) -> SubagentStartSpec {
     let mut start = spec(task);
-    let mut node = crate::runtime::workflow::test_instance("test_workflow", "agent");
+    let mut node = rustx_transcript::runtime::workflow::test_instance("test_workflow", "agent");
     node.block.run.conversation_id = conversation.clone();
     start.admission = crate::runtime::subagent::ActivationAdmission {
         origin: AgentActivationOrigin::Workflow {
@@ -299,7 +296,7 @@ fn workflow_spec(conversation: &ConversationId, task: &str) -> SubagentStartSpec
                 "required": ["summary"],
                 "additionalProperties": false
             })),
-            workflow_id: crate::runtime::workflow::WorkflowId::parse("test_workflow")
+            workflow_id: rustx_transcript::runtime::workflow::WorkflowId::parse("test_workflow")
                 .expect("workflow id"),
             run_id: node.block.run.clone(),
             node_id: Box::new(node.clone()),
@@ -330,7 +327,7 @@ fn published_terminal_states(
     events(plane)
         .into_iter()
         .filter_map(|event| match event {
-            crate::events::types::RuntimeEvent::SubagentTerminalPublished {
+            rustx_events::types::RuntimeEvent::SubagentTerminalPublished {
                 subagent_id: event_id,
                 state,
                 ..
@@ -440,7 +437,7 @@ fn recovered_registry(plane: &TestPlane) -> SubagentRegistry {
     registry
 }
 
-fn events(plane: &TestPlane) -> Vec<crate::events::types::RuntimeEvent> {
+fn events(plane: &TestPlane) -> Vec<rustx_events::types::RuntimeEvent> {
     let mut all = Vec::new();
     let mut cursor = None;
     loop {

@@ -6,7 +6,9 @@ use crate::local_runtime::{
     },
     session_runtime_manager::{SpawnRequest, SpawnReview},
 };
-use crate::runtime::ApprovalMode::{Automatic, FullAccess, Plan};
+use rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::{
+    Automatic, FullAccess, Plan,
+};
 use serde_json::json;
 
 async fn verify_retained_origins(

@@ -26,9 +26,9 @@
 //! [`ToolExecutionResult`].
 //!
 //! [`ToolRegistry`]: crate::tools::executor::ToolRegistry
-//! [`ToolExecutionResult`]: crate::tools::types::ToolExecutionResult
+//! [`ToolExecutionResult`]: rustx_transcript::tools::types::ToolExecutionResult
 //!
-//! [`ToolDefinition`]: crate::tools::types::ToolDefinition
+//! [`ToolDefinition`]: rustx_transcript::tools::types::ToolDefinition
 //! [`ToolExecutor`]: crate::tools::executor::ToolExecutor
 
 pub(crate) mod agents;
@@ -170,8 +170,8 @@ pub(crate) fn definitions(
     policies: NativeToolPolicies,
     admitted_agents: &crate::runtime::subagent::AgentCatalog,
 ) -> Vec<(
-    crate::tools::types::ToolDefinition,
-    crate::tools::deadline::ForegroundPolicy,
+    rustx_transcript::tools::types::ToolDefinition,
+    rustx_transcript::tools::deadline::ForegroundPolicy,
 )> {
     let mut definitions = vec![
         ask_user::definition(),
@@ -184,10 +184,10 @@ pub(crate) fn definitions(
         grep::definition(policies.grep),
         bash::definition(policies.bash),
         conversation_read::definition(ToolInvocationPolicy::new(
-            crate::tools::types::ToolExecutionPolicy::ForegroundOnly,
+            rustx_transcript::tools::types::ToolExecutionPolicy::ForegroundOnly,
         )),
         conversation_search::definition(ToolInvocationPolicy::new(
-            crate::tools::types::ToolExecutionPolicy::ForegroundOnly,
+            rustx_transcript::tools::types::ToolExecutionPolicy::ForegroundOnly,
         )),
     ];
     definitions.extend(jobs::definitions());
@@ -212,7 +212,7 @@ pub use bash::fixture_executor;
 use crate::runtime::workflow::{WorkflowCatalog, WorkflowRuntime};
 use crate::tools::background::ConversationBackgroundRegistry;
 use crate::tools::executor::{ToolRegistry, ToolRegistryError};
-use crate::tools::types::ToolInvocationPolicy;
+use rustx_transcript::tools::types::ToolInvocationPolicy;
 
 /// The conversation-owned resources native tools need beyond their
 /// execution context.
@@ -249,7 +249,7 @@ pub struct NativeToolPolicies {
 
 impl Default for NativeToolPolicies {
     fn default() -> Self {
-        use crate::tools::types::ToolExecutionPolicy::ForegroundOnly;
+        use rustx_transcript::tools::types::ToolExecutionPolicy::ForegroundOnly;
         Self {
             read: ToolInvocationPolicy::new(ForegroundOnly),
             write: ToolInvocationPolicy::new(ForegroundOnly),
@@ -345,10 +345,10 @@ pub(crate) fn native_tool_registrations(
         grep::registration(policies.grep),
         bash::registration(policies.bash),
         conversation_read::registration(ToolInvocationPolicy::new(
-            crate::tools::types::ToolExecutionPolicy::ForegroundOnly,
+            rustx_transcript::tools::types::ToolExecutionPolicy::ForegroundOnly,
         )),
         conversation_search::registration(ToolInvocationPolicy::new(
-            crate::tools::types::ToolExecutionPolicy::ForegroundOnly,
+            rustx_transcript::tools::types::ToolExecutionPolicy::ForegroundOnly,
         )),
     ];
     registrations.extend(jobs::registrations(&background));
@@ -383,7 +383,7 @@ pub(crate) fn todo_tool_registration() -> crate::tools::executor::ToolRegistrati
         definition,
         executor,
         normalizer,
-        foreground: crate::tools::deadline::ForegroundPolicy::Leaf,
+        foreground: rustx_transcript::tools::deadline::ForegroundPolicy::Leaf,
         ..
     } = todo::registration()
     else {
@@ -399,15 +399,15 @@ pub(crate) const TODO_TOOL_NAME: &str = todo::NAME;
 /// The canonical [`ToolDefinition`] the Todo extension publishes (Issue #259).
 ///
 /// The identity half of `todo_tool_registration`, without its executor.
-/// It is the value the `ConversationRuntime` construction invariant compares a
+/// It is the value the `SessionDriver` construction invariant compares a
 /// published capability generation against, and the one a test asserts an
 /// active registry carries — so neither has to restate a Tool id, a name, or a
 /// schema of its own. A same-named Tool from another origin is a different
 /// definition and does not match.
 ///
-/// [`ToolDefinition`]: crate::tools::types::ToolDefinition
+/// [`ToolDefinition`]: rustx_transcript::tools::types::ToolDefinition
 #[must_use]
-pub fn todo_tool_definition() -> crate::tools::types::ToolDefinition {
+pub fn todo_tool_definition() -> rustx_transcript::tools::types::ToolDefinition {
     todo::definition()
 }
 
@@ -416,7 +416,7 @@ pub fn todo_tool_definition() -> crate::tools::types::ToolDefinition {
 pub(crate) fn subagent_child_definition(
     name: &str,
     policy: ToolInvocationPolicy,
-) -> Option<crate::tools::types::ToolDefinition> {
+) -> Option<rustx_transcript::tools::types::ToolDefinition> {
     subagent_child_registration(name, policy).map(|registration| registration.definition)
 }
 
@@ -430,11 +430,11 @@ pub(crate) fn subagent_child_definition(
 /// faithfully materialize a frozen definition, and the specific
 /// [`ToolRegistryError`] of the first registration violation otherwise.
 ///
-/// [`ToolDefinition`]: crate::tools::types::ToolDefinition
+/// [`ToolDefinition`]: rustx_transcript::tools::types::ToolDefinition
 pub fn register_subagent_child_tools(
     registry: &mut ToolRegistry,
-    frozen: &[crate::tools::types::ToolDefinition],
-    terminal: crate::tools::types::TerminalPolicy,
+    frozen: &[rustx_transcript::tools::types::ToolDefinition],
+    terminal: rustx_transcript::tools::types::TerminalPolicy,
 ) -> Result<(), ToolRegistryError> {
     for definition in frozen {
         let policy = ToolInvocationPolicy::new(definition.execution_policy);
@@ -450,7 +450,8 @@ pub fn register_subagent_child_tools(
             normalizer,
             ..
         } = registration;
-        if definition.name == BASH_TOOL_NAME && terminal == crate::tools::types::TerminalPolicy::Off
+        if definition.name == BASH_TOOL_NAME
+            && terminal == rustx_transcript::tools::types::TerminalPolicy::Off
         {
             return Err(ToolRegistryError::InvalidIdentity(
                 "Bash is disabled for this Agent".into(),
@@ -468,7 +469,7 @@ pub fn register_subagent_child_tools(
             definition.clone(),
             executor,
             normalizer,
-            crate::tools::deadline::ForegroundPolicy::Leaf,
+            rustx_transcript::tools::deadline::ForegroundPolicy::Leaf,
         )?;
     }
     Ok(())
@@ -498,13 +499,21 @@ mod tests {
         ask_user, freeze_named_agent_permissions, register_subagent_child_tools,
         subagent_child_definition,
     };
-    use crate::runtime::permission::{
-        ExecutionPermissionMode, ResourcePermissionSet, ResourcePermissionValue,
-        effective_invocation_resource_permission,
-    };
-    use crate::runtime::subagent::catalog::{AgentCatalog, NamedAgentDefinition, SubagentName};
     use crate::tools::executor::ToolRegistry;
-    use crate::tools::types::{ToolDefinition, ToolExecutionPolicy, ToolInvocationPolicy};
+    use rustx_transcript::tools::types::{
+        ToolDefinition, ToolExecutionPolicy, ToolInvocationPolicy,
+    };
+    use {
+        crate::runtime::subagent::catalog::{AgentCatalog, NamedAgentDefinition},
+        rustx_events::runtime::subagent::SubagentName,
+    };
+    use {
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode,
+        rustx_declarations::runtime::permission::resource::{
+            ResourcePermissionSet, ResourcePermissionValue,
+            effective_invocation_resource_permission,
+        },
+    };
 
     fn frozen(names: &[&str], policy: ToolInvocationPolicy) -> Vec<ToolDefinition> {
         names
@@ -523,7 +532,8 @@ mod tests {
                 description: format!("{name} agent"),
                 instructions: "instructions".into(),
                 model: None,
-                tools: crate::capabilities::selection::ToolSelectionDocument::default(),
+                tools: rustx_declarations::capabilities::selection::ToolSelectionDocument::default(
+                ),
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
                 hooks: std::collections::BTreeMap::new(),
                 inherit_project_instructions: true,
@@ -560,12 +570,12 @@ mod tests {
                 let output = tool.output_schema.as_deref().unwrap_or_else(|| {
                     panic!("{} is missing its programmatic output schema", tool.name)
                 });
-                crate::tools::schema::build_validator(output)
+                rustx_tool_schema::schema::build_validator(output)
                     .unwrap_or_else(|error| panic!("{} output schema: {error}", tool.name));
             }
-            let model = crate::tools::schema::compile_model_definition(&tool).unwrap();
+            let model = rustx_tool_schema::schema::compile_model_definition(&tool).unwrap();
             assert!(
-                crate::tools::schema::validate_business_arguments(
+                rustx_tool_schema::schema::validate_business_arguments(
                     &tool.input_schema,
                     &serde_json::json!({ "arguments": {} })
                 )
@@ -671,7 +681,7 @@ mod tests {
         register_subagent_child_tools(
             &mut registry,
             &frozen(&["read", "find", "grep"], ToolInvocationPolicy::default()),
-            crate::tools::types::TerminalPolicy::Off,
+            rustx_transcript::tools::types::TerminalPolicy::Off,
         )
         .expect("selected tools register");
         assert_eq!(registry.names(), vec!["read", "find", "grep"]);
@@ -681,14 +691,15 @@ mod tests {
             registry
                 .definitions()
                 .iter()
-                .all(|definition| definition.origin == crate::tools::types::ToolOrigin::Builtin)
+                .all(|definition| definition.origin
+                    == rustx_transcript::tools::types::ToolOrigin::Builtin)
         );
 
         let mut narrower = ToolRegistry::new();
         register_subagent_child_tools(
             &mut narrower,
             &frozen(&["grep"], ToolInvocationPolicy::default()),
-            crate::tools::types::TerminalPolicy::Off,
+            rustx_transcript::tools::types::TerminalPolicy::Off,
         )
         .expect("a narrower selection registers");
         assert_eq!(narrower.names(), vec!["grep"]);
@@ -717,7 +728,7 @@ mod tests {
                 register_subagent_child_tools(
                     &mut registry,
                     &[definition],
-                    crate::tools::types::TerminalPolicy::Off
+                    rustx_transcript::tools::types::TerminalPolicy::Off
                 )
                 .is_err(),
                 "{name} must not be registrable in a subagent child"
@@ -731,7 +742,7 @@ mod tests {
         register_subagent_child_tools(
             &mut route_only_registry,
             &[],
-            crate::tools::types::TerminalPolicy::Off,
+            rustx_transcript::tools::types::TerminalPolicy::Off,
         )
         .expect("an empty frozen capability selection is valid");
         assert!(
@@ -742,7 +753,7 @@ mod tests {
         register_subagent_child_tools(
             &mut registry,
             &frozen(&["ask_user_question"], ToolInvocationPolicy::default()),
-            crate::tools::types::TerminalPolicy::Off,
+            rustx_transcript::tools::types::TerminalPolicy::Off,
         )
         .expect("explicit ask_user_question selection is registrable in a child");
         assert_eq!(registry.names(), vec!["ask_user_question"]);
@@ -764,7 +775,7 @@ mod tests {
         register_subagent_child_tools(
             &mut registry,
             &frozen_definitions,
-            crate::tools::types::TerminalPolicy::Off,
+            rustx_transcript::tools::types::TerminalPolicy::Off,
         )
         .expect("the frozen definition registers");
         let registered = registry
@@ -792,7 +803,7 @@ mod tests {
         let error = register_subagent_child_tools(
             &mut registry,
             &[tampered],
-            crate::tools::types::TerminalPolicy::Off,
+            rustx_transcript::tools::types::TerminalPolicy::Off,
         )
         .expect_err("an unfaithful materialization is refused");
         assert!(
@@ -813,7 +824,7 @@ mod tests {
             register_subagent_child_tools(
                 &mut registry,
                 &[conflicting],
-                crate::tools::types::TerminalPolicy::Off
+                rustx_transcript::tools::types::TerminalPolicy::Off
             )
             .is_err(),
             "a fixed policy is never silently overwritten by a frozen one"
@@ -836,7 +847,7 @@ mod tests {
             register_subagent_child_tools(
                 &mut registry,
                 &[definition],
-                crate::tools::types::TerminalPolicy::Off
+                rustx_transcript::tools::types::TerminalPolicy::Off
             )
             .is_err(),
             "a frozen ordinary selection naming todo is refused"

@@ -5,7 +5,7 @@ use rmcp::service::PeerRequestOptions;
 
 use crate::runtime::identity::McpServerId;
 use crate::tools::executor::ToolExecutionContext;
-use crate::tools::types::{ToolExecutionResult, ToolExecutionStatus};
+use rustx_transcript::tools::types::{ToolExecutionResult, ToolExecutionStatus};
 
 use super::catalog_store::ManagementCatalog;
 use super::outcome::{
@@ -30,18 +30,18 @@ pub(crate) trait McpProtocolContext: Sync {
     fn authorize_call(&self) -> bool {
         true
     }
-    fn cancellation(&self) -> &crate::runtime::cancellation::ExecutionCancellation;
-    fn progress(&self) -> Option<&dyn crate::tools::executor::ProgressReporter>;
+    fn cancellation(&self) -> &rustx_transcript::runtime::cancellation::ExecutionCancellation;
+    fn progress(&self) -> Option<&dyn rustx_host::tools::ProgressReporter>;
     fn questionnaire_requester(
         &self,
     ) -> Option<&crate::runtime::interaction::QuestionnaireRequester>;
 }
 
 impl McpProtocolContext for ToolExecutionContext<'_> {
-    fn cancellation(&self) -> &crate::runtime::cancellation::ExecutionCancellation {
+    fn cancellation(&self) -> &rustx_transcript::runtime::cancellation::ExecutionCancellation {
         &self.cancellation
     }
-    fn progress(&self) -> Option<&dyn crate::tools::executor::ProgressReporter> {
+    fn progress(&self) -> Option<&dyn rustx_host::tools::ProgressReporter> {
         Some(self.progress)
     }
     fn questionnaire_requester(
@@ -51,11 +51,11 @@ impl McpProtocolContext for ToolExecutionContext<'_> {
     }
 }
 
-impl McpProtocolContext for crate::runtime::cancellation::ExecutionCancellation {
+impl McpProtocolContext for rustx_transcript::runtime::cancellation::ExecutionCancellation {
     fn cancellation(&self) -> &Self {
         self
     }
-    fn progress(&self) -> Option<&dyn crate::tools::executor::ProgressReporter> {
+    fn progress(&self) -> Option<&dyn rustx_host::tools::ProgressReporter> {
         None
     }
     fn questionnaire_requester(
@@ -66,7 +66,7 @@ impl McpProtocolContext for crate::runtime::cancellation::ExecutionCancellation 
 }
 
 pub(super) struct HookContext<'a> {
-    pub cancellation: &'a crate::runtime::cancellation::ExecutionCancellation,
+    pub cancellation: &'a rustx_transcript::runtime::cancellation::ExecutionCancellation,
     pub authorized: &'a crate::runtime::hooks::DispatchAuthority,
 }
 impl McpProtocolContext for HookContext<'_> {
@@ -83,10 +83,10 @@ impl McpProtocolContext for HookContext<'_> {
     fn authorize_call(&self) -> bool {
         (self.authorized)()
     }
-    fn cancellation(&self) -> &crate::runtime::cancellation::ExecutionCancellation {
+    fn cancellation(&self) -> &rustx_transcript::runtime::cancellation::ExecutionCancellation {
         self.cancellation
     }
-    fn progress(&self) -> Option<&dyn crate::tools::executor::ProgressReporter> {
+    fn progress(&self) -> Option<&dyn rustx_host::tools::ProgressReporter> {
         None
     }
     fn questionnaire_requester(
@@ -323,7 +323,7 @@ impl McpServerRuntime {
         context: &dyn McpProtocolContext,
         started: Instant,
     ) -> MrtrRoundSettlement {
-        use crate::runtime::interaction::{
+        use rustx_events::runtime::interaction::{
             InteractionFailure, InteractionOutcome, InteractionResponse,
         };
 
@@ -336,7 +336,7 @@ impl McpServerRuntime {
             return MrtrRoundSettlement::Terminal(mcp_empty_terminal(
                 ToolExecutionStatus::Cancelled {
                     reason: context.cancellation().reason(),
-                    phase: crate::tools::types::ToolCancellationPhase::DuringExecution,
+                    phase: rustx_transcript::tools::types::ToolCancellationPhase::DuringExecution,
                 },
                 started,
             ));
@@ -394,7 +394,8 @@ impl McpServerRuntime {
                 return MrtrRoundSettlement::Terminal(mcp_empty_terminal(
                     ToolExecutionStatus::Cancelled {
                         reason,
-                        phase: crate::tools::types::ToolCancellationPhase::DuringExecution,
+                        phase:
+                            rustx_transcript::tools::types::ToolCancellationPhase::DuringExecution,
                     },
                     started,
                 ));
@@ -533,7 +534,8 @@ impl McpServerRuntime {
                 McpRoundOutcome::terminal(mcp_empty_terminal(
                     ToolExecutionStatus::Cancelled {
                         reason,
-                        phase: crate::tools::types::ToolCancellationPhase::DuringExecution,
+                        phase:
+                            rustx_transcript::tools::types::ToolCancellationPhase::DuringExecution,
                     },
                     started,
                 ))
@@ -560,7 +562,7 @@ impl McpServerRuntime {
                         McpRoundOutcome::terminal(mcp_empty_terminal(
                             ToolExecutionStatus::Cancelled {
                                 reason: context.cancellation().reason(),
-                                phase: crate::tools::types::ToolCancellationPhase::DuringExecution,
+                                phase: rustx_transcript::tools::types::ToolCancellationPhase::DuringExecution,
                             },
                             started,
                         ))
@@ -697,12 +699,12 @@ impl McpRoundOutcome {
 }
 
 pub(crate) struct McpCallIdentity<'a> {
-    pub(super) invocation_id: &'a crate::tools::types::ToolInvocationId,
+    pub(super) invocation_id: &'a rustx_transcript::tools::types::ToolInvocationId,
     pub(super) tool_id: &'a crate::runtime::identity::ToolId,
     pub(super) tool_name: &'a str,
     pub(super) catalog_epoch: Option<u64>,
     pub(super) app_uri: Option<&'a str>,
-    pub(super) origin: Option<&'a crate::tools::types::ToolOrigin>,
+    pub(super) origin: Option<&'a rustx_transcript::tools::types::ToolOrigin>,
     pub(super) standalone: bool,
 }
 
@@ -710,10 +712,10 @@ impl McpCallIdentity<'_> {
     pub(super) fn requester(
         &self,
         server_id: &McpServerId,
-    ) -> Option<crate::events::InteractionRequester> {
+    ) -> Option<rustx_events::interaction::InteractionRequester> {
         let origin = match self.origin {
             Some(origin) => origin.clone(),
-            None if self.standalone => crate::tools::types::ToolOrigin::Mcp {
+            None if self.standalone => rustx_transcript::tools::types::ToolOrigin::Mcp {
                 server_id: server_id.clone(),
                 source: None,
                 annotations: None,
@@ -721,7 +723,7 @@ impl McpCallIdentity<'_> {
             },
             None => return None,
         };
-        Some(crate::events::InteractionRequester {
+        Some(rustx_events::interaction::InteractionRequester {
             tool_id: self.tool_id.clone(),
             tool_name: self.tool_name.to_owned(),
             origin,
@@ -737,7 +739,7 @@ enum MrtrRoundSettlement {
 #[cfg(test)]
 mod identity_tests {
     use super::*;
-    use crate::tools::types::{ToolInvocationId, ToolOrigin};
+    use rustx_transcript::tools::types::{ToolInvocationId, ToolOrigin};
 
     #[test]
     fn requester_preserves_registered_origin_and_requires_it_for_owned_invocations() {

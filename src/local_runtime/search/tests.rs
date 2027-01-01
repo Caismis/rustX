@@ -3,22 +3,24 @@ use std::fs;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustx_durable::history::{
+use rustx_identity::{
+    ArtifactId, CheckpointId, ConversationId, MessageId, SessionId, SessionNodeId, ToolCallId,
+    ToolId,
+};
+use rustx_session::history::{
     CompactionRetirement, ConversationHistoryScope, LineageSegment, PhysicalMessageRecord,
     RetiredPartition,
 };
-use rustx_types::message::content::{FileReference, ImageReference, TextBlock, UploadedFileRef};
-use rustx_types::message::types::{
+use rustx_transcript::message::content::{
+    FileReference, ImageReference, TextBlock, UploadedFileRef,
+};
+use rustx_transcript::message::types::{
     AssistantContentBlock, AssistantMessageBlock, ContentBlockIndex, ContextKind, InboundKind,
     MessageBlock, ReasoningBlock, RefusalBlock, ToolCallOccurrenceRef, ToolMessageBlock,
     UserContentBlock, UserMessageBlock, UserSource,
 };
-use rustx_types::runtime::identity::{
-    ArtifactId, CheckpointId, ConversationId, MessageId, SessionId, SessionNodeId, ToolCallId,
-    ToolId,
-};
-use rustx_types::tools::session_files::{SessionFileReference, SessionFileScope};
-use rustx_types::tools::types::{
+use rustx_transcript::tools::session_files::{SessionFileReference, SessionFileScope};
+use rustx_transcript::tools::types::{
     CODE_MODE_TOOL_ID, ToolCall, ToolExecutionResult, ToolExecutionStatus, ToolResultContent,
 };
 use serde_json::json;
@@ -2375,7 +2377,7 @@ fn precheck_excludes_tool_parts_of_matching_assistant_messages() {
 
 #[test]
 fn rare_ranked_pages_visit_matches_without_scanning_the_ledger() {
-    use rustx_durable::sqlite::query_work;
+    use rustx_session::sqlite::query_work;
     let root = TempDir::new().unwrap();
     let store = SearchIndexStore::open_or_create(&root.path().join("index.sqlite")).unwrap();
     let docs = (1..=2048)
@@ -2430,7 +2432,7 @@ fn rare_ranked_pages_visit_matches_without_scanning_the_ledger() {
 
 #[test]
 fn narrow_ranked_pages_skip_unrelated_common_term_hits() {
-    use rustx_durable::sqlite::query_work;
+    use rustx_session::sqlite::query_work;
     let root = TempDir::new().unwrap();
     let store = SearchIndexStore::open_or_create(&root.path().join("index.sqlite")).unwrap();
     for (session, count) in [("s1", 5), ("other", 4096)] {
@@ -2464,7 +2466,7 @@ fn narrow_ranked_pages_skip_unrelated_common_term_hits() {
 
 #[test]
 fn narrow_role_search_skips_unrelated_postings_even_when_the_ordinal_window_is_wide() {
-    use rustx_durable::sqlite::query_work;
+    use rustx_session::sqlite::query_work;
     let root = TempDir::new().unwrap();
     let store = SearchIndexStore::open_or_create(&root.path().join("index.sqlite")).unwrap();
     for (session, count) in [("s1", 64), ("other", 2984)] {
@@ -2500,7 +2502,7 @@ fn narrow_role_search_skips_unrelated_postings_even_when_the_ordinal_window_is_w
 
 #[test]
 fn ranked_role_probe_stops_at_the_smaller_of_time_window_and_postings() {
-    use rustx_durable::sqlite::query_work;
+    use rustx_session::sqlite::query_work;
     let root = TempDir::new().unwrap();
     let store = SearchIndexStore::open_or_create(&root.path().join("index.sqlite")).unwrap();
     let docs = (1..=8192)
@@ -2540,7 +2542,7 @@ fn ranked_role_probe_stops_at_the_smaller_of_time_window_and_postings() {
 
 #[test]
 fn ranked_pages_use_the_requested_retirement_partition() {
-    use rustx_durable::sqlite::query_work;
+    use rustx_session::sqlite::query_work;
     let root = TempDir::new().unwrap();
     let store = SearchIndexStore::open_or_create(&root.path().join("index.sqlite")).unwrap();
     let docs = (1..=8192)
@@ -2641,7 +2643,7 @@ fn ranked_pages_use_the_requested_retirement_partition() {
 
 #[test]
 fn deep_ranked_filters_bound_work_before_expanding_prefixes() {
-    use rustx_durable::sqlite::query_work;
+    use rustx_session::sqlite::query_work;
     let root = TempDir::new().unwrap();
     let store = SearchIndexStore::open_or_create(&root.path().join("index.sqlite")).unwrap();
     let mut scope = uncompacted_scope("s", "31", 256, 8192);
@@ -2717,7 +2719,7 @@ fn deep_ranked_filters_bound_work_before_expanding_prefixes() {
 
 #[test]
 fn ranked_time_window_skips_matches_outside_one_instant() {
-    use rustx_durable::sqlite::query_work;
+    use rustx_session::sqlite::query_work;
     let root = TempDir::new().unwrap();
     let store = SearchIndexStore::open_or_create(&root.path().join("index.sqlite")).unwrap();
     let docs = (1..=2048)
@@ -2880,4 +2882,71 @@ fn a_reused_reader_bounds_lock_waits_after_a_precheck() {
     );
     drop(exclusive);
     assert_eq!(reader.current_revision().unwrap(), revision);
+}
+
+#[test]
+fn committed_batch_requires_lineage_and_obeys_rewind_and_deletion() {
+    use super::store::CommittedBatch;
+    let dir = TempDir::new().unwrap();
+    let store = SearchIndexStore::open_or_create(&dir.path().join("index.sqlite")).unwrap();
+    let first = CommittedBatch {
+        session_id: &session("s1"),
+        conversation_id: &conv("c1"),
+        after_entry_id: 0,
+        examined_through: 2,
+        documents: &[make_doc("s1", "c1", 2, 100, "entry two")],
+        excluded_tool_occurrences: &[],
+        fresh_root: true,
+    };
+    let apply = |batch| store.apply_committed_batch(batch, |_| true).unwrap();
+    assert_eq!(
+        apply(CommittedBatch {
+            fresh_root: false,
+            ..first
+        }),
+        BatchApplyOutcome::GapRejected { current_through: 0 }
+    );
+    assert_eq!(
+        store.apply_committed_batch(first, |_| false).unwrap(),
+        BatchApplyOutcome::SessionDeleted
+    );
+    let BatchApplyOutcome::Applied {
+        revision,
+        inserted_documents: 1,
+        ..
+    } = apply(first)
+    else {
+        panic!("root not indexed")
+    };
+    let second = CommittedBatch {
+        after_entry_id: 2,
+        examined_through: 3,
+        documents: &[],
+        fresh_root: false,
+        ..first
+    };
+    assert!(matches!(
+        apply(second),
+        BatchApplyOutcome::Applied {
+            examined_through: 3,
+            ..
+        }
+    ));
+    store
+        .rewind_conversation(
+            first.session_id,
+            first.conversation_id,
+            &revision.index_epoch,
+            0,
+            0,
+        )
+        .unwrap();
+    assert_eq!(
+        apply(first),
+        BatchApplyOutcome::StaleGeneration {
+            current_generation: 1
+        }
+    );
+    store.purge_session(first.session_id).unwrap();
+    assert_eq!(apply(first), BatchApplyOutcome::SessionDeleted);
 }

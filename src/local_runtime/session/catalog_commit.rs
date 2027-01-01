@@ -10,7 +10,6 @@ use super::SessionError;
 use super::SessionNode;
 use super::SessionNodeOrigin;
 use super::SessionPersistentState;
-use super::catalog_file::PublishedCatalog;
 use super::creation::next_ordinal;
 use super::deletion;
 use super::lineage::PreparedLineage;
@@ -20,7 +19,6 @@ use super::projection::single_line;
 use crate::runtime::identity::SessionId;
 use crate::runtime::identity::SessionNodeId;
 use chrono::Utc;
-use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs;
 use std::fs::File;
@@ -46,7 +44,7 @@ impl PlannedCatalog {
             .document
             .sessions
             .get_mut(&self.target)
-            .and_then(|session| session.nodes.get_mut(&self.target_node))
+            .and_then(|session| session.tree.nodes.get_mut(&self.target_node))
             .ok_or_else(|| SessionError::Catalog {
                 detail: "missing prepared SessionStart node".into(),
             })?;
@@ -67,7 +65,7 @@ impl SessionCatalog {
     pub(crate) fn seed_benchmark_sessions(
         &mut self,
         state: &SessionPersistentState,
-        seed: &[crate::message::types::MessageBlock],
+        seed: &[rustx_transcript::message::types::MessageBlock],
         count: usize,
     ) -> Result<Vec<(super::SessionSnapshot, PathBuf)>, SessionError> {
         if count == 0 {
@@ -94,9 +92,9 @@ impl SessionCatalog {
     pub(crate) fn plan_unchanged(&self, target: &SessionId) -> PlannedCatalog {
         PlannedCatalog {
             target: target.clone(),
-            target_node: self.document.sessions[target].active_node.clone(),
+            target_node: self.document.sessions[target].tree.active_node.clone(),
             document: self.document.clone(),
-            changed: self.published.is_none(),
+            changed: !self.is_published(),
         }
     }
 
@@ -149,14 +147,14 @@ impl SessionCatalog {
                 })?;
         let selected_node = node_id
             .cloned()
-            .unwrap_or_else(|| session.active_node.clone());
-        if !session.nodes.contains_key(&selected_node) {
+            .unwrap_or_else(|| session.tree.active_node.clone());
+        if !session.tree.nodes.contains_key(&selected_node) {
             return Err(SessionError::UnknownNode {
                 session_id: session_id.clone(),
                 node_id: selected_node,
             });
         }
-        session.active_node = selected_node;
+        session.tree.active_node = selected_node;
         session.updated_at = Utc::now();
         Ok(next)
     }
@@ -209,8 +207,7 @@ impl SessionCatalog {
             conversation_id: prepared.conversation_id.clone(),
             origin,
         };
-        let mut nodes = BTreeMap::new();
-        nodes.insert(prepared.node_id.clone(), node);
+
         let mut next = self.document.clone();
         next.sessions.insert(
             prepared.session_id.clone(),
@@ -226,13 +223,11 @@ impl SessionCatalog {
                 created_at: now,
                 last_prompt_at: None,
                 updated_at: now,
-                active_node: prepared.node_id.clone(),
-                nodes,
+                tree: crate::local_runtime::session::tree::SessionTree::new(node),
                 state: prepared.state.clone(),
                 settings_revision: 0,
             },
         );
-        next.private_sessions.remove(&prepared.session_id);
         next.next_session_ordinal = next_ordinal(self.document.next_session_ordinal)?;
         next.next_node_ordinal = next_ordinal(self.document.next_node_ordinal)?;
         Ok(next)
@@ -263,7 +258,7 @@ impl SessionCatalog {
                 .ok_or_else(|| SessionError::UnknownSession {
                     session_id: session_id.clone(),
                 })?;
-        if !session.nodes.contains_key(&parent) {
+        if !session.tree.nodes.contains_key(&parent) {
             return Err(SessionError::UnknownNode {
                 session_id: session_id.clone(),
                 node_id: parent,
@@ -280,8 +275,8 @@ impl SessionCatalog {
             conversation_id: prepared.conversation_id.clone(),
             origin,
         };
-        session.nodes.insert(prepared.node_id.clone(), node);
-        session.active_node = prepared.node_id.clone();
+        session.tree.nodes.insert(prepared.node_id.clone(), node);
+        session.tree.active_node = prepared.node_id.clone();
         session.updated_at = Utc::now();
         next.next_node_ordinal = next_ordinal(self.document.next_node_ordinal)?;
         Ok(next)
@@ -301,67 +296,39 @@ impl SessionCatalog {
         &mut self,
         mut next: CatalogDocument,
     ) -> Result<(), SessionError> {
-        // Root ownership precedes publication exclusion. Lock a stable directory,
-        // never the replaced catalog inode. The generation comparison and rename
-        // are one serialized publication; cloned/planned views cannot lose updates.
-        let file = fs::File::open(&self.root).map_err(|e| SessionError::Catalog {
-            detail: e.to_string(),
-        })?;
-        let _publication =
-            nix::fcntl::Flock::lock(file, nix::fcntl::FlockArg::LockExclusiveNonblock).map_err(
-                |(_, e)| SessionError::Catalog {
-                    detail: e.to_string(),
-                },
-            )?;
-        let current_generation = self.stored_generation()?;
-        if next.generation != self.document.generation
-            || current_generation != self.published.as_ref().map(|_| self.document.generation)
-        {
-            return Err(SessionError::Catalog {
-                detail: "stale catalog generation".into(),
-            });
-        }
-        next.generation = next
-            .generation
-            .checked_add(1)
-            .ok_or_else(|| SessionError::Catalog {
-                detail: "catalog generation exhausted".into(),
-            })?;
-        let owners: Vec<_> = next
+        let mut committed_generation = self
+            .publication
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        next.advance_generation(self.document.generation, *committed_generation)?;
+        let new_sessions = next
             .sessions
-            .iter()
-            .filter_map(|(id, session)| {
-                let generation = self
-                    .document
-                    .sessions
-                    .get(id)
-                    .filter(|old| {
-                        self.published.is_some()
-                            && old.active_node == session.active_node
-                            && old.nodes.get(&old.active_node).map(|n| n.archived)
-                                == session.nodes.get(&session.active_node).map(|n| n.archived)
-                    })
-                    .map_or(next.generation, |old| old.ownership_generation);
-                (session.ownership_generation != generation).then(|| (id.clone(), generation))
-            })
-            .collect();
-        for (id, generation) in owners {
-            next.sessions
-                .get_mut(&id)
-                .expect("planned Session")
-                .ownership_generation = generation;
+            .keys()
+            .filter(|id| !self.is_published() || !self.document.sessions.contains_key(*id))
+            .cloned()
+            .collect::<Vec<_>>();
+        for id in &new_sessions {
+            let session = next.sessions.get_mut(id).expect("new Session");
+            session.state.validate()?;
+            crate::tools::host::validate_definitions(
+                &session.tree.nodes[&session.tree.root].dynamic_tools,
+            )
+            .map_err(|detail| SessionError::Catalog { detail })?;
+            session.ownership_generation = 1;
+            session.tree.revision = 1;
         }
-        validate_document(&next)?;
-        let membership: Vec<_> =
-            self.document
-                .sessions
-                .keys()
-                .filter(|id| self.published.is_some() && !next.sessions.contains_key(*id))
-                .chain(next.sessions.keys().filter(|id| {
-                    self.published.is_none() || !self.document.sessions.contains_key(*id)
-                }))
-                .cloned()
-                .collect();
+        let membership: Vec<_> = self
+            .document
+            .sessions
+            .keys()
+            .filter(|id| self.is_published() && !next.sessions.contains_key(*id))
+            .chain(
+                next.sessions
+                    .keys()
+                    .filter(|id| !self.is_published() || !self.document.sessions.contains_key(*id)),
+            )
+            .cloned()
+            .collect();
         let retired: Vec<_> = self
             .document
             .sessions
@@ -374,6 +341,10 @@ impl SessionCatalog {
             .map(|(id, old)| (id.clone(), old.ownership_generation))
             .collect();
         let bytes = self.encode_catalog(&next)?;
+        for id in &new_sessions {
+            let session = &next.sessions[id];
+            session.install_tree(&self.database_path(id))?;
+        }
         let committed = self.persist(&bytes);
         if committed.is_ok() || committed.as_ref().is_err_and(SessionError::committed) {
             self.node_observation_index = Arc::new(observation::node_index(&next));
@@ -382,10 +353,7 @@ impl SessionCatalog {
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) =
                 Arc::new(super::CatalogLiveIndex::from_document(&self.root, &next));
-            self.published = Some(Arc::new(PublishedCatalog {
-                generation: next.generation,
-                bytes,
-            }));
+            *committed_generation = next.generation;
             self.document = next;
             for (id, generation) in retired {
                 self.summary_invalidations.retire_ownership(&id, generation);
@@ -421,19 +389,24 @@ impl SessionCatalog {
     }
 }
 
-#[allow(clippy::too_many_lines)]
-pub(super) fn validate_document(document: &CatalogDocument) -> Result<(), SessionError> {
-    for id in &document.private_sessions {
-        validate_id(id.as_str(), "private Session")?;
-        if document.sessions.contains_key(id)
-            || document.deletions.contains_key(id)
-            || document.retired.sessions.contains(id)
-        {
+impl CatalogDocument {
+    pub(super) fn advance_generation(
+        &mut self,
+        current: u64,
+        committed: u64,
+    ) -> Result<(), SessionError> {
+        if self.generation != current || self.generation != committed {
             return Err(SessionError::Catalog {
-                detail: "invalid private Session claim".into(),
+                detail: "stale catalog generation".into(),
             });
         }
+        self.generation = next_ordinal(current)?;
+        Ok(())
     }
+}
+
+#[allow(clippy::too_many_lines)]
+pub(super) fn validate_document(document: &CatalogDocument) -> Result<(), SessionError> {
     deletion::validate_records(document)?;
     let mut conversation_ids = BTreeSet::new();
     let mut node_ids = BTreeSet::new();
@@ -441,8 +414,6 @@ pub(super) fn validate_document(document: &CatalogDocument) -> Result<(), Sessio
     let mut node_ordinals = BTreeSet::new();
     for (session_id, session) in &document.sessions {
         if document.retired.sessions.contains(session_id)
-            || session.ownership_generation == 0
-            || session.ownership_generation > document.generation
             || session.ordinal == 0
             || session.ordinal >= document.next_session_ordinal
             || !session_ordinals.insert(session.ordinal)
@@ -457,18 +428,17 @@ pub(super) fn validate_document(document: &CatalogDocument) -> Result<(), Sessio
             .map_err(|e| SessionError::Catalog {
                 detail: e.to_string(),
             })?;
-        if !session.state.cwd.is_absolute() {
-            return Err(SessionError::Catalog {
-                detail: "durable Session context paths must be absolute".into(),
-            });
-        }
+        session.state.validate()?;
         validate_id(session_id.as_str(), "session")?;
         if session.id != *session_id {
             return Err(SessionError::Catalog {
                 detail: format!("session key {session_id} disagrees with its record identity"),
             });
         }
-        if session.nodes.is_empty() {
+        if session.tree.unavailable.is_some() {
+            continue;
+        }
+        if session.ownership_generation == 0 || session.tree.nodes.is_empty() {
             return Err(SessionError::Catalog {
                 detail: format!("session {session_id} has no nodes"),
             });
@@ -477,7 +447,7 @@ pub(super) fn validate_document(document: &CatalogDocument) -> Result<(), Sessio
         if let Some(title) = &session.generated_title {
             super::title::validate_title(title, session)?;
         }
-        for (node_id, node) in &session.nodes {
+        for (node_id, node) in &session.tree.nodes {
             crate::tools::host::validate_definitions(&node.dynamic_tools)
                 .map_err(|detail| SessionError::Catalog { detail })?;
             if node
@@ -522,27 +492,19 @@ pub(super) fn validate_document(document: &CatalogDocument) -> Result<(), Sessio
                     ),
                 });
             }
-            if let Some(parent) = &node.parent
-                && !session.nodes.contains_key(parent)
-            {
-                return Err(SessionError::Catalog {
-                    detail: format!("node {node_id} points at missing parent {parent}"),
-                });
-            }
-        }
-        for node in session.nodes.values() {
-            let mut seen = BTreeSet::new();
-            let mut current = Some(node.id.clone());
-            while let Some(node_id) = current {
-                if !seen.insert(node_id.clone()) {
+            match &node.parent {
+                Some(parent)
+                    if session
+                        .tree
+                        .nodes
+                        .get(parent)
+                        .is_some_and(|p| p.ordinal < node.ordinal) => {}
+                None if node.id == session.tree.root => {}
+                _ => {
                     return Err(SessionError::Catalog {
-                        detail: format!("Session {session_id} graph contains a parent cycle"),
+                        detail: format!("node {node_id} must descend from an earlier node"),
                     });
                 }
-                current = session
-                    .nodes
-                    .get(&node_id)
-                    .and_then(|parent| parent.parent.clone());
             }
         }
     }
@@ -553,11 +515,11 @@ fn validate_active_node(
     session_id: &SessionId,
     session: &PersistedSession,
 ) -> Result<(), SessionError> {
-    if !session.nodes.contains_key(&session.active_node) {
+    if !session.tree.nodes.contains_key(&session.tree.active_node) {
         return Err(SessionError::Catalog {
             detail: format!(
                 "session {session_id} selects missing node {}",
-                session.active_node
+                session.tree.active_node
             ),
         });
     }
@@ -591,7 +553,7 @@ fn atomic_write(
     path: &Path,
     bytes: &[u8],
     #[cfg(test)] write_fault: &Arc<Mutex<Option<CatalogWriteFault>>>,
-    #[cfg(test)] write_gate: Option<&crate::runtime::conversation_runtime::Gate>,
+    #[cfg(test)] write_gate: Option<&crate::runtime::driver::Gate>,
 ) -> Result<(), CatalogCommitError> {
     let parent = path
         .parent()

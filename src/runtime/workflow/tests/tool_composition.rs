@@ -1,5 +1,5 @@
 use super::*;
-use crate::durable::JournalStore;
+use rustx_transcript::runtime::workflow::test_instance;
 
 #[test]
 fn typed_failure_aggregation_uses_definition_keys_with_unknown_dominance() {
@@ -36,7 +36,7 @@ async fn simultaneous_leaf_completion_outer_deadline_and_cancellation_have_one_t
             probe.clone(),
             crate::agent::AttemptLifecycle::full_access(),
         );
-        let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
+        let clock = Arc::new(rustx_transcript::runtime::monotonic::ManualMonotonicClock::new());
         Arc::make_mut(&mut context.native).clock = clock.clone();
         let mut started = probe.started.subscribe();
         let (trigger, cancellation) = workflow_cancellation();
@@ -86,19 +86,22 @@ async fn simultaneous_leaf_completion_outer_deadline_and_cancellation_have_one_t
             1
         );
         let expected_cause = if cancel {
-            crate::tools::deadline::ToolCancellationCause::Attempt(
+            rustx_transcript::tools::deadline::ToolCancellationCause::Attempt(
                 CancellationReason::UserRequested,
             )
         } else {
-            crate::tools::deadline::ToolCancellationCause::Deadline(
-                crate::tools::deadline::ToolDeadlineKind::Hard,
+            rustx_transcript::tools::deadline::ToolCancellationCause::Deadline(
+                rustx_transcript::tools::deadline::ToolDeadlineKind::Hard,
             )
         };
         let causes = facts
             .iter()
             .filter_map(|fact| match fact {
                 NativeInvocationFact::Lifecycle {
-                    fact: crate::tools::invocation::InvocationFact::CancellationRequested { cause },
+                    fact:
+                        rustx_transcript::tools::invocation::InvocationFact::CancellationRequested {
+                            cause,
+                        },
                 } => Some(*cause),
                 _ => None,
             })
@@ -116,7 +119,7 @@ async fn committed_completion_is_not_overwritten_by_later_cancel_or_deadline() {
     let runtime = workflow_runtime(&plane);
     let probe = Probe::new(ToolExecutionStatus::Success);
     let mut context = context(&plane, probe, crate::agent::AttemptLifecycle::full_access());
-    let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
+    let clock = Arc::new(rustx_transcript::runtime::monotonic::ManualMonotonicClock::new());
     Arc::make_mut(&mut context.native).clock = clock.clone();
     let (trigger, cancellation) = workflow_cancellation();
     let hook: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
@@ -127,7 +130,10 @@ async fn committed_completion_is_not_overwritten_by_later_cancel_or_deadline() {
     let executor = crate::tools::native::test_workflow_executor(runtime, program());
     let (result, facts) = drive_executor(executor, context, cancellation, Some(hook), None).await;
     assert_eq!(result.status, ToolExecutionStatus::Success);
-    assert_eq!(facts, [] as [crate::tools::invocation::InvocationFact; 0]);
+    assert_eq!(
+        facts,
+        [] as [rustx_transcript::tools::invocation::InvocationFact; 0]
+    );
     let events = plane.store.read_events(None, 128).unwrap().events;
     assert_eq!(
         events
@@ -147,7 +153,7 @@ fn projection_rejects_oversized_or_missing_parts_without_parsing_text() {
     let mut result = terminal(ToolExecutionStatus::Success);
     let node = test_instance("check", "check");
     result.content = vec![ToolResultContent::Text(
-        crate::message::content::TextBlock {
+        rustx_transcript::message::content::TextBlock {
             text: "x".repeat(MAX_VALUE_BYTES + 1),
         },
     )];
@@ -177,8 +183,8 @@ fn projection_rejects_oversized_or_missing_parts_without_parsing_text() {
 
 struct BrokenComposite(Arc<Probe>);
 impl ToolExecutor for BrokenComposite {
-    fn progress_capability(&self) -> crate::tools::deadline::ToolProgressCapability {
-        crate::tools::deadline::ToolProgressCapability::None
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::None
     }
     fn start<'a>(
         &'a self,
@@ -200,7 +206,7 @@ async fn a_broken_composite_without_owned_children_still_has_a_finite_control_gu
         probe.clone(),
         crate::agent::AttemptLifecycle::full_access(),
     );
-    let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
+    let clock = Arc::new(rustx_transcript::runtime::monotonic::ManualMonotonicClock::new());
     Arc::make_mut(&mut context.native).clock = clock.clone();
     let mut started = probe.started.subscribe();
     let mut cancelled = probe.cancelled.subscribe();
@@ -208,8 +214,8 @@ async fn a_broken_composite_without_owned_children_still_has_a_finite_control_gu
     let task = tokio::spawn(drive_executor(
         (
             Arc::new(BrokenComposite(probe)),
-            crate::tools::deadline::ForegroundPolicy::Composite {
-                total: crate::tools::deadline::ToolExecutionDeadlinePolicy::new(
+            rustx_transcript::tools::deadline::ForegroundPolicy::Composite {
+                total: rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy::new(
                     std::time::Duration::from_millis(100),
                     None,
                 ),
@@ -231,7 +237,7 @@ async fn a_broken_composite_without_owned_children_still_has_a_finite_control_gu
     ));
     assert!(facts.iter().any(|fact| matches!(
         fact,
-        crate::tools::invocation::InvocationFact::SettlementControlFailed { .. }
+        rustx_transcript::tools::invocation::InvocationFact::SettlementControlFailed { .. }
     )));
 }
 
@@ -284,7 +290,7 @@ async fn every_native_non_success_survives_the_actual_outer_adapter_once() {
 
 #[tokio::test]
 async fn fixed_admission_rejects_orchestration_background_and_composite_leaves() {
-    use crate::capabilities::selection::ExactToolSelector;
+    use rustx_declarations::capabilities::selection::ExactToolSelector;
     for name in [
         "agent__spawn",
         "agent__list",
@@ -317,8 +323,10 @@ async fn fixed_admission_rejects_orchestration_background_and_composite_leaves()
                     registration.definition,
                     registration.executor,
                     registration.normalizer,
-                    crate::tools::deadline::ForegroundPolicy::Composite {
-                        total: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
+                    rustx_transcript::tools::deadline::ForegroundPolicy::Composite {
+                        total:
+                            rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy::default(
+                            ),
                     },
                 )
                 .unwrap();
@@ -358,7 +366,7 @@ async fn fixed_admission_rejects_orchestration_background_and_composite_leaves()
 
 #[test]
 fn ext259_a_workflow_cannot_admit_an_extension_tool() {
-    use crate::capabilities::selection::ExactToolSelector;
+    use rustx_declarations::capabilities::selection::ExactToolSelector;
     let selector = ExactToolSelector::Builtin {
         name: "todo_write".into(),
     };
@@ -381,11 +389,11 @@ fn ext259_a_workflow_cannot_admit_an_extension_tool() {
 fn composite_deadline_is_trusted_finite_configuration() {
     for timeout in [0, 86_400_001, u64::MAX] {
         let mut definition = program_definition();
-        definition.timeout_seconds = rustx_types::Seconds::from_millis(timeout);
+        definition.timeout_seconds = rustx_execution_protocol::Seconds::from_millis(timeout);
         assert!(compile_test(definition).is_err());
     }
     let mut definition = program_definition();
-    definition.timeout_seconds = rustx_types::Seconds::from_millis(86_400_000);
+    definition.timeout_seconds = rustx_execution_protocol::Seconds::from_millis(86_400_000);
     assert_eq!(
         compile_test(definition).unwrap().timeout(),
         std::time::Duration::from_hours(24)
@@ -404,7 +412,7 @@ async fn nested_control_guard_failure_preserves_unknown_instead_of_outer_timeout
         probe.clone(),
         crate::agent::AttemptLifecycle::full_access(),
     );
-    let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
+    let clock = Arc::new(rustx_transcript::runtime::monotonic::ManualMonotonicClock::new());
     Arc::make_mut(&mut context.native).clock = clock.clone();
     let mut started = probe.started.subscribe();
     let mut cancelled = probe.cancelled.subscribe();
@@ -423,12 +431,12 @@ async fn nested_control_guard_failure_preserves_unknown_instead_of_outer_timeout
     assert!(
         !facts.iter().any(|fact| matches!(
             fact,
-            crate::tools::invocation::InvocationFact::SettlementControlFailed { .. }
+            rustx_transcript::tools::invocation::InvocationFact::SettlementControlFailed { .. }
         )),
         "composite consumes descendant evidence, not its own competing guard"
     );
     let events = plane.store.read_events(None, 256).unwrap().events;
-    assert_eq!(events.iter().filter(|event| matches!(&event.event,RuntimeEvent::NativeToolInvocation {fact:NativeInvocationFact::Lifecycle {fact:crate::tools::invocation::InvocationFact::SettlementControlFailed {..}},..})).count(),1);
+    assert_eq!(events.iter().filter(|event| matches!(&event.event,RuntimeEvent::NativeToolInvocation {fact:NativeInvocationFact::Lifecycle {fact:rustx_transcript::tools::invocation::InvocationFact::SettlementControlFailed {..}},..})).count(),1);
     assert!(!events.iter().any(|event| matches!(
         &event.event,
         RuntimeEvent::NativeToolInvocation {
@@ -449,10 +457,10 @@ async fn leaf_deadline_remains_independent_of_composite_total() {
         probe.clone(),
         crate::agent::AttemptLifecycle::full_access(),
     );
-    let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
+    let clock = Arc::new(rustx_transcript::runtime::monotonic::ManualMonotonicClock::new());
     let services = Arc::make_mut(&mut context.native);
     services.clock = clock.clone();
-    services.leaf_policy = crate::tools::deadline::ToolExecutionDeadlinePolicy::new(
+    services.leaf_policy = rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy::new(
         std::time::Duration::from_millis(20),
         None,
     );

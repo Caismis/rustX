@@ -3,13 +3,13 @@ use std::sync::Weak;
 #[cfg(test)]
 use chrono::{DateTime, Utc};
 
-#[cfg(test)]
-use crate::message::types::MessageBlock;
-#[cfg(test)]
-use crate::message::types::{InboundKind, UserMessageBlock, UserSource};
-use crate::runtime::conversation_runtime::ConversationRuntime;
+use crate::runtime::driver::SessionDriver;
 #[cfg(test)]
 use crate::runtime::observation::ConversationObservation;
+#[cfg(test)]
+use rustx_transcript::message::types::MessageBlock;
+#[cfg(test)]
+use rustx_transcript::message::types::{InboundKind, UserMessageBlock, UserSource};
 
 use super::session::{SessionCatalog, SessionId};
 
@@ -24,9 +24,7 @@ pub(crate) fn human_message_time(user: &UserMessageBlock) -> Option<DateTime<Utc
 fn collect_activity(observation: &ConversationObservation, latest: &mut Option<DateTime<Utc>>) {
     for fact in observation.facts() {
         let time = match fact {
-            ConversationObservation::CanonicalCommitted { receipt, .. } => {
-                receipt.observation.human_activity_at
-            }
+            ConversationObservation::CanonicalCommitted { batch, .. } => batch.human_activity_at,
             #[cfg(test)]
             ConversationObservation::Committed {
                 block: MessageBlock::User(user),
@@ -43,7 +41,7 @@ fn collect_activity(observation: &ConversationObservation, latest: &mut Option<D
 pub(crate) fn arm_activity(
     catalog: Weak<tokio::sync::Mutex<SessionCatalog>>,
     session_id: SessionId,
-    runtime: &ConversationRuntime,
+    runtime: &SessionDriver,
 ) {
     let mut observations = match runtime.session_observation_metadata() {
         Ok(value) => value,
@@ -118,7 +116,8 @@ mod tests {
             assert_eq!(latest, Some(time));
         }
         message.source = UserSource::Human;
-        message.kind = InboundKind::Context(crate::message::types::ContextKind::NativeEnvironment);
+        message.kind =
+            InboundKind::Context(rustx_transcript::message::types::ContextKind::NativeEnvironment);
         observe(message.clone(), &mut latest);
         assert_eq!(latest, Some(time));
         message.kind = InboundKind::Message;

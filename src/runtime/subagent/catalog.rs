@@ -22,7 +22,7 @@
 //!
 //! [`RuntimeResourceSnapshot`]: crate::runtime::resources::RuntimeResourceSnapshot
 
-use crate::capabilities::selection::{SourceToolSelection, ToolSelectionDocument};
+use rustx_declarations::capabilities::selection::{SourceToolSelection, ToolSelectionDocument};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -36,9 +36,7 @@ pub const MAX_SUBAGENT_DESCRIPTION_BYTES: usize = 512;
 /// The maximum byte length of one agent instruction document.
 pub const MAX_SUBAGENT_INSTRUCTIONS_BYTES: usize = 64 * 1024;
 
-pub use rustx_types::runtime::subagent::{
-    AgentTaskName, AgentTaskNameError, SubagentName, SubagentNameError,
-};
+use rustx_events::runtime::subagent::SubagentName;
 
 /// The deterministic semantic identity of one named subagent definition.
 ///
@@ -470,7 +468,7 @@ fn compute_digest(
     hooks: &BTreeMap<String, String>,
     inherit_project_instructions: bool,
     extensions: &crate::extensions::NativeAgentExtensions,
-    permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
+    permissions: Option<rustx_declarations::runtime::permission::resource::ResourcePermissionSet>,
 ) -> NamedAgentDefinitionDigest {
     let mut hasher = Sha256::new();
     hasher.update(SUBAGENT_DEFINITION_DIGEST_VERSION.as_bytes());
@@ -543,12 +541,12 @@ impl AsRef<str> for NamedAgentDefinitionDigest {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        AgentCatalog, NamedAgentDefinition, NamedAgentDefinitionError, SubagentName,
-        SubagentNameError,
-    };
-    use crate::capabilities::selection::{
+    use rustx_declarations::capabilities::selection::{
         SourceExposure, SourcePolicyDocument, SourceToolSelection, ToolSelectionDocument,
+    };
+    use {
+        super::{AgentCatalog, NamedAgentDefinition, NamedAgentDefinitionError},
+        rustx_events::runtime::subagent::{SubagentName, SubagentNameError},
     };
 
     fn tools(document: &str) -> ToolSelectionDocument {
@@ -612,8 +610,8 @@ mod tests {
 
     #[test]
     fn source_selector_digest_preserves_identity_field_boundaries() {
-        use crate::capabilities::ToolSourceId;
         use crate::runtime::identity::McpServerId;
+        use rustx_declarations::capabilities::source::ToolSourceId;
         let selector = |source: &str, selection| ToolSelectionDocument {
             sources: [(
                 ToolSourceId::Mcp(McpServerId::new(source)),
@@ -734,7 +732,7 @@ mod tests {
         let mut recursive = agent.profile().clone();
         recursive.tools.native.insert(
             "subagent".into(),
-            crate::capabilities::selection::SourceExposure::Direct,
+            rustx_declarations::capabilities::selection::SourceExposure::Direct,
         );
         let mut goal = agent.profile().clone();
         goal.extensions = goal.extensions.and_goal();

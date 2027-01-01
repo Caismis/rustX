@@ -2,20 +2,20 @@
 
 use std::io::Read as _;
 
-use crate::durable::{ConversationStore, ConversationStoreError};
-use crate::events::types::RuntimeEventEnvelope;
-use crate::message::types::MessageBlock;
 use crate::runtime::identity::MessageId;
+use rustx_events::types::RuntimeEventEnvelope;
+use rustx_session::StoreError;
+use rustx_transcript::message::types::MessageBlock;
 
-pub use rustx_durable::context_resources::{
-    JournalFrontier, LedgerFrontier, ResourceLimits, ResourcePage, ResourceReadCut,
-    TrajectoryMessage, TrajectoryTool, bound, bounded_encoded_len,
+use rustx_model::context::resources::{JournalFrontier, LedgerFrontier, ResourceReadCut};
+pub use rustx_session::context_resources::{
+    ResourceLimits, ResourcePage, TrajectoryMessage, TrajectoryTool, bound, bounded_encoded_len,
 };
 
 /// An operation's read-only capabilities and cumulative materialization account.
 /// Each SQL read is short-lived; retaining this value never retains a transaction.
 pub struct CompactionResources<'a> {
-    store: &'a dyn ConversationStore,
+    store: &'a rustx_session::Session,
     cut: ResourceReadCut,
     limits: ResourceLimits,
     remaining_bytes: usize,
@@ -26,21 +26,21 @@ impl<'a> CompactionResources<'a> {
     /// # Errors
     /// Rejects invalid bounds or unavailable durable authority.
     pub fn capture(
-        store: &'a dyn ConversationStore,
+        store: &'a rustx_session::Session,
         limits: ResourceLimits,
-    ) -> Result<Self, ConversationStoreError> {
+    ) -> Result<Self, StoreError> {
         limits.validate()?;
         Self::at_cut(store, store.compaction_resource_cut()?, limits)
     }
 
     pub(crate) fn at_cut(
-        store: &'a dyn ConversationStore,
+        store: &'a rustx_session::Session,
         cut: ResourceReadCut,
         limits: ResourceLimits,
-    ) -> Result<Self, ConversationStoreError> {
+    ) -> Result<Self, StoreError> {
         limits.validate()?;
         if &cut.conversation_id != store.conversation_id() {
-            return Err(ConversationStoreError::ConversationIdMismatch {
+            return Err(StoreError::ConversationIdMismatch {
                 stored: store.conversation_id().clone(),
                 requested: cut.conversation_id,
             });
@@ -58,7 +58,7 @@ impl<'a> CompactionResources<'a> {
         &self.cut
     }
 
-    fn allowance(&self) -> Result<ResourceLimits, ConversationStoreError> {
+    fn allowance(&self) -> Result<ResourceLimits, StoreError> {
         if self.remaining_bytes == 0 {
             return Err(bound("compaction cumulative materialization exhausted"));
         }
@@ -68,10 +68,7 @@ impl<'a> CompactionResources<'a> {
         })
     }
 
-    fn charge<T>(
-        &mut self,
-        page: ResourcePage<T>,
-    ) -> Result<ResourcePage<T>, ConversationStoreError> {
+    fn charge<T>(&mut self, page: ResourcePage<T>) -> Result<ResourcePage<T>, StoreError> {
         self.remaining_bytes = self
             .remaining_bytes
             .checked_sub(page.bytes)
@@ -85,7 +82,7 @@ impl<'a> CompactionResources<'a> {
     pub fn messages(
         &mut self,
         after: LedgerFrontier,
-    ) -> Result<ResourcePage<MessageBlock>, ConversationStoreError> {
+    ) -> Result<ResourcePage<MessageBlock>, StoreError> {
         let page = self
             .store
             .compaction_message_page(&self.cut, after, None, self.allowance()?)?;
@@ -94,9 +91,9 @@ impl<'a> CompactionResources<'a> {
 
     pub(crate) fn dependency(
         &self,
-        source: &crate::model::projected::CanonicalMessageRef,
+        source: &rustx_model::projected::CanonicalMessageRef,
         body_required: bool,
-    ) -> Result<crate::context::checkpoint::CanonicalDependency, ConversationStoreError> {
+    ) -> Result<rustx_model::context::checkpoint::CanonicalDependency, StoreError> {
         self.store
             .compaction_dependency(&self.cut, source, body_required, self.allowance()?)
     }
@@ -107,7 +104,7 @@ impl<'a> CompactionResources<'a> {
     pub fn trajectory(
         &mut self,
         after: LedgerFrontier,
-    ) -> Result<ResourcePage<TrajectoryMessage>, ConversationStoreError> {
+    ) -> Result<ResourcePage<TrajectoryMessage>, StoreError> {
         let page = self
             .store
             .compaction_trajectory_page(&self.cut, after, self.allowance()?)?;
@@ -123,10 +120,10 @@ impl<'a> CompactionResources<'a> {
         artifacts: &crate::tools::artifacts::ArtifactStore,
         source: &MessageId,
         id: &crate::runtime::identity::ArtifactId,
-    ) -> Result<Vec<u8>, ConversationStoreError> {
-        use crate::message::types::{AssistantContentBlock, UserContentBlock};
-        use crate::model::projected::ModelMessageView;
-        use crate::tools::types::ToolResultContent;
+    ) -> Result<Vec<u8>, StoreError> {
+        use rustx_model::projected::ModelMessageView;
+        use rustx_transcript::message::types::{AssistantContentBlock, UserContentBlock};
+        use rustx_transcript::tools::types::ToolResultContent;
         if artifacts.conversation_id() != &self.cut.conversation_id {
             return Err(bound("foreign compaction Artifact capability"));
         }
@@ -136,7 +133,7 @@ impl<'a> CompactionResources<'a> {
             .pop()
             .ok_or_else(|| bound("missing Artifact source"))?
             .1;
-        let input = crate::model::ModelInputMessage::Canonical(source);
+        let input = rustx_model::input::ModelInputMessage::Canonical(source);
         let authorized = match input.view() {
             ModelMessageView::User(content) => content.iter().any(|b| match b {
                 UserContentBlock::Image(r) => &r.artifact_id == id,
@@ -200,7 +197,7 @@ impl<'a> CompactionResources<'a> {
     pub fn originals(
         &mut self,
         ids: &[MessageId],
-    ) -> Result<ResourcePage<MessageBlock>, ConversationStoreError> {
+    ) -> Result<ResourcePage<MessageBlock>, StoreError> {
         let allowance = self.allowance()?;
         if ids.len() > allowance.page_items {
             return Err(bound("compaction keyed read exceeds page item bound"));
@@ -220,7 +217,7 @@ impl<'a> CompactionResources<'a> {
     pub fn checkpoint(
         &mut self,
         id: &crate::runtime::identity::CheckpointId,
-    ) -> Result<crate::durable::projection::ProjectionCheckpoint, ConversationStoreError> {
+    ) -> Result<rustx_session::projection::ProjectionCheckpoint, StoreError> {
         let checkpoint = self
             .store
             .compaction_checkpoint_at(&self.cut, id, self.allowance()?)?;
@@ -237,7 +234,7 @@ impl<'a> CompactionResources<'a> {
     pub fn request(
         &mut self,
         id: &crate::runtime::identity::RequestId,
-    ) -> Result<crate::model::RequestSnapshot, ConversationStoreError> {
+    ) -> Result<crate::model::RequestSnapshot, StoreError> {
         let snapshot = self
             .store
             .compaction_request(&self.cut, id, self.allowance()?)?;
@@ -255,7 +252,7 @@ impl<'a> CompactionResources<'a> {
     pub fn events(
         &mut self,
         after: JournalFrontier,
-    ) -> Result<ResourcePage<RuntimeEventEnvelope>, ConversationStoreError> {
+    ) -> Result<ResourcePage<RuntimeEventEnvelope>, StoreError> {
         let page = self
             .store
             .compaction_event_page(&self.cut, after, self.allowance()?)?;

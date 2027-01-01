@@ -411,10 +411,10 @@ impl ManagedToolOutput {
 /// model-facing continuation locator.
 ///
 /// A result spill is published as
-/// [`crate::tools::types::ManagedOutputContinuation::Complete`] only
+/// [`rustx_transcript::tools::types::ManagedOutputContinuation::Complete`] only
 /// after every write succeeds. If storage fails after allocation, the file is
 /// retained as auxiliary partial output and the producer publishes a typed
-/// [`crate::tools::types::ManagedOutputContinuation::Partial`] locator instead
+/// [`rustx_transcript::tools::types::ManagedOutputContinuation::Partial`] locator instead
 /// of claiming that it
 /// contains the complete result.
 #[cfg(any(test, feature = "test-support"))]

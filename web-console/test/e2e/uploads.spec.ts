@@ -233,10 +233,11 @@ test('32 receipts survive restart, Retry and fork with a missing physical file',
     await page.getByRole('button', { name: 'Allow once', exact: true }).click();
     await expect(chat.getByText('Destination upload read through native Tool.', { exact: true })).toBeVisible();
     await expectSettled(page, wire);
-    const replay = wire.requests.filter(row => row.method === 'turn/start').at(-1)!.params.content;
-    expect(replay).toHaveLength(33);
-    expect(replay).toContainEqual({ type: 'text', text: 'Use my uploaded files' });
-    expect(replay).toContainEqual(expect.objectContaining({ type: 'upload', session_id: session }));
+    expect(wire.requests.filter(row => row.method === 'turn/start')).toHaveLength(1);
+    const replay = wire.requests.filter(row => row.method === 'session/submitBranch');
+    expect(replay).toHaveLength(1);
+    expect(replay[0].params.target.session_id).toBe(session);
+    expect(replay[0].params).not.toHaveProperty('replacement');
 
     await input.fill('/fork');
     await expect(page.getByRole('listbox', { name: 'Commands' }).getByRole('option', { name: /fork/i })).toBeVisible();

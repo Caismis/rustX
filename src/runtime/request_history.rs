@@ -5,15 +5,16 @@
 //! in the conversation store; callers receive a bounded read result only
 //! when they ask for it.
 
-use std::sync::Arc;
-
-use crate::durable::{ConversationStoreError, RequestSnapshotPage};
-use crate::model::{ModelRequest, RequestIdentity, RequestSnapshot};
+use rustx_session::{RequestSnapshotPage, StoreError};
+use {
+    crate::model::RequestSnapshot, rustx_model::snapshot::RequestIdentity,
+    rustx_model::types::ModelRequest,
+};
 
 /// A durable request-history read handle for one conversation.
 #[derive(Clone)]
 pub struct RequestHistory {
-    store: Arc<dyn crate::durable::RequestStore>,
+    store: rustx_session::SessionReader,
 }
 
 impl std::fmt::Debug for RequestHistory {
@@ -48,8 +49,10 @@ impl std::error::Error for RequestHistoryError {}
 impl RequestHistory {
     /// Creates a read handle over the conversation store.
     #[must_use]
-    pub fn new(store: Arc<dyn crate::durable::RequestStore>) -> Self {
-        Self { store }
+    pub fn new(store: &rustx_session::SessionReader) -> Self {
+        Self {
+            store: store.clone(),
+        }
     }
 
     /// Reads one bounded page of retained snapshots in durable request-start
@@ -86,7 +89,7 @@ impl RequestHistory {
             Ok(_) => Err(RequestHistoryError::Reconstruction(
                 "durable Request Snapshot identity disagrees with its lookup key".to_owned(),
             )),
-            Err(ConversationStoreError::RequestNotFound(_)) => Ok(None),
+            Err(StoreError::RequestNotFound(_)) => Ok(None),
             Err(error) => Err(RequestHistoryError::Reconstruction(error.to_string())),
         }
     }
@@ -106,7 +109,7 @@ impl RequestHistory {
         self.store
             .reconstruct_model_request(&request_id)
             .map_err(|error| match error {
-                ConversationStoreError::RequestNotFound(missing) if missing == request_id => {
+                StoreError::RequestNotFound(missing) if missing == request_id => {
                     RequestHistoryError::NotFound(identity.clone())
                 }
                 error => RequestHistoryError::Reconstruction(error.to_string()),

@@ -1,43 +1,48 @@
-use rustx::message::content::TextBlock;
-use rustx::message::types::{
+use rustx::runtime::identity::{AttemptId, CapabilityRevision, MessageId, TurnId};
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
     AssistantMessageBlock, InboundKind, MessageBlock, UserContentBlock, UserMessageBlock,
     UserSource,
 };
-use rustx::model::{ModelProtocol, ModelRequest, RequestIdentity, RequestSnapshot};
-use rustx::runtime::identity::{AttemptId, CapabilityRevision, MessageId, TurnId};
+use {
+    rustx::model::RequestSnapshot, rustx_declarations::model::protocol::ModelProtocol,
+    rustx_model::snapshot::RequestIdentity, rustx_model::types::ModelRequest,
+};
 
 const SYSTEM_TEXT: &str = "You are a helpful agent.";
 const SKILL_TEXT: &str = "## Skills\n\n- pdf: Create PDF documents.\n";
 
 fn request(protocol: ModelProtocol) -> ModelRequest {
     ModelRequest {
-        prompt_fallback_authorization: rustx::model::types::PromptFallbackAuthorization::default(),
+        prompt_fallback_authorization: rustx_model::types::PromptFallbackAuthorization::default(),
         response_schema: None,
         response_byte_limit: None,
         continuation_source: None,
         images: std::collections::BTreeMap::new(),
         invocation: crate::common::invocation(protocol, "m6-test"),
         messages: vec![
-            rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
+            rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Assistant(
                 AssistantMessageBlock {
                     aborted: false,
                     id: MessageId::new("msg-agent-1"),
-                    content: vec![rustx::message::types::AssistantContentBlock::Text(
-                        TextBlock {
+                    content: vec![
+                        rustx_transcript::message::types::AssistantContentBlock::Text(TextBlock {
                             text: "earlier turn".to_owned(),
-                        },
-                    )],
+                        }),
+                    ],
                 },
             )),
-            rustx::model::ModelInputMessage::Canonical(MessageBlock::User(UserMessageBlock {
-                id: MessageId::new("msg-user-1"),
-                content: vec![UserContentBlock::Text(TextBlock {
-                    text: "hello".to_owned(),
-                })],
-                source: UserSource::Human,
-                kind: InboundKind::Message,
-                timestamp: None,
-            })),
+            rustx_model::input::ModelInputMessage::Canonical(MessageBlock::User(
+                UserMessageBlock {
+                    id: MessageId::new("msg-user-1"),
+                    content: vec![UserContentBlock::Text(TextBlock {
+                        text: "hello".to_owned(),
+                    })],
+                    source: UserSource::Human,
+                    kind: InboundKind::Message,
+                    timestamp: None,
+                },
+            )),
         ]
         .into(),
         tools: Vec::new(),
@@ -52,14 +57,14 @@ async fn anthropic_receives_only_the_frozen_effective_prompt() {
         crate::common::sse_fixture("anthropic", "text.sse")
     })
     .await;
-    let adapter = rustx::model::AnthropicMessagesAdapter::new(
-        rustx::model::AnthropicAdapterConfig::new("test-key", server.url("")),
+    let adapter = rustx_host::adapter::anthropic::AnthropicMessagesAdapter::new(
+        rustx_provider::anthropic::config::AnthropicAdapterConfig::new("test-key", server.url("")),
     );
     let events =
         crate::common::collect_events(&adapter, request(ModelProtocol::AnthropicMessages)).await;
     assert!(matches!(
         events.last(),
-        Some(rustx::model::ModelEvent::Completed { .. })
+        Some(rustx_model::event::ModelEvent::Completed { .. })
     ));
     let body: serde_json::Value =
         serde_json::from_str(&server.request_body(0)).expect("request body is JSON");
@@ -76,15 +81,15 @@ async fn chat_completions_translates_the_prompt_without_mutating_user_facts() {
         crate::common::sse_fixture("openai_chat", "plain_text.sse")
     })
     .await;
-    let adapter = rustx::model::OpenAiChatCompletionsAdapter::new(
-        rustx::model::OpenAiAdapterConfig::new("test-key", server.url("/v1")),
+    let adapter = rustx_host::adapter::openai::OpenAiChatCompletionsAdapter::new(
+        rustx_provider::openai::config::OpenAiAdapterConfig::new("test-key", server.url("/v1")),
     );
     let events =
         crate::common::collect_events(&adapter, request(ModelProtocol::OpenAiChatCompletions))
             .await;
     assert!(matches!(
         events.last(),
-        Some(rustx::model::ModelEvent::Completed { .. })
+        Some(rustx_model::event::ModelEvent::Completed { .. })
     ));
     let body: serde_json::Value =
         serde_json::from_str(&server.request_body(0)).expect("request body is JSON");
@@ -105,13 +110,13 @@ async fn responses_keeps_the_prompt_across_a_continuation_boundary() {
         crate::common::sse_fixture("openai_responses", "plain_text.sse")
     })
     .await;
-    let adapter = rustx::model::OpenAiResponsesAdapter::new(
-        rustx::model::OpenAiAdapterConfig::new("test-key", server.url("/v1")),
+    let adapter = rustx_host::adapter::openai::OpenAiResponsesAdapter::new(
+        rustx_provider::openai::config::OpenAiAdapterConfig::new("test-key", server.url("/v1")),
     );
     let mut request = request(ModelProtocol::OpenAiResponses);
     request.continuation = Some(
-        rustx::runtime::continuation::ProviderContinuationState::OpenAiResponses(
-            rustx::runtime::continuation::OpenAiResponsesContinuation::Stored {
+        rustx_transcript::runtime::continuation::ProviderContinuationState::OpenAiResponses(
+            rustx_transcript::runtime::continuation::OpenAiResponsesContinuation::Stored {
                 previous_response_id: "resp_1".to_owned(),
             },
         ),
@@ -120,7 +125,7 @@ async fn responses_keeps_the_prompt_across_a_continuation_boundary() {
     let events = crate::common::collect_events(&adapter, request).await;
     assert!(matches!(
         events.last(),
-        Some(rustx::model::ModelEvent::Completed { .. })
+        Some(rustx_model::event::ModelEvent::Completed { .. })
     ));
     let body: serde_json::Value =
         serde_json::from_str(&server.request_body(0)).expect("request body is JSON");
@@ -139,8 +144,11 @@ async fn empty_effective_prompt_emits_no_system_authority_in_any_protocol() {
     .await;
     let mut chat_request = request(ModelProtocol::OpenAiChatCompletions);
     chat_request.effective_system_prompt.clear();
-    let chat = rustx::model::OpenAiChatCompletionsAdapter::new(
-        rustx::model::OpenAiAdapterConfig::new("test-key", chat_server.url("/v1")),
+    let chat = rustx_host::adapter::openai::OpenAiChatCompletionsAdapter::new(
+        rustx_provider::openai::config::OpenAiAdapterConfig::new(
+            "test-key",
+            chat_server.url("/v1"),
+        ),
     );
     crate::common::collect_events(&chat, chat_request).await;
     let chat_body: serde_json::Value =
@@ -159,8 +167,11 @@ async fn empty_effective_prompt_emits_no_system_authority_in_any_protocol() {
     .await;
     let mut responses_request = request(ModelProtocol::OpenAiResponses);
     responses_request.effective_system_prompt.clear();
-    let responses = rustx::model::OpenAiResponsesAdapter::new(
-        rustx::model::OpenAiAdapterConfig::new("test-key", responses_server.url("/v1")),
+    let responses = rustx_host::adapter::openai::OpenAiResponsesAdapter::new(
+        rustx_provider::openai::config::OpenAiAdapterConfig::new(
+            "test-key",
+            responses_server.url("/v1"),
+        ),
     );
     crate::common::collect_events(&responses, responses_request).await;
     let responses_body: serde_json::Value =
@@ -173,8 +184,11 @@ async fn empty_effective_prompt_emits_no_system_authority_in_any_protocol() {
     .await;
     let mut anthropic_request = request(ModelProtocol::AnthropicMessages);
     anthropic_request.effective_system_prompt.clear();
-    let anthropic = rustx::model::AnthropicMessagesAdapter::new(
-        rustx::model::AnthropicAdapterConfig::new("test-key", anthropic_server.url("")),
+    let anthropic = rustx_host::adapter::anthropic::AnthropicMessagesAdapter::new(
+        rustx_provider::anthropic::config::AnthropicAdapterConfig::new(
+            "test-key",
+            anthropic_server.url(""),
+        ),
     );
     crate::common::collect_events(&anthropic, anthropic_request).await;
     let anthropic_body: serde_json::Value =
@@ -185,24 +199,24 @@ async fn empty_effective_prompt_emits_no_system_authority_in_any_protocol() {
 #[test]
 fn effective_prompt_is_part_of_projection_measurement() {
     let engine = rustx::context::ContextEngine::new(
-        rustx::context::ContextConfig {
+        rustx_model::context::engine::ContextConfig {
             context_window_tokens: 2_000,
             reserve_tokens: 0,
             keep_recent_tokens: 0,
         },
-        std::sync::Arc::new(rustx::context::DefaultTokenEstimator),
+        std::sync::Arc::new(rustx_host::tokens::DefaultTokenEstimator),
     )
     .expect("engine");
     let without = engine.build_projection_input(
-        rustx::conversation::SurfaceRevision::INITIAL,
-        rustx::model::SelectedModelInput::default(),
+        rustx_session::working_set::SurfaceRevision::INITIAL,
+        rustx_model::selected_input::SelectedModelInput::default(),
         &[],
         None,
         "",
     );
     let with_prompt = engine.build_projection_input(
-        rustx::conversation::SurfaceRevision::INITIAL,
-        rustx::model::SelectedModelInput::default(),
+        rustx_session::working_set::SurfaceRevision::INITIAL,
+        rustx_model::selected_input::SelectedModelInput::default(),
         &[],
         None,
         SKILL_TEXT,
@@ -213,7 +227,7 @@ fn effective_prompt_is_part_of_projection_measurement() {
 
 #[test]
 fn request_snapshot_reconstructs_exactly_after_live_state_changes() {
-    let mut conversation = rustx::conversation::ConversationState::new();
+    let mut conversation = rustx_session::working_set::WorkingSet::new();
     conversation
         .commit(MessageBlock::User(UserMessageBlock {
             id: MessageId::new("historical-user"),
@@ -226,13 +240,13 @@ fn request_snapshot_reconstructs_exactly_after_live_state_changes() {
         }))
         .expect("commit historical message");
     let historical_revision = conversation.revision();
-    let mut snapshot = RequestSnapshot::new(rustx::runtime::types::ApprovalMode::FullAccess,
+    let mut snapshot = RequestSnapshot::new(rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
         RequestIdentity {
             attempt_id: AttemptId::new("attempt-snapshot"),
             turn: TurnId::new("turn-1"),
             retry_number: 0,
         },
-            rustx::context::resources::LedgerFrontier((historical_revision).get()),
+            rustx_model::context::resources::LedgerFrontier((historical_revision).get()),
         "## Skills\n\n<available_skills>\n  <skill>\n    <name>pdf</name>\n    <description>PDF guidance.</description>\n    <location>/workspace/.agents/skills/pdf/SKILL.md</location>\n  </skill>\n</available_skills>"
             .to_owned(),
         Vec::new(),
@@ -242,7 +256,7 @@ fn request_snapshot_reconstructs_exactly_after_live_state_changes() {
         None,
         Vec::new(),
         CapabilityRevision::new(7),
-        rustx::context::ContextGeneration {
+        rustx_transcript::context::assembly::ContextGeneration {
             id: 1,
             contributors: Vec::new(),
         },
@@ -254,18 +268,16 @@ fn request_snapshot_reconstructs_exactly_after_live_state_changes() {
             &rustx::runtime::identity::ConversationId::new(
                 "conv_5cdad274-a06f-7a35-8b6c-e0beb9470e1f",
             ),
-            &rustx::model::ModelRequest {
+            &rustx_model::types::ModelRequest {
                 prompt_fallback_authorization:
-                    rustx::model::types::PromptFallbackAuthorization::default(),
+                    rustx_model::types::PromptFallbackAuthorization::default(),
                 response_schema: None,
                 response_byte_limit: None,
                 continuation_source: None,
-                images: rustx::model::images::ResolvedImages::new(),
+                images: rustx_model::images::ResolvedImages::new(),
                 invocation: snapshot.invocation.clone(),
-                messages: rustx::model::input::canonical_input(
-                    &conversation.active_messages().unwrap(),
-                )
-                .into(),
+                messages: rustx_model::input::canonical_input(&conversation.active_messages())
+                    .into(),
                 tools: snapshot.tool_definitions.clone(),
                 effective_system_prompt: snapshot.effective_system_prompt.clone(),
                 continuation: snapshot.continuation.clone(),

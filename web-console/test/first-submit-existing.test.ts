@@ -1,7 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { FirstSubmissions, type FirstDraft } from '../src/app/new-conversation/first-submit';
 import { firstSubmitPort } from '../src/app/new-conversation/port';
-import { AppServerClient } from '../src/client/app-server';
 
 const sessionId = 'sess';
 const target = { session_id: sessionId, conversation_id: 'conv' } as const;
@@ -12,7 +11,7 @@ function churning(overrides?: { connection?: string }) {
     generation: 1,
     authorityRevision: 1,
     endpoint: 'ep',
-    views: { [sessionId]: { id: sessionId, attachment: 'attaching', nodeId: 'n1', attachmentObservation: { epoch: 1 }, target } },
+    views: { [sessionId]: { id: sessionId, attachment: 'attaching', nodeId: 'n1', nodeConversationId:'conv', attachmentObservation: { epoch: 1 }, target } },
   };
   const requested: string[] = [];
   const sent: string[] = [];
@@ -26,12 +25,10 @@ function churning(overrides?: { connection?: string }) {
       return {};
     }),
     admitSessionOperation: vi.fn(async () => {
+      state.authorityRevision += 1;
       state.connection = 'connected';
       return { current: () => true, validate: async () => true };
     }),
-    recordSubmissionIntent(...args: Parameters<AppServerClient['recordSubmissionIntent']>) {
-      return AppServerClient.prototype.recordSubmissionIntent.apply(this, args);
-    },
     ensureAttached(id: string, current: () => boolean) { return this.waitForAttachment(id, current); },
     waitForAttachment: vi.fn(async (_id: string, fence: () => boolean) => {
       ops.push('waitForAttachment');
@@ -42,9 +39,9 @@ function churning(overrides?: { connection?: string }) {
     }),
     target: vi.fn(() => target),
     attach: vi.fn(async () => {}),
-    send: vi.fn(async (_id: string, text: string, _receipts: unknown, _delivery: string, acceptance: (a: any) => void, _current: () => boolean) => {
+    send: vi.fn(async (_id: string, text: string, _receipts: unknown, _delivery: string, { acknowledged }: { acknowledged: (a: any) => void }) => {
       sent.push(text);
-      acceptance({ message_id: 'm1' });
+      acknowledged({ message_id: 'm1' });
     }),
     upload: vi.fn(),
     uploadStatus: vi.fn(),
@@ -63,17 +60,18 @@ function run(client: any) {
 it('existing-Session send survives the attach-window authority churn and is dispatched once', async () => {
   const { client, requested, sent, ops } = churning();
   expect(await run(client)).toBe(true);
-  expect(client.waitForAttachment).toHaveBeenCalledTimes(2);
-  expect(requested).toContain('session/submissionIntent');
-  expect(ops.indexOf('req:session/submissionIntent')).toBeLessThan(ops.indexOf('waitForAttachment'));
+  expect(client.waitForAttachment).not.toHaveBeenCalled();
+  expect(requested).toEqual([]);
+  expect(ops).toEqual([]);
+  expect(client.send.mock.calls[0][4]).toMatchObject({ acknowledged: expect.any(Function), rejected: expect.any(Function), dispatchCurrent: expect.anything(), destination: {session_id:sessionId,node_id:'n1',conversation_id:'conv'} });
   expect(sent).toEqual(['Fork follow-up']);
 });
 
-it('existing-Session send stays viable through a transient socket reconnect at the gesture', async () => {
+it('existing-Session send is not replayed across a transient socket reconnect at the gesture', async () => {
   const { client, requested, sent } = churning({ connection: 'reconnecting' });
-  expect(await run(client)).toBe(true);
-  expect(requested).toContain('session/submissionIntent');
-  expect(sent).toEqual(['Fork follow-up']);
+  expect(await run(client)).toBe(false);
+  expect(requested).toEqual([]);
+  expect(sent).toEqual([]);
 });
 
 it('existing-Session send still refuses once navigation ownership is gone', async () => {

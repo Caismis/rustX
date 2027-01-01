@@ -1,4 +1,4 @@
-import type { ResourcePermissionSet } from '../../../../../protocol/app-server/v108';
+import type { ResourcePermissionSet } from '../../../../../protocol/app-server/v109';
 import { ResourcePermissionFields } from '../../settings/forms/ResourcePermissionFields';
 
 // Only replace the exact block this form writes. Arbitrary TOML stays intact in the file editor.

@@ -1,8 +1,8 @@
 import { afterEach, expect, it } from 'vitest';
-import type { RuntimeClientTranscriptEntry } from '../../protocol/app-server/v108';
+import type { ViewTranscriptEntry } from '../../protocol/app-server/v109';
 import { Server, snapshot, readingWindow } from './fixture';
 import { HISTORY_PAGE_MAX_BYTES, acceptOlderTranscriptPage, prependTranscript, refreshTranscript, replaceTranscript, transcriptCoverageComplete, transcriptRepairs } from '../src/client/transcript';
-const entry = (n: number): RuntimeClientTranscriptEntry => ({ cursor: String(n), item: { type: 'message', message: { id: `m${n}`, role: 'assistant', content: [{ type: 'text', text: `Message ${n}` }] } } });
+const entry = (n: number): ViewTranscriptEntry => ({ cursor: String(n), item: { type: 'message', message: { id: `m${n}`, role: 'assistant', content: [{ type: 'text', text: `Message ${n}` }] } } });
 let server: Server;
 afterEach(() => server?.client.disconnect());
 it('prepends overlapping pages exactly once and retains native numeric order', () => {
@@ -28,7 +28,7 @@ it('ordinary live refresh retains provable overlap; a forward head slide retains
   expect(slid.epoch).toBe(live.epoch);
   expect(slid.page.entries?.map(item => item.cursor)).toEqual(['8', '9', '10', '20']);
   expect(slid.page.next_cursor).toBe('8');
-  const divergent = (n: number): RuntimeClientTranscriptEntry => ({ cursor: String(n), item: { type: 'message', message: { id: `other-${n}`, role: 'assistant', content: [{ type: 'text', text: `Other ${n}` }] } } });
+  const divergent = (n: number): ViewTranscriptEntry => ({ cursor: String(n), item: { type: 'message', message: { id: `other-${n}`, role: 'assistant', content: [{ type: 'text', text: `Other ${n}` }] } } });
   const rewritten = refreshTranscript(slid, { entries: [divergent(9), divergent(20)], next_cursor: '9' });
   expect(rewritten.epoch).toBeGreaterThan(slid.epoch);
   expect(rewritten.page.entries?.map(item => item.cursor)).toEqual(['9', '20']);

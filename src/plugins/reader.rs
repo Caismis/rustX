@@ -1,11 +1,11 @@
 use super::loader::PluginReader;
 use crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint;
-use crate::runtime::CancellationSignal;
 use rustx_confined_fs::{FileMetadata, PackageDirectory};
 use rustx_execution_protocol::skills::ClientPluginRef;
 use rustx_execution_protocol::{DecimalU64, EntryKind, EntryStamp, FileStamp};
 use rustx_execution_server::{DirectoryListing, LocalConnection, RangeRead};
-use rustx_types::skills::frontmatter::{BUFFER_BYTES, plugin_prefix};
+use rustx_packages::skills::frontmatter::{BUFFER_BYTES, plugin_prefix};
+use rustx_transcript::runtime::cancellation::CancellationSignal;
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeSet,
@@ -49,7 +49,7 @@ impl<'a> ReadBudget<'a> {
     }
 
     pub fn check(&self) -> io::Result<()> {
-        crate::package_io::check_cancelled(self.signal)?;
+        rustx_packages::package_io::check_cancelled(self.signal)?;
         if Instant::now() >= self.deadline {
             return Err(io::ErrorKind::TimedOut.into());
         }
@@ -91,7 +91,10 @@ impl CollectionAccess<'_> {
         self,
         path: &Path,
         budget: &ReadBudget<'_>,
-        mut visit: impl FnMut(super::PluginBindingKey, EntryKind) -> io::Result<()>,
+        mut visit: impl FnMut(
+            rustx_declarations::plugins::PluginBindingKey,
+            EntryKind,
+        ) -> io::Result<()>,
     ) -> io::Result<()> {
         #[cfg(test)]
         STANDARD_OPERATIONS.with(|operations| operations.borrow_mut().push(path.to_path_buf()));
@@ -99,7 +102,7 @@ impl CollectionAccess<'_> {
         let mut consider = |name: String, kind| {
             budget.check()?;
             if matches!(kind, EntryKind::Directory | EntryKind::Symlink)
-                && let Ok(binding) = super::PluginBindingKey::try_from(name)
+                && let Ok(binding) = rustx_declarations::plugins::PluginBindingKey::try_from(name)
             {
                 visit(binding, kind)?;
             }
@@ -421,7 +424,7 @@ impl PluginReader for PackageReader<'_> {
 pub(crate) fn read_retained_descriptor(
     connection: &mut LocalConnection,
     package: &ClientPluginRef,
-    reference: &super::PluginRef,
+    reference: &rustx_declarations::plugins::PluginRef,
     signal: &CancellationSignal,
     deadline: Instant,
     #[cfg(test)] marker_reads: &std::sync::atomic::AtomicU64,
@@ -445,8 +448,10 @@ pub(crate) fn read_retained_descriptor(
     if manifest.name != reference.name
         || manifest.version.as_deref()
             != match &reference.release {
-                super::PluginRelease::Version(version) => Some(version.as_str()),
-                super::PluginRelease::Unversioned => None,
+                rustx_declarations::plugins::PluginRelease::Version(version) => {
+                    Some(version.as_str())
+                }
+                rustx_declarations::plugins::PluginRelease::Unversioned => None,
             }
     {
         return Err(io::Error::new(

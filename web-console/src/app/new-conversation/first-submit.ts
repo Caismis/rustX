@@ -4,10 +4,10 @@ import { uploadOperationId } from '../../../../protocol/app-server/upload';
 import { isOutcomeUncertain } from '../../client/errors';
 import { WorkspaceHostError } from '../../../shared/workspaces/host';
 import type { AppServerClient } from '../../client/app-server';
-import type { SessionModelConfig, UploadReceipt, UploadOutcome } from '../../../../protocol/app-server/v108';
+import type { SessionModelConfig, UploadReceipt, UploadOutcome } from '../../../../protocol/app-server/v109';
 
 export interface FirstDraft { submission?: ComposerSubmission; workspaceId: string; workspaceAuthority?: string; text: string; files: readonly File[]; attachmentIds?: readonly string[]; model?: SessionModelConfig }
-export interface CreatedSession { id: string; node?: string; conversation: string; diagnostic?: string }
+export interface CreatedSession { id: string; node: string; conversation: string; diagnostic?: string }
 export interface FirstSubmitPort {
   current(): boolean;
   /** Hard-identity fences only: still true while transient attach/socket churn is allowed to settle inside the flow. */
@@ -20,7 +20,7 @@ export interface FirstSubmitPort {
   attach(session: CreatedSession): Promise<void>;
   upload(session: CreatedSession, file: File, acknowledged: (receipt: UploadReceipt) => void, operation?: string): Promise<UploadReceipt>;
   status?(session: CreatedSession, operation: string): Promise<UploadOutcome>;
-  send(session: CreatedSession, draft: FirstDraft, receipts: readonly UploadReceipt[], acknowledged: (acceptance: InputAcceptance) => void): Promise<void>;
+  send(session: CreatedSession, draft: FirstDraft, receipts: readonly UploadReceipt[], acknowledged: (acceptance: InputAcceptance) => void, rejected?: (reason?: string) => void): Promise<void>;
 }
 export type FirstSubmitPhase = 'creating' | 'attaching' | 'uploading' | 'admitting' | 'admitted' | 'rejected' | 'failed' | 'uncertain' | 'discarded' | 'paused';
 export interface FirstSubmission {
@@ -158,9 +158,12 @@ export class FirstSubmissions {
         capture(receipt);
       }
       live(port); update({ phase: 'admitting' });
-      await port.send(next.session!, next.draft, next.receipts, acceptance => update({ phase: 'admitted', acceptedMessageId: acceptance.message_id, receipts: [], draft: { ...next.draft, text: '', files: [] } }));
+      await port.send(next.session!, next.draft, next.receipts, acceptance => update({ phase: 'admitted', acceptedMessageId: acceptance.message_id, receipts: [], draft: { ...next.draft, text: '', files: [] } }), reason => {
+        next.draft.submission?.failed('rejected');
+        update({ phase: 'failed', failedPhase: 'admitting', error: reason });
+      });
       update({ phase: 'admitted', receipts: [], draft: { ...next.draft, text: '', files: [] } });
-    } catch (error) { if (next.phase !== 'admitted') { next.draft.submission?.failed(uncertain(error) ? 'uncertain' : 'unsent'); const captured = next.phase === 'uploading' && next.uploadIndex !== undefined && next.receipts.length > next.uploadIndex; update({ phase: captured ? 'paused' : next.phase === 'uploading' ? uploadFailureState(error) : uncertain(error) ? 'uncertain' : 'failed', failedPhase: captured ? undefined : next.phase, error }); } }
+    } catch (error) { if (next.phase !== 'admitted' && next.phase !== 'failed') { next.draft.submission?.failed(uncertain(error) ? 'uncertain' : 'unsent'); const captured = next.phase === 'uploading' && next.uploadIndex !== undefined && next.receipts.length > next.uploadIndex; update({ phase: captured ? 'paused' : next.phase === 'uploading' ? uploadFailureState(error) : uncertain(error) ? 'uncertain' : 'failed', failedPhase: captured ? undefined : next.phase, error }); } }
   }
   async submit(binding: string, draft: FirstDraft, port: FirstSubmitPort, sealed?: () => void, rejected?: (files: readonly File[], ids: readonly string[]) => boolean, existingId?: string): Promise<boolean> {
     const previous = this.drafts.get(`${this.authority}:${binding}`);
@@ -188,8 +191,7 @@ export class FirstSubmissions {
       if (handoffError) throw handoffError;
       if (session.diagnostic) throw new Error(session.diagnostic);
       current();
-      await port.attach(session);
-      current();
+      if (!existingId || value.draft.files.length) { await port.attach(session); current(); }
       for (const [uploadIndex, file] of value.draft.files.entries()) {
         update({ phase: 'uploading', uploadIndex });
         try { current(); } catch (error) { throw new UploadFailure('failed', error); }
@@ -201,11 +203,15 @@ export class FirstSubmissions {
       }
       update({ phase: 'admitting' }); current();
       const admitted = (acceptance: InputAcceptance) => update({ phase: 'admitted', acceptedMessageId: acceptance.message_id, receipts: [], draft: { ...value.draft, text: '', files: [] } });
-      await port.send(session, value.draft, value.receipts, admitted);
+      await port.send(session, value.draft, value.receipts, admitted, reason => {
+        draft.submission?.failed('rejected');
+        update({ phase: 'failed', failedPhase: 'admitting', error: reason });
+      });
       update({ phase: 'admitted', receipts: [], draft: { ...value.draft, text: '', files: [] } });
       return true;
     } catch (error) {
       if (value.phase === 'admitted') return true;
+      if (value.phase === 'failed') return false;
       const captured = value.phase === 'uploading' && value.uploadIndex !== undefined && value.receipts.length > value.uploadIndex;
       const phase = existingId && !value.session ? 'failed' : captured ? 'paused' : value.phase === 'uploading' ? uploadFailureState(error) : uncertain(error) ? 'uncertain' : value.session ? 'failed' : 'rejected';
       const returned = phase === 'rejected' && rejected?.(value.draft.files, value.attachmentIds);

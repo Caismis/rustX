@@ -18,7 +18,7 @@ use rustx::app_server::protocol::{
     Response, UserInputBlock,
 };
 use rustx::local_runtime::SessionId;
-use rustx::runtime_client::{RuntimeClientCursor, RuntimeClientSnapshot};
+use rustx::session_view::{ViewCursor, ViewSnapshot};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 
 const LIVENESS: std::time::Duration = std::time::Duration::from_mins(2);
@@ -180,7 +180,7 @@ impl Parent {
         }
     }
 
-    pub(crate) async fn attach(&mut self) -> RuntimeClientSnapshot {
+    pub(crate) async fn attach(&mut self) -> ViewSnapshot {
         let initialized = self
             .call(Method::Initialize(InitializeParams {
                 protocol_version: rustx::app_server::protocol::APP_SERVER_PROTOCOL_VERSION,
@@ -202,6 +202,7 @@ impl Parent {
         let Ok(MethodResult::Session { session, .. }) = self
             .call(Method::SessionRead {
                 session_id: self.session_id.clone(),
+                browse: false,
             })
             .await
         else {
@@ -223,9 +224,7 @@ impl Parent {
         self.target.clone().expect("the parent Session is attached")
     }
 
-    pub(crate) async fn snapshot_with_cursor(
-        &mut self,
-    ) -> (RuntimeClientSnapshot, RuntimeClientCursor) {
+    pub(crate) async fn snapshot_with_cursor(&mut self) -> (ViewSnapshot, ViewCursor) {
         let target = self.target();
         match self
             .call(Method::SessionCheckpoint {
@@ -239,13 +238,13 @@ impl Parent {
         }
     }
 
-    pub(crate) async fn snapshot(&mut self) -> RuntimeClientSnapshot {
+    pub(crate) async fn snapshot(&mut self) -> ViewSnapshot {
         self.snapshot_with_cursor().await.0
     }
 
     pub(crate) async fn capability_tools(
         &mut self,
-    ) -> Vec<rustx::observation::capability_source::RuntimeClientTool> {
+    ) -> Vec<rustx::observation::capability_source::ViewTool> {
         let Ok(MethodResult::DomainPage { page: header }) = self
             .call(Method::Capability {
                 target: self.target(),
@@ -345,7 +344,7 @@ impl Parent {
             );
             assert_eq!(
                 chunk.representation,
-                rustx::runtime_client::checkpoint::CheckpointValueRepresentation::CanonicalJsonV1
+                rustx::session_view::checkpoint::CheckpointValueRepresentation::CanonicalJsonV1
             );
             let previous = offset;
             let part = base64::engine::general_purpose::STANDARD
@@ -371,10 +370,12 @@ impl Parent {
         let started = self
             .call(Method::TurnStart {
                 input_id: uuid::Uuid::new_v4().to_string(),
-                target,
-                content: vec![UserInputBlock::Text(rustx::message::content::TextBlock {
-                    text: text.to_owned(),
-                })],
+                target: target.input_target(),
+                content: vec![UserInputBlock::Text(
+                    rustx_transcript::message::content::TextBlock {
+                        text: text.to_owned(),
+                    },
+                )],
             })
             .await;
         assert!(
@@ -383,7 +384,7 @@ impl Parent {
         );
     }
 
-    pub(crate) async fn subscribe(&mut self, after_cursor: RuntimeClientCursor) {
+    pub(crate) async fn subscribe(&mut self, after_cursor: ViewCursor) {
         let target = self.target();
         let subscribed = self
             .call(Method::SessionSubscribe {
@@ -399,7 +400,7 @@ impl Parent {
 
     pub(crate) async fn next_view(
         &mut self,
-    ) -> std::sync::Arc<rustx::runtime_client::checkpoint::RuntimeClientCheckpoint> {
+    ) -> std::sync::Arc<rustx::session_view::checkpoint::ViewCheckpoint> {
         loop {
             let notification = match self.notifications.pop_front() {
                 Some(notification) => notification,

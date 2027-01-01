@@ -1,13 +1,14 @@
 use super::*;
-use crate::runtime::auxiliary::capacity::{CapacityDomain, ConversationCapacity, ProcessCapacity};
+use rustx_transcript::runtime::auxiliary::capacity::{
+    CapacityDomain, ConversationCapacity, ProcessCapacity,
+};
 
 fn capacity_plane() -> WorkflowTestPlane {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("workspace")).unwrap();
     std::fs::create_dir_all(dir.path().join("subagents")).unwrap();
     let conversation = ConversationId::generate();
-    let store =
-        Arc::new(crate::durable::SqliteConversationStore::in_memory(conversation.clone()).unwrap());
+    let store = Arc::new(rustx_session::Session::in_memory(conversation.clone()).unwrap());
     workflow_test_plane_with_store(dir, conversation, store, 1)
 }
 
@@ -20,14 +21,14 @@ fn setup_in_capacity(
     AuxiliaryExecutor,
     mpsc::UnboundedReceiver<Entry>,
 ) {
-    let lifecycle = crate::runtime::types::ConversationLifecycle::new();
+    let lifecycle = rustx_transcript::runtime::types::ConversationLifecycle::new();
     assert!(lifecycle.activate());
     let executor = AuxiliaryExecutor::new(
         plane.store.clone(),
-        Arc::new(crate::runtime::types::SystemClock),
-        Arc::new(crate::runtime::ManualMonotonicClock::new()),
+        Arc::new(rustx_transcript::runtime::types::SystemClock),
+        Arc::new(rustx_transcript::runtime::monotonic::ManualMonotonicClock::new()),
         lifecycle,
-        Arc::new(crate::runtime::types::DurabilityGate::new()),
+        Arc::new(rustx_transcript::runtime::types::DurabilityGate::new()),
         capacity,
     )
     .unwrap();
@@ -58,7 +59,7 @@ async fn another_conversation_dispatches_after_partial_rollback_without_a_call_r
 
     let program = model_program(
         WorkflowModelOutput::Text {},
-        crate::model::DirectModelPolicy::Session,
+        rustx_declarations::model::session::DirectModelPolicy::Session,
     );
     let plane_a = capacity_plane();
     let plane_b = capacity_plane();
@@ -115,7 +116,7 @@ async fn cancellation_while_other_conversations_hold_process_capacity_dispatches
     let plane = capacity_plane();
     let program = model_program(
         WorkflowModelOutput::Text {},
-        crate::model::DirectModelPolicy::Session,
+        rustx_declarations::model::session::DirectModelPolicy::Session,
     );
     let (context, executor, mut entries) =
         setup_in_capacity(&plane, &program, process.conversation());

@@ -5,7 +5,7 @@ import { translator } from '../src/locale/translation';
 import { useSyncExternalStore } from 'react';
 import { act, cleanup, fireEvent, render, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { RuntimeClientAgent, RuntimeClientJob } from '../../protocol/app-server/v108';
+import type { ViewAgent, ViewJob } from '../../protocol/app-server/v109';
 import { RpcFailure } from '../src/client/errors';
 import { RuntimeFacts as OtherActivity } from './runtime-facts';
 import { AgentCard } from '../src/app/components/ActivityCards';
@@ -18,7 +18,7 @@ beforeEach(() => { const host = document.createElement('div'); host.id = 'subage
 afterEach(() => { cleanup(); document.getElementById('subagent-header-actions')?.remove(); });
 const servers: Server[] = [];
 afterEach(() => { for (const server of servers.splice(0)) server.client.disconnect(); });
-export const agentFixture = (): RuntimeClientAgent => ({ title: 'Worker',
+export const agentFixture = (): ViewAgent => ({ title: 'Worker',
   agent_id: 'agent-worker', parent_agent_id: 'parent-agent', child_conversation_id: 'conversation-worker', agent: 'Worker',
   activation_id: 'activation-a', current_activation: 'activation-a', state: 'active', activation_state: 'running',
   definition_digest: 'definition', profile_digest: 'profile', started_at: '2026-09-15T00:00:00Z',
@@ -28,7 +28,7 @@ export const agentFixture = (): RuntimeClientAgent => ({ title: 'Worker',
 
 it('intent receipts leave Agent and Job execution unchanged until their complete Root settlement publication', async () => {
   const server = new Server(); servers.push(server);
-  const agent = agentFixture(), job: RuntimeClientJob = { handle: '1000', job_id: 'build', tool_id: 'tool-bash', tool_name: 'Build', state: 'running' };
+  const agent = agentFixture(), job: ViewJob = { handle: '1000', job_id: 'build', tool_id: 'tool-bash', tool_name: 'Build', state: 'running' };
   const source = { ...snapshot(), agents: [agent], jobs: [job] }; server.snapshots.set('A', source);
   server.handlers.set('agent/observe', () => childConversation({ entries: [] }, agent.agent_id, agent.activation_id, agent.child_conversation_id));
   server.handlers.set('agent/interrupt', () => ({ type: 'agent_interruption_accepted', agent_id: agent.agent_id, activation_id: agent.activation_id }));
@@ -90,7 +90,7 @@ it('Active and Inactive send use one owner operation; wait remains interruptible
 
 it('Job stopping needs a second press, stays pending until native publication, and offers no terminal controls', async () => {
   const server = new Server(); servers.push(server); await server.attached('A');
-  const s = snapshot(), job: RuntimeClientJob = { handle: '1000', job_id: 'job-a', tool_id: 'tool-bash', tool_name: 'bash', state: 'running' };
+  const s = snapshot(), job: ViewJob = { handle: '1000', job_id: 'job-a', tool_id: 'tool-bash', tool_name: 'bash', state: 'running' };
   s.jobs = [job]; server.snapshots.set('A', s);
   server.handlers.set('job/cancel', () => ({ type: 'job_cancellation_accepted', job_id: job.job_id }));
   const ui = render(<RuntimeFacts snapshot={s} client={server.client} sessionId="A"/>);
@@ -261,7 +261,7 @@ it('Starting activation uses authoritative Admitting owner state', async () => {
 it('Job cancellation failure preserves native owner state and translates the diagnostic', async () => {
   const method = 'job/cancel' as const;
   const server = new Server(); servers.push(server); await server.attached('A');
-  const s = snapshot(); const job: RuntimeClientJob = { handle: '1000', job_id: 'job-a', tool_id: 'tool-bash', tool_name: 'bash', state: 'running' }; s.jobs = [job]; server.snapshots.set('A', s);
+  const s = snapshot(); const job: ViewJob = { handle: '1000', job_id: 'job-a', tool_id: 'tool-bash', tool_name: 'bash', state: 'running' }; s.jobs = [job]; server.snapshots.set('A', s);
   server.handlers.set(method, () => { throw new RpcFailure({ code: -32000, message: 'Publication failed', data: { kind: 'job_publication_abandoned', job_id: job.job_id } }); });
   const ui = render(<RuntimeFacts snapshot={s} client={server.client} sessionId="A"/>);
   fireEvent.click(ui.getByRole('button', { name: 'Stop task bash' }));
@@ -281,7 +281,7 @@ it('Job cancellation failure preserves native owner state and translates the dia
 
 it.each([false, true])('browses 129 Jobs through the Session panel with active_only=%s', async activeOnly => {
   const server = new Server(); servers.push(server);
-  const jobs = Array.from({ length: 129 }, (_, i): RuntimeClientJob => ({
+  const jobs = Array.from({ length: 129 }, (_, i): ViewJob => ({
     handle: '1000', job_id: `job-${128 - i}`, tool_id: 'tool-bash', tool_name: 'bash', state: activeOnly ? 'running' : 'succeeded',
   }));
   server.snapshots.set('A', { ...snapshot(), jobs: jobs.slice(0, 32) });
@@ -639,7 +639,7 @@ it.each(['unavailable', 'disconnect', 'release'])('stops live jobs on %s and rec
 
 it('restarts expired Job reads at the head and keeps terminal rows across late observations', async () => {
   const server = new Server(); servers.push(server);
-  const job: RuntimeClientJob = { handle: '1011', job_id: 'exec-one', tool_id: 'tool-bash', tool_name: 'bash', state: 'running' };
+  const job: ViewJob = { handle: '1011', job_id: 'exec-one', tool_id: 'tool-bash', tool_name: 'bash', state: 'running' };
   server.snapshots.set('A', { ...snapshot(), jobs: [job] });
   const expired = new RpcFailure({ code: -32000, message: 'Read cut expired', data: { kind: 'read_cut_expired' } });
 

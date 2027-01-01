@@ -34,7 +34,7 @@ async fn hosted_catalog_crosses_frames_and_reopens_in_order() {
         let stage = |previous, definitions| Method::ThreadToolsStage { previous, definitions, count: tools.len() };
         let create = |catalog| Method::SessionCreate {
             dynamic_tools: crate::app_server::protocol::DynamicTools::Staged(catalog),
-            submission: false, input_references: None,
+            input_references: None,
             settings: crate::local_runtime::session::SessionPersistentState {session_config: None,session_resources: None,cwd:f.workspaces[0].clone(),model:None},
         };
         let MethodResult::ThreadToolsStaged { catalog } = call(&client, 90, stage(None,tools[..32].to_vec())).await else {panic!()};

@@ -1,7 +1,5 @@
 #![allow(clippy::too_many_lines)]
 use super::*;
-use crate::durable::CanonicalStore;
-use crate::durable::JournalStore;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn same_id_single_flight_and_cancelled_claimant() {
@@ -73,7 +71,7 @@ async fn different_conversations_overlap_provider_and_keep_durable_state_isolate
         let f = Fixture::new().await;
         let a = f.load(0).await.unwrap().unwrap();
         let live_a = a.inspect_runtime().unwrap();
-        let (attachment, _) = a
+        let attachment = a
             .resident
             .upgrade()
             .unwrap()
@@ -83,7 +81,7 @@ async fn different_conversations_overlap_provider_and_keep_durable_state_isolate
             .as_ref()
             .unwrap()
             .host()
-            .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
+            .attach()
             .unwrap();
         live_a.submit_inbound(input("request-A")).await.unwrap();
         f.gates[0].wait_entered().await;
@@ -162,7 +160,7 @@ async fn different_conversations_overlap_provider_and_keep_durable_state_isolate
         assert!(!format!("{history_a:?}").contains("request-B"));
         assert!(format!("{history_b:?}").contains("request-B"));
         assert!(!format!("{history_b:?}").contains("request-A"));
-        let (_reattached, _) = a
+        let _reattached = a
             .resident
             .upgrade()
             .unwrap()
@@ -172,7 +170,7 @@ async fn different_conversations_overlap_provider_and_keep_durable_state_isolate
             .as_ref()
             .unwrap()
             .host()
-            .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
+            .attach()
             .unwrap();
         assert_ne!(live_a.conversation_id(), live_b.conversation_id());
         assert_ne!(
@@ -300,11 +298,11 @@ async fn native_composition_failure_does_not_touch_running_b() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cold_load_preserves_unknown_external_tool_outcome_without_replay() {
     bounded(async {
-        use crate::durable::SqliteConversationStore;
-        use crate::events::types::RuntimeEventEnvelope;
+        use rustx_session::Session;
+        use rustx_events::types::RuntimeEventEnvelope;
         use crate::runtime::identity::{AttemptId, EventId, MessageId, ToolCallId, ToolId, TurnId};
-        use crate::message::types::{MessageBlock, AssistantMessageBlock, AssistantContentBlock};
-        use crate::tools::types::{ToolCall, ToolExecutionStatus};
+        use rustx_transcript::message::types::{MessageBlock, AssistantMessageBlock, AssistantContentBlock};
+        use rustx_transcript::tools::types::{ToolCall, ToolExecutionStatus};
         let f = Fixture::with_session_count(None, 1).await;
         let access = f.manager.sessions.acquire_session(&f.sessions[0].id, None).await.unwrap();
         let id = access.node.conversation_id.clone();
@@ -319,8 +317,8 @@ async fn cold_load_preserves_unknown_external_tool_outcome_without_replay() {
         {
             // Exact committed crash prefix through the same SQLite authority
             // used by existing durable recovery contracts; no manager recovery.
-            let store = SqliteConversationStore::open(id.clone(), &access.database_path).unwrap().with_lifecycle(access.allocation.clone());
-            store.append_event(envelope("attempt", RuntimeEvent::AttemptStarted { attempt_id: attempt.clone() })).unwrap();
+            let store = Session::open(id.clone(), &access.database_path).unwrap().with_lifecycle(access.allocation.clone());
+            store.append_fixture_event(envelope("attempt", RuntimeEvent::AttemptStarted { attempt_id: attempt.clone() })).unwrap();
             let assistant = MessageBlock::Assistant(AssistantMessageBlock {
                 aborted: false,
                 id: MessageId::new("assistant"), content: vec![AssistantContentBlock::ToolCall(ToolCall {
@@ -330,7 +328,7 @@ async fn cold_load_preserves_unknown_external_tool_outcome_without_replay() {
                 })],
             });
             store.append_canonical_with_event(&assistant, envelope("assistant", RuntimeEvent::AssistantMessageCommitted { aborted: false, message_id: MessageId::new("assistant") })).unwrap();
-            store.append_event(envelope("tool", RuntimeEvent::ToolExecutionStarted { tool_call_id: ToolCallId::new("call"), tool_id: ToolId::new("tool-write") })).unwrap();
+            store.append_fixture_event(envelope("tool", RuntimeEvent::ToolExecutionStarted { tool_call_id: ToolCallId::new("call"), tool_id: ToolId::new("tool-write") })).unwrap();
         }
         drop(access);
         let loaded = f.load(0).await.unwrap().unwrap(); let live = loaded.inspect_runtime().unwrap();
@@ -350,7 +348,7 @@ async fn cold_load_preserves_unknown_external_tool_outcome_without_replay() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn native_activation_never_holds_the_global_registry_lock() {
     bounded(async {
-        use crate::runtime::conversation_runtime::Gate;
+        use crate::runtime::driver::Gate;
         let f = Fixture::new().await;
         let id = f.id(0).await;
         let probe = f.manager.probe(&id);
@@ -384,7 +382,7 @@ async fn native_activation_never_holds_the_global_registry_lock() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn host_drain_and_native_activation_have_both_initialization_winners() {
     bounded(async {
-        use crate::runtime::conversation_runtime::Gate;
+        use crate::runtime::driver::Gate;
         for cut in [0_u8, 1, 2] {
             let f = Fixture::with_session_count(None, 1).await;
             let session = &f.sessions[0];
@@ -395,17 +393,17 @@ async fn host_drain_and_native_activation_have_both_initialization_winners() {
                     .acquire_session(&session.id, None)
                     .await
                     .unwrap();
-                let store = crate::durable::SqliteConversationStore::open(
+                let store = rustx_session::Session::open(
                     session.active_conversation_id.clone(),
                     &access.database_path,
                 )
                 .unwrap();
-                crate::durable::InboxStore::accept_inbound(
+                rustx_session::Session::accept_inbound(
                     &store,
-                    crate::durable::InboundDraft {
+                    rustx_session::InboundDraft {
                         message_id: None,
-                        source: crate::message::types::UserSource::Human,
-                        kind: crate::message::types::InboundKind::Message,
+                        source: rustx_transcript::message::types::UserSource::Human,
+                        kind: rustx_transcript::message::types::InboundKind::Message,
                         content: input("request-B: accepted work awaiting native recovery"),
                         timestamp: chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
                         correlation: None,

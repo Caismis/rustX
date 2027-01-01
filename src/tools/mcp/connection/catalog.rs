@@ -83,7 +83,7 @@ impl McpConnection {
 
     pub(crate) async fn discover_programmatic(
         &self,
-        cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+        cancellation: &rustx_transcript::runtime::cancellation::ExecutionCancellation,
     ) -> Result<Arc<McpDiscoveryOutcome>, McpError> {
         self.discover_owned(Some(cancellation), true)
             .await
@@ -141,7 +141,8 @@ impl McpConnection {
             Some(context) => {
                 let cancellation = context.cancellation();
                 let deadline = cancellation.hard_deadline().unwrap_or_else(|| {
-                    tokio::time::Instant::now() + crate::tools::deadline::DEFAULT_TOOL_HARD_DEADLINE
+                    tokio::time::Instant::now()
+                        + rustx_transcript::tools::deadline::DEFAULT_TOOL_HARD_DEADLINE
                 });
                 tokio::select! {
                     biased;
@@ -293,7 +294,7 @@ impl McpConnection {
 
     pub(in crate::tools::mcp) async fn validate_resources(
         &self,
-        cancellation: &crate::runtime::ExecutionCancellation,
+        cancellation: &rustx_transcript::runtime::cancellation::ExecutionCancellation,
     ) -> Result<Arc<McpConnectionGeneration>, McpError> {
         let transport = self.acquire_owned(Some(cancellation)).await?;
         if !transport.runtime().negotiated_capabilities().resources {

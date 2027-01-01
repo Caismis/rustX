@@ -6,9 +6,13 @@
 //! content, whose options are its actions. The chosen action is the exit the
 //! run takes; `timeout` is taken when nobody answers in time. It acquires no
 //! filesystem lease and certifies no workspace state.
-use super::{Value, WorkflowNodeInstance, WorkflowPort, WorkflowRunError, WorkflowRuntime};
-use crate::events::review::ReviewSpecification;
-use crate::runtime::interaction::{InteractionOutcome, InteractionResponse};
+use rustx_events::review::ReviewSpecification;
+use rustx_events::runtime::interaction::{InteractionOutcome, InteractionResponse};
+use {
+    super::{Value, WorkflowRunError, WorkflowRuntime},
+    rustx_transcript::runtime::workflow::WorkflowNodeInstance,
+    rustx_workflow::syntax::WorkflowPort,
+};
 
 pub use rustx_workflow::review::{MAX_REVIEW_ACTIONS, REVIEW_TIMEOUT_PORT, WorkflowReviewAction};
 
@@ -25,7 +29,7 @@ pub(super) fn render_content(
     parts: &[super::WorkflowValue],
     mut resolve: impl FnMut(&super::WorkflowValue) -> Result<Value, WorkflowRunError>,
 ) -> Result<String, WorkflowRunError> {
-    let limit = crate::events::interaction::MAX_QUESTION_TEXT_CHARS;
+    let limit = rustx_events::interaction::MAX_QUESTION_TEXT_CHARS;
     let mut remaining = limit;
     super::model::render_parts(parts, |part| {
         let text = super::model::rendered_value(resolve(part)?);
@@ -46,7 +50,7 @@ impl WorkflowRuntime {
         shown: String,
         actions: &[WorkflowReviewAction],
         timeout: std::time::Duration,
-        cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+        cancellation: &rustx_transcript::runtime::cancellation::ExecutionCancellation,
     ) -> Result<(Value, WorkflowPort), WorkflowRunError> {
         let services = &context.native;
         let coordinator = services
@@ -67,7 +71,7 @@ impl WorkflowRuntime {
         })?;
         self.read_model.node(node, |view| {
             view.state = super::read_model::WorkflowState::Waiting {
-                reason: super::read_model::WorkflowWait::Review,
+                reason: rustx_transcript::runtime::workflow::read_model::WorkflowWait::Review,
             };
         });
         let (deadline, waiting) = cancellation.child_execution();
@@ -77,8 +81,8 @@ impl WorkflowRuntime {
         let outcome = tokio::select! {
             outcome = &mut request => outcome,
             () = tokio::time::sleep(timeout) => {
-                deadline.cancel(crate::tools::deadline::ToolCancellationCause::Deadline(
-                    crate::tools::deadline::ToolDeadlineKind::Hard,
+                deadline.cancel(rustx_transcript::tools::deadline::ToolCancellationCause::Deadline(
+                    rustx_transcript::tools::deadline::ToolDeadlineKind::Hard,
                 ));
                 request.await
             }

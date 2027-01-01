@@ -8,27 +8,27 @@ struct ArchiveRequestSnapshotV5<'a> {
     missing_input_components: [&'static str; 3],
     semantic_input_fingerprint: &'a str,
     request_id: &'a crate::runtime::identity::RequestId,
-    identity: &'a crate::model::snapshot::RequestIdentity,
+    identity: &'a rustx_model::snapshot::RequestIdentity,
     provisional_message_id: &'a crate::runtime::identity::MessageId,
-    canonical_frontier: &'a crate::context::resources::LedgerFrontier,
+    canonical_frontier: &'a rustx_model::context::resources::LedgerFrontier,
     effective_system_prompt: &'a String,
-    system_sections: &'a Vec<crate::context::assembly::AcceptedSystemSection>,
+    system_sections: &'a Vec<rustx_transcript::context::assembly::AcceptedSystemSection>,
     context_window_tokens: &'a u64,
-    profile: &'a Option<crate::model::catalog::ModelProfileId>,
-    tool_definitions: &'a Vec<crate::tools::types::ModelToolDefinition>,
+    profile: &'a Option<rustx_declarations::model::catalog::ModelProfileId>,
+    tool_definitions: &'a Vec<rustx_transcript::tools::types::ModelToolDefinition>,
     capability_revision: &'a crate::runtime::identity::CapabilityRevision,
-    context_generation: &'a crate::context::assembly::ContextGeneration,
+    context_generation: &'a rustx_transcript::context::assembly::ContextGeneration,
     request_context_ids: &'a Vec<crate::runtime::identity::MessageId>,
     unresolved_output_carryover_source: &'a Option<crate::runtime::identity::PublicationStreamId>,
-    unresolved_output_carryover: &'a Option<crate::model::input::RenderedUnresolvedOutputCarryover>,
-    unresolved_output_carryover_anchor: &'a Option<crate::model::input::RequestOnlyInsertionAnchor>,
-    contributions: &'a [crate::model::snapshot::ContributionStart],
+    unresolved_output_carryover: &'a Option<rustx_model::input::RenderedUnresolvedOutputCarryover>,
+    unresolved_output_carryover_anchor: &'a Option<rustx_model::input::RequestOnlyInsertionAnchor>,
+    contributions: &'a [rustx_model::context::contribution::ContributionStart],
     invocation: ArchiveInvocationV1<'a>,
 }
 #[derive(Serialize)]
 struct ArchiveInvocationV1<'a> {
     model: &'a str,
-    protocol: crate::model::types::ModelProtocol,
+    protocol: rustx_declarations::model::protocol::ModelProtocol,
     max_output_tokens: u32,
     request_options: std::collections::BTreeMap<&'a str, &'a Value>,
     omitted_option_count: usize,
@@ -39,7 +39,7 @@ pub(super) fn request(snapshot: &RequestSnapshot) -> Value {
         .request_params
         .iter()
         .filter(|(name, _)| {
-            crate::model::inspection::REQUEST_OPTION_ALLOWLIST.contains(&name.as_str())
+            rustx_model::inspection::REQUEST_OPTION_ALLOWLIST.contains(&name.as_str())
         })
         .map(|(name, value)| (name.as_str(), value))
         .collect();
@@ -77,8 +77,8 @@ pub(super) fn request(snapshot: &RequestSnapshot) -> Value {
     })
 }
 
-pub(super) fn message(message: &crate::message::types::MessageBlock) -> Value {
-    use crate::message::types::{AssistantContentBlock, MessageBlock};
+pub(super) fn message(message: &rustx_transcript::message::types::MessageBlock) -> Value {
+    use rustx_transcript::message::types::{AssistantContentBlock, MessageBlock};
     match message {
         MessageBlock::User(_) | MessageBlock::Tool(_) => json!(message),
         MessageBlock::Assistant(assistant) => json!({
@@ -93,11 +93,11 @@ pub(super) fn message(message: &crate::message::types::MessageBlock) -> Value {
 }
 
 pub(super) fn checkpoint(
-    checkpoint: &crate::durable::projection::ProjectionCheckpoint,
+    checkpoint: &rustx_session::projection::ProjectionCheckpoint,
 ) -> std::io::Result<Value> {
-    use crate::context::checkpoint::CheckpointMessage;
-    use crate::message::types::AssistantContentBlock;
-    use crate::model::projected::ProjectedMessage;
+    use rustx_model::context::checkpoint::CheckpointMessage;
+    use rustx_model::projected::ProjectedMessage;
+    use rustx_transcript::message::types::AssistantContentBlock;
     let items=checkpoint.candidate.items.iter().map(|item| {
         let item = item.map_err(std::io::Error::other)?;
         let message=match &item.message {

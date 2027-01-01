@@ -2,20 +2,24 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::{common, support};
-use crate::agent::{AgentCancellation, AgentExecution, AgentExecutionRequest};
-use crate::capabilities::{
-    AgentActivation, CapabilityCoordinator, CapabilityCoordinatorConfig, ToolSourceId,
-};
-use crate::events::{AttemptOutcome, RuntimeEvent};
-use crate::message::types::{
-    ContentBlockIndex, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
-};
-use crate::model::{ModelEvent, ModelFinishReason};
 use crate::runtime::identity::{AgentId, AttemptId, McpServerId, MessageId};
-use crate::runtime::types::CancellationReason;
 use crate::tools::executor::ToolRegistry;
 use crate::tools::mcp::{McpServerBinding, McpTransportConfig, fixture};
+use rustx_events::types::{AttemptOutcome, RuntimeEvent};
+use rustx_transcript::message::types::{
+    ContentBlockIndex, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
+};
+use rustx_transcript::runtime::types::CancellationReason;
 use support::fake::{FakeStep, ScriptedCall, fake_model, model_release, tool_call_events};
+use {
+    crate::agent::{AgentExecution, AgentExecutionRequest},
+    rustx_host::cancellation::AgentCancellation,
+};
+use {
+    crate::capabilities::{AgentActivation, CapabilityCoordinator, CapabilityCoordinatorConfig},
+    rustx_declarations::capabilities::source::ToolSourceId,
+};
+use {rustx_model::event::ModelEvent, rustx_transcript::model::finish::ModelFinishReason};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn resource_body_enters_context_only_after_one_committed_normal_tool_result() {
@@ -27,14 +31,14 @@ async fn resource_body_enters_context_only_after_one_committed_normal_tool_resul
     let server_id = McpServerId::new("resources");
     let source = ToolSourceId::Mcp(server_id.clone());
     let mut activation = AgentActivation::default();
-    activation.profile.tools.mode = crate::capabilities::selection::CodeMode::Direct;
+    activation.profile.tools.mode = rustx_declarations::capabilities::selection::CodeMode::Direct;
     activation.profile.tools.sources.insert(
         source.clone(),
-        crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
+        rustx_declarations::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
     );
     let binding = McpServerBinding {
         credentials: crate::credentials::SourceCredentials::default(),
-        policy: crate::tools::types::ToolInvocationPolicy::default(),
+        policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
         permissions: None,
         selection: None,
         resources: true,
@@ -132,10 +136,10 @@ async fn resource_body_enters_context_only_after_one_committed_normal_tool_resul
     ]);
     let model_snapshot = support::attempt_model(model.clone(), "mcp-resource-context");
     let context = crate::context::ContextRuntime::for_attempt(
-        Arc::new(crate::context::DefaultTokenEstimator),
+        Arc::new(rustx_host::tokens::DefaultTokenEstimator),
         None,
         &model_snapshot,
-        crate::model::ModelTimeoutPolicy::default(),
+        rustx_model::deadline::ModelTimeoutPolicy::default(),
         support::default_monotonic_clock(),
     )
     .unwrap();
@@ -145,14 +149,16 @@ async fn resource_body_enters_context_only_after_one_committed_normal_tool_resul
             agent_id: AgentId::new("mcp-resource-context"),
             conversation_id: fixture.runtime.conversation_id().clone(),
             attempt_id: AttemptId::new("mcp-resource-context"),
-            conversation: crate::conversation::ConversationState::from_messages(vec![
+            conversation: rustx_session::working_set::WorkingSet::from_messages(vec![
                 MessageBlock::User(UserMessageBlock {
                     id: MessageId::new("resource-user"),
-                    content: vec![UserContentBlock::Text(crate::message::content::TextBlock {
-                        text: "Read the remote resource.".into(),
-                    })],
+                    content: vec![UserContentBlock::Text(
+                        rustx_transcript::message::content::TextBlock {
+                            text: "Read the remote resource.".into(),
+                        },
+                    )],
                     source: UserSource::Human,
-                    kind: crate::message::types::InboundKind::Message,
+                    kind: rustx_transcript::message::types::InboundKind::Message,
                     timestamp: None,
                 }),
             ])
@@ -249,7 +255,7 @@ async fn resource_body_enters_context_only_after_one_committed_normal_tool_resul
     assert_eq!(results.len(), 1);
     assert_eq!(
         results[0].result.status,
-        crate::tools::ToolExecutionStatus::Success
+        rustx_transcript::tools::types::ToolExecutionStatus::Success
     );
     assert!(
         serde_json::to_string(&results[0].result.content)

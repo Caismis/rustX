@@ -24,9 +24,9 @@ async fn the_registry_authority_refuses_to_steer_a_workflow_owned_child() {
         .send_message(
             &accepted.child_agent_id,
             "the workflow owns this instruction",
-            crate::runtime::subagent::AgentActivationOrigin::ClientControl,
+            rustx_events::runtime::subagent::AgentActivationOrigin::ClientControl,
             crate::runtime::subagent::ActivationPermissions::new(
-                crate::runtime::types::ApprovalMode::FullAccess,
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                 &std::collections::BTreeMap::new(),
             ),
             CancellationSignal::new(),
@@ -99,9 +99,9 @@ async fn concurrent_active_messages_follow_owner_admission_sequence() {
     let mut first = Box::pin(plane.registry.send_message(
         &accepted.child_agent_id,
         "one",
-        crate::runtime::subagent::AgentActivationOrigin::ClientControl,
+        rustx_events::runtime::subagent::AgentActivationOrigin::ClientControl,
         crate::runtime::subagent::ActivationPermissions::new(
-            crate::runtime::types::ApprovalMode::FullAccess,
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
             &std::collections::BTreeMap::new(),
         ),
         CancellationSignal::new(),
@@ -109,9 +109,9 @@ async fn concurrent_active_messages_follow_owner_admission_sequence() {
     let mut second = Box::pin(plane.registry.send_message(
         &accepted.child_agent_id,
         "two",
-        crate::runtime::subagent::AgentActivationOrigin::ClientControl,
+        rustx_events::runtime::subagent::AgentActivationOrigin::ClientControl,
         crate::runtime::subagent::ActivationPermissions::new(
-            crate::runtime::types::ApprovalMode::FullAccess,
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
             &std::collections::BTreeMap::new(),
         ),
         CancellationSignal::new(),
@@ -244,9 +244,9 @@ async fn a_dropped_steer_future_removes_its_ticket_without_synthesizing_cancella
     let mut steer = Box::pin(plane.registry.send_message(
         &accepted.child_agent_id,
         "steer one",
-        crate::runtime::subagent::AgentActivationOrigin::ClientControl,
+        rustx_events::runtime::subagent::AgentActivationOrigin::ClientControl,
         crate::runtime::subagent::ActivationPermissions::new(
-            crate::runtime::types::ApprovalMode::FullAccess,
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
             &std::collections::BTreeMap::new(),
         ),
         CancellationSignal::new(),
@@ -288,9 +288,9 @@ async fn a_dropped_steer_future_removes_its_ticket_without_synthesizing_cancella
                 .send_message(
                     &agent_id,
                     "steer after the abandonment",
-                    crate::runtime::subagent::AgentActivationOrigin::ClientControl,
+                    rustx_events::runtime::subagent::AgentActivationOrigin::ClientControl,
                     crate::runtime::subagent::ActivationPermissions::new(
-                        crate::runtime::types::ApprovalMode::FullAccess,
+                        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                         &std::collections::BTreeMap::new(),
                     ),
                     CancellationSignal::new(),
@@ -352,9 +352,9 @@ async fn terminal_settlement_clears_outstanding_steer_reservations() {
     let mut steer = Box::pin(plane.registry.send_message(
         &accepted.child_agent_id,
         "never answered",
-        crate::runtime::subagent::AgentActivationOrigin::ClientControl,
+        rustx_events::runtime::subagent::AgentActivationOrigin::ClientControl,
         crate::runtime::subagent::ActivationPermissions::new(
-            crate::runtime::types::ApprovalMode::FullAccess,
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
             &std::collections::BTreeMap::new(),
         ),
         CancellationSignal::new(),
@@ -456,9 +456,9 @@ async fn natural_terminal_after_child_acceptance_does_not_erase_the_acknowledgem
                 .send_message(
                     &agent_id,
                     "accepted before the natural terminal",
-                    crate::runtime::subagent::AgentActivationOrigin::ClientControl,
+                    rustx_events::runtime::subagent::AgentActivationOrigin::ClientControl,
                     crate::runtime::subagent::ActivationPermissions::new(
-                        crate::runtime::types::ApprovalMode::FullAccess,
+                        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                         &std::collections::BTreeMap::new(),
                     ),
                     CancellationSignal::new(),

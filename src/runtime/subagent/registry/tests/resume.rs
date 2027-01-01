@@ -25,7 +25,7 @@ async fn resumed_cancellation_before_delegate_is_proven_not_delivered() {
                 "never delivered",
                 AgentActivationOrigin::ClientControl,
                 crate::runtime::subagent::ActivationPermissions::new(
-                    crate::runtime::types::ApprovalMode::FullAccess,
+                    rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                     &std::collections::BTreeMap::new(),
                 ),
                 CancellationSignal::new(),
@@ -77,7 +77,7 @@ async fn resumed_delegate_without_acceptance_is_delivery_unknown() {
                 "possibly delivered",
                 AgentActivationOrigin::ClientControl,
                 crate::runtime::subagent::ActivationPermissions::new(
-                    crate::runtime::types::ApprovalMode::FullAccess,
+                    rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                     &std::collections::BTreeMap::new(),
                 ),
                 CancellationSignal::new(),
@@ -174,11 +174,8 @@ async fn staged_rollback_uncertainty_survives_prepare_and_durable_admission_roll
         &plane.registry.config.spawn.session_id,
     );
     std::fs::create_dir_all(child_store.parent().unwrap()).unwrap();
-    let _child_store = crate::durable::SqliteConversationStore::open(
-        accepted.child_conversation_id.clone(),
-        &child_store,
-    )
-    .unwrap();
+    let _child_store =
+        rustx_session::Session::open(accepted.child_conversation_id.clone(), &child_store).unwrap();
     let result = plane
         .registry
         .send_message(
@@ -186,7 +183,7 @@ async fn staged_rollback_uncertainty_survives_prepare_and_durable_admission_roll
             "next",
             AgentActivationOrigin::ClientControl,
             crate::runtime::subagent::ActivationPermissions::new(
-                crate::runtime::types::ApprovalMode::FullAccess,
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                 &std::collections::BTreeMap::new(),
             ),
             CancellationSignal::new(),
@@ -214,9 +211,9 @@ async fn staged_rollback_uncertainty_survives_prepare_and_durable_admission_roll
     let rollback: Vec<_> = events(&plane)
         .into_iter()
         .filter_map(|event| {
-            if let crate::events::types::RuntimeEvent::AgentActivationAdmission {
+            if let rustx_events::types::RuntimeEvent::AgentActivationAdmission {
                 phase:
-                    crate::events::types::AgentActivationAdmissionPhase::RolledBack {
+                    rustx_events::types::AgentActivationAdmissionPhase::RolledBack {
                         physical_settlement_proven,
                     },
                 ..
@@ -262,9 +259,9 @@ async fn drain_cancels_reserved_resume_before_preparation() {
     let mut resume = Box::pin(plane.registry.send_message(
         &accepted.child_agent_id,
         "next",
-        crate::runtime::subagent::AgentActivationOrigin::ClientControl,
+        rustx_events::runtime::subagent::AgentActivationOrigin::ClientControl,
         crate::runtime::subagent::ActivationPermissions::new(
-            crate::runtime::types::ApprovalMode::FullAccess,
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
             &std::collections::BTreeMap::new(),
         ),
         CancellationSignal::new(),
@@ -304,9 +301,9 @@ async fn stale_resume_cleanup_cannot_clear_a_newer_reservation() {
     let mut resume = Box::pin(plane.registry.send_message(
         &accepted.child_agent_id,
         "next",
-        crate::runtime::subagent::AgentActivationOrigin::ClientControl,
+        rustx_events::runtime::subagent::AgentActivationOrigin::ClientControl,
         crate::runtime::subagent::ActivationPermissions::new(
-            crate::runtime::types::ApprovalMode::FullAccess,
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
             &std::collections::BTreeMap::new(),
         ),
         CancellationSignal::new(),
@@ -342,9 +339,9 @@ async fn concurrent_resume_reserves_exactly_one_activation_before_preparation() 
     let mut winner = Box::pin(plane.registry.send_message(
         &accepted.child_agent_id,
         "resume winner",
-        crate::runtime::subagent::AgentActivationOrigin::ClientControl,
+        rustx_events::runtime::subagent::AgentActivationOrigin::ClientControl,
         crate::runtime::subagent::ActivationPermissions::new(
-            crate::runtime::types::ApprovalMode::FullAccess,
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
             &std::collections::BTreeMap::new(),
         ),
         CancellationSignal::new(),
@@ -356,12 +353,12 @@ async fn concurrent_resume_reserves_exactly_one_activation_before_preparation() 
             .send_message(
                 &accepted.child_agent_id,
                 "resume loser",
-                crate::runtime::subagent::AgentActivationOrigin::ClientControl,
+                rustx_events::runtime::subagent::AgentActivationOrigin::ClientControl,
                 crate::runtime::subagent::ActivationPermissions::new(
-                    crate::runtime::types::ApprovalMode::FullAccess,
+                    rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                     &std::collections::BTreeMap::new()
                 ),
-                crate::runtime::cancellation::CancellationSignal::new()
+                rustx_transcript::runtime::cancellation::CancellationSignal::new()
             )
             .await,
         Err(AgentControlError::Stopping)
@@ -418,12 +415,12 @@ async fn interrupt_settles_only_captured_activation_and_agent_resumes() {
             .send_message(
                 &accepted.child_agent_id,
                 "too late",
-                crate::runtime::subagent::AgentActivationOrigin::ClientControl,
+                rustx_events::runtime::subagent::AgentActivationOrigin::ClientControl,
                 crate::runtime::subagent::ActivationPermissions::new(
-                    crate::runtime::types::ApprovalMode::FullAccess,
+                    rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                     &std::collections::BTreeMap::new()
                 ),
-                crate::runtime::cancellation::CancellationSignal::new()
+                rustx_transcript::runtime::cancellation::CancellationSignal::new()
             )
             .await,
         Err(AgentControlError::Stopping)
@@ -456,7 +453,7 @@ async fn interrupt_settles_only_captured_activation_and_agent_resumes() {
             "continue",
             AgentActivationOrigin::ClientControl,
             crate::runtime::subagent::ActivationPermissions::new(
-                crate::runtime::types::ApprovalMode::FullAccess,
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                 &std::collections::BTreeMap::new()
             ),
             CancellationSignal::new()
@@ -521,7 +518,7 @@ async fn agent_resume_preserves_identity_and_wait_captures_only_one_activation()
             "second activation",
             AgentActivationOrigin::ClientControl,
             crate::runtime::subagent::ActivationPermissions::new(
-                crate::runtime::types::ApprovalMode::FullAccess,
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                 &std::collections::BTreeMap::new()
             ),
             CancellationSignal::new()

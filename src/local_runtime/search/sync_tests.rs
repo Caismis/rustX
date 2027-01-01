@@ -9,20 +9,18 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use rusqlite::{Connection, OpenFlags};
-use rustx_durable::{
-    CanonicalStore, JournalStore, SqliteConversationStore, conversation_store_opens_on_this_thread,
+use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
+use rustx_identity::{
+    AttemptId, ConversationId, EventId, MessageId, SessionId, ToolCallId, ToolId,
 };
-use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
-use rustx_types::message::content::TextBlock;
-use rustx_types::message::types::{
+use rustx_session::{Session, conversation_store_opens_on_this_thread};
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
     AssistantContentBlock, AssistantMessageBlock, ContentBlockIndex, InboundKind, MessageBlock,
     ToolCallOccurrenceRef, ToolMessageBlock, UserContentBlock, UserMessageBlock, UserSource,
 };
-use rustx_types::runtime::identity::{
-    AttemptId, ConversationId, EventId, MessageId, SessionId, ToolCallId, ToolId,
-};
-use rustx_types::tools::invocation::NativeInvocationFact;
-use rustx_types::tools::types::{
+use rustx_transcript::tools::invocation::NativeInvocationFact;
+use rustx_transcript::tools::types::{
     CODE_MODE_TOOL_ID, ToolCall, ToolExecutionResult, ToolExecutionStatus, ToolInvocationId,
 };
 use tempfile::TempDir;
@@ -32,9 +30,9 @@ use crate::local_runtime::configuration::SessionConfigInput;
 use crate::local_runtime::session::deletion::SessionDeleteResult;
 use crate::local_runtime::session::{LineageSide, SessionPersistentState, SessionSnapshot};
 use crate::local_runtime::session_controller::SessionController;
-use crate::observation::content::CanonicalContentLocator;
-use crate::runtime::conversation_runtime::Gate;
+use crate::runtime::driver::Gate;
 use crate::session_archive::SessionArchiveProducer;
+use rustx_observation::content::CanonicalContentLocator;
 
 use super::{
     BackfillBatchConfig, BatchApplyOutcome, CatchUpBudget, CatchUpStatus, ConversationSearchScope,
@@ -75,7 +73,7 @@ pub(crate) async fn append_to(
     msg: MessageBlock,
 ) {
     let path = controller.catalog.lock().await.database_path(&session.id);
-    SqliteConversationStore::open(session.active_conversation_id.clone(), &path)
+    Session::open(session.active_conversation_id.clone(), &path)
         .expect("open store")
         .append_canonical(&msg)
         .expect("append canonical");
@@ -95,22 +93,13 @@ pub(crate) async fn branch_before_position(
         .await
         .expect("boundary result")
         .expect("boundary present");
-    let message_id = controller
-        .resolve_boundary(
-            &session.id,
-            Some(&boundary.node_id),
-            boundary.surface_revision,
-            &boundary.boundary,
-            LineageSide::Before,
-        )
-        .await
-        .expect("resolve boundary");
     controller
-        .branch_session_node(
+        .branch_at(
             &session.id,
             &boundary.node_id,
             boundary.surface_revision,
-            &message_id,
+            &boundary.boundary,
+            LineageSide::Before,
         )
         .await
         .expect("branch session node")
@@ -139,7 +128,7 @@ fn sessions_query(authorized_sessions: Vec<SessionId>, query: &str) -> SearchQue
 
 fn conv_scope(
     session_id: SessionId,
-    history: rustx_durable::history::ConversationHistoryScope,
+    history: rustx_session::history::ConversationHistoryScope,
 ) -> ConversationSearchScope {
     ConversationSearchScope {
         session_id,
@@ -193,7 +182,7 @@ fn file_size_or_zero(path: &Path) -> u64 {
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
-async fn format_four_session_backfills_without_activation_and_resolves_lineage_without_store_opens()
+async fn format_five_session_backfills_without_activation_and_resolves_lineage_without_store_opens()
 {
     let root = TempDir::new().expect("tempdir");
     let controller = SessionController::open(root.path()).expect("open controller");
@@ -203,7 +192,7 @@ async fn format_four_session_backfills_without_activation_and_resolves_lineage_w
         .expect("create session")
         .session;
     let db_path = controller.catalog.lock().await.database_path(&original.id);
-    assert_eq!(store_user_version(&db_path), 4);
+    assert_eq!(store_user_version(&db_path), 5);
 
     append_to(
         &controller,
@@ -376,7 +365,7 @@ async fn lineage_catch_up_repairs_recovered_history_before_entry_reuse() {
             assert_eq!(busy, 0);
         };
         let scope = || {
-            SqliteConversationStore::open(session.active_conversation_id.clone(), &path)
+            Session::open(session.active_conversation_id.clone(), &path)
                 .unwrap()
                 .capture_history_scope()
                 .unwrap()
@@ -691,13 +680,14 @@ async fn deletion_fences_immediately_rejects_delayed_batch_even_after_rebuild_an
     append_to(&controller, &survivor, user_msg("v1", "kept live phoenix")).await;
 
     let index = controller.search_index();
-    let _ = index
-        .catch_up_conversation(
-            &survivor.id,
-            &survivor.active_conversation_id,
-            CatchUpBudget::default(),
-        )
+    let setup = CatchUpBudget {
+        max_duration: Duration::from_secs(5),
+        ..CatchUpBudget::default()
+    };
+    let seeded = index
+        .catch_up_conversation(&survivor.id, &survivor.active_conversation_id, setup)
         .expect("catch up survivor");
+    assert!(seeded.is_complete(), "{seeded:?}");
     let old_epoch = SearchIndexStore::open_readonly(index.index_path())
         .expect("readonly")
         .current_revision()
@@ -712,11 +702,7 @@ async fn deletion_fences_immediately_rejects_delayed_batch_even_after_rebuild_an
     let writer_session = target.id.clone();
     let writer_conversation = target.active_conversation_id.clone();
     let writer_handle = thread::spawn(move || {
-        writer_index.catch_up_conversation(
-            &writer_session,
-            &writer_conversation,
-            CatchUpBudget::default(),
-        )
+        writer_index.catch_up_conversation(&writer_session, &writer_conversation, setup)
     });
 
     gate.wait_entered_async().await;
@@ -863,8 +849,8 @@ async fn bounded_catch_up_readonly_precheck_and_canonical_read_isolation() {
     }
 
     let db_path = controller.catalog.lock().await.database_path(&session.id);
-    let store = SqliteConversationStore::open(session.active_conversation_id.clone(), &db_path)
-        .expect("open store");
+    let store =
+        Session::open(session.active_conversation_id.clone(), &db_path).expect("open store");
     let scope = store.capture_history_scope().expect("capture scope");
     let search_scope = conv_scope(session.id.clone(), scope.clone());
 
@@ -1000,6 +986,73 @@ async fn archive_export_excludes_search_index_and_sidecars() {
             "archive unexpectedly included search index artifact: {name}"
         );
     }
+}
+
+#[tokio::test]
+async fn committed_messages_skip_store_reads_and_missing_writers_trigger_one_catch_up() {
+    let root = TempDir::new().unwrap();
+    let controller = SessionController::open(root.path()).unwrap();
+    let session = controller
+        .create_session(settings(root.path()))
+        .await
+        .unwrap()
+        .session;
+    let index = controller.search_index();
+    let path = controller.catalog.lock().await.database_path(&session.id);
+    let store = Session::open(session.active_conversation_id.clone(), &path).unwrap();
+    super::arm_search_indexing(
+        Arc::downgrade(&index),
+        session.id.clone(),
+        session.active_conversation_id.clone(),
+        &store,
+    )
+    .unwrap();
+    let process = || {
+        index
+            .run_pass(
+                &CancellationToken::new(),
+                BackfillBatchConfig::default(),
+                false,
+            )
+            .unwrap()
+    };
+    let count = || {
+        index
+            .search(sessions_query(vec![session.id.clone()], "quartz"))
+            .unwrap()
+            .total_unique_messages
+    };
+    store
+        .append_canonical(&user_msg("msg-a", "quartz one"))
+        .unwrap();
+    store
+        .append_canonical(&assistant_msg("msg-b", "quartz two"))
+        .unwrap();
+    let before = conversation_store_opens_on_this_thread();
+    let direct = process();
+    assert_eq!(direct.documents_inserted, 2);
+    assert_eq!(direct.entries_scanned, 0);
+    assert_eq!(direct.sessions_visited, 0);
+    assert_eq!(before, conversation_store_opens_on_this_thread());
+    assert_eq!(count(), 2);
+    append_to(&controller, &session, user_msg("msg-c", "quartz missed")).await;
+    store
+        .append_canonical(&assistant_msg("msg-d", "quartz after gap"))
+        .unwrap();
+    let repaired = process();
+    assert_eq!(repaired.sessions_visited, 1);
+    assert!(repaired.entries_scanned >= 2);
+    assert_eq!(count(), 4);
+    store
+        .append_canonical(&user_msg("msg-e", "quartz subscribed"))
+        .unwrap();
+    assert_eq!(process().entries_scanned, 0);
+    assert_eq!(count(), 5);
+    index.fence_deleting_session(&session.id);
+    store
+        .append_canonical(&user_msg("msg-f", "quartz deleted"))
+        .unwrap();
+    assert_eq!(process().documents_inserted, 0);
 }
 
 #[tokio::test]
@@ -1188,13 +1241,13 @@ async fn live_two_scan_code_mode_recall_retroactively_removes_tool_call() {
         .expect("create")
         .session;
     let db_path = controller.catalog.lock().await.database_path(&session.id);
-    let store = SqliteConversationStore::open(session.active_conversation_id.clone(), &db_path)
-        .expect("open store");
+    let store =
+        Session::open(session.active_conversation_id.clone(), &db_path).expect("open store");
 
     let conv_id = &session.active_conversation_id;
     let attempt = AttemptId::new("resp-cm-recall");
     store
-        .append_event(test_envelope(
+        .append_fixture_event(test_envelope(
             conv_id,
             "evt-start",
             Some(attempt.clone()),
@@ -1255,7 +1308,7 @@ async fn live_two_scan_code_mode_recall_retroactively_removes_tool_call() {
     );
 
     store
-        .append_event(test_envelope(
+        .append_fixture_event(test_envelope(
             conv_id,
             "evt-tool-start",
             Some(attempt.clone()),
@@ -1266,7 +1319,7 @@ async fn live_two_scan_code_mode_recall_retroactively_removes_tool_call() {
         ))
         .expect("tool start");
     store
-        .append_event(test_envelope(
+        .append_fixture_event(test_envelope(
             conv_id,
             "evt-child-recall",
             Some(attempt.clone()),
@@ -1302,7 +1355,7 @@ async fn live_two_scan_code_mode_recall_retroactively_removes_tool_call() {
         managed_output: None,
     };
     store
-        .append_event(test_envelope(
+        .append_fixture_event(test_envelope(
             conv_id,
             "evt-tool-done",
             Some(attempt.clone()),
@@ -1491,7 +1544,7 @@ async fn catch_up_enforces_cumulative_byte_budget_and_allows_first_oversize_reco
     let fork = branch_before_position(&ctrl2, &orig, 2).await;
     append_to(&ctrl2, &fork, user_msg("lf1", &payload)).await;
     let db_path = ctrl2.catalog.lock().await.database_path(&fork.id);
-    let scope = SqliteConversationStore::open(fork.active_conversation_id.clone(), &db_path)
+    let scope = Session::open(fork.active_conversation_id.clone(), &db_path)
         .expect("open fork")
         .capture_history_scope()
         .expect("scope");
@@ -1538,7 +1591,7 @@ async fn catch_up_lineage_clamps_ancestor_scan_to_fork_cutoff() {
     append_to(&controller, &forked, user_msg("f-1", "fork_leaf_token")).await;
 
     let db_path = controller.catalog.lock().await.database_path(&forked.id);
-    let scope = SqliteConversationStore::open(forked.active_conversation_id.clone(), &db_path)
+    let scope = Session::open(forked.active_conversation_id.clone(), &db_path)
         .expect("open fork")
         .capture_history_scope()
         .expect("scope");
@@ -1571,6 +1624,59 @@ async fn catch_up_lineage_clamps_ancestor_scan_to_fork_cutoff() {
             .total_unique_messages,
         0
     );
+}
+
+#[tokio::test]
+async fn previous_format_is_untouched_by_recovery_archive_and_search() {
+    let root = TempDir::new().unwrap();
+    let controller = SessionController::open(root.path()).unwrap();
+    let session = controller
+        .create_session(settings(root.path()))
+        .await
+        .unwrap()
+        .session;
+    let path = controller.catalog.lock().await.database_path(&session.id);
+    Connection::open(&path)
+        .unwrap()
+        .pragma_update(None, "user_version", 4)
+        .unwrap();
+    let parent = path.parent().unwrap();
+    let before = fs::read(&path).unwrap();
+    let modified = fs::metadata(parent).unwrap().modified().unwrap();
+    let access = controller.acquire_session(&session.id, None).await.unwrap();
+    let lock = access.allocation_path.join(".writer.lock");
+    assert!(!lock.exists());
+    assert!(
+        Session::open_with_lease(access.node.conversation_id, &path, || access
+            .allocation
+            .execution_lease())
+        .is_err()
+    );
+    assert!(!lock.exists());
+    let rejected = controller
+        .recover_session_storage(&session.id)
+        .await
+        .unwrap_err();
+    assert!(
+        rejected
+            .to_string()
+            .contains("Unsupported Session store format 4"),
+        "{rejected}"
+    );
+    let cancel = CancellationToken::new();
+    assert!(SessionArchiveProducer::prepare(root.path(), &session.id, &cancel).is_err());
+    let index = controller.search_index();
+    index.notify_committed(session.id, session.active_conversation_id);
+    let report = index
+        .run_backfill_pass(&cancel, BackfillBatchConfig::default())
+        .unwrap();
+    assert!(!report.complete);
+    assert_eq!(report.documents_inserted, 0);
+    assert_eq!(fs::metadata(parent).unwrap().modified().unwrap(), modified);
+    assert!(fs::read(&path).unwrap() == before);
+    for name in ["store.sqlite-wal", "store.sqlite-shm"] {
+        assert!(!parent.join(name).exists());
+    }
 }
 
 #[tokio::test]
@@ -1669,7 +1775,7 @@ async fn unfence_session_clears_cancelled_token_and_guards_new_waiter_epoch() {
 
 fn scoped_req(
     query: &str,
-    history: rustx_durable::history::ConversationHistoryScope,
+    history: rustx_session::history::ConversationHistoryScope,
 ) -> crate::runtime::recall::ScopedConversationSearchRequest {
     crate::runtime::recall::ScopedConversationSearchRequest {
         query: query.to_owned(),
@@ -1692,7 +1798,7 @@ fn scoped_req(
 
 fn precheck_req(
     terms: Vec<String>,
-    history: rustx_durable::history::ConversationHistoryScope,
+    history: rustx_session::history::ConversationHistoryScope,
 ) -> crate::runtime::recall::PrecheckTermsRequest {
     crate::runtime::recall::PrecheckTermsRequest {
         history,
@@ -1720,7 +1826,7 @@ async fn read_only_coverage_and_precheck_never_create_index() {
         .session;
     append_to(&controller, &s1, user_msg("u1", "s1_only_token")).await;
     let s1_path = controller.catalog.lock().await.database_path(&s1.id);
-    let s1_scope = SqliteConversationStore::open(s1.active_conversation_id.clone(), &s1_path)
+    let s1_scope = Session::open(s1.active_conversation_id.clone(), &s1_path)
         .expect("open s1")
         .capture_history_scope()
         .expect("capture s1 scope");
@@ -1763,11 +1869,11 @@ async fn read_only_coverage_and_precheck_never_create_index() {
 
 #[tokio::test]
 async fn session_search_backend_binds_session_and_bridges_cancellation() {
-    use crate::runtime::CancellationSignal;
     use crate::runtime::recall::{
         ConversationSearchBackend, ConversationSearchBackendError, PrecheckTermMatch,
         SearchCatchUpBudget, SearchCatchUpStatus,
     };
+    use rustx_transcript::runtime::cancellation::CancellationSignal;
 
     let root = TempDir::new().expect("tempdir");
     let controller = SessionController::open(root.path()).expect("open");
@@ -1785,12 +1891,12 @@ async fn session_search_backend_binds_session_and_bridges_cancellation() {
     append_to(&controller, &s2, user_msg("u2", "s2_only_token")).await;
 
     let s1_path = controller.catalog.lock().await.database_path(&s1.id);
-    let s1_scope = SqliteConversationStore::open(s1.active_conversation_id.clone(), &s1_path)
+    let s1_scope = Session::open(s1.active_conversation_id.clone(), &s1_path)
         .expect("open s1")
         .capture_history_scope()
         .expect("capture s1 scope");
     let s2_path = controller.catalog.lock().await.database_path(&s2.id);
-    let s2_scope = SqliteConversationStore::open(s2.active_conversation_id.clone(), &s2_path)
+    let s2_scope = Session::open(s2.active_conversation_id.clone(), &s2_path)
         .expect("open s2")
         .capture_history_scope()
         .expect("capture s2 scope");
@@ -1882,21 +1988,21 @@ async fn catch_up_lineage_charges_journal_only_rows_against_max_entries() {
         .expect("create session")
         .session;
     let db_path = controller.catalog.lock().await.database_path(&session.id);
-    let store = SqliteConversationStore::open(session.active_conversation_id.clone(), &db_path)
-        .expect("open store");
+    let store =
+        Session::open(session.active_conversation_id.clone(), &db_path).expect("open store");
     store.initialize(&[]).expect("init store");
 
     for round in 0..10_usize {
         for j in 0..250_usize {
             let attempt = AttemptId::new(format!("att-gap-{round}-{j}"));
             store
-                .append_event(test_envelope(
+                .append_fixture_event(test_envelope(
                     &session.active_conversation_id,
                     &format!("evt-gap-{round}-{j}"),
                     Some(attempt.clone()),
                     RuntimeEvent::AttemptCancelled {
                         attempt_id: attempt,
-                        reason: rustx_types::runtime::types::CancellationReason::UserRequested,
+                        reason: rustx_transcript::runtime::types::CancellationReason::UserRequested,
                     },
                 ))
                 .expect("append journal gap");

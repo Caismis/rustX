@@ -1,9 +1,7 @@
 use super::*;
-use crate::durable::CanonicalStore;
-use crate::durable::ObservationStore;
-use crate::durable::RequestStore;
-use crate::durable::sqlite::seq_to_i64;
-use crate::durable::sqlite::test_support::{freeze_test_input, progress_request_snapshot};
+
+use rustx_session::sqlite::seq_to_i64;
+use rustx_session::sqlite::test_support::{freeze_test_input, progress_request_snapshot};
 
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -14,33 +12,35 @@ use chrono::{TimeZone, Utc};
 use futures_util::{StreamExt, stream};
 use tokio::sync::{mpsc as tokio_mpsc, oneshot};
 
-use crate::durable::auxiliary::{
-    AuxiliaryCallStartCommit, AuxiliaryRequestStartCommit, AuxiliarySettlementCommit,
-    AuxiliaryWriteFailure,
-};
-use crate::durable::model::snapshot::ModelRequestOwner;
-use crate::model::adapter::{ModelAdapter, ModelStream, ModelStreamItem};
+use rustx_declarations::model::protocol::ModelProtocol;
+use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use rustx_identity::ConversationId;
-use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
-use rustx_types::model::auxiliary::{
+use rustx_identity::{AuxiliaryCallId, RequestId, SystemUuidV7Generator};
+use rustx_model::auxiliary::{
     AuxiliaryAttribution, AuxiliaryAuditFact, AuxiliaryBusinessSource, AuxiliaryCallOutcome,
     AuxiliaryCallStart, AuxiliaryCommitConfirmation, AuxiliaryCommitDisposition,
     AuxiliaryFingerprint, AuxiliaryInputEvidence, AuxiliaryObservedProviderTerminal,
     AuxiliaryRequestEvidence, AuxiliaryRequestStart, AuxiliaryRequestTerminal,
     AuxiliaryUsageCompleteness,
 };
-use rustx_types::model::error::{ModelError, ModelErrorKind, ModelRetryDisposition};
-use rustx_types::model::event::ModelEvent;
-use rustx_types::model::finish::ModelFinishReason;
-use rustx_types::model::types::ModelUsage;
-use rustx_types::model::{
-    capabilities::{ModelCapabilities, ModelCompat},
-    invocation_config::ModelInvocationConfig,
-    selected_input::SelectedModelInput,
-    types::{ModelProtocol, ModelRequest},
+use rustx_model::capabilities::{ModelCapabilities, ModelCompat};
+use rustx_model::error::{ModelError, ModelErrorKind, ModelRetryDisposition};
+use rustx_model::event::ModelEvent;
+use rustx_model::invocation_config::ModelInvocationConfig;
+use rustx_model::selected_input::SelectedModelInput;
+use rustx_model::snapshot::ModelRequestOwner;
+use rustx_model::types::ModelRequest;
+use rustx_model::types::ModelUsage;
+use rustx_session::auxiliary::{
+    AuxiliaryCallStartCommit, AuxiliaryRequestStartCommit, AuxiliarySettlementCommit,
+    AuxiliaryWriteFailure,
 };
-use rustx_types::runtime::cancellation::CancellationSignal;
-use rustx_types::runtime::identity::{AuxiliaryCallId, RequestId, SystemUuidV7Generator};
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::runtime::cancellation::CancellationSignal;
+use {
+    rustx_host::adapter::ModelAdapter,
+    rustx_model::stream::{ModelStream, ModelStreamItem},
+};
 
 const MAX_STAGES: usize = 16;
 
@@ -108,7 +108,7 @@ enum StreamTerminal {
 }
 
 struct ScriptedAdapter {
-    store: Arc<SqliteConversationStore>,
+    store: Arc<Session>,
     expected_request: AuxiliaryRequestStart,
     trace: Trace,
     entered: tokio_mpsc::UnboundedSender<()>,
@@ -162,7 +162,7 @@ impl ModelAdapter for ScriptedAdapter {
                     },
                     AdapterScript::UsageThenFailure => ModelEvent::Failed {
                         error: ModelError::timeout(
-                            rustx_types::model::deadline::ModelTimeoutPhase::ResponseStart,
+                            rustx_model::deadline::ModelTimeoutPhase::ResponseStart,
                         ),
                     },
                     AdapterScript::AwaitCancellation => {
@@ -253,7 +253,7 @@ struct WriterExit {
 }
 
 impl OwnedWriter {
-    fn spawn(store: Arc<SqliteConversationStore>, trace: Trace) -> Self {
+    fn spawn(store: Arc<Session>, trace: Trace) -> Self {
         let (requests, receiver) = mpsc::channel::<WriterRequest>();
         let join = std::thread::spawn(move || {
             while let Ok(request) = receiver.recv() {
@@ -454,7 +454,7 @@ impl SupervisedFixture {
 
 #[allow(clippy::too_many_lines, clippy::needless_pass_by_value)]
 fn spawn_supervised(
-    store: Arc<SqliteConversationStore>,
+    store: Arc<Session>,
     script: AdapterScript,
     optional_layout_failure: bool,
 ) -> SupervisedFixture {
@@ -472,7 +472,7 @@ fn spawn_supervised(
         selected_message_ids: Vec::new(),
     };
     let request_start = AuxiliaryRequestStart {
-        invocation: crate::model::auxiliary::fixture_invocation_identity(),
+        invocation: rustx_model::auxiliary::fixture_invocation_identity(),
         call_id,
         ordinal: 0,
         request_id,
@@ -554,7 +554,7 @@ fn spawn_supervised(
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 async fn run_operation(
     writer: &OwnedWriter,
-    store: &Arc<SqliteConversationStore>,
+    store: &Arc<Session>,
     trace: &Trace,
     call_start: AuxiliaryCallStart,
     request_start: AuxiliaryRequestStart,
@@ -614,6 +614,9 @@ async fn run_operation(
                 return Err("adapter emitted an item after its terminal".to_owned());
             }
             match item {
+                ModelStreamItem::Deferred { .. } => {
+                    return Err("auxiliary response was deferred".into());
+                }
                 ModelStreamItem::Event(ModelEvent::UsageUpdate { usage }) => {
                     observed_usage = Some(usage);
                 }
@@ -680,7 +683,7 @@ struct Settlement {
 }
 
 fn settlement_for(
-    store: &SqliteConversationStore,
+    store: &Session,
     request_start: &AuxiliaryRequestStart,
     adapter_entered: bool,
     terminal: StreamTerminal,
@@ -771,7 +774,7 @@ fn settlement_for(
 }
 
 fn call_settled_envelope(
-    store: &SqliteConversationStore,
+    store: &Session,
     call_id: AuxiliaryCallId,
     outcome: AuxiliaryCallOutcome,
     request_evidence: AuxiliaryRequestEvidence,
@@ -786,9 +789,9 @@ fn call_settled_envelope(
     )
 }
 
-fn runtime_envelope(store: &SqliteConversationStore, event: RuntimeEvent) -> RuntimeEventEnvelope {
-    crate::durable::auxiliary::auxiliary_settlement_envelope(
-        store.conversation_id.clone().clone(),
+fn runtime_envelope(store: &Session, event: RuntimeEvent) -> RuntimeEventEnvelope {
+    rustx_session::auxiliary::auxiliary_settlement_envelope(
+        store.conversation_id().clone(),
         fixture_time(),
         event,
     )
@@ -797,16 +800,16 @@ fn runtime_envelope(store: &SqliteConversationStore, event: RuntimeEvent) -> Run
 
 fn adapter_request(request_start: &AuxiliaryRequestStart) -> ModelRequest {
     ModelRequest {
-        prompt_fallback_authorization: crate::model::types::PromptFallbackAuthorization::default(),
+        prompt_fallback_authorization: rustx_model::types::PromptFallbackAuthorization::default(),
         response_schema: None,
         response_byte_limit: None,
-        images: rustx_types::model::images::ResolvedImages::new(),
+        images: rustx_model::images::ResolvedImages::new(),
         invocation: ModelInvocationConfig {
             replay_binding: Some("test-binding".into()),
             model: request_start.model.clone(),
             protocol: ModelProtocol::OpenAiChatCompletions,
             max_output_tokens: 128,
-            request_params: rustx_types::model::request_params::RequestParams::new(),
+            request_params: rustx_declarations::model::request_params::RequestParams::new(),
             capabilities: ModelCapabilities::text_only(),
             compat: ModelCompat::default(),
         },
@@ -823,7 +826,7 @@ fn earlier_usage() -> ModelUsage {
         input_tokens: Some(2),
         output_tokens: Some(1),
         total_tokens: Some(3),
-        details: Some(rustx_types::model::types::UsageDetails {
+        details: Some(rustx_model::types::UsageDetails {
             reasoning_tokens: Some(1),
             cached_input_tokens: Some(0),
             cache_write_input_tokens: None,
@@ -867,10 +870,7 @@ fn fixture_time() -> chrono::DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 10, 19, 4, 0, 0).unwrap()
 }
 
-fn arm_optional_layout_failure(
-    store: &SqliteConversationStore,
-    probe: Arc<AtomicUsize>,
-) -> Result<(), String> {
+fn arm_optional_layout_failure(store: &Session, probe: Arc<AtomicUsize>) -> Result<(), String> {
     let connection = store.lock().map_err(|error| error.to_string())?;
     connection
         .create_scalar_function(
@@ -886,16 +886,16 @@ fn arm_optional_layout_failure(
     connection
         .execute_batch(
             "CREATE TEMP TRIGGER auxiliary_optional_layout_failure
-             BEFORE UPDATE OF observation_witness ON entries
-             WHEN auxiliary_optional_layout_probe()=1
+             AFTER INSERT ON entries
+             WHEN NEW.wire_sequence IS NOT NULL AND auxiliary_optional_layout_probe()=1
              BEGIN
-                 SELECT RAISE(FAIL, 'auxiliary optional layout failure');
+                 UPDATE entries SET observation_witness=NULL,observation_unavailable=1 WHERE id=NEW.id;
              END;",
         )
         .map_err(|error| format!("arm optional auxiliary layout failure: {error}"))
 }
 
-fn drop_optional_layout_failure(store: &SqliteConversationStore) -> Result<(), String> {
+fn drop_optional_layout_failure(store: &Session) -> Result<(), String> {
     store
         .lock()
         .map_err(|error| error.to_string())?
@@ -903,7 +903,7 @@ fn drop_optional_layout_failure(store: &SqliteConversationStore) -> Result<(), S
         .map_err(|error| format!("drop optional auxiliary layout failure: {error}"))
 }
 
-fn observation_unavailable(store: &SqliteConversationStore, sequence: u64) -> Result<bool, String> {
+fn observation_unavailable(store: &Session, sequence: u64) -> Result<bool, String> {
     store
         .lock()
         .map_err(|error| error.to_string())?
@@ -917,7 +917,7 @@ fn observation_unavailable(store: &SqliteConversationStore, sequence: u64) -> Re
 
 #[allow(clippy::too_many_lines)]
 fn assert_exact_committed_chain(
-    store: &SqliteConversationStore,
+    store: &Session,
     request_start: &AuxiliaryRequestStart,
     request_terminal: &RuntimeEventEnvelope,
     call_settled: &RuntimeEventEnvelope,
@@ -1018,7 +1018,7 @@ fn assert_exact_committed_chain(
     }
 }
 
-fn event_count(store: &SqliteConversationStore, event_id: &str) -> i64 {
+fn event_count(store: &Session, event_id: &str) -> i64 {
     store
         .lock()
         .unwrap()
@@ -1046,7 +1046,7 @@ async fn finish_receipts(fixture: &mut SupervisedFixture) -> AuxiliarySettlement
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn cancellation_before_dispatch_grant_never_enters_adapter_and_settles_cancelled() {
-    let store = Arc::new(SqliteConversationStore::in_memory(ConversationId::generate()).unwrap());
+    let store = Arc::new(Session::in_memory(ConversationId::generate()).unwrap());
     let mut fixture = spawn_supervised(store.clone(), AdapterScript::Complete, false);
 
     fixture.next_stage(Stage::CallStartedCommitted).await;
@@ -1101,7 +1101,7 @@ async fn cancellation_before_dispatch_grant_never_enters_adapter_and_settles_can
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn dispatch_grant_wins_then_cancellation_exits_one_real_adapter_stream_before_settlement() {
-    let store = Arc::new(SqliteConversationStore::in_memory(ConversationId::generate()).unwrap());
+    let store = Arc::new(Session::in_memory(ConversationId::generate()).unwrap());
     let mut fixture = spawn_supervised(store.clone(), AdapterScript::AwaitCancellation, false);
 
     fixture.next_stage(Stage::CallStartedCommitted).await;
@@ -1158,8 +1158,7 @@ async fn trusted_cumulative_usage_reaches_exact_settlement_without_primary_attri
             AuxiliaryCallOutcome::Completed,
         ),
     ] {
-        let store =
-            Arc::new(SqliteConversationStore::in_memory(ConversationId::generate()).unwrap());
+        let store = Arc::new(Session::in_memory(ConversationId::generate()).unwrap());
         store
             .initialize(&[user_message("usage-primary-human", "Primary input")])
             .unwrap();
@@ -1171,6 +1170,7 @@ async fn trusted_cumulative_usage_reaches_exact_settlement_without_primary_attri
             Vec::new(),
         );
         freeze_test_input(&store, &mut primary, &[]);
+        store.open_request_turn(&primary).unwrap();
         store
             .commit_model_turn_start(&[], &primary, fixture_time())
             .unwrap();
@@ -1242,7 +1242,7 @@ async fn trusted_cumulative_usage_reaches_exact_settlement_without_primary_attri
                 assert_eq!(
                     core.request_evidence.observed_provider_terminal,
                     Some(AuxiliaryObservedProviderTerminal::Completed {
-                        finish_reason: rustx_types::model::auxiliary::AuxiliaryFinishReason::Stop,
+                        finish_reason: rustx_model::auxiliary::AuxiliaryFinishReason::Stop,
                     })
                 );
             }
@@ -1281,7 +1281,7 @@ async fn trusted_cumulative_usage_reaches_exact_settlement_without_primary_attri
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn successful_stream_commits_then_lost_receipt_is_confirmed_only_after_both_joins() {
-    let store = Arc::new(SqliteConversationStore::in_memory(ConversationId::generate()).unwrap());
+    let store = Arc::new(Session::in_memory(ConversationId::generate()).unwrap());
     let mut fixture = spawn_supervised(store.clone(), AdapterScript::Complete, false);
 
     fixture.next_stage(Stage::CallStartedCommitted).await;
@@ -1322,7 +1322,7 @@ async fn successful_stream_commits_then_lost_receipt_is_confirmed_only_after_bot
     assert_eq!(
         core.request_evidence.observed_provider_terminal,
         Some(AuxiliaryObservedProviderTerminal::Completed {
-            finish_reason: rustx_types::model::auxiliary::AuxiliaryFinishReason::Stop,
+            finish_reason: rustx_model::auxiliary::AuxiliaryFinishReason::Stop,
         })
     );
     assert_eq!(core.request_evidence.usage, Some(success_usage()));
@@ -1356,7 +1356,7 @@ async fn successful_stream_commits_then_lost_receipt_is_confirmed_only_after_bot
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn optional_layout_failure_does_not_change_successful_mandatory_settlement() {
-    let store = Arc::new(SqliteConversationStore::in_memory(ConversationId::generate()).unwrap());
+    let store = Arc::new(Session::in_memory(ConversationId::generate()).unwrap());
     let mut fixture = spawn_supervised(store.clone(), AdapterScript::Complete, true);
 
     fixture.next_stage(Stage::CallStartedCommitted).await;
@@ -1409,13 +1409,13 @@ fn unfinished_blocked_writer_is_unknown_then_joined_commit_is_exact() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("auxiliary-supervision.sqlite");
     let conversation = ConversationId::generate();
-    let observer = Arc::new(SqliteConversationStore::open(conversation.clone(), &path).unwrap());
-    let contender = Arc::new(SqliteConversationStore::open(conversation.clone(), &path).unwrap());
-    let holder = Arc::new(SqliteConversationStore::open(conversation, &path).unwrap());
+    let observer = Arc::new(Session::open(conversation.clone(), &path).unwrap());
+    let contender = Arc::new(Session::open(conversation.clone(), &path).unwrap());
+    let holder = Arc::new(Session::open(conversation, &path).unwrap());
 
     let call_id = AuxiliaryCallId::generate();
     let request_start = AuxiliaryRequestStart {
-        invocation: crate::model::auxiliary::fixture_invocation_identity(),
+        invocation: rustx_model::auxiliary::fixture_invocation_identity(),
         call_id: call_id.clone(),
         ordinal: 0,
         request_id: RequestId::generate_auxiliary(&SystemUuidV7Generator).unwrap(),
@@ -1500,10 +1500,10 @@ fn unfinished_blocked_writer_is_unknown_then_joined_commit_is_exact() {
 
 #[test]
 fn actual_rolled_back_auxiliary_transaction_is_typed_known_not_committed() {
-    let store = Arc::new(SqliteConversationStore::in_memory(ConversationId::generate()).unwrap());
+    let store = Arc::new(Session::in_memory(ConversationId::generate()).unwrap());
     let call_id = AuxiliaryCallId::generate();
     let request_start = AuxiliaryRequestStart {
-        invocation: crate::model::auxiliary::fixture_invocation_identity(),
+        invocation: rustx_model::auxiliary::fixture_invocation_identity(),
         call_id: call_id.clone(),
         ordinal: 0,
         request_id: RequestId::generate_auxiliary(&SystemUuidV7Generator).unwrap(),

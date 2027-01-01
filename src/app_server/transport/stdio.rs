@@ -1,4 +1,4 @@
-//! App Server JSONL, distinct from the internal Runtime Client JSONL/Unix protocol.
+//! App Server JSONL, distinct from the internal session view JSONL/Unix protocol.
 use super::{MAX_MESSAGE_BYTES, WRITE_TIMEOUT, failure};
 use crate::app_server::connection::AppServerConnection;
 use std::{io, pin::Pin, sync::Arc};

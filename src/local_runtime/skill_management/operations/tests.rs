@@ -546,7 +546,7 @@ fn owned_stage_cleanup_does_not_follow_or_chmod_a_replacement() {
     std::os::unix::fs::symlink(&canonical, &alias).unwrap();
     let through_alias = alias.join("owned");
     fs::create_dir(canonical.join("owned")).unwrap();
-    match crate::package_io::PackageDirectory::open(&through_alias) {
+    match rustx_packages::package_io::PackageDirectory::open(&through_alias) {
         Err(error) => {
             let confined = error.kind() == std::io::ErrorKind::NotADirectory
                 || error.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error());

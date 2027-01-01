@@ -1,5 +1,4 @@
 use super::*;
-use crate::capabilities::{CapabilitySourceState, ToolSourceId, selection::SourcePolicyDocument};
 use crate::runtime::identity::McpServerId;
 use crate::tools::mcp::{McpServerBinding, McpTransportConfig};
 use rmcp::model::{
@@ -11,6 +10,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::watch;
+use {
+    rustx_declarations::capabilities::availability::CapabilitySourceState,
+    rustx_declarations::capabilities::selection::SourcePolicyDocument,
+    rustx_declarations::capabilities::source::ToolSourceId,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HeldPhase {
@@ -170,7 +174,7 @@ impl HttpFixture {
                     endpoint: format!("http://{address}/mcp"),
                     headers: std::collections::BTreeMap::default(),
                 },
-                policy: crate::tools::types::ToolInvocationPolicy::default(),
+                policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
                 permissions: None,
                 selection: None,
                 resources: true,
@@ -711,13 +715,16 @@ async fn repeated_http_catalog_cursor_refuses_declarations_without_more_requests
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn rotation_with_identical_http_declarations_keeps_old_lease_and_fences_new_admissions() {
-    use crate::tools::executor::{ProgressReporter, ToolExecutionContext, ToolRegistration};
-    use crate::tools::types::{
+    use rustx_transcript::tools::types::{
         ToolExecutionStatus, ToolInvocation, ToolInvocationId, ToolInvocationMode,
+    };
+    use {
+        crate::tools::executor::{ToolExecutionContext, ToolRegistration},
+        rustx_host::tools::ProgressReporter,
     };
     struct Silent;
     impl ProgressReporter for Silent {
-        fn report(&self, _: crate::tools::types::ToolProgress) {}
+        fn report(&self, _: rustx_transcript::tools::types::ToolProgress) {}
     }
     let fixture = HttpFixture::new(HeldPhase::None).await;
     let dir = tempfile::tempdir().unwrap();
@@ -798,9 +805,9 @@ async fn rotation_with_identical_http_declarations_keeps_old_lease_and_fences_ne
                     ToolExecutionContext::new(
                         tools.conversation_id(),
                         None,
-                        crate::runtime::ExecutionCancellation::detached(
+                        rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
                             CancellationSignal::new(),
-                            crate::runtime::types::CancellationReason::UserRequested,
+                            rustx_transcript::runtime::types::CancellationReason::UserRequested,
                         ),
                         tools.workspace(),
                         &Silent,

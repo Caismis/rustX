@@ -50,6 +50,7 @@ use crate::runtime::local_storage::ProductRoot;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, RwLock};
 
 pub(super) const UNAVAILABLE: &str = "Session unavailable";
 pub(super) fn digest(value: impl Serialize) -> String {
@@ -60,12 +61,112 @@ pub(super) fn digest(value: impl Serialize) -> String {
 }
 
 pub(super) fn open(root: &ProductRoot) -> Result<Connection, String> {
-    let db = super::fleet::open(&root.root().join("fleet.sqlite3"))?;
-    if !db.table_exists(None, "peer_sends").map_err(database)? {
-        db.execute_batch(include_str!("peer/schema.sql"))
-            .map_err(database)?;
+    super::fleet::open(&root.root().join("fleet.sqlite3"))
+}
+
+pub(super) fn address(
+    id: &SessionId,
+    conversation: &ConversationId,
+    generation: u64,
+    epoch: u64,
+) -> String {
+    format!("ses_{}", digest((id, conversation, generation, epoch)))
+}
+
+#[derive(Debug)]
+pub(super) struct Authorities {
+    root: ProductRoot,
+    live: Arc<RwLock<Arc<super::session::CatalogLiveIndex>>>,
+    connection: Mutex<Option<Connection>>,
+}
+
+impl Authorities {
+    pub fn new(catalog: &SessionCatalog) -> Self {
+        Self {
+            root: catalog.product.clone(),
+            live: catalog.live_index_handle(),
+            connection: Mutex::default(),
+        }
     }
-    Ok(db)
+
+    fn read<T>(
+        &self,
+        query: impl FnOnce(Option<&Connection>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut slot = self.connection.lock().expect("authority reader");
+        if slot.is_none() {
+            *slot = super::fleet::existing(&self.root)?;
+        }
+        query(slot.as_ref())
+    }
+
+    pub fn binding(&self, id: &SessionId) -> Result<Option<ConversationId>, String> {
+        self.read(|db| match db {
+            Some(db) => super::fleet::bound_conversation(db, id),
+            None => Ok(None),
+        })
+    }
+
+    pub fn grant(
+        &self,
+        id: &SessionId,
+        conversation: &ConversationId,
+    ) -> Result<Option<Grant>, String> {
+        let session_grant = |epoch| {
+            self.live
+                .read()
+                .expect("Session directory")
+                .peer_identity(id)
+                .filter(|(active, _)| *active == conversation)
+                .map(|(_, generation)| {
+                    Grant::Session(PeerAuthority {
+                        session: id.clone(),
+                        epoch,
+                        address: address(id, conversation, generation, epoch),
+                    })
+                })
+        };
+        self.read(|db| {
+            let Some(db) = db else {
+                return Ok(session_grant(0));
+            };
+            db.query_row(
+                "SELECT m.session IS NOT NULL, f.id, f.run, m.id, coalesce(p.epoch,0)
+                 FROM (SELECT ?1 AS session) s
+                 LEFT JOIN memberships m ON m.session=s.session AND m.departed=0
+                 LEFT JOIN fleets f ON f.id=m.fleet AND m.conversation=?2 AND f.closing IS NULL
+                 LEFT JOIN peer_policy p ON p.session=s.session",
+                params![id.as_str(), conversation.as_str()],
+                |row| {
+                    if let Some(run) = row.get::<_, Option<String>>(2)? {
+                        return Ok(Some(Grant::Fleet(super::fleet::FleetAuthority {
+                            fleet: row.get(1)?,
+                            run,
+                            membership: row.get(3)?,
+                        })));
+                    }
+                    if row.get::<_, bool>(0)? {
+                        return Ok(None);
+                    }
+                    Ok(session_grant(row.get(4)?))
+                },
+            )
+            .map_err(database)
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct PeerAuthority {
+    pub epoch: u64,
+    pub session: SessionId,
+    pub address: String,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Grant {
+    Fleet(super::fleet::FleetAuthority),
+    Session(PeerAuthority),
 }
 
 fn database(_: rusqlite::Error) -> String {
@@ -79,6 +180,7 @@ pub(super) struct Policy {
     pub revision: u64,
 }
 
+#[derive(Default)]
 pub(super) struct Policies {
     policies: HashMap<String, Policy>,
     bound: HashSet<String>,
@@ -211,7 +313,7 @@ pub(super) fn settle(
     db: &Connection,
     key: &str,
     kind: Kind,
-    accepted: Option<rustx_durable::PeerReceipt>,
+    accepted: Option<rustx_session::PeerReceipt>,
 ) -> Result<Option<PeerReceipt>, String> {
     let receipt = accepted.map(|r| PeerReceipt {
         r#as: kind,
@@ -284,7 +386,7 @@ pub(crate) fn valid_input(
     root: &ProductRoot,
     conversation: &ConversationId,
     key: &str,
-    receipt: &rustx_durable::PeerReceipt,
+    receipt: &rustx_session::PeerReceipt,
 ) -> Result<bool, String> {
     let catalog = SessionCatalog::read_under_guard(root)
         .map_err(|_| UNAVAILABLE)?

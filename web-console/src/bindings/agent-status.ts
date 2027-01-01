@@ -3,7 +3,7 @@ import { backgroundWork } from '../../../protocol/app-server/work-evidence';
 import { statusIdentity } from '../../../protocol/app-server/projection';
 import { jobStateLabel } from './status-labels';
 import type { Translate } from '../locale/translation';
-import type { AgentStatusModuleId, AgentStatusView, RuntimeClientStatusSection, RuntimeClientProjectionHeadView, RuntimeClientTranscriptEntry } from '../../../protocol/app-server/v108';
+import type { AgentStatusModuleId, AgentStatusView, ViewStatusSection, LiveProjectionHeadView, ViewTranscriptEntry } from '../../../protocol/app-server/v109';
 
 /** Where one composed Agent Status belongs, per the runtime's own published facts.
  *
@@ -38,7 +38,7 @@ export interface AgentStatusPlacement {
   byCursor: Map<string, AnchoredStatus[]>;
 }
 
-function restored(section: RuntimeClientStatusSection) {
+function restored(section: ViewStatusSection) {
   return section.type === 'temporal' && section.reasons.includes('after_compaction')
     || section.type === 'todo' && section.reason === 'restore'
     || section.type === 'background_executions' && (section.evidence.delegates.length > 0 || section.evidence.jobs.some(job => job.reasons.includes('restore')));
@@ -61,8 +61,8 @@ export function isRoutineStatus(status: AgentStatusView) {
  * transcript UI; the runtime still owns it. */
 export function agentStatusPlacement(
   statuses?: readonly AgentStatusView[],
-  compactionsInActivationOrder: readonly { head: Pick<RuntimeClientProjectionHeadView, 'activation_id' | 'transcript_anchor'> }[] = [],
-  entries: readonly RuntimeClientTranscriptEntry[] = [],
+  compactionsInActivationOrder: readonly { head: Pick<LiveProjectionHeadView, 'activation_id' | 'transcript_anchor'> }[] = [],
+  entries: readonly ViewTranscriptEntry[] = [],
 ): AgentStatusPlacement {
   const placement: AgentStatusPlacement = { byCompaction: new Map(), byMessageId: new Map(), byCursor: new Map() };
   const seen = new Set<string>();
@@ -103,7 +103,7 @@ export function statusesAt(placement: AgentStatusPlacement, entry: { messageId?:
   return [...attached, ...standalone].sort((a, b) => a.order - b.order).map(anchored => anchored.status);
 }
 
-export function stepInjections(entries: readonly RuntimeClientTranscriptEntry[], placement: AgentStatusPlacement, steps: ReadonlyMap<string, StepPiece[]>) {
+export function stepInjections(entries: readonly ViewTranscriptEntry[], placement: AgentStatusPlacement, steps: ReadonlyMap<string, StepPiece[]>) {
   const before = new Map<StepMember, AgentStatusView[]>();
   const after = new Map<StepMember, AgentStatusView[]>();
   const grouped = new Set<AgentStatusView>();
@@ -178,7 +178,7 @@ export function isRuntimeStatusContext(message: { role: string; kind?: unknown }
     && typeof kind.context === 'object' && kind.context !== null && ('agent_status' in kind.context || 'goal_status' in kind.context);
 }
 
-const moduleBySection: Record<RuntimeClientStatusSection['type'], AgentStatusModuleId> = {
+const moduleBySection: Record<ViewStatusSection['type'], AgentStatusModuleId> = {
   temporal: 'time',
   background_executions: 'background',
   todo: 'todo',
@@ -187,7 +187,7 @@ const moduleBySection: Record<RuntimeClientStatusSection['type'], AgentStatusMod
 
 export function agentStatusModules(status: AgentStatusView) {
   type Name = AgentStatusModuleId | 'skills' | 'tools';
-  const modules = new Map<Name, RuntimeClientStatusSection[]>();
+  const modules = new Map<Name, ViewStatusSection[]>();
   for (const section of status.sections) {
     if (section.type !== 'code_mode' || !section.changes.length) {
       append(modules, moduleBySection[section.type], section);
@@ -214,7 +214,7 @@ export function agentStatusModules(status: AgentStatusView) {
 /** One typed section reduced to presentation values. `kind` mirrors the runtime's
  * section identity so a caller styles by section without re-deciding which it is. */
 export interface AgentStatusFacet {
-  kind: RuntimeClientStatusSection['type'];
+  kind: ViewStatusSection['type'];
   label: string;
   /** Detail lines, already bounded. Never empty. */
   values: string[];
@@ -224,11 +224,11 @@ export interface AgentStatusFacet {
 const VALUE_LIMIT = 64;
 const DETAIL_LIMIT = 160;
 
-export function agentStatusFacets(tx: Translate, sections: readonly RuntimeClientStatusSection[]): AgentStatusFacet[] {
+export function agentStatusFacets(tx: Translate, sections: readonly ViewStatusSection[]): AgentStatusFacet[] {
   return sections.flatMap(section => { const facet = facetOf(tx, section); return facet ? [facet] : []; });
 }
 
-function facetOf(tx: Translate, section: RuntimeClientStatusSection): AgentStatusFacet | undefined {
+function facetOf(tx: Translate, section: ViewStatusSection): AgentStatusFacet | undefined {
   if (section.type === 'temporal') {
     const time = formatStatusTime(tx, section.current_time, section.timezone ?? undefined);
     return { kind: 'temporal', label: tx('agent:agent-status.time'), values: [time, ...section.reasons.map(reason => tx(`agent:agent-status.${reason}`))] };

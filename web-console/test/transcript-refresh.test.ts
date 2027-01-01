@@ -1,10 +1,10 @@
 import { afterEach, expect, it } from 'vitest';
-import type { RuntimeClientSnapshot, RuntimeClientTranscriptEntry } from '../../protocol/app-server/v108';
+import type { ViewSnapshot, ViewTranscriptEntry } from '../../protocol/app-server/v109';
 import { AgentReading } from '../src/client/agent-reading';
 import { refreshTranscript, repairTranscript, replaceTranscript } from '../src/client/transcript';
 import { Server, snapshot, readingWindow } from './fixture';
 
-const row = (n: number): RuntimeClientTranscriptEntry => ({ cursor: String(n), item: { type: 'message', message: { id: `reply-${n}`, role: 'assistant', content: [{ type: 'text', text: `Answer ${n}` }] } } });
+const row = (n: number): ViewTranscriptEntry => ({ cursor: String(n), item: { type: 'message', message: { id: `reply-${n}`, role: 'assistant', content: [{ type: 'text', text: `Answer ${n}` }] } } });
 function pending() {
   const entry = row(1);
   entry.response_pending = true;
@@ -17,7 +17,7 @@ function settled() {
   entry.tool_calls![0].state = { type: 'settled', arguments: "{}", result: { status: { type: 'success' }, duration_ms: '30' } };
   return entry;
 }
-const state = (entries: RuntimeClientTranscriptEntry[]): RuntimeClientSnapshot => ({ ...snapshot(), transcript: { entries, next_cursor: null } });
+const state = (entries: ViewTranscriptEntry[]): ViewSnapshot => ({ ...snapshot(), transcript: { entries, next_cursor: null } });
 const result = (entry = settled(), conversation = 'conversation-A') => ({ type: 'session_history' as const, conversation_id: conversation, window: { ...readingWindow({ entries: [entry] }), cut: { ...readingWindow({}).cut, conversation_id: conversation }, target_cursor: '1' } });
 let server: Server, reader: AgentReading | undefined;
 afterEach(() => { reader?.dispose(); reader = undefined; server?.client.disconnect(); });
@@ -91,7 +91,7 @@ it('retains committed rows when a settlement burst slides the native head past t
 });
 it('still replaces when cursors interleave but identities diverge', () => {
   const cache = replaceTranscript({ entries: [row(1), row(2)] });
-  const divergent = (n: number): RuntimeClientTranscriptEntry => ({ cursor: String(n), item: { type: 'message', message: { id: `other-${n}`, role: 'assistant', content: [{ type: 'text', text: `Other ${n}` }] } } });
+  const divergent = (n: number): ViewTranscriptEntry => ({ cursor: String(n), item: { type: 'message', message: { id: `other-${n}`, role: 'assistant', content: [{ type: 'text', text: `Other ${n}` }] } } });
   const next = refreshTranscript(cache, { entries: [divergent(2), divergent(3)], next_cursor: null });
   expect(next.page.entries!.map(entry => entry.cursor)).toEqual(['2', '3']);
   expect(next.epoch).toBe(2);

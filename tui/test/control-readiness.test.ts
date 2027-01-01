@@ -1,3 +1,4 @@
+import {inputTarget} from '../../protocol/app-server/attachment-identity.ts';
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
 import { AppServerSession } from '../src/app-server/session.ts';
@@ -53,7 +54,7 @@ it('a prepared Session refuses effects until its exact initial subscription rece
     const start = await nextRequest(h, 'inbound/queue');
     assert.equal(start.method, 'inbound/queue');
     if (start.method !== 'inbound/queue') assert.fail('actual TurnStart');
-    assert.deepEqual(start.params.target, target);
+    assert.deepEqual(start.params.target, inputTarget(target));
     h.transport.respond(start.id, { type: 'inbound_accepted', message_id: 'original-message', inbound_sequence: '1' });
     assert.deepEqual(await sending, { messageId: 'original-message', sequence: '1' });
     assert.equal(h.transport.log.count('inbound/queue'), 1);

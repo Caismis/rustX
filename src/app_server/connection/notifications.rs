@@ -3,12 +3,12 @@ use std::sync::Arc;
 use super::{AppServerConnection, Route, release_route};
 use crate::app_server::protocol::{JsonRpcVersion, Method, Notification, NotificationMethod};
 use crate::local_runtime::configuration::application::ApplicationRead;
-use crate::runtime_client::host::ViewDelivery;
+use crate::session_view::host::ViewDelivery;
 
 #[allow(clippy::large_enum_variant)]
 enum RoutedDelivery {
     Projection(ViewDelivery),
-    Auxiliary(crate::runtime::auxiliary::observer::AuxiliarySegment),
+    Auxiliary(rustx_transcript::runtime::auxiliary::observer::AuxiliarySegment),
 }
 
 #[derive(Default)]
@@ -415,14 +415,9 @@ impl AppServerConnection {
                     Box::pin(async move {
                         let (registration, subscription, next_frame) =
                             route.registration.wait_following().await;
-                        let delivery = if route.client.validate().is_ok() {
+                        let delivery = if route.client.subscription_live() {
                             tokio::select! {
-                                event = async {
-                                    if let Some(at) = next_frame && at > tokio::time::Instant::now() {
-                                        tokio::time::sleep_until(at).await;
-                                    }
-                                    subscription.next().await
-                                } => RoutedDelivery::Projection(event),
+                                event = subscription.next_display(next_frame) => RoutedDelivery::Projection(event),
                                 segment = subscription.next_auxiliary() => RoutedDelivery::Auxiliary(segment),
                             }
                         } else {
@@ -459,7 +454,7 @@ impl AppServerConnection {
         &self,
         route: &Arc<Route>,
         delivery: RoutedDelivery,
-        observed: Option<crate::runtime_client::host::ViewSubscription>,
+        observed: Option<crate::session_view::host::ViewSubscription>,
         registration: crate::app_server::registration::Registration,
     ) -> Option<(
         Notification,
@@ -489,7 +484,7 @@ impl AppServerConnection {
                 let registration_id = registration.id.clone();
                 publication = Some(registration.view(
                     #[cfg(test)]
-                    view.cursor,
+                    &view,
                 ));
                 NotificationMethod::View {
                     registration_id,

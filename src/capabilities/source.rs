@@ -2,7 +2,7 @@
 #[cfg(test)]
 use crate::runtime::identity::McpServerId;
 
-pub use rustx_types::capabilities::source::ToolSourceId;
+use rustx_declarations::capabilities::source::ToolSourceId;
 
 /// Finite source demand admitted by the composition owner for one candidate.
 /// The Python catalog carries discovery/path authority; selecting a missing
@@ -50,19 +50,25 @@ mod tests {
                 }))
                 .unwrap();
             let bindings = config.mcp_bindings();
-            let source = ToolSourceId::try_from(name.to_owned());
+            let source =
+                rustx_declarations::capabilities::source::ToolSourceId::try_from(name.to_owned());
             assert_eq!(bindings.is_ok(), source.is_ok(), "{name:?}");
             if let Ok(source) = source {
-                assert_eq!(source, ToolSourceId::Mcp(McpServerId::new(name)));
-                let document = crate::capabilities::selection::ToolSelectionDocument {
+                assert_eq!(
+                    source,
+                    rustx_declarations::capabilities::source::ToolSourceId::Mcp(McpServerId::new(
+                        name
+                    ))
+                );
+                let document = rustx_declarations::capabilities::selection::ToolSelectionDocument {
                     sources: [(
                         source.clone(),
-                        crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
+                        rustx_declarations::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
                     )]
                     .into(),
                     ..Default::default()
                 };
-                let parsed: crate::capabilities::selection::ToolSelectionDocument =
+                let parsed: rustx_declarations::capabilities::selection::ToolSelectionDocument =
                     toml::from_str(&toml::to_string(&document).unwrap()).unwrap();
                 assert_eq!(parsed, document);
             }
@@ -76,11 +82,20 @@ mod tests {
             assert!(config.mcp_bindings().is_err());
         }
         assert_eq!(
-            ToolSourceId::try_from("python:analysis".to_owned()).unwrap(),
-            ToolSourceId::ManagedPython("analysis".into())
+            rustx_declarations::capabilities::source::ToolSourceId::try_from(
+                "python:analysis".to_owned()
+            )
+            .unwrap(),
+            rustx_declarations::capabilities::source::ToolSourceId::ManagedPython(
+                "analysis".into()
+            )
         );
         for name in ["", "python:", "python:bad/name", "python:bad name"] {
-            assert!(ToolSourceId::try_from(name.to_owned()).is_err(), "{name:?}");
+            assert!(
+                rustx_declarations::capabilities::source::ToolSourceId::try_from(name.to_owned())
+                    .is_err(),
+                "{name:?}"
+            );
         }
     }
 }

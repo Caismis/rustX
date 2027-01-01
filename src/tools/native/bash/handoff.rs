@@ -6,14 +6,14 @@
 //! the budget is adopted into the conversation-owned registry. Cancellation
 //! still kills that one process.
 
-use crate::runtime::cancellation::ExecutionCancellation;
-use crate::runtime::types::CancellationReason;
 use crate::tools::background::{
     BackgroundDispatchError, BackgroundDispatchOutcome, PrivateBashStage,
 };
-use crate::tools::executor::ProgressReporter;
-use crate::tools::invocation::ForegroundHandoff;
-use crate::tools::types::ToolExecutionResult;
+use rustx_host::tools::ForegroundHandoff;
+use rustx_host::tools::ProgressReporter;
+use rustx_transcript::runtime::cancellation::ExecutionCancellation;
+use rustx_transcript::runtime::types::CancellationReason;
+use rustx_transcript::tools::types::ToolExecutionResult;
 
 /// Drives one private Bash stage to physical settlement or a successful
 /// ownership transfer. The foreground budget controls when to try promotion.

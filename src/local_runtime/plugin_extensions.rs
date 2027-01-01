@@ -4,15 +4,16 @@ use super::{
     plugin_resources::{EffectivePlugin, PluginBindingSet, PluginCatalogs},
     workflow_resources,
 };
-use crate::{
-    plugins::{PluginResource, PluginResourceKind, PluginSourceScope},
-    runtime::{
-        capability_inspection::{ResourceDefinition, ResourceFamily},
-        hooks::HookFileDocument,
-        resources::{ResourceLocation, SourceScope},
-        subagent::{AgentCatalog, NamedAgentDefinition, SubagentName},
-        workflow::{WorkflowCatalog, WorkflowId},
-    },
+use {
+    crate::plugins::{PluginResource, PluginResourceKind},
+    crate::runtime::capability_inspection::{ResourceDefinition, ResourceFamily},
+    crate::runtime::hooks::HookFileDocument,
+    crate::runtime::resources::{ResourceLocation, SourceScope},
+    crate::runtime::subagent::{AgentCatalog, NamedAgentDefinition},
+    crate::runtime::workflow::WorkflowCatalog,
+    rustx_declarations::plugins::PluginSourceScope,
+    rustx_events::runtime::subagent::SubagentName,
+    rustx_transcript::runtime::workflow::WorkflowId,
 };
 
 struct Mounted<'a> {

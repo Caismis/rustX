@@ -1,20 +1,20 @@
 use super::*;
-use crate::durable::JournalStore;
+
 use crate::runtime::subagent::process::StagedChild;
 
 #[tokio::test]
 async fn an_external_origin_requirement_is_no_longer_refused_by_the_registry() {
     let plane = plane(2);
     let mut spec = spec("inspect");
-    let definition = crate::tools::types::ToolDefinition {
+    let definition = rustx_transcript::tools::types::ToolDefinition {
         output_schema: None,
         id: crate::runtime::identity::ToolId::new("tool-get-issue"),
         name: "get_issue".to_owned(),
         description: "issue".to_owned(),
         input_schema: serde_json::json!({"type": "object"}).into(),
-        execution_policy: crate::tools::types::ToolExecutionPolicy::ForegroundOnly,
-        replay_policy: crate::tools::types::ToolReplayPolicy::Never,
-        origin: crate::tools::types::ToolOrigin::Mcp {
+        execution_policy: rustx_transcript::tools::types::ToolExecutionPolicy::ForegroundOnly,
+        replay_policy: rustx_transcript::tools::types::ToolReplayPolicy::Never,
+        origin: rustx_transcript::tools::types::ToolOrigin::Mcp {
             server_id: crate::runtime::identity::McpServerId::new("github"),
             source: None,
             annotations: None,
@@ -23,7 +23,7 @@ async fn an_external_origin_requirement_is_no_longer_refused_by_the_registry() {
     };
     spec.authority.resolved.tools = vec![
         super::super::super::resolver::ResolvedSubagentTool::Source {
-            source_id: crate::capabilities::ToolSourceId::Mcp(
+            source_id: rustx_declarations::capabilities::source::ToolSourceId::Mcp(
                 crate::runtime::identity::McpServerId::new("github"),
             ),
             tool_id: definition.id.clone(),
@@ -64,7 +64,10 @@ async fn an_external_origin_requirement_is_no_longer_refused_by_the_registry() {
     prepared.staged.rollback().await.expect("rollback");
     assert_eq!(
         ExactToolSelector::Source {
-            source_id: crate::capabilities::ToolSourceId::try_from(String::from("github")).unwrap(),
+            source_id: rustx_declarations::capabilities::source::ToolSourceId::try_from(
+                String::from("github")
+            )
+            .unwrap(),
             name: "get_issue".to_owned(),
         }
         .canonical(),
@@ -99,7 +102,7 @@ async fn a_child_lost_to_driver_escalation_after_cancel_settles_cancelled() {
             .filter(|event| {
                 matches!(
                     event,
-                    crate::events::types::RuntimeEvent::SubagentTerminalPublished {
+                    rustx_events::types::RuntimeEvent::SubagentTerminalPublished {
                         subagent_id,
                         state: SubagentTerminalState::Cancelled,
                         ..
@@ -141,10 +144,7 @@ async fn a_commit_losing_the_cancellation_race_rolls_back_completely() {
         plane.registry.all_snapshots(),
         [] as [crate::runtime::subagent::registry::observation::SubagentSnapshot; 0]
     );
-    assert_eq!(
-        events(&plane),
-        [] as [crate::events::types::RuntimeEvent; 0]
-    );
+    assert_eq!(events(&plane), [] as [rustx_events::types::RuntimeEvent; 0]);
     #[cfg(unix)]
     assert!(matches!(
         nix::sys::signal::kill(
@@ -176,7 +176,7 @@ async fn control_handoff_cancellation_is_lossless(runtime_drain: bool) {
     let subagent_id = SubagentId::for_conversation(&plane.conversation_id, 1);
     assert!(events(&plane).iter().any(|event| matches!(
         event,
-        crate::events::types::RuntimeEvent::SubagentOwnershipCommitted {
+        rustx_events::types::RuntimeEvent::SubagentOwnershipCommitted {
             subagent_id: ownership_subagent_id,
             ..
         } if *ownership_subagent_id == subagent_id
@@ -226,7 +226,7 @@ async fn control_handoff_cancellation_is_lossless(runtime_drain: bool) {
         .find_map(|envelope| {
             matches!(
                 &envelope.event,
-                crate::events::types::RuntimeEvent::SubagentOwnershipCommitted {
+                rustx_events::types::RuntimeEvent::SubagentOwnershipCommitted {
                     subagent_id,
                     ..
                 } if *subagent_id == accepted.subagent_id
@@ -334,7 +334,7 @@ async fn control_handoff_cancellation_is_lossless(runtime_drain: bool) {
     let terminal_states = events(&plane)
         .into_iter()
         .filter_map(|event| match event {
-            crate::events::types::RuntimeEvent::SubagentTerminalPublished {
+            rustx_events::types::RuntimeEvent::SubagentTerminalPublished {
                 subagent_id,
                 state,
                 ..
@@ -380,7 +380,7 @@ async fn gate_release_wins_the_start_cancel_arbitration_and_cancel_becomes_in_fl
     let subagent_id = SubagentId::for_conversation(&plane.conversation_id, 1);
     assert!(events(&plane).iter().any(|event| matches!(
         event,
-        crate::events::types::RuntimeEvent::SubagentOwnershipCommitted {
+        rustx_events::types::RuntimeEvent::SubagentOwnershipCommitted {
             subagent_id: ownership_subagent_id,
             ..
         } if *ownership_subagent_id == subagent_id
@@ -455,7 +455,7 @@ async fn gate_release_wins_the_start_cancel_arbitration_and_cancel_becomes_in_fl
     let terminal_states = events(&plane)
         .into_iter()
         .filter_map(|event| match event {
-            crate::events::types::RuntimeEvent::SubagentTerminalPublished {
+            rustx_events::types::RuntimeEvent::SubagentTerminalPublished {
                 subagent_id,
                 state,
                 ..
@@ -615,10 +615,10 @@ async fn prepare_skips_an_unpublished_durable_child_identity() {
 async fn goal_idle_append_releases_registry_mutex_and_excludes_ownership_commit() {
     let plane = plane(4);
     let goal = crate::goal::GoalDomain::new(plane.store.clone());
-    goal.write(crate::goal::GoalWrite::Create {
+    goal.write(rustx_events::goal_lifecycle::GoalWrite::Create {
         objective: "one durable idle continuation".into(),
         budget: 1,
-        origin: crate::goal::GoalOrigin::RuntimeControl,
+        origin: rustx_transcript::goal::GoalOrigin::RuntimeControl,
     })
     .unwrap()
     .unwrap();
@@ -674,7 +674,7 @@ async fn goal_idle_append_releases_registry_mutex_and_excludes_ownership_commit(
     );
     assert!(!events(&plane).iter().any(|event| matches!(
         event,
-        crate::events::types::RuntimeEvent::SubagentOwnershipCommitted { .. }
+        rustx_events::types::RuntimeEvent::SubagentOwnershipCommitted { .. }
     )));
     hook.release();
     assert!(idle.join().unwrap().unwrap().unwrap());
@@ -729,10 +729,7 @@ async fn ownership_commit_pause_keeps_registry_controls_available() {
         starting.await.unwrap(),
         Ok(SubagentStartOutcome::RolledBack)
     ));
-    assert_eq!(
-        events(&plane),
-        [] as [crate::events::types::RuntimeEvent; 0]
-    );
+    assert_eq!(events(&plane), [] as [rustx_events::types::RuntimeEvent; 0]);
     assert!(
         super::super::super::ipc::read_parent_frame(&mut child.peer)
             .await
@@ -774,7 +771,7 @@ async fn reserved_commit_does_not_lock_registry_and_interrupt_captures_exact_res
                 "next",
                 AgentActivationOrigin::ClientControl,
                 crate::runtime::subagent::ActivationPermissions::new(
-                    crate::runtime::types::ApprovalMode::FullAccess,
+                    rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                     &std::collections::BTreeMap::new(),
                 ),
                 CancellationSignal::new(),
@@ -804,7 +801,7 @@ async fn reserved_commit_does_not_lock_registry_and_interrupt_captures_exact_res
     let admissions: Vec<_> = events(&plane)
         .into_iter()
         .filter_map(|event| {
-            if let crate::events::types::RuntimeEvent::AgentActivationAdmission {
+            if let rustx_events::types::RuntimeEvent::AgentActivationAdmission {
                 activation_id,
                 phase,
                 ..
@@ -820,8 +817,8 @@ async fn reserved_commit_does_not_lock_registry_and_interrupt_captures_exact_res
     assert_eq!(
         admissions,
         vec![
-            crate::events::types::AgentActivationAdmissionPhase::Reserved,
-            crate::events::types::AgentActivationAdmissionPhase::RolledBack {
+            rustx_events::types::AgentActivationAdmissionPhase::Reserved,
+            rustx_events::types::AgentActivationAdmissionPhase::RolledBack {
                 physical_settlement_proven: true
             },
         ]

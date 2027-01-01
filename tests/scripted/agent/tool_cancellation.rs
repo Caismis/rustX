@@ -5,24 +5,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use rustx::agent::{
-    AgentCancellation, AgentExecution, AgentExecutionObserver, AgentExecutionRequest,
-    AgentStatusObservation, AttemptLifecycle, LifecycleError, PreToolDecision, PreToolPolicy,
-    PreToolView,
-};
-use rustx::context::{ContextRuntime, DefaultTokenEstimator};
-use rustx::events::types::{AttemptOutcome, RuntimeEvent};
-use rustx::message::types::{MessageBlock, UserContentBlock, UserMessageBlock, UserSource};
-use rustx::model::event::ModelEvent;
-use rustx::model::finish::ModelFinishReason;
-use rustx::publication::{PublicationFrame, PublicationStreamStart};
 use rustx::runtime::identity::{AgentId, AttemptId, ConversationId, MessageId, ToolCallId};
-use rustx::runtime::types::CancellationReason;
-use rustx::tools::ToolProgressCapability;
-use rustx::tools::executor::{
-    ToolExecutionContext, ToolExecutionHandle, ToolExecutor, ToolRegistry,
+use rustx_events::types::{AttemptOutcome, RuntimeEvent};
+use rustx_model::event::ModelEvent;
+use rustx_session::stream::{PublicationFrame, PublicationStreamStart};
+use rustx_transcript::message::types::{
+    MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
 };
-use rustx::tools::types::{
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::runtime::types::CancellationReason;
+use rustx_transcript::tools::deadline::ToolProgressCapability;
+use rustx_transcript::tools::types::{
     ToolCancellationPhase, ToolExecutionResult, ToolExecutionStatus, ToolInvocation,
 };
 use support::fake::{
@@ -30,20 +23,34 @@ use support::fake::{
     tool_call_events,
 };
 use tokio::sync::watch;
+use {
+    rustx::agent::{
+        AgentExecution, AgentExecutionRequest, AgentStatusObservation, AttemptLifecycle,
+        ExecutionCapture, LifecycleError, PreToolDecision, PreToolPolicy, PreToolView,
+    },
+    rustx_host::cancellation::AgentCancellation,
+};
+use {rustx::context::ContextRuntime, rustx_host::tokens::DefaultTokenEstimator};
+use {
+    rustx::tools::executor::{ToolExecutionContext, ToolExecutor, ToolRegistry},
+    rustx_host::tools::ToolExecutionHandle,
+};
 
 fn request(model: &Arc<FakeModel>) -> AgentExecutionRequest {
     AgentExecutionRequest {
         agent_id: AgentId::new("agent-136"),
         conversation_id: ConversationId::new("conv_2eb1f823-e1d7-7517-8ed5-2ca8d909b5bb"),
         attempt_id: AttemptId::new("attempt-136"),
-        conversation: rustx::conversation::ConversationState::from_messages(vec![
+        conversation: rustx_session::working_set::WorkingSet::from_messages(vec![
             MessageBlock::User(UserMessageBlock {
                 id: MessageId::new("msg-user-136"),
-                content: vec![UserContentBlock::Text(rustx::message::content::TextBlock {
-                    text: "Run the tool".to_owned(),
-                })],
+                content: vec![UserContentBlock::Text(
+                    rustx_transcript::message::content::TextBlock {
+                        text: "Run the tool".to_owned(),
+                    },
+                )],
                 source: UserSource::Human,
-                kind: rustx::message::types::InboundKind::Message,
+                kind: rustx_transcript::message::types::InboundKind::Message,
                 timestamp: None,
             }),
         ])
@@ -59,7 +66,7 @@ fn context_runtime(model: &Arc<FakeModel>) -> ContextRuntime {
         Arc::new(DefaultTokenEstimator),
         Some(rustx::context::AgentStatusEngine::default()),
         &snapshot,
-        rustx::model::ModelTimeoutPolicy::default(),
+        rustx_model::deadline::ModelTimeoutPolicy::default(),
         support::default_monotonic_clock(),
     )
     .expect("valid context runtime")
@@ -93,7 +100,7 @@ fn tool_turn(calls: &[ScriptedCall]) -> Vec<Vec<FakeStep>> {
 
 fn tool_messages(
     audit: &common::DurableExecutionAudit,
-) -> Vec<rustx::message::types::ToolMessageBlock> {
+) -> Vec<rustx_transcript::message::types::ToolMessageBlock> {
     audit
         .result
         .messages()
@@ -110,7 +117,7 @@ async fn run(
     tools: ToolRegistry,
     lifecycle: AttemptLifecycle,
     cancellation: &AgentCancellation,
-    observer: &dyn AgentExecutionObserver,
+    observer: &dyn ExecutionCapture,
 ) -> common::DurableExecutionAudit {
     run_inner(model, tools, lifecycle, cancellation, observer, None, None).await
 }
@@ -120,7 +127,7 @@ async fn run_with_tool_cancellation_settlement_pause(
     tools: ToolRegistry,
     lifecycle: AttemptLifecycle,
     cancellation: &AgentCancellation,
-    observer: &dyn AgentExecutionObserver,
+    observer: &dyn ExecutionCapture,
     pause: crate::agent::execution::test_sync::ToolCancellationSettlementPause,
 ) -> common::DurableExecutionAudit {
     run_inner(
@@ -140,7 +147,7 @@ async fn run_with_tool_physical_settlement_pause(
     tools: ToolRegistry,
     lifecycle: AttemptLifecycle,
     cancellation: &AgentCancellation,
-    observer: &dyn AgentExecutionObserver,
+    observer: &dyn ExecutionCapture,
     pause: crate::agent::execution::test_sync::ToolPhysicalSettlementPause,
 ) -> common::DurableExecutionAudit {
     run_inner(
@@ -160,7 +167,7 @@ async fn run_inner(
     tools: ToolRegistry,
     lifecycle: AttemptLifecycle,
     cancellation: &AgentCancellation,
-    observer: &dyn AgentExecutionObserver,
+    observer: &dyn ExecutionCapture,
     cancellation_settlement_pause: Option<
         crate::agent::execution::test_sync::ToolCancellationSettlementPause,
     >,
@@ -198,14 +205,14 @@ async fn run_inner(
 #[derive(Default)]
 struct NoopObserver;
 
-impl AgentExecutionObserver for NoopObserver {
+impl ExecutionCapture for NoopObserver {
     fn observe_event(
         &self,
         _attempt_id: &AttemptId,
         _event: &RuntimeEvent,
         _journal_sequence: u64,
-        _tool_occurrence: Option<&rustx::events::types::ToolObservationOccurrence>,
-        _receipt: Option<&rustx::durable::observation::NativeObservationBatch>,
+        _tool_occurrence: Option<&rustx_events::types::ToolObservationOccurrence>,
+        _receipt: Option<&rustx_session::observation::NativeObservationBatch>,
     ) {
     }
 
@@ -213,14 +220,14 @@ impl AgentExecutionObserver for NoopObserver {
         &self,
         _attempt_id: &AttemptId,
         _block: &MessageBlock,
-        _receipt: &rustx::durable::TranscriptCommitReceipt,
+        _receipt: &rustx_session::TranscriptCommitReceipt,
     ) {
     }
 
     fn observe_status(
         &self,
         _observation: &AgentStatusObservation,
-        _source: Option<&rustx::durable::StatusObservationSource>,
+        _source: Option<&rustx_session::StatusObservationSource>,
     ) {
     }
 
@@ -231,7 +238,7 @@ impl AgentExecutionObserver for NoopObserver {
         &self,
         _attempt_id: &AttemptId,
         _frame: &PublicationFrame,
-        _receipt: &rustx::publication::PublicationFrameReceipt,
+        _receipt: &rustx_session::stream::ReleasedOutput,
     ) {
     }
 }
@@ -245,7 +252,7 @@ impl PreToolPolicy for GatedPreToolPolicy {
     fn evaluate<'a>(
         &'a self,
         _view: &'a PreToolView<'a>,
-        _cancellation: &'a rustx::runtime::cancellation::ExecutionCancellation,
+        _cancellation: &'a rustx_transcript::runtime::cancellation::ExecutionCancellation,
     ) -> BoxFuture<'a, Result<PreToolDecision, LifecycleError>> {
         let entered = self.entered.clone();
         let mut release = self.release.clone();
@@ -285,14 +292,14 @@ impl CancelOnToolEvent {
     }
 }
 
-impl AgentExecutionObserver for CancelOnToolEvent {
+impl ExecutionCapture for CancelOnToolEvent {
     fn observe_event(
         &self,
         _attempt_id: &AttemptId,
         event: &RuntimeEvent,
         _journal_sequence: u64,
-        _tool_occurrence: Option<&rustx::events::types::ToolObservationOccurrence>,
-        _receipt: Option<&rustx::durable::observation::NativeObservationBatch>,
+        _tool_occurrence: Option<&rustx_events::types::ToolObservationOccurrence>,
+        _receipt: Option<&rustx_session::observation::NativeObservationBatch>,
     ) {
         if self.matches(event) {
             let _ = self.cancellation.request_cancel(self.reason);
@@ -303,14 +310,14 @@ impl AgentExecutionObserver for CancelOnToolEvent {
         &self,
         _attempt_id: &AttemptId,
         _block: &MessageBlock,
-        _receipt: &rustx::durable::TranscriptCommitReceipt,
+        _receipt: &rustx_session::TranscriptCommitReceipt,
     ) {
     }
 
     fn observe_status(
         &self,
         _observation: &AgentStatusObservation,
-        _source: Option<&rustx::durable::StatusObservationSource>,
+        _source: Option<&rustx_session::StatusObservationSource>,
     ) {
     }
 
@@ -321,13 +328,13 @@ impl AgentExecutionObserver for CancelOnToolEvent {
         &self,
         _attempt_id: &AttemptId,
         _frame: &PublicationFrame,
-        _receipt: &rustx::publication::PublicationFrameReceipt,
+        _receipt: &rustx_session::stream::ReleasedOutput,
     ) {
     }
 }
 
 struct LateCompletionTool {
-    definition: rustx::tools::types::ToolDefinition,
+    definition: rustx_transcript::tools::types::ToolDefinition,
     started: watch::Sender<bool>,
     release: watch::Sender<bool>,
     side_effect: Arc<AtomicBool>,
@@ -335,7 +342,7 @@ struct LateCompletionTool {
 }
 
 struct PhysicalCancelledTool {
-    definition: rustx::tools::types::ToolDefinition,
+    definition: rustx_transcript::tools::types::ToolDefinition,
     started: watch::Sender<bool>,
     result: ToolExecutionResult,
 }
@@ -808,7 +815,7 @@ async fn issue136_mixed_batch_preserves_order_and_phases() {
         common::tool_policies(
             "b",
             "tool-b",
-            rustx::tools::types::ToolExecutionPolicy::ForegroundOnly,
+            rustx_transcript::tools::types::ToolExecutionPolicy::ForegroundOnly,
         ),
         success_result("B not complete"),
     );
@@ -818,7 +825,7 @@ async fn issue136_mixed_batch_preserves_order_and_phases() {
         common::tool_policies(
             "c",
             "tool-c",
-            rustx::tools::types::ToolExecutionPolicy::ForegroundOnly,
+            rustx_transcript::tools::types::ToolExecutionPolicy::ForegroundOnly,
         ),
         success_result("C must not start"),
     );
@@ -938,7 +945,7 @@ async fn issue136_incomplete_proposal_has_no_tool_execution_authority() {
 
     assert_eq!(
         tool_messages(&audit),
-        [] as [crate::message::types::ToolMessageBlock; 0]
+        [] as [rustx_transcript::message::types::ToolMessageBlock; 0]
     );
     assert!(!audit.event_history.iter().any(|event| matches!(
         event,

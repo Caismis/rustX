@@ -186,7 +186,7 @@ pub fn block_at<'a>(
 }
 
 fn nav_valid_key(key: &str) -> bool {
-    rustx_types::runtime::workflow::valid_local_key(key)
+    crate::syntax::valid_local_key(key)
 }
 const MAX_ANALYSIS_CHOICES: usize = 256;
 fn nav_valid_address(address: &WorkflowNodeAddress) -> bool {
@@ -199,9 +199,9 @@ impl WorkflowAnalysisQuery {
         if serde_json::to_vec(self).map_or(true, |bytes| bytes.len() > 16 * 1024) {
             return Err("analysis query exceeds 16 KiB");
         }
-        if !nav_valid_address(&self.consumer.address) || self.consumer.path.len() > rustx_types::runtime::workflow::MAX_VALUE_DEPTH
+        if !nav_valid_address(&self.consumer.address) || self.consumer.path.len() > crate::syntax::MAX_VALUE_DEPTH
             || self.search.len() > 256 || self.limit == 0 || self.limit > MAX_ANALYSIS_CHOICES
-            || self.reference.as_ref().is_some_and(|path| path.is_empty() || path.len() > rustx_types::runtime::workflow::MAX_REFERENCE_COMPONENTS || path.iter().any(|s| s.is_empty() || s.len() > 64))
+            || self.reference.as_ref().is_some_and(|path| path.is_empty() || path.len() > crate::syntax::MAX_REFERENCE_COMPONENTS || path.iter().any(|s| s.is_empty() || s.len() > 64))
             || self.consumer.path.iter().any(|step| matches!(step, WorkflowExpressionStep::Field { key } if key.is_empty() || key.len() > 64)) {
             return Err("analysis query exceeds address, text, depth or result bounds");
         }

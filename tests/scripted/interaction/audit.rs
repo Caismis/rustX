@@ -26,43 +26,51 @@
 //! boundary is reached through the coordinator's own observation seam and
 //! through watch channels.
 
-use rustx::durable::CanonicalStore;
 use std::sync::{Arc, Mutex};
 
 use futures_util::future::BoxFuture;
-use rustx::agent::{
-    AgentCancellation, AgentExecution, AgentExecutionRequest, AttemptLifecycle, LifecycleError,
-    PreToolDecision, PreToolPolicy, PreToolView,
+use rustx::runtime::identity::{
+    AgentId, AttemptId, ConversationId, InteractionId, ToolCallId, ToolId,
 };
-use rustx::context::{ContextAssembly, ContextRuntime, DefaultTokenEstimator};
-use rustx::conversation::ConversationState;
-use rustx::durable::{ConversationStore, SqliteConversationStore};
-use rustx::events::interaction::{
+use rustx_events::interaction::{
     AnswerSpecification, CustomAnswer, InteractionRequester, InteractionSettlement,
     InteractionSubject, OptionAnswer, OptionSpecification, QuestionSpecification,
     QuestionnaireAnswer, QuestionnaireAnswerEntry, QuestionnaireResponse,
     QuestionnaireSpecification, QuestionnaireSubmission, SingleChoiceSpecification,
     interaction_arguments_digest,
 };
-use rustx::events::types::{RuntimeEvent, RuntimeEventEnvelope};
-use rustx::message::content::TextBlock;
-use rustx::message::types::{InboundKind, MessageBlock, UserContentBlock, UserMessageBlock};
-use rustx::model::ModelFinishReason;
-use rustx::runtime::identity::{
-    AgentId, AttemptId, ConversationId, InteractionId, ToolCallId, ToolId,
-};
-use rustx::runtime::types::{CancellationReason, ConversationLifecycle};
-use rustx::runtime::{
+use rustx_events::runtime::interaction::{
     ApprovalDecision, InteractionOutcome, InteractionRequest, InteractionResponse,
 };
-use rustx::tools::ToolProgressCapability;
-use rustx::tools::executor::{
-    ToolExecutionContext, ToolExecutionHandle, ToolExecutor, ToolRegistry,
+use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
+use rustx_session::Session;
+use rustx_session::working_set::WorkingSet;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
+    InboundKind, MessageBlock, UserContentBlock, UserMessageBlock,
 };
-use rustx::tools::types::{
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::runtime::types::{CancellationReason, ConversationLifecycle};
+use rustx_transcript::tools::deadline::ToolProgressCapability;
+use rustx_transcript::tools::types::{
     ToolExecutionPolicy, ToolExecutionResult, ToolExecutionStatus, ToolInvocation,
 };
 use tokio::sync::watch;
+use {
+    rustx::agent::{
+        AgentExecution, AgentExecutionRequest, AttemptLifecycle, LifecycleError, PreToolDecision,
+        PreToolPolicy, PreToolView,
+    },
+    rustx_host::cancellation::AgentCancellation,
+};
+use {
+    rustx::context::{ContextAssembly, ContextRuntime},
+    rustx_host::tokens::DefaultTokenEstimator,
+};
+use {
+    rustx::tools::executor::{ToolExecutionContext, ToolExecutor, ToolRegistry},
+    rustx_host::tools::ToolExecutionHandle,
+};
 
 use crate::runtime::interaction::{
     InteractionCoordinator, InteractionError, InteractionObserver, QuestionnaireFacts,
@@ -71,7 +79,7 @@ use crate::scripted_suites::common;
 use crate::scripted_suites::support;
 use support::fake::{FakeModel, FakeStep, ScriptedCall, fake_model, tool_call_events};
 
-fn journal(store: &dyn ConversationStore) -> Vec<RuntimeEventEnvelope> {
+fn journal(store: &rustx_session::Session) -> Vec<RuntimeEventEnvelope> {
     const PAGE: usize = 32;
     let mut cursor = None;
     let mut events = Vec::new();
@@ -130,7 +138,7 @@ impl PreToolPolicy for ScriptedAskPolicy {
     fn evaluate<'a>(
         &'a self,
         _view: &'a PreToolView<'a>,
-        _cancellation: &'a rustx::runtime::cancellation::ExecutionCancellation,
+        _cancellation: &'a rustx_transcript::runtime::cancellation::ExecutionCancellation,
     ) -> BoxFuture<'a, Result<PreToolDecision, LifecycleError>> {
         let decision = self
             .decisions
@@ -202,7 +210,7 @@ impl ToolExecutor for SpyTool {
 
 struct RespondingObserver {
     coordinator: Mutex<Option<Arc<InteractionCoordinator>>>,
-    store: Arc<SqliteConversationStore>,
+    store: Arc<Session>,
     response: Mutex<Option<InteractionResponse>>,
     durable_at_prompt: Mutex<Vec<RuntimeEvent>>,
     prompts: Mutex<Vec<InteractionRequest>>,
@@ -211,10 +219,7 @@ struct RespondingObserver {
 }
 
 impl RespondingObserver {
-    fn new(
-        store: Arc<SqliteConversationStore>,
-        response: Option<InteractionResponse>,
-    ) -> Arc<Self> {
+    fn new(store: Arc<Session>, response: Option<InteractionResponse>) -> Arc<Self> {
         Arc::new(Self {
             coordinator: Mutex::new(None),
             store,
@@ -251,8 +256,8 @@ impl InteractionObserver for RespondingObserver {
         &self,
         source: &std::sync::Arc<rustx::runtime::interaction::PendingInteractionSource>,
         _audit: Option<&(
-            rustx::events::types::RuntimeEventEnvelope,
-            rustx::durable::TranscriptCursor,
+            rustx_events::types::RuntimeEventEnvelope,
+            rustx_transcript::durable::canonical::TranscriptCursor,
         )>,
         _proof: &crate::runtime::interaction::PendingHeadProof,
     ) {
@@ -274,8 +279,8 @@ impl InteractionObserver for RespondingObserver {
         interaction_id: &InteractionId,
         outcome: &InteractionOutcome,
         _audit: Option<&(
-            rustx::events::types::RuntimeEventEnvelope,
-            rustx::durable::TranscriptCursor,
+            rustx_events::types::RuntimeEventEnvelope,
+            rustx_transcript::durable::canonical::TranscriptCursor,
         )>,
         _proof: &crate::runtime::interaction::PendingHeadProof,
     ) {
@@ -300,25 +305,25 @@ fn scripted_call(id: &'static str, tool_id: &'static str, name: &'static str) ->
 }
 
 fn tool_turn_then_stop(calls: &[ScriptedCall]) -> Vec<Vec<FakeStep>> {
-    let mut first = vec![FakeStep::Emit(rustx::model::event::ModelEvent::Started)];
+    let mut first = vec![FakeStep::Emit(rustx_model::event::ModelEvent::Started)];
     for (index, call) in calls.iter().enumerate() {
         for event in tool_call_events(u32::try_from(index).expect("small batch"), call) {
             first.push(FakeStep::Emit(event));
         }
     }
-    first.push(FakeStep::Emit(rustx::model::event::ModelEvent::Completed {
+    first.push(FakeStep::Emit(rustx_model::event::ModelEvent::Completed {
         finish_reason: ModelFinishReason::ToolCalls,
         usage: None,
     }));
     vec![
         first,
         vec![
-            FakeStep::Emit(rustx::model::event::ModelEvent::Started),
-            FakeStep::Emit(rustx::model::event::ModelEvent::TextDelta {
-                block_index: rustx::message::types::ContentBlockIndex::new(0),
+            FakeStep::Emit(rustx_model::event::ModelEvent::Started),
+            FakeStep::Emit(rustx_model::event::ModelEvent::TextDelta {
+                block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
                 text: "done".to_owned(),
             }),
-            FakeStep::Emit(rustx::model::event::ModelEvent::Completed {
+            FakeStep::Emit(rustx_model::event::ModelEvent::Completed {
                 finish_reason: ModelFinishReason::Stop,
                 usage: None,
             }),
@@ -331,17 +336,15 @@ fn request(conversation_id: ConversationId, model: &Arc<FakeModel>) -> AgentExec
         agent_id: AgentId::new("agent-a"),
         conversation_id,
         attempt_id: AttemptId::new("attempt-1"),
-        conversation: ConversationState::from_messages(vec![MessageBlock::User(
-            UserMessageBlock {
-                id: rustx::runtime::identity::MessageId::new("msg-user-1"),
-                content: vec![UserContentBlock::Text(TextBlock {
-                    text: "go".to_owned(),
-                })],
-                source: rustx::message::types::UserSource::Human,
-                kind: InboundKind::Message,
-                timestamp: None,
-            },
-        )])
+        conversation: WorkingSet::from_messages(vec![MessageBlock::User(UserMessageBlock {
+            id: rustx::runtime::identity::MessageId::new("msg-user-1"),
+            content: vec![UserContentBlock::Text(TextBlock {
+                text: "go".to_owned(),
+            })],
+            source: rustx_transcript::message::types::UserSource::Human,
+            kind: InboundKind::Message,
+            timestamp: None,
+        })])
         .expect("bootstrap conversation"),
         initial_turn_trigger: rustx::agent::InitialTurnTrigger::Continuation,
         model: support::attempt_model(model.clone(), "fake-model"),
@@ -354,14 +357,14 @@ fn context_runtime(model: &Arc<FakeModel>) -> ContextRuntime {
         Some(rustx::context::AgentStatusEngine::default()),
         ContextAssembly::new(),
         &support::attempt_model(model.clone(), "fake-model"),
-        rustx::model::ModelTimeoutPolicy::default(),
+        rustx_model::deadline::ModelTimeoutPolicy::default(),
         support::default_monotonic_clock(),
     )
     .expect("valid context runtime")
 }
 
 struct Run {
-    store: Arc<SqliteConversationStore>,
+    store: Arc<Session>,
     events: Vec<RuntimeEventEnvelope>,
     observer: Arc<RespondingObserver>,
     result: rustx::agent::AgentExecutionResult,
@@ -371,10 +374,8 @@ async fn run_approval(
     conversation: &str,
     response: Option<InteractionResponse>,
 ) -> (Run, Arc<Mutex<Vec<ToolInvocation>>>) {
-    let store = Arc::new(
-        SqliteConversationStore::in_memory(ConversationId::new(conversation)).expect("store"),
-    );
-    let erased: Arc<dyn ConversationStore> = store.clone();
+    let store = Arc::new(Session::in_memory(ConversationId::new(conversation)).expect("store"));
+
     let fixture = common::tool_runtime_with_store(conversation, Some(store.clone()));
     let tool_runtime: rustx::tools::runtime::ConversationToolRuntime = (*fixture).clone();
 
@@ -387,7 +388,7 @@ async fn run_approval(
     let coordinator = Arc::new(InteractionCoordinator::new(
         ConversationId::new(conversation),
         lifecycle,
-        rustx::durable::interaction_audit_capability(erased),
+        store.clone(),
     ));
     coordinator.set_provider_available(true);
     let observer = RespondingObserver::new(store.clone(), response.clone());
@@ -488,7 +489,7 @@ async fn requested_fact_commits_before_the_prompt_reaches_a_client() {
     assert!(matches!(
         subject,
         InteractionSubject::Approval {
-            invocation_id: rustx::tools::types::ToolInvocationId::Agent { ref call_id },
+            invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent { ref call_id },
             ref tool_id,
             ref tool_name,
             ref reason,
@@ -513,7 +514,7 @@ async fn requested_fact_commits_before_the_prompt_reaches_a_client() {
         .find_map(|message| match message {
             MessageBlock::Assistant(assistant) => {
                 assistant.content.into_iter().find_map(|block| match block {
-                    rustx::message::types::AssistantContentBlock::ToolCall(call)
+                    rustx_transcript::message::types::AssistantContentBlock::ToolCall(call)
                         if call.id == ToolCallId::new("call-approval") =>
                     {
                         Some(call.arguments)
@@ -653,8 +654,8 @@ async fn interaction_settlement_is_exactly_once_for_one_identity() {
     };
     assert!(
         matches!(
-            rustx::durable::JournalStore::append_event(run.store.as_ref(), replay),
-            Err(rustx::durable::ConversationStoreError::InvalidReference(_))
+            rustx_session::Session::append_fixture_event(run.store.as_ref(), replay),
+            Err(rustx_session::StoreError::InvalidReference(_))
         ),
         "the generic durable seam refuses a transcript-visible settlement"
     );
@@ -666,14 +667,14 @@ async fn interaction_settlement_is_exactly_once_for_one_identity() {
         .expect("one settled envelope");
     assert!(
         matches!(
-            rustx::durable::JournalStore::append_interaction_audit(
+            rustx_session::Session::append_interaction_audit(
                 run.store.as_ref(),
                 RuntimeEventEnvelope {
                     sequence: 0,
                     ..settled
                 },
             ),
-            Err(rustx::durable::ConversationStoreError::TerminalViolation(_))
+            Err(rustx_session::StoreError::TerminalViolation(_))
         ),
         "the specialized durable authority refuses a second settlement of {interaction_id}"
     );
@@ -682,10 +683,8 @@ async fn interaction_settlement_is_exactly_once_for_one_identity() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn a_headless_attempt_records_no_interaction_audit_and_fails_closed() {
     let conversation = "conv_5f2b4647-2277-79a7-adc4-5e2497b58d88";
-    let store = Arc::new(
-        SqliteConversationStore::in_memory(ConversationId::new(conversation)).expect("store"),
-    );
-    let erased: Arc<dyn ConversationStore> = store.clone();
+    let store = Arc::new(Session::in_memory(ConversationId::new(conversation)).expect("store"));
+
     let fixture = common::tool_runtime_with_store(conversation, Some(store.clone()));
     let tool_runtime: rustx::tools::runtime::ConversationToolRuntime = (*fixture).clone();
     let mut tools = ToolRegistry::new();
@@ -697,7 +696,7 @@ async fn a_headless_attempt_records_no_interaction_audit_and_fails_closed() {
     let coordinator = Arc::new(InteractionCoordinator::new(
         ConversationId::new(conversation),
         lifecycle,
-        rustx::durable::interaction_audit_capability(erased),
+        store.clone(),
     ));
     coordinator.set_provider_available(false);
 
@@ -743,16 +742,14 @@ async fn a_headless_attempt_records_no_interaction_audit_and_fails_closed() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn interaction_audit_survives_client_detach_and_reattach() {
     let conversation = "conv_9169a8f4-fa68-748e-951d-e3dcf9862d81";
-    let store = Arc::new(
-        SqliteConversationStore::in_memory(ConversationId::new(conversation)).expect("store"),
-    );
-    let erased: Arc<dyn ConversationStore> = store.clone();
+    let store = Arc::new(Session::in_memory(ConversationId::new(conversation)).expect("store"));
+
     let lifecycle = ConversationLifecycle::new();
     assert!(lifecycle.activate());
     let coordinator = Arc::new(InteractionCoordinator::new(
         ConversationId::new(conversation),
         lifecycle,
-        rustx::durable::interaction_audit_capability(erased),
+        store.clone(),
     ));
     coordinator.set_provider_available(true);
     let observer = RespondingObserver::new(store.clone(), None);
@@ -765,12 +762,12 @@ async fn interaction_audit_survives_client_detach_and_reattach() {
         tokio::spawn(async move {
             coordinator
                 .request_questionnaire(
-                    crate::runtime::interaction::InteractionExecution::Attempt {
+                    rustx_events::runtime::interaction::InteractionExecution::Attempt {
                         attempt_id: AttemptId::new("attempt-detach"),
                         turn: 1,
                     },
                     QuestionnaireFacts {
-                        invocation_id: crate::tools::types::ToolInvocationId::Agent {
+                        invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                             call_id: crate::runtime::identity::ToolCallId::new(
                                 "questionnaire-call",
                             ),
@@ -778,7 +775,7 @@ async fn interaction_audit_survives_client_detach_and_reattach() {
                         requester: InteractionRequester {
                             tool_id: crate::runtime::identity::ToolId::new("tool-ask-user"),
                             tool_name: "ask_user_question".to_owned(),
-                            origin: crate::tools::types::ToolOrigin::Builtin,
+                            origin: rustx_transcript::tools::types::ToolOrigin::Builtin,
                         },
                         questionnaire: QuestionnaireSpecification {
                             questions: vec![QuestionSpecification {

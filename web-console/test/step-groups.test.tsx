@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
-import type { AssistantContentBlock, ForegroundToolExecution, RuntimeClientMessageDescriptor, RuntimeClientTranscriptEntry, TurnProcessView } from '../../protocol/app-server/v108';
+import type { AssistantContentBlock, ForegroundToolExecution, ViewMessageDescriptor, ViewTranscriptEntry, TurnProcessView } from '../../protocol/app-server/v109';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { stepActivity, stepGroups } from '../src/bindings/step-groups';
 import { localeController } from '../src/locale/controller';
@@ -13,11 +13,11 @@ afterEach(() => { cleanup(); act(() => { localeController.setLocale('en'); conve
 
 const owner = (outcome: TurnProcessView['outcome'] = 'completed'): TurnProcessView => ({attempt_id_source:null, conversation_id: 'c', attempt_id: 'a', final_message_locator:null,final_message_id_deferred:false,final_message_id_source:null,final_message_id: 'final', outcome, control_cursor: '1', message_count: 4, tool_call_count: 3 });
 const call = (id: string, name: string): AssistantContentBlock => ({ type: 'tool_call', id, tool_id: `tool-${name}`, name, arguments: {} });
-const assistant = (id: string, process: TurnProcessView, content: AssistantContentBlock[]): RuntimeClientTranscriptEntry =>
+const assistant = (id: string, process: TurnProcessView, content: AssistantContentBlock[]): ViewTranscriptEntry =>
   ({ cursor: id, turn_process: process, item: { type: 'message', message: { role: 'assistant', id, content } } });
-const result = (id: string, process: TurnProcessView): RuntimeClientTranscriptEntry =>
+const result = (id: string, process: TurnProcessView): ViewTranscriptEntry =>
   ({ cursor: id, turn_process: process, item: { type: 'message', message: { role: 'tool', id, occurrence: { assistant_message_id: 'opening', block_index: 2 }, tool_call_id: 'read-1', tool_id: 'tool-read', result: { status: { type: 'success' }, duration_ms: "1", content: [] } } } });
-const audit = (): RuntimeClientTranscriptEntry => ({ cursor: 'audit', item: { type: 'interaction_requested', event_id: 'approval-event', timestamp: '2026-10-06T00:00:00Z', attempt_id: 'a', turn_id: 't', interaction_id: 'approval',
+const audit = (): ViewTranscriptEntry => ({ cursor: 'audit', item: { type: 'interaction_requested', event_id: 'approval-event', timestamp: '2026-10-06T00:00:00Z', attempt_id: 'a', turn_id: 't', interaction_id: 'approval',
   subject: { type: 'approval', invocation_id: { caller: 'agent', call_id: 'bash-1' }, tool_id: 'tool-bash', tool_name: 'bash', arguments_digest: 'digest', reason: 'Developer approval required' } } });
 function turn(process = owner()) {
   return [
@@ -46,7 +46,7 @@ it('a settled Attempt groups reasoning, calls and bodied records between replies
 
 it('an independent message closes the open group', () => {
   const process = owner();
-  const steering: RuntimeClientTranscriptEntry = { cursor: 'steer', turn_process: process, item: { type: 'message', message: { role: 'user', id: 'steer', source: 'human', content: [{ type: 'text', text: 'Use the faster path' }] } } };
+  const steering: ViewTranscriptEntry = { cursor: 'steer', turn_process: process, item: { type: 'message', message: { role: 'user', id: 'steer', source: 'human', content: [{ type: 'text', text: 'Use the faster path' }] } } };
   const pieces = stepGroups([assistant('one', process, [call('read-1', 'read')]), steering, assistant('final', process, [call('grep-1', 'grep'), { type: 'text', text: 'Done.' }])], () => true);
   expect(pieces.get('one')?.map(piece => piece.kind === 'group' && piece.group.members.length)).toEqual([1]);
   expect(pieces.has('steer')).toBe(false);
@@ -134,7 +134,7 @@ it.each([false, true])('preserves Code Mode disclosure when a previous page repa
   const failed = { ...entry, tool_calls: [{ ...tool, code_mode: { total: 0, children: [], control_failure: 'program-error' } }] };
   const earlier = { ...assistant('first', process, [{ type: 'reasoning', text: 'Earlier reasoning' }]), cursor: '99' };
   const state = { ...snapshot(), conversation_id: 'c' };
-  const draw = (...entries: RuntimeClientTranscriptEntry[]) => <AgentTranscript snapshot={{ ...state, transcript: { entries } }}/>;
+  const draw = (...entries: ViewTranscriptEntry[]) => <AgentTranscript snapshot={{ ...state, transcript: { entries } }}/>;
   const ui = render(draw(entry));
   const header = () => screen.getByRole('button', { name: /Code Mode/ });
   expect(header().getAttribute('aria-expanded')).toBe('false');
@@ -184,7 +184,7 @@ it.each([false, true].flatMap(compacted => [false, true].map(descriptorOnly => (
   const firstTool = execution('first', 'first-call'), secondTool = execution('second', 'second-call', 1);
   const secondTools = descriptorOnly ? Array.from({ length: 20 }, (_, index) => ({ ...execution('second', index === 0 ? 'second-call' : 'extra-call-' + index, index + 1), state: { type: 'running' as const, arguments: JSON.stringify({ path: 'x'.repeat(920) }) } })) : [secondTool];
   const first = { ...assistant('first', process, [call('first-call', 'read')]), cursor: '99', tool_calls: [firstTool] };
-  const toolResult: RuntimeClientTranscriptEntry = { cursor: '100', turn_process: process, item: { type: 'message', message: { role: 'tool', id: 'first-result', occurrence: { assistant_message_id: 'first', block_index: 0 }, tool_call_id: 'first-call', tool_id: 'tool-read', result: { status: { type: 'success' }, duration_ms: '1', content: [] } } } };
+  const toolResult: ViewTranscriptEntry = { cursor: '100', turn_process: process, item: { type: 'message', message: { role: 'tool', id: 'first-result', occurrence: { assistant_message_id: 'first', block_index: 0 }, tool_call_id: 'first-call', tool_id: 'tool-read', result: { status: { type: 'success' }, duration_ms: '1', content: [] } } } };
   const live = { ...snapshot(), conversation_id: 'c', transcript: { entries: [first, toolResult] }, attempt: { attempt_id: 'a', phase: { type: 'running' as const }, turn: 2, foreground: secondTools, in_flight: { message_id: 'second', blocks: [{ type: 'reasoning' as const, block_index: 0, text: 'Second reasoning' }, ...secondTools.map(tool => ({ type: 'tool_call' as const, block_index: tool.block_index, call_id: tool.call_id, tool_id: tool.tool_id, name: tool.name, arguments: tool.state.arguments }))] } } };
   const compactions = compacted ? [{ head: { ...projectionHead('Derived summary'), conversation_id: 'c', activation_id: '1', transcript_anchor: '100' }, content: <p data-test-compaction>Compaction boundary</p> }] : [];
   const ui = render(<AgentTranscript snapshot={live} compactions={compactions}/>);
@@ -203,7 +203,7 @@ it.each([false, true].flatMap(compacted => [false, true].map(descriptorOnly => (
   verify();
   const second = { ...assistant('second', process, [{ type: 'reasoning' as const, text: 'Second reasoning' }, ...secondTools.map(tool => ({ type: 'tool_call' as const, id: tool.call_id!, tool_id: tool.tool_id!, name: tool.name, arguments: JSON.parse(tool.state.arguments) }))]), cursor: '101', tool_calls: secondTools };
   if (second.item.type !== 'message') throw Error('message');
-  const descriptor: RuntimeClientMessageDescriptor = { identity: 'second', locator: { type: 'by_message_id', message_id: 'second' }, role: 'assistant', kind: 'message', block_count: String(secondTools.length + 1), tool_call_count: String(secondTools.length), tool_calls: [], turn_process: process, content: [], collections: [] };
+  const descriptor: ViewMessageDescriptor = { identity: 'second', locator: { type: 'by_message_id', message_id: 'second' }, role: 'assistant', kind: 'message', block_count: String(secondTools.length + 1), tool_call_count: String(secondTools.length), tool_calls: [], turn_process: process, content: [], collections: [] };
   if (descriptorOnly) expect(new TextEncoder().encode(JSON.stringify(second.item.message)).length).toBeGreaterThan(16384);
   let canonical: ReturnType<typeof snapshot> = {
     ...live, attempt: {...live.attempt, in_flight: undefined},
@@ -217,7 +217,7 @@ it.each([false, true].flatMap(compacted => [false, true].map(descriptorOnly => (
     canonical = { ...canonical, message_descriptors: [{ ...descriptor, tool_calls: secondTools }] };
     ui.rerender(<AgentTranscript snapshot={canonical} compactions={compactions}/>); verify();
     expect(ui.container.querySelectorAll('[data-tool-call-id="second-call"]')).toHaveLength(1);
-    const laterResults: RuntimeClientTranscriptEntry[] = secondTools.map((tool, index) => ({ cursor: String(102 + index), turn_process: process, item: { type: 'message', message: { role: 'tool', id: `second-result-${index}`, occurrence: { assistant_message_id: 'second', block_index: tool.block_index }, tool_call_id: tool.call_id!, tool_id: tool.tool_id!, result: { status: { type: 'success' }, duration_ms: '1', content: [] } } } }));
+    const laterResults: ViewTranscriptEntry[] = secondTools.map((tool, index) => ({ cursor: String(102 + index), turn_process: process, item: { type: 'message', message: { role: 'tool', id: `second-result-${index}`, occurrence: { assistant_message_id: 'second', block_index: tool.block_index }, tool_call_id: tool.call_id!, tool_id: tool.tool_id!, result: { status: { type: 'success' }, duration_ms: '1', content: [] } } } }));
     const reply = { ...assistant('third-reply', process, [{ type: 'text', text: 'Later reply' }]), cursor: '122' };
     if (reply.item.type !== 'message') throw Error('message');
     const thirdDescriptor = { ...descriptor, identity: 'third-reply', locator: { type: 'by_message_id' as const, message_id: 'third-reply' }, block_count: '1', tool_call_count: '0' };
@@ -237,14 +237,14 @@ it.each([false, true].flatMap(compacted => [false, true].map(visibleReply => ({ 
   act(() => conversationPreferences().update({ transcriptMode: 'standard' }));
   const process = owner('running');
   const first = { ...assistant('first', process, [call('first-call', 'read')]), cursor: '99' };
-  const toolResult = (cursor: number, message: string, index: number): RuntimeClientTranscriptEntry => ({ cursor: String(cursor), turn_process: process, item: { type: 'message', message: { role: 'tool', id: `result-${cursor}`, occurrence: { assistant_message_id: message, block_index: index }, tool_call_id: `call-${index}`, tool_id: 'tool-read', result: { status: { type: 'success' }, duration_ms: '1', content: [] } } } });
+  const toolResult = (cursor: number, message: string, index: number): ViewTranscriptEntry => ({ cursor: String(cursor), turn_process: process, item: { type: 'message', message: { role: 'tool', id: `result-${cursor}`, occurrence: { assistant_message_id: message, block_index: index }, tool_call_id: `call-${index}`, tool_id: 'tool-read', result: { status: { type: 'success' }, duration_ms: '1', content: [] } } } });
   const tools = Array.from({ length: 20 }, (_, index) => ({ type: 'tool_call' as const, block_index: index, call_id: `call-${index}`, tool_id: 'tool-read', name: 'read', arguments: JSON.stringify({ path: 'x'.repeat(920) }) }));
   const executions: ForegroundToolExecution[] = tools.map(tool => ({ occurrence: { locator: { type: 'by_message_id', message_id: 'second' }, block_index: tool.block_index }, message_id: 'second', block_index: tool.block_index, call_id: tool.call_id, tool_id: tool.tool_id, name: tool.name, assembly_complete: true, committed_result_deferred: false, state: { type: 'running', arguments: tool.arguments } }));
   const firstPage = [first, toolResult(100, 'first', 0)];
   const live = { ...snapshot(), conversation_id: 'c', transcript: { entries: firstPage }, attempt: { attempt_id: 'a', phase: { type: 'running' as const }, turn: 2, foreground: executions, in_flight: { message_id: 'second', blocks: tools } } };
   const compactions = compacted ? [{ head: { ...projectionHead('Derived summary'), conversation_id: 'c', activation_id: '1', transcript_anchor: '100' }, content: <p data-test-compaction>Compaction boundary</p> }] : [];
   const ui = render(<AgentTranscript snapshot={live} compactions={compactions}/>);
-  const descriptor: RuntimeClientMessageDescriptor = { identity: 'second', locator: { type: 'by_message_id', message_id: 'second' }, role: 'assistant', kind: 'message', block_count: '20', tool_call_count: '20', tool_calls: [], turn_process: process, content: [], collections: [] };
+  const descriptor: ViewMessageDescriptor = { identity: 'second', locator: { type: 'by_message_id', message_id: 'second' }, role: 'assistant', kind: 'message', block_count: '20', tool_call_count: '20', tool_calls: [], turn_process: process, content: [], collections: [] };
   expect(new TextEncoder().encode(JSON.stringify(tools)).length).toBeGreaterThan(16384);
   const canonical = {...live, attempt: {...live.attempt, in_flight: undefined}, message_descriptors: [descriptor]};
   ui.rerender(<AgentTranscript snapshot={canonical} compactions={compactions}/>);
@@ -321,7 +321,7 @@ it('two categories join with their shared Chinese prefix once', () => {
 it.each(['information', 'continuation', 'actionable'] as const)('folds %s between steps only with a confirmed common attempt', trigger => {
   const process = owner();
   const first = assistant('1', process, [call('shell', 'bash')]);
-  const receipt: RuntimeClientTranscriptEntry = { cursor: '2', inbound: { trigger, followup: false },
+  const receipt: ViewTranscriptEntry = { cursor: '2', inbound: { trigger, followup: false },
     item: { type: 'message', message: { role: 'user', id: 'notice', source: 'runtime', content: [{ type: 'text', text: 'Result' }] } } };
   const next = assistant('3', process, [{ type: 'reasoning', text: 'Review result' }]);
   const pieces = stepGroups([first, receipt, next], () => true);

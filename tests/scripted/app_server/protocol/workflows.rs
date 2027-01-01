@@ -4,7 +4,7 @@ use crate::local_runtime::configuration::settings::{SourceMutation, SourceTarget
 use crate::local_runtime::workflow_authoring::{
     WorkflowDependencies, WorkflowEdit, WorkflowStructure,
 };
-use crate::runtime::workflow::WorkflowId;
+use rustx_transcript::runtime::workflow::WorkflowId;
 
 fn workflow<D>(id: &str, edit: WorkflowEdit<D>) -> SourceMutation<D> {
     SourceMutation::Workflow {

@@ -53,7 +53,7 @@ async fn unload_cancels_loading_then_reload_waits_for_unload() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn unload_and_inbound_have_both_native_admission_winners() {
     bounded(async {
-        use crate::runtime::conversation_runtime::Gate;
+        use crate::runtime::driver::Gate;
         let f = Fixture::with_session_count(None, 1).await;
         let managed = f.load(0).await.unwrap().unwrap();
         let live = managed.inspect_runtime().unwrap();
@@ -95,8 +95,8 @@ async fn unload_and_inbound_have_both_native_admission_winners() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn replacement_waits_for_active_attempt_task_and_changes_only_incarnation_a() {
     bounded(async {
-        use crate::runtime::conversation_runtime::Gate;
-        use crate::runtime::types::ConversationLifecycleState;
+        use crate::runtime::driver::Gate;
+        use rustx_transcript::runtime::types::ConversationLifecycleState;
         let f = Fixture::new().await;
         let a = f.load(0).await.unwrap().unwrap();
         let old = a.inspect_runtime().unwrap();

@@ -10,6 +10,11 @@
 //! acquire that same inode, then consume explicit Unstarted or Quiescent state;
 //! neither a missing file nor process disappearance is evidence.
 //!
+//! The lease inode itself is the list of allocations awaiting a durable claim.
+//! Before Reserved/ownership it lives under the Session's pending directory.
+//! After the journal commit a rename installs the same inode beside its receipt.
+//! The inherited descriptor and the child's receipt path never move together.
+//!
 //! Evidence lives outside the disposable incarnation directory and is retained
 //! until Session deletion. In particular physical cleanup cannot destroy it
 //! before terminal/rollback durability acknowledges the proof.
@@ -161,24 +166,28 @@ impl ParentPhysicalLease {
                 "activation identity consumed",
             ));
         }
+        let leases = pending_directory(product, session)?;
+        std::fs::create_dir_all(&leases)?;
         std::fs::create_dir(&pending)?;
+        let file = OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(pending_lease(&leases, conversation, activation))?;
         *consumed = true;
-        File::open(&pending)?.sync_all()?;
+        #[cfg(test)]
+        boundary(AllocationBoundary::Created)?;
+        // No executable can be published until this inode and its directory
+        // entry are durable. The ancestor loop also persists the Session entry.
+        file.try_lock()?;
+        file.sync_all()?;
+        File::open(&leases)?.sync_all()?;
         for directory in parent.ancestors() {
             File::open(directory)?.sync_all()?;
             if directory == product.root() {
                 break;
             }
         }
-        #[cfg(test)]
-        boundary(AllocationBoundary::Created)?;
-        let file = OpenOptions::new()
-            .create_new(true)
-            .read(true)
-            .write(true)
-            .open(pending.join(LEASE))?;
-        file.try_lock()?;
-        file.sync_all()?;
         #[cfg(test)]
         boundary(AllocationBoundary::LeaseCreated)?;
         let mut owner = Self(PhysicalLease {
@@ -187,7 +196,16 @@ impl ParentPhysicalLease {
             activation: activation.clone(),
             conversation: conversation.clone(),
         });
-        owner.0.publish(Phase::Unstarted)?;
+        // This whole directory is still private. Its rename below publishes
+        // the fsynced initial receipt, so no second receipt rename is needed.
+        let mut initial = File::create_new(pending.join(RECEIPT))?;
+        initial.write_all(&serde_json::to_vec(&Receipt {
+            activation: activation.clone(),
+            conversation: conversation.clone(),
+            phase: Phase::Unstarted,
+        })?)?;
+        initial.sync_all()?;
+        File::open(&pending)?.sync_all()?;
         #[cfg(test)]
         boundary(AllocationBoundary::Initialized)?;
         std::fs::rename(&pending, &path)?;
@@ -235,7 +253,12 @@ impl ChildPhysicalLease {
             &spec.subagent_id,
         )?;
         let inherited = File::from(std::io::stderr().as_fd().try_clone_to_owned()?);
-        let expected = std::fs::metadata(path.join(LEASE))?;
+        let staged = pending_lease(
+            &pending_directory(&product, &spec.session_id)?,
+            &spec.child_conversation_id,
+            &spec.subagent_id,
+        );
+        let expected = lease_at(&staged, &path)?.metadata()?;
         let actual = inherited.metadata()?;
         if expected.dev() != actual.dev() || expected.ino() != actual.ino() {
             return Err(std::io::Error::other(
@@ -411,20 +434,22 @@ fn prove_with_lock(
             "physical allocation carries retired parent continuation authority",
         ));
     }
-    prove_at(&path, conversation, activation, locking)
+    let staged = pending_lease(
+        &pending_directory(product, session)?,
+        conversation,
+        activation,
+    );
+    prove_at(&path, &staged, conversation, activation, locking)
 }
 
 fn prove_at(
     path: &Path,
+    staged: &Path,
     conversation: &ConversationId,
     activation: &SubagentId,
     locking: ProofLock,
 ) -> std::io::Result<Option<RecoveredPhysicalProof>> {
-    let file = match OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(path.join(LEASE))
-    {
+    let file = match lease_at(staged, path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
@@ -473,6 +498,104 @@ fn evidence_path(
             .join(EVIDENCE)
             .join(activation.as_str()),
     )
+}
+
+fn pending_directory(product: &ProductRoot, session: &SessionId) -> std::io::Result<PathBuf> {
+    product.confined(
+        &product
+            .root()
+            .join("sessions")
+            .join(session.as_str())
+            .join("pending-children"),
+    )
+}
+
+fn pending_lease(dir: &Path, conversation: &ConversationId, activation: &SubagentId) -> PathBuf {
+    dir.join(format!("{conversation}@{activation}"))
+}
+
+// Only pending -> installed is possible. If the first open races the rename,
+// the second sees the same inode at its destination. Never create a new lock.
+fn lease_at(staged: &Path, path: &Path) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true);
+    match options.open(staged) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            options.open(path.join(LEASE))
+        }
+        other => other,
+    }
+}
+
+/// Called only once the journal names this activation, or after explicit
+/// orphan proof and a durable ordinal reservation. A crash before this rename
+/// leaves a discoverable inode that the next opener can finish installing.
+pub(crate) fn install_lease(
+    product: &ProductRoot,
+    session: &SessionId,
+    conversation: &ConversationId,
+    activation: &SubagentId,
+) -> std::io::Result<()> {
+    let from = pending_lease(
+        &pending_directory(product, session)?,
+        conversation,
+        activation,
+    );
+    if !from.try_exists()? {
+        return Ok(());
+    }
+    let mut path = evidence_path(product, session, conversation, activation)?;
+    if !path.try_exists()? {
+        path.set_file_name(format!("{ABANDONED}{activation}"));
+    }
+    std::fs::rename(from, path.join(LEASE))?;
+    File::open(path)?.sync_all()
+}
+
+pub(crate) fn pending_allocations(
+    product: &ProductRoot,
+    session: &SessionId,
+) -> std::io::Result<Vec<(SubagentId, ConversationId)>> {
+    let entries = match std::fs::read_dir(pending_directory(product, session)?) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut ids = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some((conversation, activation)) = name.to_str().and_then(|s| s.split_once('@')) else {
+            return Err(std::io::Error::other("invalid child lease identity"));
+        };
+        match entry.file_type() {
+            Ok(kind) if kind.is_file() => {}
+            // A different Conversation can finish publication during enumeration.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+            _ => return Err(std::io::Error::other("invalid child lease")),
+        }
+        ids.push((
+            SubagentId::new(activation),
+            ConversationId::new(conversation),
+        ));
+    }
+    Ok(ids)
+}
+
+pub(crate) fn install_owned(
+    spawn: &super::SubagentSpawnPlan,
+    conversation: &ConversationId,
+    activation: &SubagentId,
+) {
+    if let Err(error) = install_lease(
+        &spawn.product_root,
+        &spawn.session_id,
+        conversation,
+        activation,
+    ) {
+        tracing::warn!(%error, %activation,"pending child lease will be reconciled on next open");
+    }
 }
 
 pub(crate) fn consumed_session_allocations(
@@ -641,7 +764,12 @@ mod inheritance_tests {
                             return Ok(());
                         }
                         match damage {
-                            LEASE | RECEIPT => std::fs::remove_file(path.join(damage))?,
+                            LEASE => std::fs::remove_file(pending_lease(
+                                &pending_directory(&product, &session)?,
+                                &conversation,
+                                &activation,
+                            ))?,
+                            RECEIPT => std::fs::remove_file(path.join(damage))?,
                             "corrupt" => std::fs::write(path.join(RECEIPT), b"invalid")?,
                             _ => write_receipt(
                                 &path,
@@ -727,6 +855,65 @@ mod inheritance_tests {
         assert!(
             ParentPhysicalLease::reserve(&product, &session, &conversation, &activation).is_err()
         );
+    }
+
+    #[test]
+    fn moving_a_live_lease_preserves_inherited_and_quiescent_proof() {
+        for before_receive in [true, false] {
+            let directory = tempfile::tempdir().unwrap();
+            let product = ProductRoot::create(directory.path()).unwrap();
+            let (session, conversation, activation) = identities();
+            let parent =
+                ParentPhysicalLease::reserve(&product, &session, &conversation, &activation)
+                    .unwrap();
+            let path = evidence_path(&product, &session, &conversation, &activation).unwrap();
+            let staged = pending_lease(
+                &pending_directory(&product, &session).unwrap(),
+                &conversation,
+                &activation,
+            );
+            let original = parent.inherited_file().unwrap().metadata().unwrap();
+            let install = || install_lease(&product, &session, &conversation, &activation).unwrap();
+            let same_inode = || {
+                let now = lease_at(&staged, &path).unwrap().metadata().unwrap();
+                assert_eq!((now.dev(), now.ino()), (original.dev(), original.ino()));
+            };
+            assert_eq!(
+                pending_allocations(&product, &session).unwrap(),
+                vec![(activation.clone(), conversation.clone())]
+            );
+            same_inode();
+            if before_receive {
+                install();
+            }
+            same_inode();
+            let child =
+                ChildPhysicalLease::acquire_from_parent(&parent, &activation, &conversation)
+                    .unwrap();
+            drop(parent);
+            if !before_receive {
+                install();
+            }
+            same_inode();
+            assert_eq!(pending_allocations(&product, &session).unwrap(), []);
+            assert!(
+                prove(&product, &session, &conversation, &activation)
+                    .unwrap()
+                    .is_none()
+            );
+            child.publish_quiescent().unwrap();
+            assert!(
+                prove(&product, &session, &conversation, &activation)
+                    .unwrap()
+                    .is_none()
+            );
+            drop(child);
+            assert!(
+                prove_after_release(&product, &session, &conversation, &activation)
+                    .unwrap()
+                    .is_some()
+            );
+        }
     }
 
     #[test]

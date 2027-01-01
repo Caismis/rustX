@@ -4,11 +4,7 @@ use super::registration::native_definition;
 use super::support::{failed_result, success_json};
 use crate::local_runtime::session_runtime_manager::{PeerAuthority, PeerSendError};
 use crate::runtime::identity::{AttemptId, ConversationId};
-use crate::tools::executor::{
-    ToolExecutionContext, ToolExecutionHandle, ToolExecutor, ToolRegistry,
-};
-use crate::tools::invocation::{ProgrammaticResultContent, terminal};
-use crate::tools::types::{
+use rustx_transcript::tools::types::{
     ToolDefinition, ToolExecutionResult, ToolExecutionStatus, ToolInvocation, ToolInvocationId,
     ToolInvocationPolicy,
 };
@@ -16,6 +12,11 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
+use {
+    crate::tools::executor::{ToolExecutionContext, ToolExecutor, ToolRegistry},
+    rustx_host::tools::ToolExecutionHandle,
+};
+use {rustx_host::tools::terminal, rustx_transcript::tools::invocation::ProgrammaticResultContent};
 
 pub(crate) const NAMES: [&str; 3] = ["session__list", "session__send", "session__answer"];
 
@@ -98,26 +99,23 @@ pub(crate) struct SessionTools {
 }
 
 impl SessionTools {
-    pub(crate) fn capture(
+    pub(crate) fn new(
         binding: &FleetBinding,
         conversation: &ConversationId,
         attempt: &AttemptId,
-    ) -> Result<Option<Self>, String> {
-        Ok(binding
-            .manager
-            .peer_authority(&binding.root, &binding.session, conversation)?
-            .map(|authority| Self {
-                binding: binding.clone(),
-                conversation: conversation.clone(),
-                attempt: attempt.clone(),
-                authority,
-            }))
+        authority: PeerAuthority,
+    ) -> Self {
+        Self {
+            binding: binding.clone(),
+            conversation: conversation.clone(),
+            attempt: attempt.clone(),
+            authority,
+        }
     }
 
     pub(crate) fn current(&self) -> bool {
-        self.binding
-            .manager
-            .peer_current(&self.binding.root, &self.authority)
+        matches!(self.binding.manager.collaboration_grant(&self.binding.session, &self.conversation),
+                 Ok(Some(crate::local_runtime::peer::Grant::Session(current))) if current == self.authority)
     }
 
     pub(crate) fn registry(self: &Arc<Self>, base: &ToolRegistry) -> Result<ToolRegistry, String> {
@@ -218,7 +216,7 @@ impl ToolExecutor for SessionTools {
         )
     }
 
-    fn progress_capability(&self) -> crate::tools::deadline::ToolProgressCapability {
-        crate::tools::deadline::ToolProgressCapability::None
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::None
     }
 }

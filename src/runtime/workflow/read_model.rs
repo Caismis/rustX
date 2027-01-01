@@ -10,12 +10,15 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
-use super::{
-    WorkflowBlockInstance, WorkflowExecutionOutcome, WorkflowId, WorkflowLoopExit,
-    WorkflowNodeInstance, WorkflowNodeProgram, WorkflowRunId,
-};
 use crate::runtime::identity::{SubagentId, ToolCallId};
-pub use rustx_types::runtime::workflow::read_model::{WorkflowNodeKind, WorkflowWait};
+use rustx_transcript::runtime::workflow::read_model::{WorkflowNodeKind, WorkflowWait};
+use {
+    super::WorkflowNodeProgram,
+    rustx_transcript::runtime::workflow::{
+        WorkflowBlockInstance, WorkflowExecutionOutcome, WorkflowId, WorkflowLoopExit,
+        WorkflowNodeInstance, WorkflowRunId,
+    },
+};
 
 pub const MAX_PROJECTED_RUNS: usize = 8;
 pub const MAX_PROJECTED_INSTANCES: usize = 512;
@@ -43,7 +46,7 @@ pub struct WorkflowSnapshot {
 #[serde(deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
 pub struct WorkflowRunView {
-    pub deadline: Option<rustx_types::runtime::workflow::WorkflowDeadline>,
+    pub deadline: Option<rustx_transcript::runtime::workflow::WorkflowDeadline>,
     pub id: WorkflowRunId,
     pub workflow_id: WorkflowId,
     pub program_digest: String,
@@ -99,13 +102,13 @@ pub struct WorkflowInstanceView {
     pub child: Option<SubagentId>,
     /// Exact read-only child identity; never grants durable Agent controls.
     pub child_agent_id: Option<crate::runtime::identity::AgentId>,
-    pub invocation: Option<crate::tools::types::ToolInvocationId>,
+    pub invocation: Option<rustx_transcript::tools::types::ToolInvocationId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bash_deadline: Option<BashDeadline>,
     pub tool_id: Option<crate::runtime::identity::ToolId>,
     /// Logical Auxiliary identity only; prompts and output stay with their owners.
     pub auxiliary_call_id: Option<crate::runtime::identity::AuxiliaryCallId>,
-    pub interaction: Option<crate::runtime::interaction::InteractionRef>,
+    pub interaction: Option<rustx_events::runtime::interaction::InteractionRef>,
     pub iteration: Option<u32>,
     pub iterations_max: Option<u32>,
     pub loop_exit: Option<WorkflowLoopExit>,
@@ -137,24 +140,54 @@ impl WorkflowInstanceView {
 
     pub(super) fn started(node: &WorkflowNodeInstance, program: &WorkflowNodeProgram) -> Self {
         let kind = match program {
-            WorkflowNodeProgram::ReadContent { .. } => WorkflowNodeKind::ReadContent,
-            WorkflowNodeProgram::Template { .. } => WorkflowNodeKind::Template,
-            WorkflowNodeProgram::List { .. } => WorkflowNodeKind::List,
-            WorkflowNodeProgram::Aggregate { .. } => WorkflowNodeKind::Aggregate,
-            WorkflowNodeProgram::Model(model) if !model.classes.is_empty() => {
-                WorkflowNodeKind::Classifier
+            WorkflowNodeProgram::ReadContent { .. } => {
+                rustx_transcript::runtime::workflow::read_model::WorkflowNodeKind::ReadContent
             }
-            WorkflowNodeProgram::Agent(_) => WorkflowNodeKind::Agent,
-            WorkflowNodeProgram::Model(_) => WorkflowNodeKind::Model,
-            WorkflowNodeProgram::Tool { .. } => WorkflowNodeKind::Tool,
-            WorkflowNodeProgram::Branch { .. } => WorkflowNodeKind::Branch,
-            WorkflowNodeProgram::Start => WorkflowNodeKind::Start,
-            WorkflowNodeProgram::Review { .. } => WorkflowNodeKind::Review,
-            WorkflowNodeProgram::Loop { .. } => WorkflowNodeKind::Loop,
-            WorkflowNodeProgram::Iteration { .. } => WorkflowNodeKind::Iteration,
-            WorkflowNodeProgram::LoopEnd => WorkflowNodeKind::LoopEnd,
-            WorkflowNodeProgram::Assigner { .. } => WorkflowNodeKind::Assigner,
-            WorkflowNodeProgram::Return { .. } => WorkflowNodeKind::Return,
+            WorkflowNodeProgram::Template { .. } => {
+                rustx_transcript::runtime::workflow::read_model::WorkflowNodeKind::Template
+            }
+            WorkflowNodeProgram::List { .. } => {
+                rustx_transcript::runtime::workflow::read_model::WorkflowNodeKind::List
+            }
+            WorkflowNodeProgram::Aggregate { .. } => {
+                rustx_transcript::runtime::workflow::read_model::WorkflowNodeKind::Aggregate
+            }
+            WorkflowNodeProgram::Model(model) if !model.classes.is_empty() => {
+                rustx_transcript::runtime::workflow::read_model::WorkflowNodeKind::Classifier
+            }
+            WorkflowNodeProgram::Agent(_) => {
+                rustx_transcript::runtime::workflow::read_model::WorkflowNodeKind::Agent
+            }
+            WorkflowNodeProgram::Model(_) => {
+                rustx_transcript::runtime::workflow::read_model::WorkflowNodeKind::Model
+            }
+            WorkflowNodeProgram::Tool { .. } => {
+                rustx_transcript::runtime::workflow::read_model::WorkflowNodeKind::Tool
+            }
+            WorkflowNodeProgram::Branch { .. } => {
+                rustx_transcript::runtime::workflow::read_model::WorkflowNodeKind::Branch
+            }
+            WorkflowNodeProgram::Start => {
+                rustx_transcript::runtime::workflow::read_model::WorkflowNodeKind::Start
+            }
+            WorkflowNodeProgram::Review { .. } => {
+                rustx_transcript::runtime::workflow::read_model::WorkflowNodeKind::Review
+            }
+            WorkflowNodeProgram::Loop { .. } => {
+                rustx_transcript::runtime::workflow::read_model::WorkflowNodeKind::Loop
+            }
+            WorkflowNodeProgram::Iteration { .. } => {
+                rustx_transcript::runtime::workflow::read_model::WorkflowNodeKind::Iteration
+            }
+            WorkflowNodeProgram::LoopEnd => {
+                rustx_transcript::runtime::workflow::read_model::WorkflowNodeKind::LoopEnd
+            }
+            WorkflowNodeProgram::Assigner { .. } => {
+                rustx_transcript::runtime::workflow::read_model::WorkflowNodeKind::Assigner
+            }
+            WorkflowNodeProgram::Return { .. } => {
+                rustx_transcript::runtime::workflow::read_model::WorkflowNodeKind::Return
+            }
         };
         let mut view = Self::new(node.block.clone(), Some(node.node.clone()), kind);
         view.visit = Some(node.visit);
@@ -394,7 +427,7 @@ impl WorkflowReadModel {
             run.instances.push(WorkflowInstanceView::new(
                 instance.clone(),
                 None,
-                WorkflowNodeKind::Block,
+                rustx_transcript::runtime::workflow::read_model::WorkflowNodeKind::Block,
             ));
         });
     }
@@ -466,7 +499,9 @@ mod tests {
     use super::*;
 
     fn run(invocation: u64) -> WorkflowRunView {
-        let mut id = super::super::test_instance("projection", "node").block.run;
+        let mut id = rustx_transcript::runtime::workflow::test_instance("projection", "node")
+            .block
+            .run;
         id.invocation = invocation;
         WorkflowRunView {
             deadline: None,
@@ -527,14 +562,14 @@ mod tests {
     #[test]
     fn stale_run_block_iteration_and_visit_cannot_mutate_new_instance() {
         let owner = WorkflowReadModel::new(run(2).id.conversation_id);
-        let mut node = super::super::test_instance("projection", "node");
+        let mut node = rustx_transcript::runtime::workflow::test_instance("projection", "node");
         node.block.run = run(2).id;
         node.block.invocations = vec![0, 2];
         let mut view = run(2);
         view.instances.push(WorkflowInstanceView::new(
             node.block.clone(),
             Some(node.node.clone()),
-            WorkflowNodeKind::Tool,
+            rustx_transcript::runtime::workflow::read_model::WorkflowNodeKind::Tool,
         ));
         owner.register(view);
         let mut old_run = node.clone();
@@ -571,13 +606,14 @@ mod tests {
         owner.register(view);
         owner.update(&id, |run| {
             for index in 0..4096 {
-                let mut instance = super::super::test_instance("projection", "node").block;
+                let mut instance =
+                    rustx_transcript::runtime::workflow::test_instance("projection", "node").block;
                 instance.run = id.clone();
                 instance.invocations = vec![0, index];
                 let mut node = WorkflowInstanceView::new(
                     instance,
                     Some("node".into()),
-                    WorkflowNodeKind::Tool,
+                    rustx_transcript::runtime::workflow::read_model::WorkflowNodeKind::Tool,
                 );
                 node.state = WorkflowState::Settled {
                     outcome: WorkflowExecutionOutcome::Completed,
@@ -697,15 +733,15 @@ mod tests {
 
     #[tokio::test]
     async fn node_completion_between_native_read_and_client_cursor_has_no_gap() {
-        use crate::runtime_client::projection::{RuntimeClientProjection, SubscriberPoll};
+        use crate::session_view::projection::{LiveProjection, SubscriberPoll};
         let owner = WorkflowReadModel::new(run(1).id.conversation_id);
-        let node = super::super::test_instance("projection", "node");
+        let node = rustx_transcript::runtime::workflow::test_instance("projection", "node");
         let mut view = run(1);
         view.id = node.block.run.clone();
         let mut row = WorkflowInstanceView::new(
             node.block.clone(),
             Some(node.node.clone()),
-            WorkflowNodeKind::Tool,
+            rustx_transcript::runtime::workflow::read_model::WorkflowNodeKind::Tool,
         );
         row.state = WorkflowState::Running;
         view.instances.push(row);
@@ -726,7 +762,7 @@ mod tests {
             crate::scripted_suites::support::model::NullAdapter,
         ))
         .view();
-        let mut client = RuntimeClientProjection::new(
+        let mut client = LiveProjection::new(
             prepared.runs[0].id.conversation_id.clone(),
             vec![],
             crate::observation::capability_source::CapabilityView {
@@ -757,7 +793,7 @@ mod tests {
         ));
         assert_eq!(
             client.snapshot().unwrap().0.messages,
-            [] as [crate::message::types::MessageBlock; 0]
+            [] as [rustx_transcript::message::types::MessageBlock; 0]
         );
     }
 }

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { RuntimeClientCheckpoint, RuntimeClientSnapshot, WorkflowRunId, WorkflowRunView, WorkflowSnapshot } from '../../../../protocol/app-server/v108';
+import type { ViewCheckpoint, ViewSnapshot, WorkflowRunId, WorkflowRunView, WorkflowSnapshot } from '../../../../protocol/app-server/v109';
 import { viewSourcesKey } from '../../../../protocol/app-server/content-identity';
 import { parseObservedValue } from '../../../../protocol/app-server/domain-observation';
 import { validateCanonicalInspectionPage } from '../../../../protocol/app-server/trace-inspection';
@@ -11,8 +11,8 @@ import { sameWorkflowRunId } from '../workflows/run-canvas/identity';
 
 /** Restore finite Workflow display headers from their same immutable native cut. */
 export type WorkflowView = Pick<SessionView, 'id' | 'target' | 'attachmentObservation'> & {
-  snapshot?: Pick<RuntimeClientSnapshot, 'workflows'>;
-  checkpoint?: Pick<RuntimeClientCheckpoint, 'read_cut' | 'collections'>;
+  snapshot?: Pick<ViewSnapshot, 'workflows'>;
+  checkpoint?: Pick<ViewCheckpoint, 'read_cut' | 'collections'>;
 };
 const MAX_BOUNDED_INSTANCE_PAGES = 4;
 const workflowFrontiers = (view: WorkflowView | undefined) => view?.checkpoint?.collections.filter(item => item.domain === 'workflows.runs' || /^workflows\.runs\.@\d+\.instances$/.test(item.domain));

@@ -141,10 +141,10 @@ absence of native errors, not machine-speed thresholds.
 ## Owners of the wait
 
 1. `web-console/src/app/commands/native.ts`, `CommandSession.transition`:
-   Fork awaits source admission, the real `session/fork` receipt, child
+   Fork awaits source admission, the Fork receipt, child
    attachment/checkpoint/subscription, and any native editor restoration.
-   Retry additionally branches, awaits `switchNode`, then submits restored
-   input exactly once. The child route is committed after these gates.
+   The recorded Retry measurements predate v109. Current Retry submits
+   `session/submitBranch` and resumes the accepted Conversation.
 2. `src/local_runtime/session_controller.rs`, `copy_lineage` and
    `copy_admitted_lineage`: copy and durably publish the selected history.
    They do not compose a runtime or connect to Exa. This explains why the

@@ -39,14 +39,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use rustx::agent::{
-    AgentExecutionObserver, AgentExecutionResult, AgentStatusObservation, state::ExecutionState,
-};
-use rustx::durable::ConversationStore;
-use rustx::events::types::RuntimeEvent;
-use rustx::message::types::MessageBlock;
-use rustx::publication::{PublicationFrame, PublicationStreamStart};
+use rustx::agent::AgentExecutionResult;
+
 use rustx::runtime::identity::{AttemptId, PublicationStreamId};
+use rustx_events::types::RuntimeEvent;
+use rustx_session::stream::{PublicationFrame, PublicationStreamStart};
+use rustx_transcript::message::types::MessageBlock;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
@@ -324,10 +322,10 @@ fn parse_content_length(head: &str) -> usize {
 }
 
 pub async fn collect_items(
-    adapter: &dyn rustx::model::ModelAdapter,
-    request: rustx::model::ModelRequest,
-) -> Vec<rustx::model::ModelStreamItem> {
-    let cancellation = rustx::runtime::CancellationSignal::new();
+    adapter: &dyn rustx_host::adapter::ModelAdapter,
+    request: rustx_model::types::ModelRequest,
+) -> Vec<rustx_model::stream::ModelStreamItem> {
+    let cancellation = rustx_transcript::runtime::cancellation::CancellationSignal::new();
     let mut stream = adapter.stream(request, cancellation);
     let mut items = Vec::new();
     while let Some(item) = stream.next().await {
@@ -337,28 +335,29 @@ pub async fn collect_items(
 }
 
 pub async fn collect_events(
-    adapter: &dyn rustx::model::ModelAdapter,
-    request: rustx::model::ModelRequest,
-) -> Vec<rustx::model::ModelEvent> {
+    adapter: &dyn rustx_host::adapter::ModelAdapter,
+    request: rustx_model::types::ModelRequest,
+) -> Vec<rustx_model::event::ModelEvent> {
     collect_items(adapter, request)
         .await
         .into_iter()
         .filter_map(|item| match item {
-            rustx::model::ModelStreamItem::Event(event) => Some(event),
-            rustx::model::ModelStreamItem::Progress(_) => None,
+            rustx_model::stream::ModelStreamItem::Event(event) => Some(event),
+            rustx_model::stream::ModelStreamItem::Progress(_)
+            | rustx_model::stream::ModelStreamItem::Deferred { .. } => None,
         })
         .collect()
 }
 
 pub async fn collect_events_with_cancellation(
-    adapter: &dyn rustx::model::ModelAdapter,
-    request: rustx::model::ModelRequest,
-    cancellation: rustx::runtime::CancellationSignal,
-) -> Vec<rustx::model::ModelEvent> {
+    adapter: &dyn rustx_host::adapter::ModelAdapter,
+    request: rustx_model::types::ModelRequest,
+    cancellation: rustx_transcript::runtime::cancellation::CancellationSignal,
+) -> Vec<rustx_model::event::ModelEvent> {
     let mut stream = adapter.stream(request, cancellation);
     let mut events = Vec::new();
     while let Some(item) = stream.next().await {
-        if let rustx::model::ModelStreamItem::Event(event) = item {
+        if let rustx_model::stream::ModelStreamItem::Event(event) = item {
             events.push(event);
         }
     }
@@ -380,7 +379,7 @@ pub fn error_fixture(name: &str) -> FixtureReply {
     FixtureReply::body(500, "Internal Server Error", "application/json", body)
 }
 
-pub fn describe_events(events: &[rustx::model::ModelEvent]) -> String {
+pub fn describe_events(events: &[rustx_model::event::ModelEvent]) -> String {
     events
         .iter()
         .map(|event| serde_json::to_string(event).expect("serialize event"))
@@ -388,7 +387,9 @@ pub fn describe_events(events: &[rustx::model::ModelEvent]) -> String {
         .join("\n")
 }
 
-pub fn request_params(value: serde_json::Value) -> rustx::model::RequestParams {
+pub fn request_params(
+    value: serde_json::Value,
+) -> rustx_declarations::model::request_params::RequestParams {
     match value {
         serde_json::Value::Object(map) => map,
         other => panic!("requestParams must be a JSON object, got {other}"),
@@ -396,40 +397,40 @@ pub fn request_params(value: serde_json::Value) -> rustx::model::RequestParams {
 }
 
 pub fn invocation(
-    protocol: rustx::model::ModelProtocol,
+    protocol: rustx_declarations::model::protocol::ModelProtocol,
     model: &str,
-) -> rustx::model::ModelInvocationConfig {
-    rustx::durable::sqlite::test_support::invocation_for(protocol, model)
+) -> rustx_model::invocation_config::ModelInvocationConfig {
+    rustx_session::sqlite::test_support::invocation_for(protocol, model)
 }
 
 pub fn simple_request(
-    protocol: rustx::model::ModelProtocol,
+    protocol: rustx_declarations::model::protocol::ModelProtocol,
     model: &str,
     prompt: &str,
-) -> rustx::model::ModelRequest {
-    rustx::durable::sqlite::test_support::simple_request(protocol, model, prompt)
+) -> rustx_model::types::ModelRequest {
+    rustx_session::sqlite::test_support::simple_request(protocol, model, prompt)
 }
 
 pub fn bind_accepted_continuation_source(
-    request: &mut rustx::model::ModelRequest,
+    request: &mut rustx_model::types::ModelRequest,
     accepted_item: usize,
 ) {
     let origin = request.invocation.replay_origin();
-    let rustx::model::ModelInputMessage::Canonical(rustx::message::types::MessageBlock::Assistant(
-        assistant,
-    )) = &mut request.messages[accepted_item]
+    let rustx_model::input::ModelInputMessage::Canonical(
+        rustx_transcript::message::types::MessageBlock::Assistant(assistant),
+    ) = &mut request.messages[accepted_item]
     else {
         panic!("fixture source must be accepted canonical Assistant output");
     };
-    if !assistant.content.iter().any(|block| matches!(block, rustx::message::types::AssistantContentBlock::Reasoning(reasoning) if reasoning.provider_state.is_some())) {
-        assistant.content.push(rustx::message::types::AssistantContentBlock::Reasoning(rustx::message::types::ReasoningBlock {
+    if !assistant.content.iter().any(|block| matches!(block, rustx_transcript::message::types::AssistantContentBlock::Reasoning(reasoning) if reasoning.provider_state.is_some())) {
+        assistant.content.push(rustx_transcript::message::types::AssistantContentBlock::Reasoning(rustx_transcript::message::types::ReasoningBlock {
             origin: None,
             text: None,
             provider_state: request.continuation.clone(),
         }));
     }
     for block in &mut assistant.content {
-        if let rustx::message::types::AssistantContentBlock::Reasoning(reasoning) = block
+        if let rustx_transcript::message::types::AssistantContentBlock::Reasoning(reasoning) = block
             && reasoning.origin.is_none()
         {
             reasoning.origin.clone_from(&origin);
@@ -439,7 +440,7 @@ pub fn bind_accepted_continuation_source(
         .as_canonical()
         .expect("fixture names actual canonical accepted output");
     request.continuation_source = Some(
-        rustx::runtime::continuation::AcceptedOutputContinuationSource::from_accepted_output(
+        rustx_model::accepted::AcceptedOutputContinuationSource::from_accepted_output(
             rustx::runtime::identity::RequestId::new("previous-actual-fixture-request"),
             &rustx::runtime::identity::ConversationId::new(
                 "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
@@ -454,9 +455,9 @@ pub fn bind_accepted_continuation_source(
     );
 }
 
-pub(crate) fn fixture_origin(name: &str) -> rustx::tools::types::ToolOrigin {
-    use rustx::tools::types::ToolOrigin;
-    if rustx::capabilities::selection::BUILTIN_TOOL_NAMES.contains(&name) {
+pub(crate) fn fixture_origin(name: &str) -> rustx_transcript::tools::types::ToolOrigin {
+    use rustx_transcript::tools::types::ToolOrigin;
+    if rustx_declarations::capabilities::selection::BUILTIN_TOOL_NAMES.contains(&name) {
         ToolOrigin::Builtin
     } else {
         ToolOrigin::Host {
@@ -468,15 +469,17 @@ pub(crate) fn fixture_origin(name: &str) -> rustx::tools::types::ToolOrigin {
 
 pub fn fixture_tool_selection(
     tools: &rustx::tools::executor::ToolRegistry,
-) -> rustx::capabilities::selection::ToolSelectionDocument {
-    use rustx::capabilities::selection::{
+) -> rustx_declarations::capabilities::selection::ToolSelectionDocument {
+    use rustx_declarations::capabilities::selection::{
         BUILTIN_TOOL_NAMES, CodeMode, SourceExposure, ToolSelectionDocument,
     };
     let definitions = tools.definitions();
-    let mode = if definitions
-        .iter()
-        .any(|tool| matches!(tool.origin, rustx::tools::types::ToolOrigin::Host { .. }))
-    {
+    let mode = if definitions.iter().any(|tool| {
+        matches!(
+            tool.origin,
+            rustx_transcript::tools::types::ToolOrigin::Host { .. }
+        )
+    }) {
         CodeMode::Direct
     } else {
         CodeMode::default()
@@ -486,7 +489,7 @@ pub fn fixture_tool_selection(
         native: definitions
             .into_iter()
             .filter(|tool| {
-                tool.origin == rustx::tools::types::ToolOrigin::Builtin
+                tool.origin == rustx_transcript::tools::types::ToolOrigin::Builtin
                     && BUILTIN_TOOL_NAMES.contains(&tool.name.as_str())
             })
             .map(|tool| (tool.name, SourceExposure::Direct))
@@ -495,9 +498,9 @@ pub fn fixture_tool_selection(
     }
 }
 
-pub fn tool(name: &str, id: &str) -> rustx::tools::types::ToolDefinition {
+pub fn tool(name: &str, id: &str) -> rustx_transcript::tools::types::ToolDefinition {
     use rustx::runtime::identity::ToolId;
-    use rustx::tools::types::{ToolDefinition, ToolExecutionPolicy, ToolReplayPolicy};
+    use rustx_transcript::tools::types::{ToolDefinition, ToolExecutionPolicy, ToolReplayPolicy};
     ToolDefinition {
         output_schema: None,
         id: ToolId::new(id),
@@ -528,7 +531,7 @@ pub fn request_snapshots(
 
 pub struct DurableExecutionAudit {
     pub canonical_history: Vec<MessageBlock>,
-    pub projections: Vec<rustx::durable::projection::ProjectionCheckpoint>,
+    pub projections: Vec<rustx_session::projection::ProjectionCheckpoint>,
     pub result: AgentExecutionResult,
     pub event_history: Vec<RuntimeEvent>,
     snapshot_history: Vec<rustx::model::RequestSnapshot>,
@@ -545,7 +548,7 @@ impl std::ops::Deref for DurableExecutionAudit {
 }
 
 pub fn read_event_history(
-    store: &dyn ConversationStore,
+    store: &rustx_session::Session,
     attempt_id: &AttemptId,
 ) -> Vec<RuntimeEvent> {
     const PAGE_SIZE: usize = 32;
@@ -570,7 +573,7 @@ pub fn read_event_history(
 }
 
 pub fn read_request_snapshot_history(
-    store: &dyn ConversationStore,
+    store: &rustx_session::Session,
     attempt_id: &AttemptId,
 ) -> Vec<rustx::model::RequestSnapshot> {
     const PAGE_SIZE: usize = 32;
@@ -604,7 +607,7 @@ impl DurableExecutionAudit {
         self.publication_frames
             .iter()
             .filter_map(|frame| match &frame.payload {
-                rustx::publication::PublicationPayload::TextSuffix { suffix, .. } => {
+                rustx_session::stream::PublicationPayload::TextSuffix { suffix, .. } => {
                     Some(suffix.as_str())
                 }
                 _ => None,
@@ -621,7 +624,7 @@ impl DurableExecutionAudit {
 #[must_use]
 pub fn durable_agent_result(
     result: AgentExecutionResult,
-    store: &dyn ConversationStore,
+    store: &rustx_session::Session,
 ) -> DurableExecutionAudit {
     durable_agent_result_with_publication(result, store, &RecordingPublicationObserver::default())
 }
@@ -629,14 +632,14 @@ pub fn durable_agent_result(
 #[must_use]
 pub fn durable_agent_result_with_publication(
     result: AgentExecutionResult,
-    store: &dyn ConversationStore,
+    store: &rustx_session::Session,
     publication: &RecordingPublicationObserver,
 ) -> DurableExecutionAudit {
     let event_history = read_event_history(store, &result.attempt_id);
     let snapshot_history = read_request_snapshot_history(store, &result.attempt_id);
     let canonical_history = store.load_canonical().expect("explicit canonical audit");
     let mut projections = Vec::new();
-    let mut after = rustx::context::checkpoint::ProjectionActivationId(0);
+    let mut after = rustx_model::context::checkpoint::ProjectionActivationId(0);
     loop {
         let page = store
             .projection_timeline(after, 64)
@@ -666,11 +669,11 @@ pub fn durable_agent_result_with_publication(
 
 #[derive(Debug)]
 pub struct RecordingPublicationObserver {
-    opened: Mutex<Vec<PublicationStreamStart>>,
-    frames: Mutex<Vec<PublicationFrame>>,
-    committed: Mutex<Vec<MessageBlock>>,
-    trace: Mutex<Vec<PublicationObservation>>,
-    frame_count: watch::Sender<usize>,
+    pub(super) opened: Mutex<Vec<PublicationStreamStart>>,
+    pub(super) frames: Mutex<Vec<PublicationFrame>>,
+    pub(super) committed: Mutex<Vec<MessageBlock>>,
+    pub(super) trace: Mutex<Vec<PublicationObservation>>,
+    pub(super) frame_count: watch::Sender<usize>,
 }
 
 impl Default for RecordingPublicationObserver {
@@ -725,74 +728,12 @@ impl RecordingPublicationObserver {
         self.frames()
             .iter()
             .filter_map(|frame| match &frame.payload {
-                rustx::publication::PublicationPayload::TextSuffix { suffix, .. } => {
+                rustx_session::stream::PublicationPayload::TextSuffix { suffix, .. } => {
                     Some(suffix.clone())
                 }
                 _ => None,
             })
             .collect()
-    }
-}
-
-impl AgentExecutionObserver for RecordingPublicationObserver {
-    fn observe_event(
-        &self,
-        _attempt_id: &AttemptId,
-        _event: &RuntimeEvent,
-        _journal_sequence: u64,
-        _tool_occurrence: Option<&rustx::events::types::ToolObservationOccurrence>,
-        _receipt: Option<&rustx::durable::observation::NativeObservationBatch>,
-    ) {
-    }
-
-    fn observe_committed(
-        &self,
-        _attempt_id: &AttemptId,
-        block: &MessageBlock,
-        _receipt: &rustx::durable::TranscriptCommitReceipt,
-    ) {
-        self.committed
-            .lock()
-            .expect("canonical notification lock")
-            .push(block.clone());
-    }
-
-    fn observe_status(
-        &self,
-        _observation: &AgentStatusObservation,
-        _source: Option<&rustx::durable::StatusObservationSource>,
-    ) {
-    }
-
-    fn observe_publication_opened(&self, _attempt_id: &AttemptId, start: &PublicationStreamStart) {
-        self.opened
-            .lock()
-            .expect("publication opened lock")
-            .push(start.clone());
-        self.trace
-            .lock()
-            .expect("publication trace lock")
-            .push(PublicationObservation::Opened(start.stream_id.clone()));
-    }
-
-    fn observe_publication(
-        &self,
-        _attempt_id: &AttemptId,
-        frame: &PublicationFrame,
-        _receipt: &rustx::publication::PublicationFrameReceipt,
-    ) {
-        self.frames
-            .lock()
-            .expect("publication frame lock")
-            .push(frame.clone());
-        self.frame_count.send_modify(|count| *count += 1);
-    }
-
-    fn observe_publication_discarded(&self, start: &PublicationStreamStart) {
-        self.trace
-            .lock()
-            .expect("publication trace lock")
-            .push(PublicationObservation::Discarded(start.stream_id.clone()));
     }
 }
 
@@ -822,7 +763,7 @@ impl std::ops::Deref for ToolRuntimeFixture {
 #[must_use]
 pub fn tool_runtime_with_store(
     conversation_id: &str,
-    store: Option<Arc<rustx::durable::SqliteConversationStore>>,
+    store: Option<Arc<rustx_session::Session>>,
 ) -> ToolRuntimeFixture {
     let temp = tempfile::tempdir().expect("tool runtime temp dir");
     let dir = temp.path();
@@ -830,18 +771,15 @@ pub fn tool_runtime_with_store(
     let conversation = rustx::runtime::identity::ConversationId::new(conversation_id);
     let store = store.unwrap_or_else(|| {
         Arc::new(
-            rustx::durable::SqliteConversationStore::open(
-                conversation.clone(),
-                &dir.join("conversation.sqlite"),
-            )
-            .expect("fixture store"),
+            rustx_session::Session::open(conversation.clone(), &dir.join("conversation.sqlite"))
+                .expect("fixture store"),
         )
     });
     let runtime = rustx::tools::runtime::ConversationToolRuntime::from_config(
         conversation,
-        rustx::tools::runtime::ConversationRuntimeConfig {
-            durable_binding: Some(rustx::durable::ConversationStoreBinding::new(store)),
-            ..rustx::tools::runtime::ConversationRuntimeConfig::new(
+        rustx::tools::runtime::ToolRuntimeConfig {
+            durable_binding: Some(store),
+            ..rustx::tools::runtime::ToolRuntimeConfig::new(
                 dir.join("workspace"),
                 dir.join("artifacts"),
             )
@@ -868,13 +806,13 @@ pub fn tool_runtime_with_execution(conversation_id: &str) -> ToolRuntimeFixture 
 #[must_use]
 pub fn tool_runtime_with_store_and_execution(
     conversation_id: &str,
-    store: Option<Arc<rustx::durable::SqliteConversationStore>>,
+    store: Option<Arc<rustx_session::Session>>,
 ) -> ToolRuntimeFixture {
     let mut fixture = tool_runtime_with_store(conversation_id, store.clone());
     let conversation = fixture.runtime.conversation_id().clone();
     let store = store.unwrap_or_else(|| {
         Arc::new(
-            rustx::durable::SqliteConversationStore::open(
+            rustx_session::Session::open(
                 conversation.clone(),
                 &fixture.storage_root().join("conversation.sqlite"),
             )
@@ -889,10 +827,10 @@ pub fn tool_runtime_with_store_and_execution(
     let execution = session_execution::ExecutionFixture::new(&workspace);
     let runtime = rustx::tools::runtime::ConversationToolRuntime::from_config(
         conversation,
-        rustx::tools::runtime::ConversationRuntimeConfig {
-            durable_binding: Some(rustx::durable::ConversationStoreBinding::new(store)),
+        rustx::tools::runtime::ToolRuntimeConfig {
+            durable_binding: Some(store),
             execution_scope: Some(execution.scope.clone()),
-            ..rustx::tools::runtime::ConversationRuntimeConfig::new(
+            ..rustx::tools::runtime::ToolRuntimeConfig::new(
                 workspace,
                 fixture.storage_root().join("artifacts"),
             )
@@ -908,10 +846,10 @@ pub fn tool_runtime_with_store_and_execution(
 pub fn tool_policies(
     name: &str,
     id: &str,
-    execution: rustx::tools::types::ToolExecutionPolicy,
-) -> rustx::tools::types::ToolDefinition {
+    execution: rustx_transcript::tools::types::ToolExecutionPolicy,
+) -> rustx_transcript::tools::types::ToolDefinition {
     use rustx::runtime::identity::ToolId;
-    use rustx::tools::types::{ToolDefinition, ToolReplayPolicy};
+    use rustx_transcript::tools::types::{ToolDefinition, ToolReplayPolicy};
     ToolDefinition {
         output_schema: None,
         id: ToolId::new(id),
@@ -929,7 +867,7 @@ pub struct NativeFixture {
     pub registry: rustx::tools::executor::ToolRegistry,
     pub ordinary_registry: rustx::tools::executor::ToolRegistry,
     pub mailbox: rustx::runtime::inbound::ConversationInboundMailbox,
-    pub store: Arc<rustx::durable::SqliteConversationStore>,
+    pub store: Arc<rustx_session::Session>,
     #[allow(clippy::used_underscore_binding)]
     _execution: Option<session_execution::ExecutionFixture>,
     #[allow(clippy::used_underscore_binding)]
@@ -1040,7 +978,7 @@ fn native_fixture_inner_with_mount(
     execution: bool,
     mount: Option<&std::path::Path>,
 ) -> NativeFixture {
-    use rustx::tools::runtime::ConversationRuntimeConfig;
+    use rustx::tools::runtime::ToolRuntimeConfig;
     let dir = tempfile::tempdir().expect("temporary workspace");
     let workspace_root = dir.path().join("workspace");
     std::fs::create_dir_all(&workspace_root).expect("workspace directory");
@@ -1052,7 +990,7 @@ fn native_fixture_inner_with_mount(
     let conversation_id =
         rustx::runtime::identity::ConversationId::new("conv_161360a8-58d1-7c90-8acb-24a22e5d6832");
     let store = Arc::new(
-        rustx::durable::SqliteConversationStore::open(
+        rustx_session::Session::open(
             conversation_id.clone(),
             &artifacts.join("conversation.sqlite"),
         )
@@ -1064,11 +1002,11 @@ fn native_fixture_inner_with_mount(
         .then(|| session_execution::ExecutionFixture::with_mount_view(&workspace_root, mount));
     let runtime = rustx::tools::runtime::ConversationToolRuntime::from_config(
         conversation_id,
-        ConversationRuntimeConfig {
-            durable_binding: Some(rustx::durable::ConversationStoreBinding::new(store.clone())),
+        ToolRuntimeConfig {
+            durable_binding: Some(store.clone()),
             environment: Some(environment),
             execution_scope: execution.as_ref().map(|fixture| fixture.scope.clone()),
-            ..ConversationRuntimeConfig::new(&workspace_root, &artifacts)
+            ..ToolRuntimeConfig::new(&workspace_root, &artifacts)
                 .with_extensions(extensions.clone())
         },
     )
@@ -1104,51 +1042,55 @@ fn native_fixture_inner_with_mount(
 #[must_use]
 pub fn todo_result_message(
     id: &str,
-    snapshot: &rustx::tools::todo::TodoSnapshot,
-) -> rustx::message::types::MessageBlock {
-    rustx::message::types::MessageBlock::Tool(rustx::message::types::ToolMessageBlock {
-        occurrence: rustx::message::types::ToolCallOccurrenceRef::new(
-            rustx::runtime::identity::MessageId::new("assistant"),
-            rustx::message::types::ContentBlockIndex::new(0),
-        ),
-        id: rustx::runtime::identity::MessageId::new(format!("message-{id}")),
-        tool_call_id: rustx::runtime::identity::ToolCallId::new(format!("call-{id}")),
-        tool_id: rustx::runtime::identity::ToolId::new(rustx::tools::todo::TODO_TOOL_ID),
-        result: rustx::tools::types::ToolExecutionResult {
-            deliveries: Vec::new(),
-            status: rustx::tools::types::ToolExecutionStatus::Success,
-            todo_effects: vec![rustx::tools::todo::TodoEffect {
-                child: None,
-                snapshot: snapshot.clone().into(),
-            }],
-            content: Vec::new(),
-            duration_ms: 0,
-            exit_code: None,
-            artifacts: Vec::new(),
-            truncation: None,
-            workflow: None,
-            managed_output: None,
-        }
-        .into(),
-    })
+    snapshot: &rustx_transcript::tools::todo::TodoSnapshot,
+) -> rustx_transcript::message::types::MessageBlock {
+    rustx_transcript::message::types::MessageBlock::Tool(
+        rustx_transcript::message::types::ToolMessageBlock {
+            occurrence: rustx_transcript::message::types::ToolCallOccurrenceRef::new(
+                rustx::runtime::identity::MessageId::new("assistant"),
+                rustx_transcript::message::types::ContentBlockIndex::new(0),
+            ),
+            id: rustx::runtime::identity::MessageId::new(format!("message-{id}")),
+            tool_call_id: rustx::runtime::identity::ToolCallId::new(format!("call-{id}")),
+            tool_id: rustx::runtime::identity::ToolId::new(
+                rustx_transcript::tools::todo::TODO_TOOL_ID,
+            ),
+            result: rustx_transcript::tools::types::ToolExecutionResult {
+                deliveries: Vec::new(),
+                status: rustx_transcript::tools::types::ToolExecutionStatus::Success,
+                todo_effects: vec![rustx_transcript::tools::todo::TodoEffect {
+                    child: None,
+                    snapshot: snapshot.clone().into(),
+                }],
+                content: Vec::new(),
+                duration_ms: 0,
+                exit_code: None,
+                artifacts: Vec::new(),
+                truncation: None,
+                workflow: None,
+                managed_output: None,
+            }
+            .into(),
+        },
+    )
 }
 
 #[derive(Debug)]
 pub struct NoopProgress;
 
-impl rustx::tools::executor::ProgressReporter for NoopProgress {
-    fn report(&self, _progress: rustx::tools::types::ToolProgress) {}
+impl rustx_host::tools::ProgressReporter for NoopProgress {
+    fn report(&self, _progress: rustx_transcript::tools::types::ToolProgress) {}
 }
 
 pub async fn run_tool_with_cancellation(
     fixture: &NativeFixture,
     name: &str,
     arguments: serde_json::Value,
-    cancellation: rustx::runtime::CancellationSignal,
-) -> rustx::tools::types::ToolExecutionResult {
+    cancellation: rustx_transcript::runtime::cancellation::CancellationSignal,
+) -> rustx_transcript::tools::types::ToolExecutionResult {
     use rustx::runtime::identity::ToolCallId;
     use rustx::tools::executor::{PreflightOutcome, ToolExecutionContext};
-    use rustx::tools::types::ToolCall;
+    use rustx_transcript::tools::types::ToolCall;
     let definition = fixture
         .registry
         .definitions()
@@ -1171,9 +1113,9 @@ pub async fn run_tool_with_cancellation(
     let context = ToolExecutionContext::new(
         fixture.runtime.conversation_id(),
         None,
-        rustx::runtime::ExecutionCancellation::detached(
+        rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
             cancellation,
-            rustx::runtime::types::CancellationReason::UserRequested,
+            rustx_transcript::runtime::types::CancellationReason::UserRequested,
         ),
         fixture.runtime.workspace(),
         &reporter,
@@ -1184,10 +1126,10 @@ pub async fn run_tool_with_cancellation(
     let context = match context.bind_mutation_target(&prepared).await {
         Ok(context) => context,
         Err(error) => {
-            return rustx::tools::types::ToolExecutionResult {
+            return rustx_transcript::tools::types::ToolExecutionResult {
                 todo_effects: Vec::new(),
                 deliveries: Vec::new(),
-                status: rustx::tools::types::ToolExecutionStatus::Failed { error },
+                status: rustx_transcript::tools::types::ToolExecutionStatus::Failed { error },
                 content: Vec::new(),
                 duration_ms: 0,
                 exit_code: None,
@@ -1208,19 +1150,19 @@ pub async fn run_tool(
     fixture: &NativeFixture,
     name: &str,
     arguments: serde_json::Value,
-) -> rustx::tools::types::ToolExecutionResult {
+) -> rustx_transcript::tools::types::ToolExecutionResult {
     run_tool_with_cancellation(
         fixture,
         name,
         arguments,
-        rustx::runtime::CancellationSignal::new(),
+        rustx_transcript::runtime::cancellation::CancellationSignal::new(),
     )
     .await
 }
 
-pub fn model_tool(name: &str, id: &str) -> rustx::tools::types::ModelToolDefinition {
+pub fn model_tool(name: &str, id: &str) -> rustx_transcript::tools::types::ModelToolDefinition {
     use rustx::runtime::identity::ToolId;
-    rustx::tools::types::ModelToolDefinition {
+    rustx_transcript::tools::types::ModelToolDefinition {
         id: ToolId::new(id),
         name: name.to_owned(),
         description: format!("Tool {name}"),
@@ -1228,7 +1170,7 @@ pub fn model_tool(name: &str, id: &str) -> rustx::tools::types::ModelToolDefinit
     }
 }
 
-pub fn compiled_bash() -> rustx::tools::types::ModelToolDefinition {
+pub fn compiled_bash() -> rustx_transcript::tools::types::ModelToolDefinition {
     native_fixture()
         .registry
         .model_definitions()
@@ -1258,6 +1200,48 @@ pub fn assert_compiled_bash_schema(parameters: &serde_json::Value) {
         json!({"arguments":{"command":"true"}}),
     ] {
         assert!(!validator.is_valid(&invalid), "{invalid}");
+    }
+}
+
+/// The execution phase of one agent attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecutionState {
+    /// The attempt has not started executing.
+    Idle,
+    /// The attempt is consuming one provider-independent model stream.
+    RunningModel,
+    /// The attempt is executing the tool calls of the current turn.
+    WaitingForTool,
+    /// The attempt settled successfully.
+    Completed,
+    /// The attempt settled by failure or cancellation.
+    Failed,
+}
+
+impl ExecutionState {
+    /// Whether this state is terminal: no execution continues from it.
+    #[must_use]
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Completed | Self::Failed)
+    }
+
+    /// Whether this state is active: model or tool execution is possible.
+    #[must_use]
+    pub fn is_active(self) -> bool {
+        !self.is_terminal()
+    }
+}
+
+impl ExecutionState {
+    pub fn from_outcome(outcome: &rustx_events::types::AttemptOutcome) -> Self {
+        if matches!(
+            outcome,
+            rustx_events::types::AttemptOutcome::Completed { .. }
+        ) {
+            Self::Completed
+        } else {
+            Self::Failed
+        }
     }
 }
 
@@ -1296,7 +1280,7 @@ pub fn replay_execution_states(events: &[RuntimeEvent]) -> Result<Vec<ExecutionS
                 ExecutionState::Failed
             }
             RuntimeEvent::ModelRequestStarted {
-                owner: rustx::model::ModelRequestOwner::Agent { .. },
+                owner: rustx_model::snapshot::ModelRequestOwner::Agent { .. },
                 ..
             } => ExecutionState::RunningModel,
             RuntimeEvent::ToolExecutionStarted { .. }
@@ -1354,7 +1338,7 @@ pub fn select_extensions(
     profile: &mut rustx::local_runtime::config::AgentProfileDocument,
     extensions: &rustx::extensions::NativeAgentExtensions,
 ) {
-    use rustx::extensions::ToolExposure;
+    use rustx_declarations::capabilities::selection::ToolExposure;
     profile.extensions = extensions.context();
     for (name, group, default) in [
         ("todo", extensions.todo(), ToolExposure::Direct),
@@ -1382,7 +1366,9 @@ pub async fn capability_lease_with(
                 .tools
                 .sources
                 .entry(source)
-                .or_insert(rustx::capabilities::selection::SourcePolicyDocument::DIRECT_ALL);
+                .or_insert(
+                    rustx_declarations::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
+                );
         }
     }
     let dir = tempfile::tempdir().expect("capability temp dir");
@@ -1430,14 +1416,17 @@ pub fn source_demand(
                 .expect("Python identity")
                 .to_owned();
             (
-                rustx::capabilities::ToolSourceId::ManagedPython(name),
+                rustx_declarations::capabilities::source::ToolSourceId::ManagedPython(name),
                 package.outcome,
             )
         })
         .collect();
     rustx::capabilities::source::ToolSourceDemand::new(
         names.into_iter().map(|name| {
-            rustx::capabilities::ToolSourceId::try_from(name.as_ref().to_owned()).unwrap()
+            rustx_declarations::capabilities::source::ToolSourceId::try_from(
+                name.as_ref().to_owned(),
+            )
+            .unwrap()
         }),
         rustx::runtime::resources::ManagedPythonCatalog::new(packages),
     )
@@ -1445,8 +1434,10 @@ pub fn source_demand(
 
 pub fn discover_python_packages(
     workspace: &rustx::tools::Workspace,
-) -> Result<Vec<rustx::tools::python::DiscoveredPythonPackage>, rustx::tools::python::PythonToolError>
-{
+) -> Result<
+    Vec<rustx::tools::python::DiscoveredPythonPackage>,
+    rustx_declarations::tools::python::PythonToolError,
+> {
     rustx::local_runtime::managed_python_resources::discover(
         Some(workspace.root()),
         &workspace.root().join("absent-user/.agents"),
@@ -1463,18 +1454,15 @@ pub fn discover_python_packages(
             )
             .collect()
     })
-    .map_err(|error| rustx::tools::python::PythonToolError::Storage(error.to_string()))
+    .map_err(|error| rustx_declarations::tools::python::PythonToolError::Storage(error.to_string()))
 }
 
 #[path = "identity.rs"]
 pub mod identity;
 
 pub fn native_domain_single<T: serde::de::DeserializeOwned + schemars::JsonSchema>(
-    result: rustx::runtime_client::RuntimeClientResult,
+    mut page: rustx::session_view::checkpoint::CheckpointPage,
 ) -> T {
-    let rustx::runtime_client::RuntimeClientResult::DomainPage { mut page } = result else {
-        panic!("bounded native domain page");
-    };
     assert_eq!(page.total, 1, "singleton fixture");
     assert_eq!(page.items.len(), 1, "singleton row fully admitted");
     assert!(
@@ -1491,24 +1479,24 @@ pub fn native_domain_single<T: serde::de::DeserializeOwned + schemars::JsonSchem
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct NativeCatalogModelHeader {
-    model: rustx::model::catalog::ModelRef,
-    protocol: rustx::model::types::ModelProtocol,
+    model: rustx_declarations::model::catalog::ModelRef,
+    protocol: rustx_declarations::model::protocol::ModelProtocol,
     #[schemars(range(max = 9_007_199_254_740_991_u64))]
     context_window: u64,
     max_output_tokens: u32,
-    declared_capabilities: rustx::model::catalog::ModelCapabilities,
-    effective_capabilities: rustx::model::catalog::ModelCapabilities,
+    declared_capabilities: rustx_model::capabilities::ModelCapabilities,
+    effective_capabilities: rustx_model::capabilities::ModelCapabilities,
     profiles: Vec<rustx::model::catalog::ModelProfileView>,
-    default_profile: Option<rustx::model::catalog::ModelProfileId>,
+    default_profile: Option<rustx_declarations::model::catalog::ModelProfileId>,
     #[serde(default)]
-    reasoning_profile_order: Option<Vec<rustx::model::catalog::ModelProfileId>>,
+    reasoning_profile_order: Option<Vec<rustx_declarations::model::catalog::ModelProfileId>>,
     credential_source: rustx::model::catalog::CredentialSourceView,
     profile_count: u64,
     profiles_deferred: bool,
 }
 
 pub fn native_catalog_page(
-    page: rustx::runtime_client::checkpoint::CheckpointPage,
+    page: rustx::session_view::checkpoint::CheckpointPage,
 ) -> rustx::model::catalog::ModelCatalogView {
     assert_eq!(page.domain, "model_catalog.models");
     assert!(
@@ -1571,10 +1559,7 @@ pub fn native_catalog_page(
 }
 
 pub fn native_domain_catalog(
-    result: rustx::runtime_client::RuntimeClientResult,
+    page: rustx::session_view::checkpoint::CheckpointPage,
 ) -> rustx::model::catalog::ModelCatalogView {
-    let rustx::runtime_client::RuntimeClientResult::DomainPage { page } = result else {
-        panic!("bounded native catalog page");
-    };
     native_catalog_page(page)
 }

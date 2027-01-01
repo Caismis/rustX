@@ -37,7 +37,7 @@
 //! - [`subagent`] — the child-process boundary with real staged children:
 //!   control socket, registry lifecycle, terminal notice, cancellation/drain
 //!   crossing the boundary.
-//! - [`runtime_client`] — capability projection over real MCP stdio child
+//! - [`session_view`] — capability projection over real MCP stdio child
 //!   servers: the configured-server fixture (this binary re-executed in
 //!   fixture mode) and the managed Python package projection (a real,
 //!   network-bound `uv` build serving a real `FastMCP` child).
@@ -84,6 +84,6 @@ mod mcp_resources;
 #[cfg(feature = "mcp-fixture")]
 mod mcp_tasks;
 mod mcp_tasks_managed;
-mod runtime_client;
+mod session_view;
 mod skill_launch;
 mod subagent;

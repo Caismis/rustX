@@ -1,23 +1,22 @@
 //! Native context readings: a provider-measured request or the deterministic
 //! rebuilt context committed by compaction. Neither uses browser-visible history.
-#[cfg(test)]
-use crate::durable::ConversationStore;
-#[cfg(test)]
-use crate::durable::ConversationStoreError;
-#[cfg(test)]
-use crate::durable::context_resources::measure;
-#[cfg(test)]
-use crate::durable::presentation::{FactQuery, FactScope};
-#[cfg(test)]
-use crate::events::types::RuntimeEvent;
 
-pub use rustx_types::context::occupancy::{ContextBreakdown, ContextOccupancy};
+#[cfg(test)]
+use rustx_events::types::RuntimeEvent;
+#[cfg(test)]
+use rustx_session::StoreError;
+#[cfg(test)]
+use rustx_session::context_resources::measure;
+#[cfg(test)]
+use rustx_session::presentation::{FactQuery, FactScope};
+
+use rustx_transcript::context::occupancy::{ContextBreakdown, ContextOccupancy};
 
 #[cfg(test)]
 pub(crate) fn read(
-    store: &dyn ConversationStore,
+    store: &rustx_session::Session,
     through: u64,
-) -> Result<Option<ContextOccupancy>, ConversationStoreError> {
+) -> Result<Option<ContextOccupancy>, StoreError> {
     let events = store.read_presentation_events(&FactQuery {
         scope: FactScope::ContextReading,
         kinds: vec![
@@ -34,13 +33,13 @@ pub(crate) fn read(
     match events.first().map(|event| &event.event) {
         Some(
             RuntimeEvent::ModelRequestCompleted {
-                owner: crate::model::snapshot::ModelRequestOwner::Agent { .. },
+                owner: rustx_model::snapshot::ModelRequestOwner::Agent { .. },
                 request_id,
                 usage: Some(usage),
                 ..
             }
             | RuntimeEvent::ModelRequestFailed {
-                owner: crate::model::snapshot::ModelRequestOwner::Agent { .. },
+                owner: rustx_model::snapshot::ModelRequestOwner::Agent { .. },
                 request_id,
                 usage: Some(usage),
                 ..
@@ -48,7 +47,7 @@ pub(crate) fn read(
         ) => measure(usage, &store.load_request_snapshot(request_id)?),
         Some(RuntimeEvent::CompactionCompleted { occupancy, .. }) => Ok(occupancy.clone()),
         None => store.load_inherited_occupancy(),
-        Some(_) => Err(ConversationStoreError::InvalidReference(
+        Some(_) => Err(StoreError::InvalidReference(
             "context reading index returned non-primary Journal evidence".into(),
         )),
     }
@@ -59,10 +58,10 @@ pub(crate) fn estimate(
     context_window_tokens: u64,
     model: &str,
     system: &str,
-    tools: &[crate::tools::types::ModelToolDefinition],
+    tools: &[rustx_transcript::tools::types::ModelToolDefinition],
 ) -> ContextOccupancy {
-    use crate::context::TokenEstimator as _;
-    let estimator = crate::context::DefaultTokenEstimator;
+    use rustx_host::tokens::TokenEstimator as _;
+    let estimator = rustx_host::tokens::DefaultTokenEstimator;
     let base = estimator.estimate_input(&[], "", &[]);
     let system_tokens = estimator
         .estimate_input(&[], system, &[])
@@ -85,9 +84,9 @@ pub(crate) fn estimate(
 
 #[cfg(test)]
 pub(crate) fn inherit(
-    turns: &[crate::durable::reading::TurnReadingProvenance],
-    canonical: &[crate::message::types::MessageBlock],
-    projections: &[crate::durable::projection::ProjectionCheckpoint],
+    turns: &[rustx_session::reading::TurnReadingProvenance],
+    canonical: &[rustx_transcript::message::types::MessageBlock],
+    projections: &[rustx_session::projection::ProjectionCheckpoint],
 ) -> Option<ContextOccupancy> {
     let turn = turns.iter().rev().find(|turn| {
         turn.execution

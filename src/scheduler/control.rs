@@ -2,9 +2,9 @@ use super::{
     ScheduleBinding, ScheduleCommand, ScheduleCommandAuthority, ScheduleCommandResult,
     ScheduleContext, ScheduleId, ScheduleList, SchedulePreparation, ScheduleValue, SchedulerStore,
 };
-use crate::durable::{ConversationStore, SqliteConversationStore};
 use crate::runtime::identity::{AttemptId, MessageId};
 use crate::runtime::inbound::ConversationInboundMailbox;
+use rustx_session::Session;
 use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,9 +21,9 @@ struct BoundControl {
 }
 
 struct ControlInner {
-    conversation: Arc<SqliteConversationStore>,
+    conversation: Arc<Session>,
     mailbox: ConversationInboundMailbox,
-    clock: Arc<dyn crate::runtime::types::RuntimeClock>,
+    clock: Arc<dyn rustx_transcript::runtime::types::RuntimeClock>,
     bound: OnceLock<BoundControl>,
 }
 
@@ -32,9 +32,9 @@ pub(crate) struct ScheduleControl(Arc<ControlInner>);
 
 impl ScheduleControl {
     pub(crate) fn new(
-        conversation: Arc<SqliteConversationStore>,
+        conversation: Arc<Session>,
         mailbox: ConversationInboundMailbox,
-        clock: Arc<dyn crate::runtime::types::RuntimeClock>,
+        clock: Arc<dyn rustx_transcript::runtime::types::RuntimeClock>,
     ) -> Self {
         Self(Arc::new(ControlInner {
             conversation,
@@ -97,7 +97,7 @@ impl ScheduleControl {
         grant: &Mutex<Option<ScheduleHumanGrant>>,
         command: &ScheduleCommand,
         preparation: Option<&crate::runtime::subagent::NativeExecutionContext>,
-        cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+        cancellation: &rustx_transcript::runtime::cancellation::ExecutionCancellation,
     ) -> Result<ScheduleCommandResult, String> {
         let bound = self.bound()?;
         let current = grant

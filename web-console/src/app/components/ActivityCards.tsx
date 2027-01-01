@@ -10,7 +10,7 @@ import { displayText } from '../../locale/translation';
 import { useTranslation } from '../../locale/react';
 import { createPortal } from 'react-dom';
 import { useEffect, useLayoutEffect, useContext, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import type { AgentStatistics, RuntimeClientAgent, MethodResult } from '../../../../protocol/app-server/v108';
+import type { AgentStatistics, ViewAgent, MethodResult } from '../../../../protocol/app-server/v109';
 import type { Observation } from '../../client/session-lifecycle/port';
 import { AppServerClient } from '../../client/app-server';
 import { ArtifactContext } from './Artifact';
@@ -35,7 +35,7 @@ type Controls = { client?: AppServerClient; sessionId?: string };
 const noSubscription = () => () => {};
 
 /** Durable identity is the React key; the selected transcript survives resume. */
-export function AgentCard({ agent, metrics, metricsError, mode = 'chat', visible = true, embedded = false, oneShot = false, onMode, close, ...controls }: { agent: RuntimeClientAgent; metrics?: AgentStatistics; metricsError?: string; mode?: 'chat' | 'trajectory'; visible?: boolean; embedded?: boolean; oneShot?: boolean; onMode?: (mode: 'chat' | 'trajectory') => void; close?: () => void } & Controls) {
+export function AgentCard({ agent, metrics, metricsError, mode = 'chat', visible = true, embedded = false, oneShot = false, onMode, close, ...controls }: { agent: ViewAgent; metrics?: AgentStatistics; metricsError?: string; mode?: 'chat' | 'trajectory'; visible?: boolean; embedded?: boolean; oneShot?: boolean; onMode?: (mode: 'chat' | 'trajectory') => void; close?: () => void } & Controls) {
   const tx = useTranslation();
   const trace = useRef<SubagentTraceHandle>(null);
   const [headerHost, setHeaderHost] = useState<HTMLElement | null>(null);
@@ -161,8 +161,8 @@ export function AgentCard({ agent, metrics, metricsError, mode = 'chat', visible
         uploadPolicy={client.getSnapshot().capabilities?.upload_policy}
         onUpload={(files, operation) => client.upload(sessionId, files, { current: () => client.isAttachmentControlCurrent(sessionId, admission), acknowledged: () => {} }, operation)}
         onReconcile={operation => client.uploadStatus(sessionId, operation)}
-        onSend={(message, attachments, _delivery, acknowledged) => request.run(async (client, target, current) => {
-          await client.request({ method: 'agent/sendMessage', params: { target, agent_id: agent.agent_id, message, attachments: [...attachments] } }, 'agent_message', () => acknowledged?.(), current);
+        onSend={(message, attachments, _delivery, { acknowledged }) => request.run(async (client, target, current) => {
+          await client.request({ method: 'agent/sendMessage', params: { target, agent_id: agent.agent_id, message, attachments: [...attachments] } }, 'agent_message', () => acknowledged(), current);
           if (current()) refreshTranscript(value => value + 1);
         })}
         cancellationAvailable={!interruptRequest.disabled && !unavailable && agent.state !== 'inactive'}

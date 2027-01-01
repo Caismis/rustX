@@ -1,17 +1,23 @@
 //! Explicit, bounded model connectivity check against one saved source revision.
 use super::configuration::settings::SourceTarget;
 use super::session_runtime_manager::SessionRuntimeManager;
-use crate::message::content::TextBlock;
-use crate::message::types::{
-    InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
-};
-use crate::model::catalog::{ModelCatalog, ModelRef};
-use crate::model::invocation::{ModelBindingRegistry, ModelSelection};
-use crate::model::{ModelEvent, ModelInputMessage, ModelRequest, ModelStreamItem};
-use crate::runtime::CancellationSignal;
 use crate::runtime::identity::MessageId;
 use futures_util::StreamExt;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
+    InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
+};
+use rustx_transcript::runtime::cancellation::CancellationSignal;
 use serde::{Deserialize, Serialize};
+use {crate::model::catalog::ModelCatalog, rustx_declarations::model::catalog::ModelRef};
+use {
+    crate::model::invocation::ModelBindingRegistry,
+    rustx_declarations::model::session::ModelSelection,
+};
+use {
+    rustx_model::event::ModelEvent, rustx_model::input::ModelInputMessage,
+    rustx_model::stream::ModelStreamItem, rustx_model::types::ModelRequest,
+};
 
 /// Both source revisions shown to the user when they requested a test.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -76,10 +82,10 @@ impl SessionRuntimeManager {
             }
             let request = ModelRequest {
                 prompt_fallback_authorization:
-                    crate::model::types::PromptFallbackAuthorization::default(),
+                    rustx_model::types::PromptFallbackAuthorization::default(),
                 response_schema: None,
                 response_byte_limit: Some(256 * 1024),
-                images: crate::model::images::ResolvedImages::new(),
+                images: rustx_model::images::ResolvedImages::new(),
                 invocation: config,
                 messages: vec![ModelInputMessage::Canonical(MessageBlock::User(
                     UserMessageBlock {

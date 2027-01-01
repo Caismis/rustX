@@ -1,5 +1,5 @@
 import { materializeSource } from '../../../protocol/app-server/source-observation';
-import type { AttachmentTarget, RuntimeClientCheckpoint, SourceTarget } from '../../../protocol/app-server/v108';
+import type { AttachmentTarget, ViewCheckpoint, SourceTarget } from '../../../protocol/app-server/v109';
 import { ViewSubscription } from '../../../protocol/app-server/observation';
 import { checkpointSnapshot } from '../../../protocol/app-server/projection';
 import { materializeEffective } from '../../../protocol/app-server/effective-observation';
@@ -48,7 +48,7 @@ export async function followRoot(remote: AppServerHost, target: AttachmentTarget
     notifications: 0, notificationMs: 0, installCalls: 0, installMs: 0,
     settlements: 0, lastSettlementAt: 0, maxTranscriptEntries: 0, maxMessageDescriptors: 0,
   } : undefined;
-  const install = (view: RuntimeClientCheckpoint) => {
+  const install = (view: ViewCheckpoint) => {
     const started = profile ? performance.now() : undefined;
     try {
       snapshot = checkpointSnapshot(view);

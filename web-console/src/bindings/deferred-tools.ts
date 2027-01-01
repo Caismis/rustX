@@ -1,15 +1,15 @@
-import type { RuntimeClientMessageDescriptor, RuntimeClientTranscriptEntry, RuntimeClientTranscriptPage } from '../../../protocol/app-server/v108';
+import type { ViewMessageDescriptor, ViewTranscriptEntry, ViewTranscriptPage } from '../../../protocol/app-server/v109';
 import { messageDescriptor } from '../../../protocol/app-server/message-descriptor';
 import { canonicalLocatorKey } from '../../../protocol/app-server/content-identity';
 
 /** Frozen history keeps its own native cut; live typed heads supersede its cache. */
 export function deferredToolDescriptors(
-  current: readonly RuntimeClientMessageDescriptor[],
-  page: RuntimeClientTranscriptPage,
-  loaded: readonly RuntimeClientTranscriptEntry[],
+  current: readonly ViewMessageDescriptor[],
+  page: ViewTranscriptPage,
+  loaded: readonly ViewTranscriptEntry[],
   historical: boolean,
-): RuntimeClientMessageDescriptor[] {
-  const rows = new Map<string,RuntimeClientMessageDescriptor>();
+): ViewMessageDescriptor[] {
+  const rows = new Map<string,ViewMessageDescriptor>();
   for(const item of page.deferred_entries ?? []) {
     const descriptor = messageDescriptor(item.value);
     if(descriptor)rows.set(canonicalLocatorKey(descriptor.locator),descriptor);

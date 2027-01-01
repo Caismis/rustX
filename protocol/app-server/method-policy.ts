@@ -21,7 +21,7 @@
  *
  * Pure and browser-safe: generated types only.
  */
-import type { Request1 } from './v108.ts';
+import type { Request1 } from './v109.ts';
 
 export type MethodName = Request1['method'];
 export type MethodEffect = 'read' | 'side_effecting' | 'connection_local';
@@ -200,15 +200,16 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   'session/nodeValueRead': { effect: 'read' },
   'session/nodeOriginHistory': { effect: 'read' },
   'session/boundaries': { effect: 'read' },
-  'session/messageBoundary': { effect: 'read' },
   'session/messageVersions': { effect: 'read' },
   'thread/fork': { effect: 'side_effecting', unbounded: true },
+  'session/submitBranch': { effect: 'side_effecting', unbounded: true },
+  'session/branchReceipt': { effect: 'read' },
+  'session/forkReceipt': { effect: 'read' },
   'session/branch': { effect: 'side_effecting', unbounded: true },
   'session/deletePreview': { effect: 'read' },
   'session/delete': { effect: 'side_effecting' },
   'session/recoverDeletion': { effect: 'side_effecting' },
   'thread/resume': { effect: 'side_effecting', lane: 'attachment', unbounded: true },
-  'session/submissionIntent': { effect: 'side_effecting', lane: 'control' },
   'session/retryInitialization': { effect: 'side_effecting', lane: 'control' },
   'session/detach': { effect: 'side_effecting', lane: 'control' },
   'session/checkpoint': { effect: 'read' },

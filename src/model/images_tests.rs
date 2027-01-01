@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::model::images::*;
+use rustx_model::images::*;
 
 fn png(width: u32, height: u32) -> Vec<u8> {
     let mut bytes = Vec::new();
@@ -16,12 +16,15 @@ fn png(width: u32, height: u32) -> Vec<u8> {
 
 #[test]
 fn managed_jpeg_is_projected_to_a_single_frozen_png_for_every_adapter() {
-    use crate::message::{
-        content::ImageReference,
-        types::{MessageBlock, UserContentBlock},
-    };
-    use crate::model::{ModelInputMessage, ModelProtocol, catalog::Modality};
     use rustx_identity::ArtifactId;
+    use {
+        rustx_declarations::model::protocol::ModelProtocol, rustx_model::capabilities::Modality,
+        rustx_model::input::ModelInputMessage,
+    };
+    use {
+        rustx_transcript::message::content::ImageReference,
+        rustx_transcript::message::types::{MessageBlock, UserContentBlock},
+    };
 
     let mut source = Vec::new();
     image::codecs::jpeg::JpegEncoder::new(&mut source)
@@ -75,20 +78,21 @@ fn managed_jpeg_is_projected_to_a_single_frozen_png_for_every_adapter() {
                 height: 1
             }
         );
-        let prepared =
-            crate::model::adapter::validation::prepare_request(request, protocol).unwrap();
+        let prepared = rustx_host::adapter::validation::prepare_request(request, protocol).unwrap();
         assert!(prepared.input().images[&id].shares_owner(&frozen));
     }
 }
 
 #[test]
 fn image_occurrences_pay_each_route_dimension_and_only_selected_bindings_survive() {
-    use crate::message::{
-        content::ImageReference,
-        types::{MessageBlock, UserContentBlock},
-    };
-    use crate::model::{ModelInputMessage, ModelProtocol};
     use rustx_identity::ArtifactId;
+    use {
+        rustx_declarations::model::protocol::ModelProtocol, rustx_model::input::ModelInputMessage,
+    };
+    use {
+        rustx_transcript::message::content::ImageReference,
+        rustx_transcript::message::types::{MessageBlock, UserContentBlock},
+    };
     let mut request = crate::scripted_suites::common::simple_request(
         ModelProtocol::OpenAiResponses,
         "test",
@@ -170,9 +174,9 @@ fn image_occurrences_pay_each_route_dimension_and_only_selected_bindings_survive
 
 #[test]
 fn managed_snapshot_survives_source_deletion_and_text_projection_keeps_correlation() {
-    use crate::message::{content::ImageReference, types::*};
-    use crate::tools::types::*;
     use rustx_identity::*;
+    use rustx_transcript::tools::types::*;
+    use {rustx_transcript::message::content::ImageReference, rustx_transcript::message::types::*};
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("source.png");
     let bytes = png(1, 1);
@@ -202,7 +206,7 @@ fn managed_snapshot_survives_source_deletion_and_text_projection_keeps_correlati
             artifact_id: id.clone(),
             alt: None,
         }));
-    let mut messages = vec![crate::model::input::ModelInputMessage::canonical(
+    let mut messages = vec![rustx_model::input::ModelInputMessage::canonical(
         MessageBlock::Tool(ToolMessageBlock {
             occurrence: ToolCallOccurrenceRef::new(
                 MessageId::new("assistant"),
@@ -220,8 +224,7 @@ fn managed_snapshot_survives_source_deletion_and_text_projection_keeps_correlati
         ..Default::default()
     }
     .model_input();
-    let crate::model::projected::ModelMessageView::User(content) = summary.messages[0].view()
-    else {
+    let rustx_model::projected::ModelMessageView::User(content) = summary.messages[0].view() else {
         panic!("summary input")
     };
     assert!(
@@ -238,19 +241,19 @@ fn managed_snapshot_survives_source_deletion_and_text_projection_keeps_correlati
     })
     .unwrap();
     assert_eq!(resolved[&id].as_bytes(), bytes);
-    let [crate::model::input::ModelInputMessage::Canonical(MessageBlock::Tool(kept))] =
+    let [rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Tool(kept))] =
         messages.as_slice()
     else {
         panic!("one canonical tool result");
     };
-    let [crate::model::input::ModelInputMessage::Canonical(MessageBlock::Tool(original))] =
+    let [rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Tool(original))] =
         canonical.as_slice()
     else {
         panic!("one canonical tool result");
     };
     assert!(Arc::ptr_eq(&kept.result, &original.result));
     omit_images(&mut messages);
-    let crate::model::input::ModelInputMessage::Canonical(MessageBlock::Tool(projected)) =
+    let rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Tool(projected)) =
         &messages[0]
     else {
         panic!()
@@ -264,6 +267,6 @@ fn managed_snapshot_survives_source_deletion_and_text_projection_keeps_correlati
             .contains("image omitted from this request")
     );
     assert!(
-        matches!(&canonical[0], crate::model::input::ModelInputMessage::Canonical(MessageBlock::Tool(tool)) if matches!(tool.result.content[0], ToolResultContent::Image(_)))
+        matches!(&canonical[0], rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Tool(tool)) if matches!(tool.result.content[0], ToolResultContent::Image(_)))
     );
 }

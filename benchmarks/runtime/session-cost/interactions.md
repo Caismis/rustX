@@ -7,7 +7,7 @@ callback ID and recover a committed answer by tool occurrence.
 | --- | --- | --- |
 | Conversation and Interaction ID | `item/interaction/valueRead` selects the immutable request through the current root or child route. | The coordinator must still own the request. A display checkpoint can expire independently. |
 | JSON-RPC callback ID | The subscriber replies once to that delivery. A late resolution can retire only that ID. | Disconnect, replacement or resolution retires the delivery. The server offers still-live requests to a new subscriber. |
-| Original tool occurrence | [Native wait](../../../src/runtime/interaction.rs) and [SQLite transaction](../../../crates/rustx-durable/src/sqlite/wait.rs) commit the questionnaire decision and task state together. | Re-entering the same executable occurrence can consume the committed answer. An approval audit cannot restart an effect. |
+| Original tool occurrence | [Native wait](../../../src/runtime/interaction.rs) and [SQLite transaction](https://github.com/Caismis/rustX/blob/3a113c37c0440be6462c20708b6bb1dde6f42c93/crates/rustx-durable/src/sqlite/wait.rs) commit the questionnaire decision and task state together. | Re-entering the same executable occurrence can consume the committed answer. An approval audit cannot restart an effect. |
 
 [Roam](https://github.com/earendil-works/pi/blob/d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb/apps/roam/src/things/request-store.ts#L249)
 stores the question under a request ID. Its

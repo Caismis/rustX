@@ -55,7 +55,7 @@ Management resolves existing product identity without creating missing state.
 `confined()` still rejects escapes and symlinks below that root; it does not
 canonicalize arbitrary caller-authored private paths into authority.
 
-`SubagentSpawnPlan` retains `ProductRoot`. Child IPC version 28 carries its canonical
+`SubagentSpawnPlan` retains `ProductRoot`. Child IPC version 48 carries its canonical
 root, the child Conversation identity, and a validated incarnation name. It carries
 no second absolute runtime root. The child derives
 `subagents/<ConversationId>/<incarnation>/` and requires that exact private
@@ -128,11 +128,10 @@ unrelated ordinary execution continues. Preview callers must drop the snapshot
 before awaiting human confirmation. A later operation reacquires and compares
 the semantic token under fresh authority; #255 owns that product workflow.
 
-`ConversationStore` contains only backend-independent durable semantic operations.
-It returns no local OS lifecycle authority. Concrete `SqliteConversationStore`
-retains its composed access internally to exclude individual ownership-sensitive
-transactions. Synchronization wraps durable operations, rather than being
-supplied by them.
+The controller acquires a shared allocation lease for an active conversation.
+`Session` retains its access for transactions that depend on ownership.
+Independent access must establish that the allocation is still live.
+Deletion requires exclusive access before reclaiming those files.
 
 A live product controlling A can call `DeletionTargetSnapshot::inspect` (the
 native preflight behind App Server `session/deletePreview`) for either A or B
@@ -227,7 +226,7 @@ malformed/cyclic metadata and stale-inspection regressions remain. The revised e
 
 | Contract | Exact regression |
 | --- | --- |
-| Real live product A completes work while B inspection is retained; A inspection succeeds and destructive exclusion blocks | `active_session_a_executes_while_historical_b_preflight_retains_authority` (real provider emulator, Runtime Client, native product) |
+| Real live product A completes work while B inspection is retained; A inspection succeeds and destructive exclusion blocks | `active_session_a_executes_while_historical_b_preflight_retains_authority` (real provider emulator, session view, native product) |
 | Target child blocks; unrelated child does not | `deletion_target_child_access_blocks_but_unrelated_child_access_does_not` |
 | Target inspection blocks; stale marker reused | `deletion_live_inspection_blocks_and_stale_marker_is_reusable` |
 | Cross-process access/destructive conflict, SIGKILL release, aliases, distinct roots | `cross_process_target_conflicts_aliases_death_and_independent_roots` (**real subprocess**) |

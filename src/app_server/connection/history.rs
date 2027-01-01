@@ -6,14 +6,16 @@
 use super::AppServerConnection;
 use crate::app_server::protocol::{ErrorData, Method, MethodResult, RpcError};
 use crate::app_server::rpc_error::{client_error, domain, manager_error, session_error};
-use crate::durable::observation::ObservationReadCut;
-use crate::durable::reading::ConversationWindowAt as At;
-use crate::durable::{ConversationStore, ObservationStore, SqliteConversationStore};
 use crate::local_runtime::session::{SessionId, SessionNodeId};
 use crate::local_runtime::session_controller::TraceFilter;
 use crate::observation::cut::ViewSources;
-use crate::runtime_client::history_observation;
-use crate::runtime_client::types::RuntimeClientError;
+use crate::session_view::history_observation;
+use crate::session_view::types::ViewError;
+use rustx_session::SessionReader;
+use rustx_session::observation::ObservationReadCut;
+use rustx_session::reading::ConversationWindowAt as At;
+
+use crate::session_view::history_observation::HistoryDemand;
 
 impl AppServerConnection {
     #[allow(clippy::too_many_lines)]
@@ -27,31 +29,6 @@ impl AppServerConnection {
             None
         };
         match method {
-            Method::SessionMessageBoundary {
-                session_id,
-                node_id,
-                boundary,
-            } => {
-                use crate::observation::content::CanonicalContentLocator;
-                let valid = match &boundary {
-                    CanonicalContentLocator::ByWorkflowDelivery { .. } => false,
-                    CanonicalContentLocator::ByMessageId { message_id } => {
-                        message_id.as_str().len() <= 256
-                    }
-                    CanonicalContentLocator::ByLedgerPosition { position } => {
-                        (1..=9_007_199_254_740_991).contains(position)
-                    }
-                };
-                if !valid {
-                    return Err(domain(ErrorData::InvalidParams));
-                }
-                let boundary = self
-                    .sessions
-                    .message_boundary(&session_id, node_id, boundary)
-                    .await
-                    .map_err(session_error)?;
-                Ok(MethodResult::SessionMessageBoundary { boundary })
-            }
             Method::SessionMessageVersions {
                 session_id,
                 node_id,
@@ -79,21 +56,29 @@ impl AppServerConnection {
                 {
                     return Err(domain(ErrorData::InvalidParams));
                 }
-                let (node, upper) = self.history_bound(&session_id, node_id.as_ref()).await?;
+                let (node, upper) = self
+                    .history_bound(&session_id, node_id.as_ref(), HistoryDemand::Cut)
+                    .await?;
                 let (_, page) = self
                     .sessions
-                    .read_history(&session_id, &node, move |store| {
-                        store.observation_turns(
-                            upper.as_ref().map(|bound| &bound.cut.read),
-                            offset.map(|value| value as u64),
-                            limit,
-                        )
-                    })
+                    .read_history(
+                        self.history_reader.clone(),
+                        &session_id,
+                        &node,
+                        move |store| {
+                            store.observation_turns(
+                                upper.as_ref().map(|bound| &bound.cut.read),
+                                offset.map(|value| value as u64),
+                                limit,
+                            )
+                        },
+                    )
                     .await
                     .map_err(session_error)?;
                 Ok(MethodResult::ConversationTurns { page })
             }
             Method::SessionHistory {
+                statistics,
                 session_id,
                 node_id,
                 at,
@@ -102,7 +87,24 @@ impl AppServerConnection {
                 if limit == 0 || limit > 32 {
                     return Err(domain(ErrorData::InvalidParams));
                 }
-                let (node_id, upper) = self.history_bound(&session_id, node_id.as_ref()).await?;
+                let demand = if matches!(at, At::Latest) {
+                    HistoryDemand::Latest(limit)
+                } else {
+                    HistoryDemand::Cut
+                };
+                let (node_id, upper) = self
+                    .history_bound(&session_id, node_id.as_ref(), demand)
+                    .await?;
+                if matches!(at, At::Latest)
+                    && let Some(window) = upper
+                        .as_ref()
+                        .and_then(|bound| bound.latest(limit, statistics))
+                {
+                    return Ok(MethodResult::SessionHistory {
+                        conversation_id: window.cut.conversation_id.clone(),
+                        window,
+                    });
+                }
                 let initial = matches!(at, At::Latest | At::Message { cut: None, .. });
                 let statuses = upper
                     .as_ref()
@@ -111,14 +113,20 @@ impl AppServerConnection {
                 let at = history_anchor(at, upper.map(|history| history.cut))?;
                 let (conversation_id, window) = self
                     .sessions
-                    .read_history(&session_id, &node_id, move |store| {
-                        let mut window = history_observation::window(store, &at, limit)?;
-                        if let Some(statuses) = statuses {
-                            window.statuses = crate::observation::capture::Capture::new(0)
-                                .page("statuses", &statuses);
-                        }
-                        Ok(window)
-                    })
+                    .read_history(
+                        self.history_reader.clone(),
+                        &session_id,
+                        &node_id,
+                        move |store| {
+                            let mut window =
+                                history_observation::window(store, &at, limit, statistics)?;
+                            if let Some(statuses) = statuses {
+                                window.statuses = crate::observation::capture::Capture::new(0)
+                                    .page("statuses", &statuses);
+                            }
+                            Ok(window)
+                        },
+                    )
                     .await
                     .map_err(session_error)?;
                 Ok(MethodResult::SessionHistory {
@@ -139,7 +147,7 @@ impl AppServerConnection {
                 limit,
                 query: _,
             } => {
-                if limit == 0 || limit > crate::runtime_client::trace::TRACE_PAGE_LIMIT {
+                if limit == 0 || limit > crate::session_view::trace::TRACE_PAGE_LIMIT {
                     return Err(domain(ErrorData::InvalidParams));
                 }
                 let (conversation_id, page) = self
@@ -163,7 +171,7 @@ impl AppServerConnection {
                         &session_id,
                         Some(&node_id),
                         None,
-                        crate::runtime_client::trace::TRACE_PAGE_LIMIT,
+                        crate::session_view::trace::TRACE_PAGE_LIMIT,
                         Some(TraceFilter::Tool(locator)),
                     )
                     .await
@@ -172,12 +180,10 @@ impl AppServerConnection {
                     page.records
                         .last()
                         .map(|record| record.id.clone())
-                        .map(
-                            |record_id| crate::runtime_client::trace::TraceToolLocation {
-                                record_id,
-                                page,
-                            },
-                        );
+                        .map(|record_id| crate::session_view::trace::TraceToolLocation {
+                            record_id,
+                            page,
+                        });
                 Ok(MethodResult::TraceToolLocation { location })
             }
             Method::SessionTraceHistoryDetail {
@@ -202,13 +208,13 @@ impl AppServerConnection {
                 let (conversation_id, page) = self
                     .sessions
                     .read_trace_observation(
-                        self.trace_reader.clone(),
+                        self.history_reader.clone(),
                         &session_id,
                         node_id.as_ref(),
                         true,
                         move |store| {
-                            let cut = crate::runtime_client::trace_observation::history_cut(store)?;
-                            crate::runtime_client::trace_observation::history_detail(
+                            let cut = crate::session_view::trace_observation::history_cut(store)?;
+                            crate::session_view::trace_observation::history_detail(
                                 store, &cut, &record_id,
                             )
                         },
@@ -236,9 +242,9 @@ impl AppServerConnection {
                         &session_id,
                         node_id.as_ref(),
                         &cut,
-                        crate::runtime_client::trace_observation::needs_predecessor(&collection),
+                        crate::session_view::trace_observation::needs_predecessor(&collection),
                         move |store, store_cut| {
-                            crate::runtime_client::trace_observation::history_page(
+                            crate::session_view::trace_observation::history_page(
                                 store,
                                 store_cut,
                                 &collection,
@@ -274,9 +280,9 @@ impl AppServerConnection {
                         &session_id,
                         node_id.as_ref(),
                         &cut,
-                        crate::runtime_client::trace_observation::needs_predecessor(&collection),
+                        crate::session_view::trace_observation::needs_predecessor(&collection),
                         move |store, store_cut| {
-                            crate::runtime_client::trace_observation::history_value_read(
+                            crate::session_view::trace_observation::history_value_read(
                                 store,
                                 store_cut,
                                 &collection,
@@ -306,13 +312,11 @@ impl AppServerConnection {
                         &cut,
                         false,
                         move |store, cut| {
-                            let source = cut
-                                .source_cut
-                                .as_ref()
-                                .ok_or(RuntimeClientError::ReadCutExpired)?;
+                            let source =
+                                cut.source_cut.as_ref().ok_or(ViewError::ReadCutExpired)?;
                             store
                                 .content_read_at(&content_ref, source, offset, max_bytes)
-                                .map_err(RuntimeClientError::content_read_error)
+                                .map_err(ViewError::content_read_error)
                         },
                     )
                     .await?;
@@ -344,7 +348,7 @@ impl AppServerConnection {
                         &cut,
                         false,
                         move |store, store_cut| {
-                            crate::runtime_client::trace_observation::history_workflow_node(
+                            crate::session_view::trace_observation::history_workflow_node(
                                 store, store_cut, &instance,
                             )
                         },
@@ -392,7 +396,7 @@ impl AppServerConnection {
                     .read_entry(&session_id, node_id.as_ref(), move |store, upper| {
                         store
                             .content_read_entry(&cut, upper, &content_ref, offset, max_bytes)
-                            .map_err(RuntimeClientError::content_read_error)
+                            .map_err(ViewError::content_read_error)
                     })
                     .await?;
                 Ok(MethodResult::ContentChunk { chunk })
@@ -459,9 +463,33 @@ impl AppServerConnection {
                 session_id,
                 node_id,
             } => {
+                let (node, conversation) = self
+                    .sessions
+                    .history_target(&session_id, node_id.as_ref())
+                    .await
+                    .map_err(session_error)?;
+                // Statistics have their own durable frontier even while a runtime loads.
+                let upper = match self
+                    .published_history(conversation, HistoryDemand::Statistics)
+                    .await
+                {
+                    Err(error) if error.data == Some(ErrorData::StaleRuntime) => None,
+                    result => result?,
+                };
+                if let Some(history) = upper
+                    && history.transcript.source_cut.as_ref() == Some(&history.cut)
+                    && let Some(statistics) = history.transcript.statistics.owned()
+                {
+                    return Ok(MethodResult::SessionStatistics {
+                        conversation_id: history.cut.read.conversation_id.clone(),
+                        statistics,
+                        occupancy: history.context.occupancy.clone(),
+                        read_cut: ViewSources::history(history.cut),
+                    });
+                }
                 let reading = self
                     .sessions
-                    .read_statistics(&session_id, node_id.as_ref())
+                    .read_statistics(self.history_reader.clone(), &session_id, Some(&node))
                     .await
                     .map_err(session_error)?
                     .map_err(client_error)?;
@@ -501,7 +529,11 @@ impl AppServerConnection {
                     .await
                     .map_err(session_error)?;
                 let (_, upper) = self
-                    .history_bound(&origin.source_session, Some(&origin.source_node))
+                    .history_bound(
+                        &origin.source_session,
+                        Some(&origin.source_node),
+                        HistoryDemand::Cut,
+                    )
                     .await?;
                 let at = history_anchor(
                     At::Canonical {
@@ -512,9 +544,12 @@ impl AppServerConnection {
                 )?;
                 let (conversation_id, window) = self
                     .sessions
-                    .read_history(&origin.source_session, &origin.source_node, move |store| {
-                        history_observation::window(store, &at, limit)
-                    })
+                    .read_history(
+                        self.history_reader.clone(),
+                        &origin.source_session,
+                        &origin.source_node,
+                        move |store| history_observation::window(store, &at, limit, false),
+                    )
                     .await
                     .map_err(session_error)?;
                 Ok(MethodResult::SessionHistory {
@@ -530,18 +565,17 @@ impl AppServerConnection {
         &self,
         session: &SessionId,
         node: Option<&SessionNodeId>,
-        read: impl FnOnce(
-            &SqliteConversationStore,
-            Option<&ObservationReadCut>,
-        ) -> Result<T, RuntimeClientError>
+        read: impl FnOnce(&SessionReader, Option<&ObservationReadCut>) -> Result<T, ViewError>
         + Send
         + 'static,
     ) -> Result<T, RpcError> {
-        let (node, upper) = self.history_bound(session, node).await?;
+        let (node, upper) = self
+            .history_bound(session, node, HistoryDemand::Cut)
+            .await?;
         let (_, result) = self
             .sessions
             .read_trace_observation(
-                self.trace_reader.clone(),
+                self.history_reader.clone(),
                 session,
                 Some(&node),
                 false,
@@ -558,7 +592,7 @@ impl AppServerConnection {
         node: Option<&SessionNodeId>,
         cut: &ViewSources,
         needs_predecessor: bool,
-        read: impl FnOnce(&dyn ConversationStore, &ViewSources) -> Result<T, RuntimeClientError>
+        read: impl FnOnce(&rustx_session::SessionReader, &ViewSources) -> Result<T, ViewError>
         + Send
         + 'static,
     ) -> Result<T, RpcError> {
@@ -566,7 +600,7 @@ impl AppServerConnection {
         let (_, result) = self
             .sessions
             .read_trace_observation(
-                self.trace_reader.clone(),
+                self.history_reader.clone(),
                 &session,
                 Some(&node),
                 needs_predecessor,
@@ -615,18 +649,29 @@ impl AppServerConnection {
         &self,
         session: &SessionId,
         node: Option<&SessionNodeId>,
+        demand: HistoryDemand,
     ) -> Result<(SessionNodeId, Option<history_observation::PublishedHistory>), RpcError> {
         let (selected, conversation) = self
             .sessions
             .history_target(session, node)
             .await
             .map_err(session_error)?;
+        Ok((
+            selected,
+            self.published_history(conversation, demand).await?,
+        ))
+    }
+
+    async fn published_history(
+        &self,
+        conversation: crate::runtime::identity::ConversationId,
+        demand: HistoryDemand,
+    ) -> Result<Option<history_observation::PublishedHistory>, RpcError> {
         let manager = self.host.manager().clone();
-        let upper = tokio::task::spawn_blocking(move || manager.published_history(&conversation))
+        tokio::task::spawn_blocking(move || manager.published_history(&conversation, demand))
             .await
             .map_err(|_| domain(ErrorData::OperationFailed))?
-            .map_err(manager_error)?;
-        Ok((selected, upper))
+            .map_err(manager_error)
     }
 
     async fn resolve_history_run_snapshot(
@@ -634,7 +679,7 @@ impl AppServerConnection {
         session_id: &SessionId,
         node_id: Option<&SessionNodeId>,
         cut: ViewSources,
-        run_id: crate::runtime::workflow::WorkflowRunId,
+        run_id: rustx_transcript::runtime::workflow::WorkflowRunId,
     ) -> Result<
         Option<(
             crate::runtime::workflow::WorkflowRunSnapshotHeader,
@@ -645,7 +690,7 @@ impl AppServerConnection {
         let header_run = run_id.clone();
         let Some(db_header) = self
             .read_history_field(session_id, node_id, &cut, false, move |store, store_cut| {
-                crate::runtime_client::trace_observation::history_workflow_run_snapshot_header(
+                crate::session_view::trace_observation::history_workflow_run_snapshot_header(
                     store,
                     store_cut,
                     &header_run,
@@ -663,7 +708,7 @@ impl AppServerConnection {
         }
         let Some((header, document)) = self
             .read_history_field(session_id, node_id, &cut, false, move |store, store_cut| {
-                crate::runtime_client::trace_observation::history_workflow_run_snapshot_document(
+                crate::session_view::trace_observation::history_workflow_run_snapshot_document(
                     store, store_cut, &run_id,
                 )
             })
@@ -678,18 +723,18 @@ impl AppServerConnection {
 }
 
 fn entry_source(
-    store: &SqliteConversationStore,
-    cut: &crate::durable::reading::EntryReadCut,
+    store: &SessionReader,
+    cut: &rustx_session::reading::EntryReadCut,
     upper: Option<&ObservationReadCut>,
-) -> Result<ViewSources, RuntimeClientError> {
+) -> Result<ViewSources, ViewError> {
     store
         .observation_entry_cut(cut, upper)
         .map(ViewSources::history)
-        .map_err(RuntimeClientError::observation_store_error)
+        .map_err(ViewError::observation_store_error)
 }
 
 fn validate_content_read(
-    reference: &crate::observation::content::ContentRef,
+    reference: &rustx_observation::content::ContentRef,
     offset: u64,
     max_bytes: u32,
 ) -> Result<(), RpcError> {
@@ -698,7 +743,7 @@ fn validate_content_read(
         || max_bytes > 65_536
         || matches!(
             reference.source,
-            crate::observation::content::ContentSource::LivePublicationPrefix { .. }
+            rustx_observation::content::ContentSource::LivePublicationPrefix { .. }
         )
     {
         return Err(domain(ErrorData::InvalidParams));
@@ -707,7 +752,7 @@ fn validate_content_read(
 }
 
 fn history_anchor(mut at: At, upper: Option<ObservationReadCut>) -> Result<At, RpcError> {
-    use crate::observation::content::CanonicalContentLocator;
+    use rustx_observation::content::CanonicalContentLocator;
     if let At::Canonical {
         locator: CanonicalContentLocator::ByMessageId { message_id },
         ..
@@ -725,7 +770,7 @@ fn history_anchor(mut at: At, upper: Option<ObservationReadCut>) -> Result<At, R
                 .checked_add(1)
                 .ok_or_else(|| domain(ErrorData::ReadCutExpired))?;
             return Ok(At::Older {
-                before: crate::durable::TranscriptCursor::new(before),
+                before: rustx_transcript::durable::canonical::TranscriptCursor::new(before),
                 cut: Some(bound.read),
             });
         }

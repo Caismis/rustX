@@ -104,7 +104,7 @@ it('an authoritatively attached destination commits synchronously and supersedes
   expect(subscription.params.target).toEqual(target);
   expect(subscription.params.after_cursor).toBe(f.server.client.getSnapshot().views.C.checkpoint?.cursor);
   expect(controlCurrent()).toBe(false);
-  await expect(f.server.client.send('C', 'not before the subscription receipt')).rejects.toThrow();
+  await f.server.client.send('C','direct Send before the subscription receipt');
   f.server.reply(subscription);
   await f.server.client.waitForAttachment('C', () => true);
   expect(controlCurrent()).toBe(true);
@@ -112,7 +112,7 @@ it('an authoritatively attached destination commits synchronously and supersedes
   expect(f.server.requests.filter(row => row.request.method === 'session/checkpoint')).toHaveLength(checkpointCount + 1);
   expect(f.server.requests.filter(row => row.request.method === 'session/subscribe')).toHaveLength(subscriptionCount + 1);
   expect(mutations(f.server).filter(request => request.method === 'thread/resume')).toHaveLength(3);
-  expect(mutations(f.server).filter(request => request.method !== 'thread/resume')).toHaveLength(0);
+  expect(mutations(f.server).filter(request => request.method !== 'thread/resume').map(request => request.method)).toEqual(['turn/start']);
 });
 for (const target of [userSettingsTarget, workspaceSettingsTarget('project', 'rustX')]) it(`Settings ${target.kind} opens a page while the selected cold Session continues natively`, async () => {
   const f = await fixture(), controls = f.capture(); f.server.held.add('thread/resume');
@@ -142,7 +142,7 @@ it('drawer dismissal retains the exact selected target but not the right to clos
   expect(f.actor.getSnapshot().context.route).toEqual({ kind: 'session', sessionId: 'C' });
   expect(f.actor.getSnapshot().context.publication).toMatchObject({ intent: pending, sidebar: false });
   expect(f.server.client.target('A')).toBe(original);
-  expect(f.server.requests.filter(row => row.request.method === 'session/submissionIntent' || row.request.method.startsWith('turn/'))).toEqual([]);
+  expect(f.server.requests.filter(row => row.request.method.startsWith('turn/'))).toEqual([]);
 });
 it('a newer selection and explicit cancellation still retire a dismissed cold target owner', async () => {
   for (const next of ['newer', 'cancel'] as const) {
@@ -155,7 +155,7 @@ it('a newer selection and explicit cancellation still retire a dismissed cold ta
     f.server.reply(request); await f.server.client.waitForAttachment('C', () => true); await idle(f.actor);
     expect(f.actor.getSnapshot().context.route).toEqual(next === 'newer' ? { kind: 'session', sessionId: 'B' } : { kind: 'session-draft', sessionId: 'C' });
     expect(f.actor.getSnapshot().context.pending).toBeUndefined();
-    expect(f.server.requests.filter(row => row.request.method === 'session/submissionIntent' || row.request.method.startsWith('turn/'))).toEqual([]);
+    expect(f.server.requests.filter(row => row.request.method.startsWith('turn/'))).toEqual([]);
   }
 });
 
@@ -200,12 +200,12 @@ it.each(['cancel', 'newer Session', 'new authority'] as const)('cold reconnect c
     : outcome === 'newer Session' ? { kind: 'session', sessionId: 'B' } : { kind: 'new-conversation' });
   expect(f.actor.getSnapshot().context.pending).toBeUndefined();
   expect(f.actor.getSnapshot().context.draftSession).toBeUndefined();
-  expect(f.server.requests.filter(row => ['session/submissionIntent', 'turn/start', 'turn/steer', 'turn/interrupt', 'session/detach'].includes(row.request.method))).toEqual([]);
+  expect(f.server.requests.filter(row => ['turn/start', 'turn/steer', 'turn/interrupt', 'session/detach'].includes(row.request.method))).toEqual([]);
 });
 
 it.each(['Settings', 'newer Session', 'newer cold Session'] as const)('first Send retains its creation receipt while %s supersedes route publication', async destination => {
   const f = await fixture(); f.actor.send({ type: 'DRAFT', workspaceId: 'workspace-a' });
-  const startupRequests = () => f.server.requests.filter(row => ['thread/start', 'session/submissionIntent', 'tools/catalog', 'turn/start'].includes(row.request.method));
+  const startupRequests = () => f.server.requests.filter(row => ['thread/start', 'tools/catalog', 'turn/start'].includes(row.request.method));
   expect(startupRequests()).toEqual([]);
   const control = f.actor.getSnapshot().context.control, generation = f.server.client.getSnapshot().generation, binding = String(f.actor.getSnapshot().context.binding);
   const { firstSubmitPort } = await import('../src/app/new-conversation/port');
@@ -219,7 +219,7 @@ it.each(['Settings', 'newer Session', 'newer cold Session'] as const)('first Sen
   });
   const work = firstSubmissions(f.server.client).submit(binding, { workspaceId: 'workspace-a', text: 'Native execution intent', files: [] }, port);
   const request = await f.server.waitFor('thread/start', 1);
-  expect(request.params).toMatchObject({ submission: true, settings: { cwd: '/workspace/A' } });
+  expect(request.params).toMatchObject({ settings: { cwd: '/workspace/A' } });
   if (destination === 'Settings') f.actor.send({ type: 'SETTINGS', destination: { type: 'OPEN', target: userSettingsTarget } });
   else {
     if (destination === 'newer cold Session') f.server.held.add('thread/resume');
@@ -228,6 +228,7 @@ it.each(['Settings', 'newer Session', 'newer cold Session'] as const)('first Sen
   const cold = destination === 'newer cold Session' ? await f.server.waitFor('thread/resume', 3) : undefined;
   f.server.reply(request);
   expect(await work).toBe(destination === 'Settings');
+  if(destination==='Settings') await f.server.waitFor('thread/resume',3);
   const createdAttachments = f.server.requests.filter(row => row.request.method === 'thread/resume' && f.server.sessionForThread(row.request.params.threadId) === 'A-created');
   expect(createdAttachments).toHaveLength(destination === 'Settings' ? 1 : 0);
   if (cold) {
@@ -322,7 +323,7 @@ it.each(['cancel', 'newer Session', 'new authority'] as const)('same-generation 
   expect(f.actor.getSnapshot().context.route).toEqual(outcome === 'cancel' ? { kind: 'session-draft', sessionId: 'C' } : outcome === 'newer Session' ? { kind: 'session', sessionId: 'B' } : { kind: 'new-conversation' });
   expect(f.actor.getSnapshot().context.draftSession).toBeUndefined();
   expect(f.server.requests.filter(row => row.request.method === 'thread/resume' && f.server.sessionForThread(row.request.params.threadId) === 'C')).toHaveLength(1);
-  expect(f.server.requests.filter(row => ['session/submissionIntent', 'turn/start', 'turn/steer', 'turn/interrupt', 'session/detach'].includes(row.request.method))).toEqual([]);
+  expect(f.server.requests.filter(row => ['turn/start', 'turn/steer', 'turn/interrupt', 'session/detach'].includes(row.request.method))).toEqual([]);
 });
 
 
@@ -358,7 +359,7 @@ it.each(['subagents', 'mcp', 'skills', 'hooks'] as const)('a cold selection stay
     expect(context.binding).toBe(binding); expect(context.control).toBe(control);
     expect(saveRoute(context, ['A', 'B', 'C'])).toEqual({ kind: 'new-conversation' });
   }
-  expect(f.server.requests.slice(before).filter(row => ['thread/start', 'thread/resume', 'session/submissionIntent', 'inbound/queue', 'turn/start'].includes(row.request.method))).toEqual([]);
+  expect(f.server.requests.slice(before).filter(row => ['thread/start', 'thread/resume', 'inbound/queue', 'turn/start'].includes(row.request.method))).toEqual([]);
   f.server.reply(pending);
   await f.server.client.waitForAttachment('C', () => true); await idle(f.actor);
   expect(f.actor.getSnapshot().context.route).toEqual({ kind: 'session', sessionId: 'C' });

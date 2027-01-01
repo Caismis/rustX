@@ -2,12 +2,15 @@ mod input;
 
 use rustx_text_edit::EditFailure;
 
-use crate::tools::deadline::ToolProgressCapability;
-use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
 use crate::tools::native::registration::{NativeToolRegistration, native_definition};
 use crate::tools::native::support::{failed_result, success_text};
-use crate::tools::types::ToolInvocationPolicy;
-use crate::tools::types::{ToolExecutionResult, ToolInvocation};
+use rustx_transcript::tools::deadline::ToolProgressCapability;
+use rustx_transcript::tools::types::ToolInvocationPolicy;
+use rustx_transcript::tools::types::{ToolExecutionResult, ToolInvocation};
+use {
+    crate::tools::executor::{ToolExecutionContext, ToolExecutor},
+    rustx_host::tools::ToolExecutionHandle,
+};
 
 use input::EditInput;
 
@@ -17,7 +20,9 @@ pub const NAME: &str = "edit";
 pub(crate) const TOOL_ID: &str = "tool-edit";
 
 #[must_use]
-pub(super) fn definition(policy: ToolInvocationPolicy) -> crate::tools::types::ToolDefinition {
+pub(super) fn definition(
+    policy: ToolInvocationPolicy,
+) -> rustx_transcript::tools::types::ToolDefinition {
     native_definition::<EditInput>(
         TOOL_ID,
         NAME,

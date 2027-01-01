@@ -1,9 +1,9 @@
-import type { CheckpointPageItem, CodeModeChild, RuntimeClientToolOccurrence } from './v108.ts';
+import type { CheckpointPageItem, CodeModeChild, ViewToolOccurrence } from './v109.ts';
 
 export const CODE_MODE_TOOL_ID = 'tool-codemode';
 export const CODE_MODE_PAGE_SIZE = 20;
 
-export function codeModeDomain(occurrence: RuntimeClientToolOccurrence) {
+export function codeModeDomain(occurrence: ViewToolOccurrence) {
   const locator = occurrence.locator;
   if (locator.type === 'by_workflow_delivery') throw new Error('Code Mode requires a message locator.');
   const owner = locator.type === 'by_message_id' ? `message:${locator.message_id}` : `ledger:${locator.position}`;

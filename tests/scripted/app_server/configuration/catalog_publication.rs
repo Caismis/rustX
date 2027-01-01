@@ -6,9 +6,9 @@ use super::*;
 async fn issue459_catalog_publication_keeps_discovery_and_admission_on_one_authority() {
     use crate::local_runtime::configuration::settings::SourceTarget;
     use crate::model::authoring::Profile;
-    use crate::model::catalog::{ModelProfileId, ModelRef};
     use crate::model::session::SessionModelConfig;
     use crate::toml_authoring::AuthoredRequestParams;
+    use rustx_declarations::model::catalog::{ModelProfileId, ModelRef};
     use serde_json::json;
     type Authored<'a> = (&'a str, Option<u32>, serde_json::Value);
     Box::pin(bounded(async {
@@ -20,9 +20,7 @@ async fn issue459_catalog_publication_keeps_discovery_and_admission_on_one_autho
             .manager
             .probe(&fixture.sessions[0].active_conversation_id);
         let host = fixture.manager.configuration_host(&id).unwrap();
-        let (client, _) = host
-            .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-            .unwrap();
+        let client = host.attach().unwrap();
         let authored = fixture
             .manager
             .source_settings(&SourceTarget::User)
@@ -204,7 +202,7 @@ async fn issue459_catalog_publication_keeps_discovery_and_admission_on_one_autho
                     )
                     .await,
                 Err(ModelSelectionError::Model(
-                    crate::runtime::conversation_runtime::ModelUpdateError::Conflict
+                    crate::runtime::driver::ModelUpdateError::Conflict
                 ))
             ));
             assert_eq!(
@@ -249,12 +247,11 @@ async fn issue459_catalog_publication_keeps_discovery_and_admission_on_one_autho
         assert!(matches!(
             fixture.manager.set_model(&id, pinned("creative")).await,
             Err(ModelSelectionError::Model(
-                crate::runtime::conversation_runtime::ModelUpdateError::InvalidConfiguration(..)
+                crate::runtime::driver::ModelUpdateError::InvalidConfiguration(..)
             ))
         ));
         let observed_model =
-            super::super::protocol::read_native_model_result(&client, client.model_get().unwrap())
-                .await;
+            super::super::protocol::read_native_model_result(&client, &client.model_get().unwrap());
         assert_eq!(observed_model, view);
         assert_eq!(runtime.model_view(), view);
 
@@ -386,7 +383,7 @@ async fn issue459_catalog_publication_keeps_discovery_and_admission_on_one_autho
             .0;
         assert_eq!(
             model.effective.as_ref().unwrap().request_params,
-            serde_json::from_value::<crate::model::invocation::RequestParams>(
+            serde_json::from_value::<rustx_declarations::model::request_params::RequestParams>(
                 json!({"temperature": 1.5, "top_p": 0.9})
             )
             .unwrap()
@@ -400,9 +397,9 @@ async fn issue459_catalog_publication_keeps_discovery_and_admission_on_one_autho
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue459_unavailable_selection_survives_reload_and_cold_binding() {
-    use crate::model::catalog::ModelRef;
     use crate::model::session::SessionModelConfig;
-    use crate::runtime::conversation_runtime::InboundAdmissionError;
+    use crate::runtime::driver::InboundAdmissionError;
+    use rustx_declarations::model::catalog::ModelRef;
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(None, 1).await;
         let id = fixture.sessions[0].id.clone();
@@ -498,9 +495,7 @@ async fn issue459_changed_selected_profile_is_staged_and_never_overwrites_select
         fixture.manager.load(&id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
         let host = fixture.manager.configuration_host(&id).unwrap();
-        let (client, _) = host
-            .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-            .unwrap();
+        let client = host.attach().unwrap();
         let authored = issue459_authored_a(&fixture).await;
         let fast = ("fast", json!({"temperature": 1.0}));
         write(
@@ -607,9 +602,7 @@ async fn issue459_selection_racing_catalog_publication_linearizes_on_one_authori
             .manager
             .probe(&fixture.sessions[0].active_conversation_id);
         let host = fixture.manager.configuration_host(&id).unwrap();
-        let (client, _) = host
-            .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-            .unwrap();
+        let client = host.attach().unwrap();
         let authored = issue459_authored_a(&fixture).await;
         let balanced = ("balanced", json!({"temperature": 0.5}));
         let fast = ("fast", json!({"temperature": 1.0}));
@@ -693,7 +686,7 @@ async fn issue459_selection_racing_catalog_publication_linearizes_on_one_authori
                 .set_model(&id, issue459_pinned(Some("fast")))
                 .await,
             Err(ModelSelectionError::Model(
-                crate::runtime::conversation_runtime::ModelUpdateError::InvalidConfiguration(..)
+                crate::runtime::driver::ModelUpdateError::InvalidConfiguration(..)
             ))
         ));
         let model = fixture
@@ -715,10 +708,10 @@ async fn issue459_selection_racing_catalog_publication_linearizes_on_one_authori
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue459_recovery_keeps_the_explicit_summary_policy_explicit() {
-    use crate::model::catalog::ModelRef;
-    use crate::model::invocation::RequestParams;
     use crate::model::session::{AuxiliaryModelPolicy, AuxiliaryModelView, SessionModelConfig};
-    use crate::runtime::conversation_runtime::InboundAdmissionError;
+    use crate::runtime::driver::InboundAdmissionError;
+    use rustx_declarations::model::catalog::ModelRef;
+    use rustx_declarations::model::request_params::RequestParams;
     use serde_json::json;
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(None, 1).await;
@@ -799,9 +792,7 @@ async fn issue459_recovery_keeps_the_explicit_summary_policy_explicit() {
             Err(InboundAdmissionError::ModelUnavailable { .. })
         ));
         let Err(ModelSelectionError::Model(
-            crate::runtime::conversation_runtime::ModelUpdateError::InvalidConfiguration(
-                diagnostic,
-            ),
+            crate::runtime::driver::ModelUpdateError::InvalidConfiguration(diagnostic),
         )) = fixture
             .manager
             .set_model(&id, with_summary(None, summary_on("local/b")))
@@ -822,7 +813,7 @@ async fn issue459_recovery_keeps_the_explicit_summary_policy_explicit() {
                 .set_model_with_recovery(&id, changed, true)
                 .await,
             Err(ModelSelectionError::Model(
-                crate::runtime::conversation_runtime::ModelUpdateError::InvalidConfiguration(..)
+                crate::runtime::driver::ModelUpdateError::InvalidConfiguration(..)
             ))
         ));
         assert_eq!(runtime.model_view(), view);

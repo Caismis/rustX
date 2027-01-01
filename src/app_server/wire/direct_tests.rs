@@ -40,8 +40,9 @@ fn assert_wire<T: Native>(value: &T) {
 #[test]
 fn notification_tag_probe_work() {
     use crate::app_server::protocol::{NotificationMethod, ProtocolMessage};
-    use crate::observation::{
-        content::ContentRef, cut::ContentBinding, transcript::RuntimeClientTranscriptPage,
+    use {
+        crate::observation::cut::ContentBinding,
+        crate::observation::transcript::ViewTranscriptPage, rustx_observation::content::ContentRef,
     };
 
     let template = super::super::schema::fixtures()
@@ -63,7 +64,7 @@ fn notification_tag_probe_work() {
                 12,
                 73,
             ));
-            let page = RuntimeClientTranscriptPage {
+            let page = ViewTranscriptPage {
                 content: (0..count)
                     .map(|index| ContentBinding {
                         source_path: None,
@@ -115,16 +116,19 @@ fn direct_wire_matches_legacy_flattened_envelopes_and_nested_checkpoint() {
         request.id = RequestId::Integer(id);
         assert_wire(&request);
     }
-    let mut checkpoint = crate::runtime_client::projection::RuntimeClientProjection::new(
+    let mut checkpoint = crate::session_view::projection::LiveProjection::new(
         crate::runtime::identity::ConversationId::new("conv_77621431-ad5b-7155-9eca-9f21014c0bc9"),
         Vec::new(),
-        serde_json::from_value(serde_json::json!({"revision":1})).unwrap(),
+        serde_json::from_value::<crate::observation::capability_source::CapabilityView>(
+            serde_json::json!({"revision":1}),
+        )
+        .unwrap(),
         None,
     )
     .checkpoint_candidate()
     .unwrap();
     checkpoint.read_cut.through = u64::MAX;
-    checkpoint.cursor = crate::runtime_client::RuntimeClientCursor::new(u64::MAX);
+    checkpoint.cursor = crate::session_view::ViewCursor::new(u64::MAX);
     assert_wire(&Response::Success(Box::new(protocol::Success {
         jsonrpc: JsonRpcVersion::V2,
         id: RequestId::String("checkpoint".into()),
@@ -133,7 +137,7 @@ fn direct_wire_matches_legacy_flattened_envelopes_and_nested_checkpoint() {
         },
     })));
     let mut bytes = Vec::new();
-    crate::observation::structural_json::to_writer(&mut bytes, &checkpoint).unwrap();
+    rustx_observation::structural_json::to_writer(&mut bytes, &checkpoint).unwrap();
     let view: Value = serde_json::from_slice(&bytes).unwrap();
     for notification in [
         serde_json::json!({"jsonrpc":"2.0","method":"configuration/sourceRepairChanged",
@@ -141,7 +145,7 @@ fn direct_wire_matches_legacy_flattened_envelopes_and_nested_checkpoint() {
         serde_json::json!({"jsonrpc":"2.0","method":"session/view","params":{
             "registration_id":"r", "target": {"session_id":"ses_00000000-0000-7000-8000-000000000001",
                 "conversation_id":"conv_00000000-0000-7000-8000-000000000001",
-                "runtime_incarnation":u64::MAX.to_string(),"attachment_id":"a"},
+                "node_id":"node_00000000-0000-7000-8000-000000000001","runtime_incarnation":u64::MAX.to_string(),"attachment_id":"a"},
                 "view":view}}),
     ] {
         let value: protocol::Notification = serde_json::from_value(notification).unwrap();
@@ -151,7 +155,7 @@ fn direct_wire_matches_legacy_flattened_envelopes_and_nested_checkpoint() {
         serde_json::from_value(serde_json::json!({
             "target": {"session_id":"ses_00000000-0000-7000-8000-000000000001",
                 "conversation_id":"conv_00000000-0000-7000-8000-000000000001",
-                "runtime_incarnation":u64::MAX.to_string(),"attachment_id":"a"},
+                "node_id":"node_00000000-0000-7000-8000-000000000001","runtime_incarnation":u64::MAX.to_string(),"attachment_id":"a"},
             "source":{"kind":"session_file","locator":{"type":"by_message_id","message_id":"m"},
                 "delivery_index":0},"roots":["/workspace"],"read":{"kind":"bytes","max_bytes":65536}
         }))
@@ -177,8 +181,8 @@ fn direct_wire_preserves_exact_native_record_limit_and_errors() {
 struct Direct<'a, T>(&'a T);
 impl<T: Serialize + schemars::JsonSchema> Serialize for Direct<'_, T> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let schema = crate::observation::structural_json::codec::<T>();
-        crate::observation::structural_json::serialize_wire(self.0, &schema, serializer)
+        let schema = rustx_observation::structural_json::codec::<T>();
+        rustx_observation::structural_json::serialize_wire(self.0, &schema, serializer)
     }
 }
 

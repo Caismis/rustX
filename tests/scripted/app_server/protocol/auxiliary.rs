@@ -179,7 +179,7 @@ async fn auxiliary_cancel_runs_while_a_real_store_read_holds_the_connection_on_o
         f.gates[0].wait_entered().await;
         let (entered, observing) = tokio::sync::oneshot::channel();
         let (release, parked) = std::sync::mpsc::channel();
-        crate::durable::sqlite::install_auxiliary_lookup_hook(
+        rustx_session::sqlite::install_auxiliary_lookup_hook(
             "blocked-auxiliary-read".into(),
             Box::new(move || {
                 entered.send(()).unwrap();

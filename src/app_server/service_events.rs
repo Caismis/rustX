@@ -10,16 +10,16 @@ pub(crate) struct Event {
 pub(super) struct Events {
     sender: mpsc::Sender<Event>,
     receiver: tokio::sync::Mutex<mpsc::Receiver<Event>>,
-    pub closed: crate::runtime::CancellationSignal,
+    pub closed: rustx_transcript::runtime::cancellation::CancellationSignal,
     pub overloaded: CancellationToken,
 }
 impl Default for Events {
     fn default() -> Self {
-        Self::new(crate::runtime::CancellationSignal::new())
+        Self::new(rustx_transcript::runtime::cancellation::CancellationSignal::new())
     }
 }
 impl Events {
-    pub fn new(closed: crate::runtime::CancellationSignal) -> Self {
+    pub fn new(closed: rustx_transcript::runtime::cancellation::CancellationSignal) -> Self {
         let (sender, receiver) = mpsc::channel(32);
         Self {
             sender,

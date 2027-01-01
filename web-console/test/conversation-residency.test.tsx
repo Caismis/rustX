@@ -17,7 +17,7 @@ import { modelPreferences, NewSessionModelPreference, selectSessionModel } from 
 import { inputTrigger } from '../src/app/composer/input-trigger';
 import { cfg3Source, cfg3Effective } from './cfg3-data';
 import { Server, snapshot, endpoint } from './fixture';
-import type { CatalogModelView, RuntimeClientSnapshot, SessionModelConfig, SourceSettings } from '../../protocol/app-server/v108';
+import type { CatalogModelView, ViewSnapshot, SessionModelConfig, SourceSettings } from '../../protocol/app-server/v109';
 import { firstSubmissions } from '../src/app/new-conversation/first-submit';
 
 vi.mock('../src/app/agent/AgentComposer', async original => {
@@ -32,7 +32,7 @@ let server: Server;
 beforeEach(() => { localStorage.clear(); server = new Server(); });
 afterEach(() => { cleanup(); server.client.disconnect(); vi.useRealTimers(); });
 const input = () => screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement;
-function live(text = 'first token'): RuntimeClientSnapshot {
+function live(text = 'first token'): ViewSnapshot {
   return { ...snapshot(), transcript: { entries: [], statistics: { turns: '1', steps: '2', completed_responses: '0', model_requests: '1', requests_with_usage: '0', latest_turn: { attempt_id_deferred:false, attempt_id_source:null, attempt_id: 'exact-attempt', started_at: '2026-09-25T00:00:00Z' } } },
     attempt: { attempt_id: 'exact-attempt', phase: { type: 'running' }, turn: 2, in_flight: { message_id: 'exact-message', blocks: [{ type: 'text', block_index: 0, text }] } } };
 }
@@ -76,19 +76,19 @@ function host() {
   return { ...server.workspaceHost, configureWorkspace: async () => ({ kind: 'read' as const, projection: source }), resolveWorkspace: async () => ({ cwd: '/workspace/A' }), classifyLocations: async (paths: string[]) => paths.map(() => ({ authorized: true as const, workspaceId: 'workspace-a' })) };
 }
 function nativeModel() {
-  if(!server.snapshots.get('A')!.model) server.snapshots.set('A',{...server.snapshots.get('A')!,model:{configured:{model:'fixture/root'},effective:{model:'fixture/root'}} as NonNullable<RuntimeClientSnapshot['model']>});
+  if(!server.snapshots.get('A')!.model) server.snapshots.set('A',{...server.snapshots.get('A')!,model:{configured:{model:'fixture/root'},effective:{model:'fixture/root'}} as NonNullable<ViewSnapshot['model']>});
   server.handlers.set('session/models', () => (domainReceipt('model_catalog.models',({ models: [model('fixture/root'), model('fixture/chosen')] }).models??[])));
   server.handlers.set('session/model', () => (domainReceipt('model',[server.snapshots.get('A')!.model!])));
   server.handlers.set('thread/start', request => {
     if (request.method !== 'thread/start') throw Error('wrong method');
     const selection = request.params.settings.model ?? { model: 'fixture/root' };
-    server.snapshots.set('A', { ...snapshot(), model: { configured: selection, effective: { model: selection.model } } as NonNullable<RuntimeClientSnapshot['model']> });
+    server.snapshots.set('A', { ...snapshot(), model: { configured: selection, effective: { model: selection.model } } as NonNullable<ViewSnapshot['model']> });
     return {  thread: threadFor({ id: 'A', active_node: 'node-A', active_conversation_id: 'conversation-A', node_count: 1, created_at: '0', updated_at: '0' }), type: 'session_transition', session: { id: 'A', active_node: 'node-A', active_conversation_id: 'conversation-A', node_count: 1, created_at: '0', updated_at: '0' } };
   });
   server.handlers.set('session/setModel', request => {
     if (request.method !== 'session/setModel') throw Error('wrong request');
     const selection = request.params.config;
-    const value = { configured: selection, effective: { model: selection.model, profile: selection.profile } } as NonNullable<RuntimeClientSnapshot['model']>;
+    const value = { configured: selection, effective: { model: selection.model, profile: selection.profile } } as NonNullable<ViewSnapshot['model']>;
     server.snapshots.set('A', { ...snapshot(), model: value });
     return {type:'model_set',settings_revision:'1'};
   });
@@ -166,7 +166,7 @@ it.each(['/model', 'unrelated prose'])('hero model selection settles the command
 });
 
 it.each([false, true])('a confirmed native model selection seeds the next Session without modifying other Sessions (navigate before acknowledgement=%s)', async navigate => {
-  const projection = { configured: { model: 'fixture/root' }, effective: { model: 'fixture/root' } } as NonNullable<RuntimeClientSnapshot['model']>;
+  const projection = { configured: { model: 'fixture/root' }, effective: { model: 'fixture/root' } } as NonNullable<ViewSnapshot['model']>;
   server.snapshots.set('A', { ...snapshot('A'), model: projection });
   server.snapshots.set('B', { ...snapshot('B'), model: structuredClone(projection) });
   nativeModel();
@@ -258,7 +258,7 @@ it.each(['cancelled', 'failed', 'timed_out', 'limit_exceeded'] as const)('execut
   }
   await act(async () => server.update('A', live('streamed transition')));
   expect(screen.getByText('streamed transition')).toBeTruthy();
-  const terminal: RuntimeClientSnapshot = { ...snapshot(), transcript: { entries: [{ cursor: '1', item: { type: 'attempt_terminal', turn: {attempt_id_source:null, final_message_locator:null,final_message_id_deferred:false,final_message_id_source:null,
+  const terminal: ViewSnapshot = { ...snapshot(), transcript: { entries: [{ cursor: '1', item: { type: 'attempt_terminal', turn: {attempt_id_source:null, final_message_locator:null,final_message_id_deferred:false,final_message_id_source:null,
     conversation_id: 'conversation-A', attempt_id: 'exact-attempt', event_id: 'terminal-event', outcome, control_cursor: '1', message_count: 0, tool_call_count: 0,
     started_at: '2026-09-25T00:00:00Z', ended_at: '2026-09-25T00:00:07Z',
   } } }] } };
@@ -343,16 +343,16 @@ it('cold sessions accept a prompt while initialization is held, then admit it ex
   const opening = await server.waitFor('thread/resume', 1);
   const message = input();
   expect(message.disabled).toBe(false);
-  expect(server.requests.filter(row => row.request.method === 'session/submissionIntent')).toHaveLength(0);
+  expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(0);
   fireEvent.change(message, { target: { value: 'send while connecting' } });
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })));
-  const intent = await server.waitFor('session/submissionIntent', 1);
-  expect(intent.params).toEqual({ session_id: 'A', node_id: 'node-A' });
+  const intent = await server.waitFor('turn/start', 1);
+  expect(intent.params).toMatchObject({target:{ session_id: 'A', node_id: 'node-A' }});
   expect(screen.getByText('send while connecting')).toBeTruthy();
-  expect(document.querySelector('[data-first-submission="attaching"]')?.getAttribute('aria-label')).toBe('Sending…');
-  expect(document.querySelector('[data-first-submission="attaching"]')?.textContent).toBe('');
+  expect(document.querySelector('[data-first-submission="admitting"]')?.getAttribute('aria-label')).toBe('Sending…');
+  expect(document.querySelector('[data-first-submission="admitting"]')?.textContent).toBe('');
   expect(message.value).toBe('');
-  expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(0);
+  expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(1);
   await act(async () => fireEvent.click(screen.getByRole('tab', { name: 'Trajectory' })));
   expect(screen.getByRole('searchbox')).toBeTruthy();
   await act(async () => fireEvent.click(screen.getByRole('tab', { name: 'Chat' })));
@@ -370,12 +370,13 @@ it('a cold connection failure keeps the unsent prompt recoverable without dispat
   await act(async () => { render(<App client={server.client} workspaceHost={server.workspaceHost}/>); });
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Session A' })));
   const opening = await server.waitFor('thread/resume', 1);
+  server.handlers.set('turn/start',()=>{throw new RpcFailure({code:-32000,message:'Runtime initialization failed'});});
   fireEvent.change(input(), { target: { value: 'retain on connection failure' } });
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })));
   await act(async () => server.socket.deliver({ jsonrpc: '2.0', id: opening.id, error: { code: -32000, message: 'Runtime initialization failed' } }));
   expect(input().value).toBe('retain on connection failure');
   expect(firstSubmissions(server.client).session('A')?.phase).toBe('failed');
-  expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(0);
+  expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(1);
 });
 
 it('restoring a cold selected view does not retire its own in-flight admission', async () => {
@@ -415,7 +416,7 @@ it.each(['confirm', 'reject'])('Send from observed history waits for the model c
   await chooseReplacement(screen.getByRole('button', { name: 'Model and thinking effort' }));
   const opening = await server.waitFor('thread/resume', 1);
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })));
-  await server.waitFor('session/submissionIntent', 1);
+  expect(server.requests.filter(row=>row.request.method==='turn/start')).toEqual([]);
   await act(async () => server.reply(opening));
   const choice = await server.waitFor('session/setModel', 1);
   expect(choice.params).toMatchObject({ config: { model: 'fixture/chosen' } });
@@ -452,7 +453,7 @@ it.each(['replace', 'reject', 'empty'])('gates a removed observed model until th
   const send = screen.getByRole('button', { name: 'Send' });
   expect(send).toHaveProperty('disabled', true);
   fireEvent.keyDown(input(), { key: 'Enter' });
-  expect(server.requests.filter(row => ['thread/resume', 'session/submissionIntent', 'turn/start'].includes(row.request.method))).toEqual([]);
+  expect(server.requests.filter(row => ['thread/resume', 'turn/start'].includes(row.request.method))).toEqual([]);
   if (outcome === 'empty') return;
   if (outcome === 'reject') server.handlers.set('session/setModel', () => {
     throw new RpcFailure({ code: -32000, message: 'Operation rejected', data: { kind: 'model_unavailable', diagnostic: configured.model } });
@@ -497,7 +498,7 @@ it('cold composer reads native model and whole-conversation usage before runtime
   fireEvent.change(input(), { target: { value: 'send before ready' } });
   expect(screen.getByRole('button', { name: 'Send' })).toHaveProperty('disabled', false);
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })));
-  expect(document.querySelector('[data-first-submission="attaching"]')).toBeTruthy();
+  expect(server.requests.filter(row=>row.request.method==='turn/start')).toHaveLength(1);
 });
 
 it('cold /model uses the workspace catalog and applies the last choice before the queued prompt', async () => {
@@ -513,7 +514,7 @@ it('cold /model uses the workspace catalog and applies the last choice before th
   expect(server.requests.filter(row => row.request.method === 'session/setModel')).toHaveLength(0);
   fireEvent.change(input(), { target: { value: 'use my selected model' } });
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })));
-  expect(document.querySelector('[data-first-submission="attaching"]')).toBeTruthy();
+  expect(document.querySelector('[data-first-submission="admitting"]')).toBeTruthy();
   await act(async () => server.reply(opening));
   const selection = await server.waitFor('session/setModel', 1);
   expect(selection.params).toMatchObject({ config: { model: 'fixture/chosen' } });

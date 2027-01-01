@@ -400,7 +400,7 @@ async fn manage_instance(
 
 fn encode_settings(settings: SourceSettings) -> Result<Value, Failure> {
     let mut value = serde_json::to_value(settings)?;
-    crate::observation::structural_json::codec::<SourceSettings>()
+    rustx_observation::structural_json::codec::<SourceSettings>()
         .root()
         .convert_wire(&mut value, true)
         .map_err(io::Error::other)?;

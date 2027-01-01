@@ -1,14 +1,17 @@
 use super::registration::{NativeToolRegistration, native_definition};
 use super::support::{cancelled_result, failed_result, interpret_file_path, success_json};
-use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
-use crate::tools::session_files::{DeliverySnapshot, SessionFileReference};
-use crate::tools::types::{
+use rustx_transcript::tools::session_files::{DeliverySnapshot, SessionFileReference};
+use rustx_transcript::tools::types::{
     ToolDefinition, ToolExecutionPolicy, ToolInvocation, ToolInvocationPolicy,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use {
+    crate::tools::executor::{ToolExecutionContext, ToolExecutor},
+    rustx_host::tools::ToolExecutionHandle,
+};
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -51,8 +54,8 @@ struct DeclarationGate {
     release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
 }
 impl ToolExecutor for Present {
-    fn progress_capability(&self) -> crate::tools::deadline::ToolProgressCapability {
-        crate::tools::deadline::ToolProgressCapability::None
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::None
     }
     fn start<'a>(
         &'a self,
@@ -98,7 +101,7 @@ impl ToolExecutor for Present {
                 if let Some(output) = context.programmatic_output {
                     output.publish(
                         None,
-                        crate::tools::invocation::ProgrammaticResultContent::Complete {
+                        rustx_transcript::tools::invocation::ProgrammaticResultContent::Complete {
                             structured_content: Some(value.clone()),
                             content: Vec::new(),
                         },
@@ -115,13 +118,13 @@ impl ToolExecutor for Present {
 
 async fn prepare(
     input: Input,
-    invocation: &crate::tools::types::ToolInvocationId,
+    invocation: &rustx_transcript::tools::types::ToolInvocationId,
     context: &ToolExecutionContext<'_>,
 ) -> Result<(serde_json::Value, Vec<SessionFileReference>), String> {
     if context.artifacts.conversation_id() != context.conversation_id {
         return Err("present requires the owning Conversation's artifact store".into());
     }
-    if let crate::tools::types::ToolInvocationId::Workflow { node, .. } = invocation
+    if let rustx_transcript::tools::types::ToolInvocationId::Workflow { node, .. } = invocation
         && &node.block.run.conversation_id != context.conversation_id
     {
         return Err("present requires the Workflow's owning Conversation".into());
@@ -198,7 +201,7 @@ async fn prepare(
                 invocation: invocation.clone(),
             })),
             path,
-            mime_type: crate::tools::session_files::mime_type(&name).into(),
+            mime_type: rustx_transcript::tools::session_files::mime_type(&name).into(),
             name,
             description,
         });
@@ -210,12 +213,12 @@ async fn prepare(
 mod tests {
     use super::*;
     use crate::scripted_suites::common;
-    use crate::tools::types::{ToolCall, ToolExecutionStatus};
+    use rustx_transcript::tools::types::{ToolCall, ToolExecutionStatus};
     async fn run(
         fixture: &common::NativeFixture,
         arguments: serde_json::Value,
         cancelled: bool,
-    ) -> crate::tools::types::ToolExecutionResult {
+    ) -> rustx_transcript::tools::types::ToolExecutionResult {
         let call = ToolCall {
             id: crate::runtime::identity::ToolCallId::new("declaration"),
             tool_id: definition().id,
@@ -228,7 +231,7 @@ mod tests {
         else {
             panic!("foreground")
         };
-        let signal = crate::runtime::CancellationSignal::new();
+        let signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
         if cancelled {
             signal.cancel();
         }
@@ -236,9 +239,9 @@ mod tests {
         let context = ToolExecutionContext::new(
             fixture.runtime.conversation_id(),
             None,
-            crate::runtime::ExecutionCancellation::detached(
+            rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
                 signal,
-                crate::runtime::types::CancellationReason::UserRequested,
+                rustx_transcript::runtime::types::CancellationReason::UserRequested,
             ),
             fixture.runtime.workspace(),
             &progress,
@@ -280,7 +283,7 @@ mod tests {
             let root = fixture.runtime.workspace().root();
             assert_eq!(
                 result.content,
-                [crate::tools::types::ToolResultContent::Json {
+                [rustx_transcript::tools::types::ToolResultContent::Json {
                     value: serde_json::json!({"files":[
                         {"path":root.join("second.txt"), "description":"first"},
                         {"path":root.join("报告 file.md")}
@@ -289,7 +292,7 @@ mod tests {
             );
             assert_eq!(
                 result.artifacts,
-                [] as [crate::message::content::FileReference; 0]
+                [] as [rustx_transcript::message::content::FileReference; 0]
             );
             assert!(
                 result
@@ -304,7 +307,7 @@ mod tests {
         let fixture = common::native_fixture_with_execution(Vec::new());
         let external = tempfile::tempdir().unwrap();
         let binary = external.path().canonicalize().unwrap().join("output.bin");
-        let bytes = vec![0xff; crate::tools::session_files::SESSION_FILE_MAX_BYTES + 1];
+        let bytes = vec![0xff; rustx_transcript::tools::session_files::SESSION_FILE_MAX_BYTES + 1];
         std::fs::write(&binary, &bytes).unwrap();
         let mut files = vec![serde_json::json!({"path": binary})];
         for index in 0..8 {
@@ -318,7 +321,7 @@ mod tests {
         std::fs::remove_file(&binary).unwrap();
         let snapshot = result.deliveries[0].snapshot.as_ref().unwrap();
         assert!(
-            matches!(&snapshot.invocation, crate::tools::types::ToolInvocationId::Agent {call_id} if call_id.as_str() == "declaration")
+            matches!(&snapshot.invocation, rustx_transcript::tools::types::ToolInvocationId::Agent {call_id} if call_id.as_str() == "declaration")
         );
         let mut delivered = Vec::new();
         crate::tools::ArtifactStore::open_owned_reader(
@@ -348,7 +351,7 @@ mod tests {
         assert!(matches!(failed.status, ToolExecutionStatus::Failed { .. }));
         assert_eq!(
             failed.deliveries,
-            [] as [crate::tools::session_files::SessionFileReference; 0]
+            [] as [rustx_transcript::tools::session_files::SessionFileReference; 0]
         );
         let cancelled = run(
             &fixture,
@@ -362,7 +365,7 @@ mod tests {
         ));
         assert_eq!(
             cancelled.deliveries,
-            [] as [crate::tools::session_files::SessionFileReference; 0]
+            [] as [rustx_transcript::tools::session_files::SessionFileReference; 0]
         );
         for arguments in [
             serde_json::json!({"files":[]}),
@@ -412,14 +415,14 @@ mod tests {
                 release: std::sync::Mutex::new(gate),
             })),
         };
-        let signal = crate::runtime::CancellationSignal::new();
+        let signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
         let progress = common::NoopProgress;
         let context = ToolExecutionContext::new(
             fixture.runtime.conversation_id(),
             None,
-            crate::runtime::ExecutionCancellation::detached(
+            rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
                 signal.clone(),
-                crate::runtime::types::CancellationReason::UserRequested,
+                rustx_transcript::runtime::types::CancellationReason::UserRequested,
             ),
             fixture.runtime.workspace(),
             &progress,
@@ -441,11 +444,11 @@ mod tests {
         ));
         assert_eq!(
             result.deliveries,
-            [] as [crate::tools::session_files::SessionFileReference; 0]
+            [] as [rustx_transcript::tools::session_files::SessionFileReference; 0]
         );
         assert_eq!(
             result.artifacts,
-            [] as [crate::message::content::FileReference; 0]
+            [] as [rustx_transcript::message::content::FileReference; 0]
         );
         assert_eq!(
             std::fs::read(fixture.runtime.workspace().root().join("ok.txt")).unwrap(),

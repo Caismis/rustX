@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { FirstSubmissions, type FirstSubmitPort, type FirstDraft, type CreatedSession } from '../src/app/new-conversation/first-submit';
 import { UploadFailure } from '../src/client/uploads';
 import { OutcomeUncertain, RpcFailure } from '../src/client/errors';
-import type { UploadReceipt } from '../../protocol/app-server/v108';
+import type { UploadReceipt } from '../../protocol/app-server/v109';
 function gate<T>() { let resolve!: (value: T) => void, reject!: (reason: unknown) => void; const promise = new Promise<T>((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; }
 const session: CreatedSession = { id: 'native-session', node: 'native-node', conversation: 'native-conversation' };
 const draft: FirstDraft = { workspaceId: 'registered', text: 'Task', files: [], model: { model: 'explicit' } };
@@ -13,6 +13,19 @@ function fixture(overrides: Partial<FirstSubmitPort> = {}) {
   const port: FirstSubmitPort = { current: () => true, create: vi.fn(async () => session), handoff: vi.fn(), attach: vi.fn(async () => {}), upload: vi.fn(async () => receipt), send: vi.fn(async () => {}), ...overrides };
   return { owner, port, start: (input = draft) => owner.submit('draft', input, port) };
 }
+it('keeps new text editable when opening its destination is refused', async () => {
+  const { owner, port, start } = fixture({ attach: vi.fn().mockRejectedValue(new Error('Session refused')) });
+  expect(await start()).toBe(false);
+  expect(owner.session(session.id)).toMatchObject({ phase: 'failed', draft: { text: draft.text } });
+  expect(port.send).not.toHaveBeenCalled();
+});
+it('sends existing text to its exact conversation without waiting for an attachment', async () => {
+  const { owner, port } = fixture({ readExisting: async () => session });
+  expect(await owner.submit('draft', draft, port, undefined, undefined, session.id)).toBe(true);
+  expect(port.attach).not.toHaveBeenCalled();
+  expect(port.send).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(port.send).mock.calls[0][0]).toEqual(session);
+});
 it('shows the committed filename while admitting and after releasing the original file', async () => {
   const { owner, port, start } = fixture({ upload: async () => ({ ...receipt, name: '_con.txt' }) });
   port.send = async () => { expect(owner.session(session.id)?.attachments[0].name).toBe('_con.txt'); };
@@ -108,7 +121,7 @@ it('repairs the retained exact upload without create/upload/send replay, then co
   const { owner, port, start } = fixture({ upload: vi.fn(async () => { throw new OutcomeUncertain(); }) });
   await start({ ...draft, files: [new File(['first'], 'first.md'), new File(['second'], 'second.md')] });
   const lost = owner.session(session.id)!;
-  const reply = gate<import('../../protocol/app-server/v108').UploadOutcome>();
+  const reply = gate<import('../../protocol/app-server/v109').UploadOutcome>();
   port.status = vi.fn(() => reply.promise);
   const repair = owner.recoverUpload(lost, port, false);
   await owner.recoverUpload(lost, port, false);

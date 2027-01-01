@@ -10,7 +10,7 @@ import { sameTarget } from '../../../../protocol/app-server/attachment-identity'
 import { useClientSelector, sameValue, transportSelection } from '../../client/selectors';
 import type { ProductHostWorkspaces } from '../../../shared/workspaces/host';
 import type { WorkspaceAuthority } from '../../workspaces/authority';
-import type { UserInputBlock } from '../../../../protocol/app-server/v108';
+import type { UserInputBlock } from '../../../../protocol/app-server/v109';
 import { activeAttempt, canActivateHistory, lineageSwitchSafe } from '../../bindings/projection';
 import { queueRows } from '../../bindings/composer-context';
 import { deriveSessionProductState, type SessionRecovery, type SessionTransition } from '../../bindings/session-product';
@@ -97,17 +97,19 @@ export function ConversationSeat({ visible = true, client, host, authority, sess
             return client.upload(view.id, files, { current: nativeUploadCurrent, acknowledged: () => {} }, operation);
           },
           onReconcile: async operation => { if (!uploadCurrent()) throw new Error('Upload view replaced'); const result = await client.uploadStatus(view.id, operation); if (!nativeUploadCurrent()) throw new Error('Upload view replaced'); return result; },
-          onSend: async (text, receipts, delivery, acknowledged) => {
+          onSend: async (text, receipts, delivery, { acknowledged, rejected }) => {
             if (!uploadCurrent()) return false;
             setFailure(''); setSending(owner);
             try {
-              await client.send(view.id, text, receipts, delivery, acceptance => {
-                const native = client.getSnapshot().views[view.id];
-                const conversation = native?.nodeConversationId ?? native?.target?.conversation_id ?? native?.snapshot?.conversation_id;
-                // This native callback survives history unmounting. Its evidence
-                // accompanies settlement; it never authorizes another route's draft.
-                acknowledged?.(acceptance, conversation ? { session_id: view.id, conversation_id: conversation } : undefined);
-              }, uploadCurrent); return true;
+              await client.send(view.id, text, receipts, delivery, {
+                dispatchCurrent: uploadCurrent, rejected,
+                acknowledged: acceptance => {
+                  const native = client.getSnapshot().views[view.id];
+                  const conversation = native?.nodeConversationId ?? native?.target?.conversation_id ?? native?.snapshot?.conversation_id;
+                  acknowledged(acceptance, conversation ? { session_id: view.id, conversation_id: conversation } : undefined);
+                },
+              });
+              return true;
             }
             finally { setSending(value => value === owner ? undefined : value); }
           },

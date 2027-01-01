@@ -4,7 +4,7 @@ mod command;
 pub(crate) mod lifecycle;
 mod mcp;
 use crate::runtime::identity::ToolId;
-use rustx_types::hooks::{HookDecision, HookOutcome, HookPhase};
+use rustx_transcript::hooks::{HookDecision, HookOutcome, HookPhase};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -19,13 +19,13 @@ pub struct HookRule {
     pub phase: HookPhase,
     pub handler: HookHandler,
     #[schemars(range(min = 0.001, max = 9_223_372_036_854_775.807))]
-    pub deadline_seconds: rustx_types::Seconds,
+    pub deadline_seconds: rustx_execution_protocol::Seconds,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_id: Option<ToolId>,
     #[serde(skip)]
     pub workspace: bool,
     #[serde(skip)]
-    pub(crate) plugin: Option<rustx_types::plugins::PluginBindingKey>,
+    pub(crate) plugin: Option<rustx_declarations::plugins::PluginBindingKey>,
     #[serde(skip)]
     pub(crate) document: Option<PathBuf>,
     #[serde(skip)]
@@ -41,7 +41,7 @@ pub struct HookFileDocument {
     pub phase: HookPhase,
     pub handler: HookHandler,
     #[schemars(range(min = 0.001, max = 9_223_372_036_854_775.807))]
-    pub deadline_seconds: rustx_types::Seconds,
+    pub deadline_seconds: rustx_execution_protocol::Seconds,
     #[serde(default)]
     pub tool_id: Option<ToolId>,
 }
@@ -344,7 +344,7 @@ pub(crate) type DispatchAuthority = std::sync::Arc<dyn Fn() -> bool + Send + Syn
 #[derive(Serialize, Deserialize)]
 pub(crate) struct HookResult {
     outcome: HookOutcome,
-    evidence: Option<rustx_types::hooks::HookEvidence>,
+    evidence: Option<rustx_transcript::hooks::HookEvidence>,
 }
 
 impl From<HookOutcome> for HookResult {
@@ -377,7 +377,7 @@ pub(crate) fn decode_reply(phase: HookPhase, bytes: &[u8]) -> HookOutcome {
             HookDecision::Deny { reason } | HookDecision::ContinueOnce { reason } => {
                 !reason.trim().is_empty()
                     && reason.chars().count()
-                        <= crate::events::interaction::MAX_APPROVAL_DENIAL_REASON_CHARS
+                        <= rustx_events::interaction::MAX_APPROVAL_DENIAL_REASON_CHARS
             }
             _ => true,
         }
@@ -391,7 +391,7 @@ pub(crate) fn decode_reply(phase: HookPhase, bytes: &[u8]) -> HookOutcome {
 
 pub(crate) fn observe_result(
     event: &mut serde_json::Value,
-    result: &crate::tools::types::ToolExecutionResult,
+    result: &rustx_transcript::tools::types::ToolExecutionResult,
 ) {
     use rustx_bounded_json::encode_capped_bytes;
 
@@ -403,17 +403,17 @@ pub(crate) fn observe_result(
     }
     #[derive(Serialize)]
     struct ResultView<'a> {
-        status: &'a crate::tools::types::ToolExecutionStatus,
+        status: &'a rustx_transcript::tools::types::ToolExecutionStatus,
         duration_ms: u64,
         exit_code: Option<i32>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        content: Option<&'a [crate::tools::types::ToolResultContent]>,
+        content: Option<&'a [rustx_transcript::tools::types::ToolResultContent]>,
         #[serde(skip_serializing_if = "Option::is_none")]
         content_omitted: Option<bool>,
     }
     #[derive(Serialize)]
     struct StatusOnly<'a> {
-        status: &'a crate::tools::types::ToolExecutionStatus,
+        status: &'a rustx_transcript::tools::types::ToolExecutionStatus,
     }
     fn bounded_event<T: Serialize>(
         event: &serde_json::Value,
@@ -472,13 +472,13 @@ pub(crate) fn mcp_authority(
     let document = config.mcp_servers.get(server)?;
     if document.paused
         || matches!(
-            crate::runtime::permission::resolve_resource_permission(
+            rustx_declarations::runtime::permission::resource::resolve_resource_permission(
                 document.tools.get(tool).and_then(|entry| entry.permissions),
                 document.permissions,
                 config.approval_mode
             ),
-            crate::runtime::permission::ResourcePermissionValue::Deny
-                | crate::runtime::permission::ResourcePermissionValue::Ask
+            rustx_declarations::runtime::permission::resource::ResourcePermissionValue::Deny
+                | rustx_declarations::runtime::permission::resource::ResourcePermissionValue::Ask
         )
     {
         return None;
@@ -518,8 +518,10 @@ pub(crate) fn mcp_execution_digest(
 #[cfg(test)]
 mod observation_tests {
     use super::observe_result;
-    use crate::tools::types::{ToolExecutionResult, ToolExecutionStatus, ToolResultContent};
     use rustx_execution_protocol::process::MAX_PROCESS_DATA_BYTES;
+    use rustx_transcript::tools::types::{
+        ToolExecutionResult, ToolExecutionStatus, ToolResultContent,
+    };
     use serde_json::{Value, json};
 
     fn result() -> ToolExecutionResult {

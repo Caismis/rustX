@@ -4,9 +4,9 @@
 //! request-time Effective System Prompt. It owns no contributor, provenance,
 //! admission, or provider semantics; those are settled before this boundary.
 
-use crate::conversation::SurfaceRevision;
-use crate::model::SelectedModelInput;
-use crate::runtime::types::TokenMeasurement;
+use rustx_model::selected_input::SelectedModelInput;
+use rustx_session::working_set::SurfaceRevision;
+use rustx_transcript::runtime::types::TokenMeasurement;
 
 /// The measured typed model input at one canonical append frontier.
 #[derive(Debug, Clone, PartialEq)]
@@ -54,13 +54,13 @@ impl ContextProjection {
 #[cfg(test)]
 mod tests {
     use super::ContextProjection;
-    use crate::conversation::SurfaceRevision;
-    use crate::message::content::TextBlock;
-    use crate::message::types::{
+    use crate::runtime::identity::MessageId;
+    use rustx_session::working_set::SurfaceRevision;
+    use rustx_transcript::message::content::TextBlock;
+    use rustx_transcript::message::types::{
         InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
     };
-    use crate::runtime::identity::MessageId;
-    use crate::runtime::types::{TokenMeasurement, TokenMeasurementSource};
+    use rustx_transcript::runtime::types::{TokenMeasurement, TokenMeasurementSource};
 
     fn projection() -> ContextProjection {
         ContextProjection {

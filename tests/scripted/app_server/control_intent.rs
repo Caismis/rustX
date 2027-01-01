@@ -16,11 +16,11 @@ impl Drop for Release {
 }
 
 async fn held_job(
-    runtime: &crate::runtime::conversation_runtime::ConversationRuntime,
+    runtime: &crate::runtime::driver::SessionDriver,
     gate: Arc<super::super::super::AsyncGate>,
 ) -> (
     crate::runtime::identity::ToolExecutionId,
-    Arc<std::sync::Mutex<Option<crate::runtime::cancellation::ExecutionCancellation>>>,
+    Arc<std::sync::Mutex<Option<rustx_transcript::runtime::cancellation::ExecutionCancellation>>>,
 ) {
     let cancellation = Arc::new(std::sync::Mutex::new(None));
     let executor: Arc<dyn ToolExecutor> =
@@ -28,13 +28,13 @@ async fn held_job(
             gate: gate.clone(),
             cancellation: cancellation.clone(),
         });
-    let invocation = crate::tools::types::ToolInvocation {
-        id: crate::tools::types::ToolInvocationId::Agent {
+    let invocation = rustx_transcript::tools::types::ToolInvocation {
+        id: rustx_transcript::tools::types::ToolInvocationId::Agent {
             call_id: ToolCallId::new("control-intent-job"),
         },
         tool_id: ToolId::new("control-intent-job"),
         tool_name: "control-intent-job".into(),
-        mode: crate::tools::types::ToolInvocationMode::Background,
+        mode: rustx_transcript::tools::types::ToolInvocationMode::Background,
         arguments: serde_json::json!({}),
     };
     let background = runtime.tool_runtime().background();
@@ -47,7 +47,10 @@ async fn held_job(
         .unwrap();
     let crate::tools::background::BackgroundDispatchOutcome::Accepted { execution_id, .. } =
         background
-            .commit_dispatch(prepared, &crate::runtime::CancellationSignal::new())
+            .commit_dispatch(
+                prepared,
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+            )
             .unwrap()
     else {
         panic!("native background admission")
@@ -131,7 +134,7 @@ async fn t14_t20_two_execution_intents_bypass_six_waits_and_eight_unpolled_obser
         refused(&child, 305, Method::TurnCancel { turn_id: crate::runtime::identity::AttemptId::new("obsolete-turn"), target: child.target.clone() }, ErrorData::RequestCapacity).await;
         assert_pending(&mut waits);
         assert!(cancellation.lock().unwrap().as_ref().unwrap().is_cancelled());
-        assert_eq!(runtime.tool_runtime().background().snapshot(&job_id).unwrap().state, crate::tools::background::BackgroundLifecycle::Cancelling);
+        assert_eq!(runtime.tool_runtime().background().snapshot(&job_id).unwrap().state, rustx_transcript::tools::background::BackgroundLifecycle::Cancelling);
         assert_eq!(job_gate.parked_now(), 1, "original executor is still physically held");
         assert!(matches!(accept_receipt(job_reply, 300), MethodResult::JobCancellationAccepted { .. }));
         assert!(matches!(accept_receipt(agent_reply, 301), MethodResult::AgentInterruptionAccepted { .. }));

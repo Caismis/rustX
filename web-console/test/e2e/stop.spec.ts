@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { inputTarget } from '../../../protocol/app-server/attachment-identity';
 import { startDogfood, stopDogfoodPage } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
 import { choose, connectRemote, createBoundSession, openExistingSession } from './shell-actions';
@@ -41,6 +42,7 @@ for (const [width, locale, theme] of [[1440, 'en', 'light'], [390, 'zh', 'dark']
       await expect(page).toHaveTitle(/rustX/);
       await connectRemote(page, fixture.endpoint, fixture.token);
       await openExistingSession(page, session); await localize();
+      const target = await wire.attachedTarget(session);
       await message.fill('Stop before output'); await page.getByRole('button', { name: zh ? '发送' : 'Send', exact: true }).dblclick(); await fixture.gate('stop-empty'); await stop(1);
       await fixture.release('stop-empty');
       await expect(markers).toHaveCount(0);
@@ -61,7 +63,7 @@ for (const [width, locale, theme] of [[1440, 'en', 'light'], [390, 'zh', 'dark']
       await stop(3); await fixture.release('stop-text');
       expect(await headingElement!.evaluate(element => element.isConnected)).toBe(true);
       await expect(heading).toHaveCount(1); await expect(markers).toHaveCount(2);
-      const target = wire.requests.find(row => row.method === 'turn/start')!.params.target;
+      expect(wire.requests.find(row => row.method === 'turn/start')!.params.target).toEqual(inputTarget(target));
       await expect.poll(() => wire.projection(target)?.attempt?.phase.type).toBe('settled');
       expect(wire.projection(target)?.attempt?.in_flight).toBeFalsy();
       const markerStyle = await markers.last().evaluate(element => ({ width: element.getBoundingClientRect().width, height: element.getBoundingClientRect().height, gap: getComputedStyle(element).marginTop }));

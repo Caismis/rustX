@@ -4,30 +4,37 @@ use support::user;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustx::agent::{AgentCancellation, AgentExecution, AgentExecutionRequest};
-use rustx::context::{
-    AgentStatusEngine, CompactionBudgets, ContextConfig, ContextEngine, ContextRuntime,
-    ModelBackedSummarizer, SummaryRequest,
-};
-use rustx::conversation::ConversationState;
-use rustx::events::types::{AttemptOutcome, RuntimeEvent};
-use rustx::message::types::{ContentBlockIndex, MessageBlock};
-use rustx::model::adapter::{ModelStreamItem, ModelStreamProgress};
-use rustx::model::deadline::{ModelDeadlinePhase, ModelRequestDeadline, ModelTimeoutPolicy};
-use rustx::model::event::ModelEvent;
-use rustx::model::finish::ModelFinishReason;
-use rustx::model::types::{ModelProtocol, ModelRequest};
-use rustx::model::{
-    OpenAiAdapterConfig, OpenAiChatCompletionsAdapter, OpenAiResponsesAdapter, ResponsesStorageMode,
-};
-use rustx::publication::PublicationPayload;
 use rustx::runtime::identity::{AgentId, AttemptId, ConversationId, ToolCallId, ToolId};
-use rustx::runtime::types::CancellationReason;
-use rustx::runtime::{ManualMonotonicClock, MonotonicClock};
 use rustx::tools::executor::ToolRegistry;
-use rustx::tools::types::{ToolCall, ToolCallStart};
+use rustx_events::types::{AttemptOutcome, RuntimeEvent};
+use rustx_model::deadline::{ModelDeadlinePhase, ModelRequestDeadline, ModelTimeoutPolicy};
+use rustx_model::event::ModelEvent;
+use rustx_model::stream::{ModelStreamItem, ModelStreamProgress};
+use rustx_session::stream::PublicationPayload;
+use rustx_session::working_set::WorkingSet;
+use rustx_transcript::message::types::{ContentBlockIndex, MessageBlock};
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::runtime::monotonic::{ManualMonotonicClock, MonotonicClock};
+use rustx_transcript::runtime::types::CancellationReason;
+use rustx_transcript::tools::types::{ToolCall, ToolCallStart};
 use support::context::{FakeContextSummarizer, FakeSummaryStep, ScriptedEstimator};
 use support::fake::{FakeModel, FakeStep, fake_model, model_release};
+use {
+    rustx::agent::{AgentExecution, AgentExecutionRequest},
+    rustx_host::cancellation::AgentCancellation,
+};
+use {
+    rustx::context::{
+        AgentStatusEngine, ContextEngine, ContextRuntime, ModelBackedSummarizer, SummaryRequest,
+    },
+    rustx_model::context::engine::{CompactionBudgets, ContextConfig},
+};
+use {rustx_declarations::model::protocol::ModelProtocol, rustx_model::types::ModelRequest};
+use {
+    rustx_host::adapter::openai::{OpenAiChatCompletionsAdapter, OpenAiResponsesAdapter},
+    rustx_model::capabilities::ResponsesStorageMode,
+    rustx_provider::openai::config::OpenAiAdapterConfig,
+};
 
 const CONVERSATION: &str = "conv_a372741e-6db4-71f8-b1d4-f18242cfd63a";
 
@@ -43,7 +50,7 @@ fn canonical_events(items: &[ModelStreamItem]) -> Vec<ModelEvent> {
         .iter()
         .filter_map(|item| match item {
             ModelStreamItem::Event(event) => Some(event.clone()),
-            ModelStreamItem::Progress(_) => None,
+            ModelStreamItem::Progress(_) | ModelStreamItem::Deferred { .. } => None,
         })
         .collect()
 }
@@ -53,7 +60,7 @@ fn progress_items(items: &[ModelStreamItem]) -> Vec<ModelStreamProgress> {
         .iter()
         .filter_map(|item| match item {
             ModelStreamItem::Progress(progress) => Some(*progress),
-            ModelStreamItem::Event(_) => None,
+            ModelStreamItem::Event(_) | ModelStreamItem::Deferred { .. } => None,
         })
         .collect()
 }
@@ -121,7 +128,7 @@ fn request(
         agent_id: AgentId::new("agent-168"),
         conversation_id: ConversationId::new(conversation_id),
         attempt_id: AttemptId::new(attempt_id),
-        conversation: ConversationState::from_messages(vec![user("seed", "hello")])
+        conversation: WorkingSet::from_messages(vec![user("seed", "hello")])
             .expect("valid fixture conversation"),
         initial_turn_trigger: rustx::runtime::inbound::InitialTurnTrigger::Continuation,
         model: support::attempt_model_with_window(model.clone(), "fake-model-168", 10_000_000, 512),
@@ -159,14 +166,15 @@ async fn make_execution(setup: ExecutionSetup<'_>) -> AgentExecution<'_> {
             asynchronous: None,
             workspace_changes: None,
             subagent_context: None,
-            workflow_output: None,
+            role: crate::runtime::ConversationRole::Root,
             model_timeout_policy: policy,
-            tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
+            tool_deadline_policy:
+                rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy::default(),
             monotonic_clock: Arc::clone(&clock) as Arc<dyn MonotonicClock>,
             last_permission_reminder_mode: None,
             permission_task_message: None,
-            recovered_permission_task_message: None,
-            approval_mode: rustx::runtime::ApprovalMode::FullAccess,
+            approval_mode:
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
         },
         context_runtime(),
         tool_runtime,
@@ -174,7 +182,7 @@ async fn make_execution(setup: ExecutionSetup<'_>) -> AgentExecution<'_> {
     )
     .expect("conversation identity matches the tool runtime");
     execution.install_publication_policy(
-        rustx::publication::CoalescePolicy::default(),
+        rustx_host::coalescer::CoalescePolicy::default(),
         clock.clone() as Arc<dyn MonotonicClock>,
     );
     execution.install_model_timeout_policy(policy);
@@ -432,10 +440,12 @@ async fn anthropic_ping_is_liveness_but_unknown_events_are_not() {
     })
     .await;
     let items = common::collect_items(
-        &rustx::model::AnthropicMessagesAdapter::new(rustx::model::AnthropicAdapterConfig::new(
-            "test-key",
-            server.url(""),
-        )),
+        &rustx_host::adapter::anthropic::AnthropicMessagesAdapter::new(
+            rustx_provider::anthropic::config::AnthropicAdapterConfig::new(
+                "test-key",
+                server.url(""),
+            ),
+        ),
         common::simple_request(ModelProtocol::AnthropicMessages, "claude-test", "hi"),
     )
     .await;
@@ -569,7 +579,7 @@ async fn true_silence_after_generation_times_out_once_without_adapter_retry() {
     assert!(audit.event_history.iter().any(|event| matches!(
         event,
         RuntimeEvent::ModelRequestFailed { error, .. }
-            if error.kind == rustx::model::ModelErrorKind::Timeout
+            if error.kind == rustx_model::error::ModelErrorKind::Timeout
     )));
 }
 
@@ -740,7 +750,7 @@ async fn large_write_progress_crosses_idle_timeout_without_retry_or_duplicate_ex
                     .filter(|block| {
                         matches!(
                             block,
-                            rustx::message::types::AssistantContentBlock::ToolCall(_)
+                            rustx_transcript::message::types::AssistantContentBlock::ToolCall(_)
                         )
                     })
                     .count(),
@@ -851,7 +861,7 @@ async fn summarizer_consumes_generation_and_liveness_progress_without_retry() {
                     .collect(),
                 ..Default::default()
             },
-            rustx::runtime::CancellationSignal::new(),
+            rustx_transcript::runtime::cancellation::CancellationSignal::new(),
         ),
     )
     .await

@@ -1,17 +1,20 @@
 use std::io::Write as _;
 
-use rustx_types::runtime::subagent::ChildReportSource;
+use rustx_events::runtime::subagent::ChildReportSource;
 
-use super::REPORT_INLINE_BYTES;
 use super::ipc::{ChildResultStatus, ResultFrame};
-use crate::durable::ConversationStore;
-use crate::durable::presentation::{FactQuery, FactScope};
-use crate::events::types::RuntimeEvent;
-use crate::message::types::{AssistantContentBlock, MessageBlock};
+use rustx_events::runtime::subagent::REPORT_INLINE_BYTES;
+
 use crate::runtime::identity::{AttemptId, MessageId};
 use crate::tools::ArtifactStore;
+use rustx_events::types::RuntimeEvent;
+use rustx_session::presentation::{FactQuery, FactScope};
+use rustx_transcript::message::types::{AssistantContentBlock, MessageBlock};
 
-fn final_answer(store: &dyn ConversationStore, attempt: &AttemptId) -> Option<(MessageId, String)> {
+fn final_answer(
+    store: &rustx_session::SessionReader,
+    attempt: &AttemptId,
+) -> Option<(MessageId, String)> {
     let facts = store
         .read_presentation_events(&FactQuery {
             scope: FactScope::Attempt(attempt.clone()),
@@ -48,7 +51,7 @@ fn final_answer(store: &dyn ConversationStore, attempt: &AttemptId) -> Option<(M
 }
 
 pub(crate) fn final_frame(
-    store: &dyn ConversationStore,
+    store: &rustx_session::SessionReader,
     attempt: AttemptId,
 ) -> Option<ResultFrame> {
     let (message, answer) = final_answer(store, &attempt)?;
@@ -66,7 +69,7 @@ fn answer_frame(attempt_id: AttemptId, message_id: MessageId, answer: String) ->
 }
 
 pub(super) fn resolve(
-    store: &dyn ConversationStore,
+    store: &rustx_session::SessionReader,
     source: &ChildReportSource,
 ) -> Result<String, String> {
     let terminals = store

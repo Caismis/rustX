@@ -20,19 +20,17 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{
-    local_runtime::session_runtime_manager::{OutputBinding, SessionExecutionScope},
-    message::content::FileReference,
-    runtime::{
-        cancellation::{CancellationSignal, ExecutionCancellation},
-        identity::ConversationId,
-        types::CancellationReason,
-    },
+use {
+    crate::local_runtime::session_runtime_manager::{OutputBinding, SessionExecutionScope},
+    crate::runtime::identity::ConversationId,
+    rustx_transcript::message::content::FileReference,
+    rustx_transcript::runtime::cancellation::{CancellationSignal, ExecutionCancellation},
+    rustx_transcript::runtime::types::CancellationReason,
 };
 
-use super::{
-    artifacts::ArtifactStore, executor::ToolExecutionContext,
-    limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES,
+use {
+    super::artifacts::ArtifactStore, super::executor::ToolExecutionContext,
+    rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES,
 };
 
 const SAVE_WINDOW: usize = 4;
@@ -283,7 +281,7 @@ impl Writer {
     pub(crate) async fn publish_report(
         scope: &SessionExecutionScope,
         conversation: &ConversationId,
-        reader: crate::durable::artifacts::ArtifactReadHandle,
+        reader: rustx_session::artifacts::ArtifactReadHandle,
     ) -> Result<PathBuf, String> {
         let cancellation = ExecutionCancellation::detached(
             CancellationSignal::new(),
@@ -298,7 +296,7 @@ impl Writer {
         let mut offset = 0;
         while offset < reader.len {
             let bytes = reader
-                .read_range(offset, crate::durable::artifacts::seal::CHUNK)
+                .read_range(offset, rustx_session::artifacts::seal::CHUNK)
                 .map_err(|error| error.to_string())?;
             offset += bytes.len() as u64;
             writer.append(&bytes).await?;

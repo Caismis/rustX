@@ -8,13 +8,6 @@ use super::super::configuration::{
 };
 use super::super::settings::{SourceDirectory, is_writer_artifact};
 use super::LocalExecutionEndpoint;
-use crate::package_io::{self, PackageDirectory};
-use crate::runtime::{CancellationSignal, resources::SourceScope};
-use crate::skills::{
-    AutomaticSkillRoot, SKILLS_ROOT, SkillDiscovery, SkillDiscoveryConfig, SkillDiscoveryOutcome,
-    SkillPackage, SkillSource,
-    package::{SKILL_MARKDOWN_FILE, validate_skill_name},
-};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, RenameFlags, renameat_with};
 use rustx_confined_fs::TreeNames;
@@ -29,6 +22,17 @@ use std::os::fd::OwnedFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+use {
+    crate::runtime::resources::SourceScope,
+    rustx_transcript::runtime::cancellation::CancellationSignal,
+};
+use {
+    crate::skills::package::validate_skill_name,
+    crate::skills::{SkillDiscovery, SkillDiscoveryConfig, SkillDiscoveryOutcome, SkillPackage},
+    rustx_packages::skills::package::SKILL_MARKDOWN_FILE,
+    rustx_packages::skills::source::{AutomaticSkillRoot, SKILLS_ROOT, SkillSource},
+};
+use {rustx_packages::package_io, rustx_packages::package_io::PackageDirectory};
 
 #[cfg(test)]
 mod tests;
@@ -885,7 +889,7 @@ impl UserConfigManager {
         };
         if let Some((source, source_dir, snapshot, local)) = staged_user {
             if rewrite {
-                crate::skills::frontmatter::rewrite(
+                rustx_packages::skills::frontmatter::rewrite(
                     &local.path().join(SKILL_MARKDOWN_FILE),
                     destination_name,
                     !moving,
@@ -1061,7 +1065,7 @@ impl UserConfigManager {
         .map_err(source_io)?;
         let revalidate = || bound_tree(endpoint, source.root, &self.resource_io, |_, _, _| Ok(()));
         if rewrite {
-            crate::skills::frontmatter::rewrite(
+            rustx_packages::skills::frontmatter::rewrite(
                 &stage.path().join(SKILL_MARKDOWN_FILE),
                 destination_name,
                 !moving,
@@ -1287,7 +1291,7 @@ impl UserConfigManager {
             ));
         }
         if (!moving || source_name != destination_name)
-            && let Err(error) = crate::skills::frontmatter::rewrite(
+            && let Err(error) = rustx_packages::skills::frontmatter::rewrite(
                 &stage.path().join(SKILL_MARKDOWN_FILE),
                 destination_name,
                 !moving,

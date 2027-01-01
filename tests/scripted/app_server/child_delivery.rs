@@ -2,17 +2,15 @@ use super::delivery::{
     DELIVERED, FILE_HOST_TOKEN, TrustedFileHost, cancel_delivery, delivered_bytes, failed_with,
 };
 use super::*;
-use crate::durable::CanonicalStore;
-use crate::durable::ConversationStore;
-use crate::durable::JournalStore;
-use crate::message::types::{
+
+use crate::runtime::identity::{AgentId, MessageId, ToolCallId, ToolId};
+use futures_util::{SinkExt, StreamExt};
+use rustx_transcript::message::types::{
     AssistantContentBlock, AssistantMessageBlock, ContentBlockIndex, MessageBlock,
     ToolCallOccurrenceRef, ToolMessageBlock,
 };
-use crate::runtime::identity::{AgentId, MessageId, ToolCallId, ToolId};
-use crate::tools::session_files::{SessionFileReadFailure, SessionFileReference};
-use crate::tools::types::{ToolCall, ToolExecutionResult, ToolExecutionStatus};
-use futures_util::{SinkExt, StreamExt};
+use rustx_transcript::tools::session_files::{SessionFileReadFailure, SessionFileReference};
+use rustx_transcript::tools::types::{ToolCall, ToolExecutionResult, ToolExecutionStatus};
 
 pub(crate) struct ChildDelivery {
     pub(crate) fixture: Fixture,
@@ -20,7 +18,7 @@ pub(crate) struct ChildDelivery {
     pub(crate) target: AttachmentTarget,
     pub(crate) agent: AgentId,
     workspace: std::path::PathBuf,
-    store: crate::durable::SqliteConversationStore,
+    store: rustx_session::Session,
     message: MessageId,
 }
 #[path = "child_selected_delivery.rs"]
@@ -57,7 +55,7 @@ impl ChildDelivery {
             8100,
             Method::TurnStart {
                 input_id: uuid::Uuid::new_v4().to_string(),
-                target: target.clone(),
+                target: target.input_target(),
                 content: wire_text("request-A"),
             },
         )
@@ -75,7 +73,7 @@ impl ChildDelivery {
         let (agent, _) = registry.list_agents(1).agents.into_iter().next().unwrap();
         let workspace = registry.agent_workspace(&agent.agent_id).unwrap();
         assert_eq!(workspace, fixture.workspaces[0]);
-        let store = crate::durable::SqliteConversationStore::open(
+        let store = rustx_session::Session::open(
             agent.conversation_id.clone(),
             &crate::runtime::subagent::session_store_path(
                 &fixture.archive_root,
@@ -85,7 +83,7 @@ impl ChildDelivery {
         .unwrap();
         eprintln!("ChildDelivery setup: native Child Store opened");
         std::fs::write(workspace.join("child-report.md"), DELIVERED).unwrap();
-        let mut file = crate::tools::session_files::declare(
+        let mut file = rustx_transcript::tools::session_files::declare(
             &workspace,
             store.conversation_id(),
             "child-report.md",
@@ -115,14 +113,14 @@ impl ChildDelivery {
     }
     fn host_read(&self) -> crate::app_server::product_host::FileRead {
         crate::app_server::product_host::FileRead {
-            read: crate::tools::session_files::preview::ReadOptions::Bytes {
-                max_bytes: crate::tools::session_files::preview::FILE_BYTES,
+            read: rustx_transcript::tools::session_files::preview::ReadOptions::Bytes {
+                max_bytes: rustx_transcript::tools::session_files::preview::FILE_BYTES,
                 range: None,
             },
             target: self.target.clone(),
             source: crate::app_server::product_host::ReadSource::SessionFile {
                 agent_id: Some(self.agent.clone()),
-                locator: crate::observation::content::CanonicalContentLocator::ByMessageId {
+                locator: rustx_observation::content::CanonicalContentLocator::ByMessageId {
                     message_id: self.message.clone(),
                 },
                 delivery_index: 0,
@@ -137,7 +135,7 @@ impl ChildDelivery {
             call: Method::AgentDeliveryRead {
                 target: self.target.clone(),
                 agent_id: self.agent.clone(),
-                locator: crate::observation::content::CanonicalContentLocator::ByMessageId {
+                locator: rustx_observation::content::CanonicalContentLocator::ByMessageId {
                     message_id: self.message.clone(),
                 },
                 delivery_index: 0,
@@ -176,7 +174,7 @@ impl ChildDelivery {
 #[path = "child_observation.rs"]
 mod bounded_observation;
 fn commit_delivery(
-    store: &crate::durable::SqliteConversationStore,
+    store: &rustx_session::Session,
     id: &str,
     file: SessionFileReference,
 ) -> MessageId {
@@ -189,7 +187,7 @@ fn commit_delivery(
         arguments: serde_json::json!({"files":[{"path":file.path}]}),
         arguments_error: None,
     };
-    let event = |suffix: &str, event| crate::events::types::RuntimeEventEnvelope {
+    let event = |suffix: &str, event| rustx_events::types::RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
         event_id: crate::runtime::identity::EventId::new(format!("{id}-{suffix}")),
@@ -209,7 +207,7 @@ fn commit_delivery(
             }),
             event(
                 "proposal",
-                crate::events::types::RuntimeEvent::AssistantMessageCommitted {
+                rustx_events::types::RuntimeEvent::AssistantMessageCommitted {
                     aborted: false,
                     message_id: assistant.clone(),
                 },
@@ -239,7 +237,7 @@ fn commit_delivery(
             }),
             event(
                 "result",
-                crate::events::types::RuntimeEvent::ToolMessageCommitted {
+                rustx_events::types::RuntimeEvent::ToolMessageCommitted {
                     message_id: message.clone(),
                     tool_call_id: call.id,
                 },
@@ -292,12 +290,12 @@ async fn child_delivery_shared_owner_and_product_host_registration_are_exact() {
         if let crate::app_server::product_host::ReadSource::SessionFile { locator, .. } =
             &mut wrong_message.source
         {
-            *locator = crate::observation::content::CanonicalContentLocator::ByMessageId {
+            *locator = rustx_observation::content::CanonicalContentLocator::ByMessageId {
                 message_id: MessageId::new("parent-or-other-child"),
             };
         }
         assert_eq!(host.rejected(wrong_message).await, unavailable());
-        let mut file = crate::tools::session_files::declare(
+        let mut file = rustx_transcript::tools::session_files::declare(
             &child.workspace,
             child.store.conversation_id(),
             "child-report.md",
@@ -316,7 +314,7 @@ async fn child_delivery_shared_owner_and_product_host_registration_are_exact() {
         if let crate::app_server::product_host::ReadSource::SessionFile { locator, .. } =
             &mut read.source
         {
-            *locator = crate::observation::content::CanonicalContentLocator::ByMessageId {
+            *locator = rustx_observation::content::CanonicalContentLocator::ByMessageId {
                 message_id: wrong_scope,
             };
         }
@@ -388,13 +386,13 @@ async fn child_delivery_cancellation_revocation_and_detachment_hold_until_physic
             assert!(cancel_delivery(&child.connection, id).await);
             assert_eq!(
                 permits.available_permits(),
-                crate::tools::session_files::SESSION_FILE_MAX_READS - 1
+                rustx_transcript::tools::session_files::SESSION_FILE_MAX_READS - 1
             );
             drop(release);
             failed_with(&pending.await.unwrap(), &ErrorData::DeliveryCancelled);
             assert_eq!(
                 permits.available_permits(),
-                crate::tools::session_files::SESSION_FILE_MAX_READS
+                rustx_transcript::tools::session_files::SESSION_FILE_MAX_READS
             );
         }
         for revoked in ["registration", "credential", "attachment"] {
@@ -427,7 +425,7 @@ async fn child_delivery_cancellation_revocation_and_detachment_hold_until_physic
                 socket.close(Some(tokio_tungstenite::tungstenite::protocol::CloseFrame { code: tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Normal, reason: "".into() })).await.unwrap();
                 let authority = probe.authority.lock().unwrap().clone().unwrap();
                 authority.cancelled().await;
-                assert_eq!(permits.available_permits(), crate::tools::session_files::SESSION_FILE_MAX_READS - 1);
+                assert_eq!(permits.available_permits(), rustx_transcript::tools::session_files::SESSION_FILE_MAX_READS - 1);
             }
             drop(release);
             completed.wait_for(Option::is_some).await.unwrap();
@@ -442,7 +440,7 @@ async fn child_delivery_cancellation_revocation_and_detachment_hold_until_physic
             }
             assert_eq!(
                 permits.available_permits(),
-                crate::tools::session_files::SESSION_FILE_MAX_READS
+                rustx_transcript::tools::session_files::SESSION_FILE_MAX_READS
             );
             if revoked == "credential" {
                 child.fixture.host.bind_product_host(Some(

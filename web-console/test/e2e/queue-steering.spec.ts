@@ -1,3 +1,4 @@
+import { AppServerHost } from '../../../tui/src/app-server/host';
 import { expect, test } from '@playwright/test';
 import { startDogfood, stopDogfoodPage } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
@@ -32,6 +33,21 @@ test('reconciles promoted and direct steers with adopted messages and preserves 
     await expect(rows).toHaveCount(3);
     const chat = page.getByLabel('Canonical conversation');
     for (const text of revisions) await expect(chat.getByText(text, { exact: true })).toHaveCount(0);
+    const terminal = await AppServerHost.connectRemote({ endpoint: fixture.endpoint, token: fixture.token });
+    try {
+      const attached = await terminal.attach(session);
+      await expect.poll(() => attached.state.inbound.pending?.length).toBe(3);
+      const first = attached.state.inbound.pending![0];
+      const expected = { sequence: first.sequence, revision: first.revision };
+      await attached.editPending(expected, 'Temporary revision');
+      await expect(rows.first()).toContainText('Temporary revision');
+      await expect(attached.removePending(expected)).rejects.toThrow(/Not retried/);
+      await expect(rows).toHaveCount(3);
+      await expect.poll(() => attached.state.inbound.pending?.[0]?.revision).not.toBe(expected.revision);
+      const updated = attached.state.inbound.pending![0];
+      await attached.editPending({ sequence: updated.sequence, revision: updated.revision }, revisions[0]);
+      await expect(rows.first()).toContainText(revisions[0]);
+    } finally { await terminal.shutdown(); }
     const ids = await rows.evaluateAll(nodes => nodes.map(node => node.getAttribute('data-message-id')));
     await rows.nth(1).getByRole('button', { name: /steer/i }).click();
     await expect(rows).toHaveCount(2);

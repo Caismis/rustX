@@ -87,6 +87,20 @@ for (const language of ['en', 'zh']) for (const phase of ['thread/resume', 'turn
   expect((await methods(page)).filter(m => m === 'thread/start')).toHaveLength(1);
   await page.screenshot({ path: `test-results/startup-${language}-${phase.replace('/', '-')}-failed.png`, fullPage: true });
 });
+test('an accepted new destination admits text before the first checkpoint is readable', async ({ page }) => {
+  await begin(page);
+  await page.evaluate(() => (window as any).startupFixture.hold('session/checkpoint'));
+  await release(page, 'thread/start');
+  await expect.poll(() => methods(page)).toContain('thread/resume');
+  expect(await methods(page)).not.toContain('turn/start');
+  await release(page, 'thread/resume');
+  await expect.poll(() => methods(page)).toContain('session/checkpoint');
+  await expect.poll(() => methods(page)).toContain('turn/start');
+  await release(page, 'turn/start');
+  await release(page, 'session/checkpoint');
+  await expect(page.locator('textarea')).toHaveValue('');
+  expect((await methods(page)).filter(method => method === 'turn/start')).toHaveLength(1);
+});
 test('lost admission response survives remount/reconnect without replay', async ({ page }) => {
   await begin(page); await release(page, 'thread/start');
   await expect.poll(() => methods(page)).toContain('thread/resume'); await release(page, 'thread/resume');

@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::capabilities::tools::AvailableToolCatalog;
+use crate::local_runtime::peer::Grant;
 use crate::protocol::manifest::CapabilitiesManifest;
 use crate::runtime::identity::{CapabilityRevision, ConversationId};
 use crate::skills::SkillSnapshot;
@@ -53,7 +54,8 @@ pub struct CapabilitySnapshot {
     workspace_root: PathBuf,
     revision: CapabilityRevision,
     tool_registry: Arc<ToolRegistry>,
-    pub(crate) permission_mode: crate::runtime::ApprovalMode,
+    pub(crate) permission_mode:
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode,
     pub(crate) collaboration: Option<Collaboration>,
     available_tools: Arc<AvailableToolCatalog>,
     skills: Arc<SkillSnapshot>,
@@ -115,7 +117,7 @@ impl core::fmt::Debug for CapabilitySnapshot {
 impl CapabilitySnapshot {
     pub(crate) fn with_collaboration(
         &self,
-        role: &crate::runtime::conversation_runtime::ConversationRole,
+        role: &crate::runtime::ConversationRole,
         runtime: &crate::tools::runtime::ConversationToolRuntime,
         attempt: &crate::runtime::identity::AttemptId,
     ) -> Result<Option<Self>, String> {
@@ -125,16 +127,24 @@ impl CapabilitySnapshot {
         let Some(binding) = runtime.fleet.get() else {
             return Ok(None);
         };
-        let route = if let Some(tools) =
-            FleetTools::capture(binding, runtime.conversation_id(), attempt)?
+        let conversation = runtime.conversation_id();
+        let route = match binding
+            .manager
+            .collaboration_grant(&binding.session, conversation)?
         {
-            Collaboration::Fleet(Arc::new(tools))
-        } else if let Some(tools) =
-            SessionTools::capture(binding, runtime.conversation_id(), attempt)?
-        {
-            Collaboration::Session(Arc::new(tools))
-        } else {
-            return Ok(None);
+            Some(Grant::Fleet(grant)) => Collaboration::Fleet(Arc::new(FleetTools::new(
+                binding,
+                conversation,
+                attempt,
+                grant,
+            ))),
+            Some(Grant::Session(grant)) => Collaboration::Session(Arc::new(SessionTools::new(
+                binding,
+                conversation,
+                attempt,
+                grant,
+            ))),
+            None => return Ok(None),
         };
         let registry = match &route {
             Collaboration::Fleet(tools) => tools.registry(self.script_registry())?,
@@ -187,7 +197,8 @@ impl CapabilitySnapshot {
             workspace_root,
             revision,
             tool_registry,
-            permission_mode: crate::runtime::ApprovalMode::default(),
+            permission_mode:
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::default(),
             collaboration: None,
             available_tools,
             model_skills: skills.model_catalog(None),
@@ -246,7 +257,9 @@ impl CapabilitySnapshot {
 
     /// The route decisions frozen with this generation, including pending sources.
     #[must_use]
-    pub fn tool_routes(&self) -> Option<&super::selection::ToolRouteProjection> {
+    pub fn tool_routes(
+        &self,
+    ) -> Option<&rustx_declarations::capabilities::selection::ToolRouteProjection> {
         self.resolved_profile().map(|profile| &profile.routes)
     }
 
@@ -261,14 +274,17 @@ impl CapabilitySnapshot {
 
     pub(crate) fn script_definitions(
         &self,
-    ) -> impl Iterator<Item = &crate::tools::types::ToolDefinition> {
+    ) -> impl Iterator<Item = &rustx_transcript::tools::types::ToolDefinition> {
         self.script_registry()
             .definition_refs()
             .chain(self.script_sources().map(|entry| &entry.definition))
     }
 
     fn script_sources(&self) -> impl Iterator<Item = &crate::tools::executor::ToolRegistration> {
-        use super::selection::{RouteStatus, SourceExposure, definition_route};
+        use {
+            super::selection::definition_route,
+            rustx_declarations::capabilities::selection::{RouteStatus, SourceExposure},
+        };
         let profile = self.resolved_profile();
         self.available_tools
             .registrations()
@@ -279,7 +295,7 @@ impl CapabilitySnapshot {
                 };
                 if entry.resource_permissions.is_some_and(|set| {
                     set.for_mode(self.permission_mode)
-                        == crate::runtime::permission::ResourcePermissionValue::Deny
+                        == rustx_declarations::runtime::permission::resource::ResourcePermissionValue::Deny
                 }) {
                     return false;
                 }
@@ -311,7 +327,7 @@ impl CapabilitySnapshot {
     #[must_use]
     pub fn resource_sources(
         &self,
-    ) -> &std::collections::BTreeSet<crate::capabilities::ToolSourceId> {
+    ) -> &std::collections::BTreeSet<rustx_declarations::capabilities::source::ToolSourceId> {
         self.available_tools.resource_sources()
     }
 
@@ -347,15 +363,20 @@ impl CapabilitySnapshot {
     #[must_use]
     pub fn skill_catalog(&self) -> Option<String> {
         self.skill_reader(self.tool_registry().model_definition_refs())
-            .map(|reader| crate::skills::render_skill_catalog(self.model_skill_entries(), reader))
+            .map(|reader| {
+                rustx_transcript::context::code_mode::render_skill_catalog(
+                    self.model_skill_entries(),
+                    reader,
+                )
+            })
     }
 
     fn skill_reader(
         &self,
-        tools: &[crate::tools::types::ModelToolDefinition],
-    ) -> Option<crate::skills::SkillReadTool> {
-        use super::selection::SourceExposure::Direct;
-        use crate::skills::SkillReadTool;
+        tools: &[rustx_transcript::tools::types::ModelToolDefinition],
+    ) -> Option<rustx_transcript::context::code_mode::SkillReadTool> {
+        use rustx_declarations::capabilities::selection::SourceExposure::Direct;
+        use rustx_transcript::context::code_mode::SkillReadTool;
         let entries = self.model_skill_entries();
         if entries.is_empty() {
             return None;
@@ -368,7 +389,7 @@ impl CapabilitySnapshot {
             (_, true) => SkillReadTool::Bash,
             _ if self.code_mode_enabled()
                 && self.script_registry().definition_refs().any(|tool| {
-                    tool.origin == crate::tools::types::ToolOrigin::Builtin
+                    tool.origin == rustx_transcript::tools::types::ToolOrigin::Builtin
                         && matches!(tool.name.as_str(), "read" | "bash")
                 }) =>
             {
@@ -381,11 +402,11 @@ impl CapabilitySnapshot {
 
     pub(crate) fn capability_directory(
         &self,
-        scripts: Option<rustx_types::context::code_mode::CodeModeDirectory>,
-        tools: &[crate::tools::types::ModelToolDefinition],
-    ) -> rustx_types::context::code_mode::CodeModeDirectory {
+        scripts: Option<rustx_transcript::context::code_mode::CodeModeDirectory>,
+        tools: &[rustx_transcript::tools::types::ModelToolDefinition],
+    ) -> rustx_transcript::context::code_mode::CodeModeDirectory {
         let mut directory =
-            scripts.unwrap_or_else(|| rustx_types::context::code_mode::CodeModeDirectory {
+            scripts.unwrap_or_else(|| rustx_transcript::context::code_mode::CodeModeDirectory {
                 direct_only: true,
                 ..Default::default()
             });
@@ -397,11 +418,17 @@ impl CapabilitySnapshot {
         directory
     }
 
-    pub(crate) fn native_route(&self, name: &str) -> super::selection::SourceExposure {
-        use super::selection::SourceExposure::{CodeMode, Direct, Disabled};
+    pub(crate) fn native_route(
+        &self,
+        name: &str,
+    ) -> rustx_declarations::capabilities::selection::SourceExposure {
+        use rustx_declarations::capabilities::selection::SourceExposure::{
+            CodeMode, Direct, Disabled,
+        };
         let has = |registry: &ToolRegistry| {
             registry.definition_refs().any(|tool| {
-                tool.origin == crate::tools::types::ToolOrigin::Builtin && tool.name == name
+                tool.origin == rustx_transcript::tools::types::ToolOrigin::Builtin
+                    && tool.name == name
             })
         };
         if has(self.tool_registry()) {
@@ -439,7 +466,7 @@ impl CapabilitySnapshot {
 
     pub(crate) fn code_mode_directory(
         &self,
-    ) -> Option<rustx_types::context::code_mode::CodeModeDirectory> {
+    ) -> Option<rustx_transcript::context::code_mode::CodeModeDirectory> {
         self.code_mode_enabled().then(|| {
             crate::tools::code_mode::Directory::model_directory(
                 self,
@@ -450,7 +477,9 @@ impl CapabilitySnapshot {
 
     /// Exact profile-selected Skill metadata, independent of Tool selection.
     #[must_use]
-    pub fn model_skill_entries(&self) -> &[crate::skills::SkillCatalogEntry] {
+    pub fn model_skill_entries(
+        &self,
+    ) -> &[rustx_transcript::context::code_mode::SkillCatalogEntry] {
         self.model_skills.entries()
     }
 
@@ -458,7 +487,7 @@ impl CapabilitySnapshot {
         &self,
         ordinal: usize,
     ) -> Option<(
-        &crate::skills::SkillCatalogEntry,
+        &rustx_transcript::context::code_mode::SkillCatalogEntry,
         &crate::protocol::manifest::SkillBinding,
     )> {
         let entry = self.model_skill_entries().get(ordinal)?;
@@ -487,10 +516,12 @@ impl CapabilitySnapshot {
                 .definitions()
                 .into_iter()
                 .filter_map(|definition| match definition.origin {
-                    crate::tools::types::ToolOrigin::Mcp { server_id, .. } => Some(server_id),
-                    crate::tools::types::ToolOrigin::Builtin
-                    | crate::tools::ToolOrigin::Host { .. } => None,
-                    crate::tools::types::ToolOrigin::ManagedPython { package } => {
+                    rustx_transcript::tools::types::ToolOrigin::Mcp { server_id, .. } => {
+                        Some(server_id)
+                    }
+                    rustx_transcript::tools::types::ToolOrigin::Builtin
+                    | rustx_transcript::tools::types::ToolOrigin::Host { .. } => None,
+                    rustx_transcript::tools::types::ToolOrigin::ManagedPython { package } => {
                         Some(crate::tools::python::python_server_id(&package))
                     }
                 })

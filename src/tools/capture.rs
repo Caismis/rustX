@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::artifacts::{ArtifactReadHandle, ArtifactStore, ArtifactWriter};
-use crate::runtime::{ArtifactId, cancellation::ExecutionCancellation};
+use {crate::runtime::ArtifactId, rustx_transcript::runtime::cancellation::ExecutionCancellation};
 
 #[derive(Serialize, Deserialize)]
 struct Receipt {
@@ -498,8 +498,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = ArtifactStore::new(ConversationId::generate(), dir.path()).unwrap();
         let cancellation = ExecutionCancellation::detached(
-            crate::runtime::CancellationSignal::new(),
-            crate::runtime::CancellationReason::UserRequested,
+            rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+            rustx_transcript::runtime::types::CancellationReason::UserRequested,
         );
         for lines in [MAX_TEXT_LINES - 1, MAX_TEXT_LINES, MAX_TEXT_LINES + 1] {
             let text = format!("{}end", "🌊\n".repeat(lines - 1));

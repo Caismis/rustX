@@ -163,7 +163,7 @@ mod tests {
         let server = McpServerId::new("fixture");
         let binding: McpServerBinding = serde_json::from_value(json!({
             "transport": {"transport":"streamable_http", "endpoint":"https://example.test/mcp", "headers":{}},
-            "policy": crate::tools::types::ToolInvocationPolicy::default(),
+            "policy": rustx_transcript::tools::types::ToolInvocationPolicy::default(),
         })).unwrap();
         let key = CatalogKey::for_source(root, &server, &binding, &workspace).unwrap();
         assert!(retained_contract_digest(key, "check").await.is_none());

@@ -1,5 +1,5 @@
 import { CODE_MODE_TOOL_ID } from '../../../protocol/app-server/code-mode';
-import type { CheckpointPage, CheckpointPageItem, ViewSources, CollectionFrontier, CanonicalContentLocator, ContentBinding, TraceContentBlock, TraceFieldSource, TraceInspectionMessage, TraceInspectionMessages, TraceToolSource, RuntimeClientToolOccurrence } from '../../../protocol/app-server/v108';
+import type { CheckpointPage, CheckpointPageItem, ViewSources, CollectionFrontier, CanonicalContentLocator, ContentBinding, TraceContentBlock, TraceFieldSource, TraceInspectionMessage, TraceInspectionMessages, TraceToolSource, ViewToolOccurrence } from '../../../protocol/app-server/v109';
 import { viewSourcesKey, messageSource } from '../../../protocol/app-server/content-identity';
 import { ContentCache } from '../../../protocol/app-server/content-cache';
 import { readTraceFieldWindow, readTraceSelectedWindow, type TraceValueField, type TraceValueSelector } from '../../../protocol/app-server/trace-field';
@@ -55,7 +55,7 @@ export async function readWorkflowNodeBody(reader: TraceFieldReader, cut: ViewSo
   if (typeof value !== 'string') throw Error('Original Workflow node body is unavailable.');
   return parseJson(value);
 }
-export type TraceDisplayBlock = TraceContentBlock & { nativeOccurrence?: RuntimeClientToolOccurrence };
+export type TraceDisplayBlock = TraceContentBlock & { nativeOccurrence?: ViewToolOccurrence };
 const object = (value: unknown): Record<string, unknown> => value != null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const text = (value: string) => ({ text: value, truncated: false });
 function checkPage(page: CheckpointPage, cut: ViewSources, domain: string) {
@@ -206,7 +206,7 @@ export async function readRequestField(reader: TraceFieldReader, cut: ViewSource
   }
   return array ? entries.map(([, value]) => value) : Object.fromEntries(entries);
 }
-/** These native contracts match runtime_client/trace/tool.rs, never a name or file extension. */
+/** These native contracts match session_view/trace/tool.rs, never a name or file extension. */
 export function traceProgram(toolId: string | null | undefined, args: unknown): TraceToolSource | undefined {
   const field = toolId === 'tool-bash' ? 'command' : toolId === 'tool-write' ? 'content' : toolId === CODE_MODE_TOOL_ID ? 'code' : undefined;
   if (!field || !args || typeof args !== 'object') return;

@@ -1,4 +1,4 @@
-import type { ObservedTurn, ObservedTurnIdentity, ObservedTurnPage, RuntimeClientSnapshot } from '../../../../protocol/app-server/v108';
+import type { ObservedTurn, ObservedTurnIdentity, ObservedTurnPage, ViewSnapshot } from '../../../../protocol/app-server/v109';
 import { turnKey, turnPageCount } from '../../client/transcript';
 
 /** One rail mark. A loaded mark carries its native turn; an unloaded one is
@@ -14,7 +14,7 @@ export interface TurnRailItem {
 }
 
 /** Native identity/location only. A live identity is independent of a frozen outline. */
-export function currentTurnLocation(snapshot?: RuntimeClientSnapshot): string | undefined {
+export function currentTurnLocation(snapshot?: ViewSnapshot): string | undefined {
   const attempt=snapshot?.attempt;
   if (!snapshot || !attempt || !['admitted','running'].includes(attempt.phase.type)) return;
   const id={conversation_id:snapshot.conversation_id,attempt_id:attempt.attempt_id,attempt_id_source:attempt.attempt_id_source};

@@ -2,24 +2,19 @@
 use super::*;
 #[path = "hook_lineage.rs"]
 mod hook_lineage;
-use crate::durable::CanonicalStore;
-use crate::durable::ConversationInboundCapability;
-use crate::durable::JournalStore;
-use crate::durable::ObservationStore;
-use crate::durable::ProjectionStore;
 
 async fn read_entries_during_inbox_edit(
     fixture: &Fixture,
     connection: &AppServerConnection,
-    detail: &crate::runtime_client::checkpoint::CheckpointPage,
-    messages: &crate::runtime_client::checkpoint::CheckpointPage,
-    reference: &crate::observation::content::ContentRef,
+    detail: &crate::session_view::checkpoint::CheckpointPage,
+    messages: &crate::session_view::checkpoint::CheckpointPage,
+    reference: &rustx_observation::content::ContentRef,
     request: &[u8],
     text: &str,
 ) {
-    use crate::durable::{InboundDraft, PendingInboundRef, PendingMutationOutcome};
-    use crate::message::types::{InboundKind, UserSource};
     use base64::Engine as _;
+    use rustx_session::{InboundDraft, PendingInboundRef, PendingMutationOutcome};
+    use rustx_transcript::message::types::{InboundKind, UserSource};
 
     let session_id = &fixture.sessions[0].id;
     let runtime = fixture.manager.configuration_runtime(session_id).unwrap();
@@ -73,7 +68,7 @@ async fn read_entries_during_inbox_edit(
     let mut parked = Vec::new();
     let mut release = Vec::new();
     for (index, call) in reads.into_iter().enumerate() {
-        let gate = std::sync::Arc::new(crate::runtime::conversation_runtime::Gate::default());
+        let gate = std::sync::Arc::new(crate::runtime::driver::Gate::default());
         controller.install_trace_observation_read_gate(gate.clone());
         release.push(gate.arm_scoped());
         let mut worker = Box::pin(connection.handle_request(Request {
@@ -103,10 +98,10 @@ async fn read_entries_during_inbox_edit(
     assert!(matches!(
         store.pending_header_page(
             &before.read,
-            crate::durable::observation::PendingPosition::AfterSequence(0),
+            rustx_session::observation::PendingPosition::AfterSequence(0),
             8
         ),
-        Err(crate::durable::ConversationStoreError::ObservationCutExpired)
+        Err(rustx_session::StoreError::ObservationCutExpired)
     ));
     drop(release);
     let mut results = Vec::new();
@@ -319,7 +314,7 @@ async fn t08_t11_t15_cold_trace_pages_read_exact_deferred_request_and_fence_fore
             .map(|binding| binding.content_ref.as_ref())
             .find(|reference| {
                 reference.representation
-                    == crate::observation::content::ContentRepresentation::Utf8Text
+                    == rustx_observation::content::ContentRepresentation::Utf8Text
                     && reference.readable_end == text.len() as u64
             })
             .expect("frozen canonical input content descriptor")
@@ -490,7 +485,6 @@ async fn durable_session_operations_never_compose_a_runtime() {
             Method::SessionCreate {
                 input_references: None,
                 dynamic_tools: crate::app_server::protocol::DynamicTools::default(),
-                submission: false,
                 settings,
             },
         )
@@ -539,6 +533,7 @@ async fn durable_session_operations_never_compose_a_runtime() {
             112,
             Method::SessionRead {
                 session_id: id.clone(),
+                browse: false,
             },
         )
         .await
@@ -644,7 +639,10 @@ async fn durable_session_operations_never_compose_a_runtime() {
             .handle_request(Request {
                 jsonrpc: JsonRpcVersion::V2,
                 id: RequestId::Integer(108),
-                call: Method::SessionRead { session_id: id },
+                call: Method::SessionRead {
+                    session_id: id,
+                    browse: false,
+                },
             })
             .await;
         assert!(matches!(
@@ -674,11 +672,11 @@ async fn trace_reads_are_read_only_and_reconnect_repairs_the_same_native_facts()
             900,
             Method::TurnStart {
                 input_id: uuid::Uuid::new_v4().to_string(),
-                target: target.clone(),
+                target: target.input_target(),
                 content: (input("request-A"))
                     .into_iter()
                     .map(|block| match block {
-                        crate::message::types::UserContentBlock::Text(text) => {
+                        rustx_transcript::message::types::UserContentBlock::Text(text) => {
                             crate::app_server::protocol::UserInputBlock::Text(text)
                         }
                         _ => panic!("client fixtures must use text or issued receipts"),
@@ -798,7 +796,7 @@ async fn trace_reads_are_read_only_and_reconnect_repairs_the_same_native_facts()
                 && view.snapshot.attempt.as_ref().is_some_and(|attempt| {
                     matches!(
                         attempt.phase,
-                        crate::runtime_client::snapshot::RuntimeClientAttemptPhase::Settled { .. }
+                        crate::session_view::snapshot::ViewAttemptPhase::Settled { .. }
                     )
                 })
             {
@@ -855,18 +853,18 @@ async fn trace_reads_are_read_only_and_reconnect_repairs_the_same_native_facts()
 #[allow(clippy::too_many_lines)]
 async fn completed_response_cut_is_shared_by_branch_and_fork_and_distinct_from_retry() {
     Box::pin(bounded(async {
-        use crate::durable::{SqliteConversationStore};
-        use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
+        use rustx_session::Session;
+        use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
         use crate::local_runtime::session::LineageSide;
-        use crate::message::types::{AssistantContentBlock, AssistantMessageBlock, InboundKind, MessageBlock, UserContentBlock, UserSource};
-        use crate::message::TextBlock;
-        use crate::model::finish::ModelFinishReason;
+        use rustx_transcript::message::types::{AssistantContentBlock, AssistantMessageBlock, InboundKind, MessageBlock, UserContentBlock, UserSource};
+        use rustx_transcript::message::content::TextBlock;
+        use rustx_transcript::model::finish::ModelFinishReason;
         use crate::runtime::identity::{AttemptId, EventId, MessageId};
         let f = Fixture::with_session_count(None, 1).await;
         let source = &f.sessions[0];
         let controller = f.manager.session_controller();
         let access = controller.acquire_session(&source.id, None).await.unwrap();
-        let store = SqliteConversationStore::open(source.active_conversation_id.clone(), &access.database_path).unwrap();
+        let store = Session::open(source.active_conversation_id.clone(), &access.database_path).unwrap();
         let event = |attempt: &str, kind| RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
@@ -875,38 +873,38 @@ async fn completed_response_cut_is_shared_by_branch_and_fork_and_distinct_from_r
             timestamp: chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(), event: kind,
         };
         for (input, output, attempt) in [("user-a", "assistant-a", "a"), ("user-b", "assistant-b", "b")] {
-            let accepted = store.accept_inbound(crate::durable::InboundDraft {
+            let accepted = store.accept_inbound(rustx_session::InboundDraft {
                 message_id: Some(MessageId::new(input)), source: UserSource::Human, kind: InboundKind::Message,
                 content: vec![UserContentBlock::Text(TextBlock { text: input.into() })],
                 timestamp: chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(), correlation: None,
             }).unwrap();
-            store.append_event(event(attempt, RuntimeEvent::AttemptStarted { attempt_id: AttemptId::new(attempt) })).unwrap();
+            store.append_fixture_event(event(attempt, RuntimeEvent::AttemptStarted { attempt_id: AttemptId::new(attempt) })).unwrap();
             store.adopt_pending_batch(accepted.sequence, Some(AttemptId::new(attempt))).unwrap();
-            crate::runtime_client::response::tests::request(&store, attempt, 0, Some(crate::model::ModelUsage { input_tokens: Some(100), output_tokens: Some(20), total_tokens: Some(120), details: None }));
+            crate::session_view::response::tests::request(&store, attempt, 0, Some(rustx_model::types::ModelUsage { input_tokens: Some(100), output_tokens: Some(20), total_tokens: Some(120), details: None }));
             store.append_canonical_with_event(&MessageBlock::Assistant(AssistantMessageBlock { aborted: false, id: MessageId::new(output),
                 content: vec![AssistantContentBlock::Text(TextBlock { text: output.into() })] }),
                 event(attempt, RuntimeEvent::AssistantMessageCommitted { aborted: false, message_id: MessageId::new(output) })).unwrap();
-            store.append_event(event(attempt, RuntimeEvent::AttemptCompleted { attempt_id: AttemptId::new(attempt), finish_reason: ModelFinishReason::Stop })).unwrap();
+            store.append_fixture_event(event(attempt, RuntimeEvent::AttemptCompleted { attempt_id: AttemptId::new(attempt), finish_reason: ModelFinishReason::Stop })).unwrap();
         }
         let revision = store.message_append_revision(&MessageId::new("assistant-b")).unwrap().unwrap();
         let original = store.load_canonical().unwrap();
         drop(access);
         let connection = AppServerConnection::new(f.host.clone()); initialize(&connection).await;
         for (index, fork) in [false, true].into_iter().enumerate() {
-            let method = if fork { Method::SessionFork { session_id: source.id.clone(), node_id: Some(source.active_node.clone()), surface_revision: revision, boundary: CanonicalContentLocator::ByMessageId {message_id:MessageId::new("assistant-b")}, side: LineageSide::After } }
+            let method = if fork { Method::SessionFork { numbered_title: false, correlation: uuid::Uuid::new_v4().to_string(), session_id: source.id.clone(), node_id: Some(source.active_node.clone()), surface_revision: revision, boundary: CanonicalContentLocator::ByMessageId {message_id:MessageId::new("assistant-b")}, side: LineageSide::After } }
                 else { Method::SessionBranch { session_id: source.id.clone(), node_id: source.active_node.clone(), surface_revision: revision, boundary: CanonicalContentLocator::ByMessageId {message_id:MessageId::new("assistant-b")}, side: LineageSide::After } };
             let MethodResult::SessionTransition { session, editor, .. } = call(&connection, 4000 + i64::try_from(index).unwrap(), method).await else { panic!("lineage transition") };
             assert_eq!(session.id == source.id, !fork);
             assert!(editor.is_none());
             let destination = controller.acquire_session(&session.id, Some(&session.active_node)).await.unwrap();
-            let copied = SqliteConversationStore::open_existing(session.active_conversation_id, &destination.database_path).unwrap();
+            let copied = Session::open_existing(session.active_conversation_id, &destination.database_path).unwrap();
             let messages = copied.load_canonical().unwrap(); assert_eq!(messages.len(), 4);
             assert!(matches!(&messages[3], MessageBlock::Assistant(a) if a.content == match &original[3] { MessageBlock::Assistant(a) => a.content.clone(), _ => unreachable!() }));
             let mut projected = crate::observation::transcript::transcript_page_view(copied.load_transcript_page(None, 64).unwrap()).unwrap();
-            crate::runtime_client::response::native_oracle_decorate(&copied, &mut projected).unwrap();
+            crate::session_view::response::native_oracle_decorate(&copied, &mut projected).unwrap();
             let tail = projected.entries.last().unwrap().completed_response.clone().unwrap();
-            assert_eq!(tail.closing_message_id, Some(crate::conversation::message_id_of(&messages[3])));
-            assert_eq!(tail.retry_message_id, Some(crate::conversation::message_id_of(&messages[2])));
+            assert_eq!(tail.closing_message_id, Some(rustx_session::working_set::message_id_of(&messages[3])));
+            assert_eq!(tail.retry_message_id, Some(rustx_session::working_set::message_id_of(&messages[2])));
             assert_eq!(tail.origin.conversation_id, source.active_conversation_id);
             assert_eq!(tail.usage.as_ref().unwrap().total_tokens, Some(120));
             assert_eq!(tail.timing.as_ref().unwrap().generation_ms, Some(1280));
@@ -916,7 +914,7 @@ async fn completed_response_cut_is_shared_by_branch_and_fork_and_distinct_from_r
             assert_eq!(totals.reported_usage.unwrap().total_tokens, Some(240));
             assert!(totals.latest_turn.is_none());
             assert_eq!(crate::context::occupancy::read(&copied, 0).unwrap().unwrap().input_tokens, 100);
-            assert_eq!(copied.read_events(None, 128).unwrap().events, [] as [crate::events::types::RuntimeEventEnvelope; 0]);
+            assert_eq!(copied.read_events(None, 128).unwrap().events, [] as [rustx_events::types::RuntimeEventEnvelope; 0]);
             let child_id = session.id.clone(); let child_node = session.active_node.clone();
             drop(copied); drop(destination);
             let MethodResult::Attached { target: child_target, .. } = call(&connection, 4198, Method::SessionAttach { thread_id: f.manager.sessions.read_node(&child_id, &child_node).await.unwrap().conversation_id }).await else { panic!("attach inherited lineage") };
@@ -924,7 +922,7 @@ async fn completed_response_cut_is_shared_by_branch_and_fork_and_distinct_from_r
             assert_eq!(attached.snapshot.transcript.entries.last().unwrap().completed_response.as_ref(), Some(&tail));
             call(&connection, 4199, Method::SessionDetach { target: child_target }).await;
             for again_fork in [false, true] {
-                let method = if again_fork { Method::SessionFork { session_id: child_id.clone(), node_id: Some(child_node.clone()), surface_revision: tail.surface_revision, boundary: tail.closing_locator.clone(), side: LineageSide::After } }
+                let method = if again_fork { Method::SessionFork { numbered_title: false, correlation: uuid::Uuid::new_v4().to_string(), session_id: child_id.clone(), node_id: Some(child_node.clone()), surface_revision: tail.surface_revision, boundary: tail.closing_locator.clone(), side: LineageSide::After } }
                     else { Method::SessionBranch { session_id: child_id.clone(), node_id: child_node.clone(), surface_revision: tail.surface_revision, boundary: tail.closing_locator.clone(), side: LineageSide::After } };
                 let MethodResult::SessionTransition { session: grandchild, editor, .. } = call(&connection, 4200, method).await else { panic!("inherited continuation") };
                 assert!(editor.is_none());
@@ -952,15 +950,15 @@ async fn completed_response_cut_is_shared_by_branch_and_fork_and_distinct_from_r
             let input=read_editor(&connection,input).await;
         assert_eq!(input, vec![UserInputBlock::Text(TextBlock { text: "user-b".into() })]);
             let retry_access = controller.acquire_session(&retry.id, Some(&retry.active_node)).await.unwrap();
-            let retry_store = SqliteConversationStore::open_existing(retry.active_conversation_id, &retry_access.database_path).unwrap();
+            let retry_store = Session::open_existing(retry.active_conversation_id, &retry_access.database_path).unwrap();
             assert_eq!(retry_store.load_canonical().unwrap().len(), 2);
             let child = controller.acquire_session(&child_id, Some(&child_node)).await.unwrap();
-            let reopened = SqliteConversationStore::open_existing(child.node.conversation_id.clone(), &child.database_path).unwrap();
+            let reopened = Session::open_existing(child.node.conversation_id.clone(), &child.database_path).unwrap();
             assert_eq!(reopened.load_canonical().unwrap(), messages);
             let mut reopened_page = crate::observation::transcript::transcript_page_view(reopened.load_transcript_page(None, 64).unwrap()).unwrap();
-            crate::runtime_client::response::native_oracle_decorate(&reopened, &mut reopened_page).unwrap();
+            crate::session_view::response::native_oracle_decorate(&reopened, &mut reopened_page).unwrap();
             assert_eq!(reopened_page.entries.last().unwrap().completed_response.as_ref(), Some(&tail));
-            rejected(&connection, Method::SessionBranch { session_id: child_id, node_id: child_node, surface_revision: crate::conversation::SurfaceRevision::new(tail.surface_revision.get() + 1), boundary: tail.closing_locator, side: LineageSide::After }).await;
+            rejected(&connection, Method::SessionBranch { session_id: child_id, node_id: child_node, surface_revision: rustx_session::working_set::SurfaceRevision::new(tail.surface_revision.get() + 1), boundary: tail.closing_locator, side: LineageSide::After }).await;
 
         }
         let MethodResult::SessionTransition { session, editor: Some(input), .. } = call(&connection, 4010, Method::SessionBranch {
@@ -970,7 +968,7 @@ async fn completed_response_cut_is_shared_by_branch_and_fork_and_distinct_from_r
         assert_eq!(input, vec![UserInputBlock::Text(TextBlock { text: "user-b".into() })]);
         let destination = controller.acquire_session(&session.id, Some(&session.active_node)).await.unwrap();
         let retry_conversation = session.active_conversation_id.clone();
-        let retry = SqliteConversationStore::open_existing(session.active_conversation_id, &destination.database_path).unwrap();
+        let retry = Session::open_existing(session.active_conversation_id, &destination.database_path).unwrap();
         assert_eq!(retry.load_canonical().unwrap().len(), 2);
         let MethodResult::SessionTraceHistory { page: lineage_page, .. } = call(&connection, 41_981, Method::SessionTraceHistory {
             session_id: session.id.clone(), node_id: Some(session.active_node.clone()), before: None, limit: 32,
@@ -992,11 +990,11 @@ async fn completed_response_cut_is_shared_by_branch_and_fork_and_distinct_from_r
             source.active_conversation_id
         );
         let mut retried = crate::observation::transcript::transcript_page_view(retry.load_transcript_page(None, 64).unwrap()).unwrap();
-        crate::runtime_client::response::native_oracle_decorate(&retry, &mut retried).unwrap();
+        crate::session_view::response::native_oracle_decorate(&retry, &mut retried).unwrap();
         let totals = retried.statistics.unwrap();
         assert_eq!((totals.turns, totals.model_requests, totals.completed_responses), (1, 1, 1));
         assert_eq!(totals.reported_usage.unwrap().total_tokens, Some(120));
-        rejected(&connection, Method::SessionBranch { session_id: source.id.clone(), node_id: source.active_node.clone(), surface_revision: crate::conversation::SurfaceRevision::new(revision.get() + 1), boundary: CanonicalContentLocator::ByMessageId {message_id:MessageId::new("assistant-b")}, side: LineageSide::After }).await;
+        rejected(&connection, Method::SessionBranch { session_id: source.id.clone(), node_id: source.active_node.clone(), surface_revision: rustx_session::working_set::SurfaceRevision::new(revision.get() + 1), boundary: CanonicalContentLocator::ByMessageId {message_id:MessageId::new("assistant-b")}, side: LineageSide::After }).await;
         rejected(&connection, Method::SessionBranch { session_id: source.id.clone(), node_id: source.active_node.clone(), surface_revision: revision, boundary: CanonicalContentLocator::ByMessageId {message_id:MessageId::new("user-b")}, side: LineageSide::After }).await;
         assert_eq!(store.load_canonical().unwrap(), original);
         drop(destination); drop(retry);
@@ -1008,25 +1006,22 @@ async fn completed_response_cut_is_shared_by_branch_and_fork_and_distinct_from_r
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ancestor_lineage_cut_survives_later_turns_on_the_source_version() {
     Box::pin(bounded(async {
-        use crate::durable::SqliteConversationStore;
-        use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
         use crate::local_runtime::session::LineageSide;
-        use crate::message::TextBlock;
-        use crate::message::types::{
+        use crate::runtime::identity::{AttemptId, ConversationId, EventId, MessageId};
+        use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
+        use rustx_session::Session;
+        use rustx_transcript::message::content::TextBlock;
+        use rustx_transcript::message::types::{
             AssistantContentBlock, AssistantMessageBlock, InboundKind, MessageBlock,
             UserContentBlock, UserSource,
         };
-        use crate::model::finish::ModelFinishReason;
-        use crate::runtime::identity::{AttemptId, ConversationId, EventId, MessageId};
+        use rustx_transcript::model::finish::ModelFinishReason;
         let f = Fixture::with_session_count(None, 1).await;
         let source = &f.sessions[0];
         let controller = f.manager.session_controller();
         let access = controller.acquire_session(&source.id, None).await.unwrap();
-        let store = SqliteConversationStore::open(
-            source.active_conversation_id.clone(),
-            &access.database_path,
-        )
-        .unwrap();
+        let store =
+            Session::open(source.active_conversation_id.clone(), &access.database_path).unwrap();
         let event = |attempt: &str, kind| RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
@@ -1043,7 +1038,7 @@ async fn ancestor_lineage_cut_survives_later_turns_on_the_source_version() {
         };
         let turn = |input: &str, output: &str, attempt: &str| {
             let accepted = store
-                .accept_inbound(crate::durable::InboundDraft {
+                .accept_inbound(rustx_session::InboundDraft {
                     message_id: Some(MessageId::new(input)),
                     source: UserSource::Human,
                     kind: InboundKind::Message,
@@ -1053,7 +1048,7 @@ async fn ancestor_lineage_cut_survives_later_turns_on_the_source_version() {
                 })
                 .unwrap();
             store
-                .append_event(event(
+                .append_fixture_event(event(
                     attempt,
                     RuntimeEvent::AttemptStarted {
                         attempt_id: AttemptId::new(attempt),
@@ -1063,7 +1058,7 @@ async fn ancestor_lineage_cut_survives_later_turns_on_the_source_version() {
             store
                 .adopt_pending_batch(accepted.sequence, Some(AttemptId::new(attempt)))
                 .unwrap();
-            crate::runtime_client::response::tests::request(&store, attempt, 0, None);
+            crate::session_view::response::tests::request(&store, attempt, 0, None);
             store
                 .append_canonical_with_event(
                     &MessageBlock::Assistant(AssistantMessageBlock {
@@ -1083,7 +1078,7 @@ async fn ancestor_lineage_cut_survives_later_turns_on_the_source_version() {
                 )
                 .unwrap();
             store
-                .append_event(event(
+                .append_fixture_event(event(
                     attempt,
                     RuntimeEvent::AttemptCompleted {
                         attempt_id: AttemptId::new(attempt),
@@ -1226,7 +1221,7 @@ async fn ancestor_lineage_cut_survives_later_turns_on_the_source_version() {
             (&after_held.domain, after_held.total, &after_held.items),
             (&before_turn.domain, before_turn.total, &before_turn.items)
         );
-        let gate = std::sync::Arc::new(crate::runtime::conversation_runtime::Gate::default());
+        let gate = std::sync::Arc::new(crate::runtime::driver::Gate::default());
         controller.install_trace_observation_read_gate(gate.clone());
         let release = gate.arm_scoped();
         let method = page_read(held_detail_cut.clone());
@@ -1292,9 +1287,10 @@ async fn durable_history_is_readable_before_and_during_runtime_preparation() {
         let id = f.id(0).await;
         let probe = f.manager.probe(&id);
         let read = || Method::SessionHistory {
+            statistics: false,
             session_id: f.sessions[0].id.clone(),
             node_id: None,
-            at: crate::durable::reading::ConversationWindowAt::Latest,
+            at: rustx_session::reading::ConversationWindowAt::Latest,
             limit: 32,
         };
         let MethodResult::SessionHistory {
@@ -1307,6 +1303,11 @@ async fn durable_history_is_readable_before_and_during_runtime_preparation() {
         assert_eq!(conversation_id, id);
         assert_eq!(window.cut.conversation_id, id);
         assert!(window.page.entries.is_empty());
+        let stats = || Method::SessionStatistics {
+            session_id: f.sessions[0].id.clone(),
+            node_id: None,
+        };
+        let cold = call(&connection, 504, stats()).await;
         let captured = window.clone();
         let outline = || Method::ConversationTurns {
             session_id: f.sessions[0].id.clone(),
@@ -1344,6 +1345,7 @@ async fn durable_history_is_readable_before_and_during_runtime_preparation() {
             "the already-captured nonactivated native page remains unchanged"
         );
         assert_eq!(window.cut.conversation_id, id);
+        assert_eq!(call(&connection, 505, stats()).await, cold);
         assert!(!attaching.is_finished());
         assert_eq!(connection.attachment_counts(), (0, 1));
         probe.before_compose.release();
@@ -1369,20 +1371,20 @@ async fn durable_history_is_readable_before_and_during_runtime_preparation() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn t08_t13_t15_editor_and_origin_history_use_finite_native_ledger_identity() {
     bounded(async {
-        use crate::durable::SqliteConversationStore;
+        use rustx_session::Session;
         use crate::local_runtime::session::LineageSide;
-        use crate::message::types::{InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource};
+        use rustx_transcript::message::types::{InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource};
         use crate::runtime::identity::MessageId;
         let fixture = Fixture::with_session_count(None, 1).await;
         let source = &fixture.sessions[0];
         let controller = fixture.manager.session_controller();
         let access = controller.acquire_session(&source.id, None).await.unwrap();
-        let store = SqliteConversationStore::open(source.active_conversation_id.clone(), &access.database_path).unwrap();
+        let store = Session::open(source.active_conversation_id.clone(), &access.database_path).unwrap();
         let original_id = MessageId::new("original-id:".to_owned() + &"水".repeat(400_000));
         let text = "🙂water\n".repeat(40_000);
         store.append_canonical(&MessageBlock::User(UserMessageBlock {
             id: original_id.clone(), source:UserSource::Human, kind:InboundKind::Message, timestamp:None,
-            content:vec![UserContentBlock::Text(crate::message::TextBlock { text:text.clone() })],
+            content:vec![UserContentBlock::Text(rustx_transcript::message::content::TextBlock { text:text.clone() })],
         })).unwrap();
         let header = store.message_header(&original_id).unwrap().unwrap();
         let locator = CanonicalContentLocator::ByLedgerPosition { position:header.ledger_position.unwrap() };
@@ -1392,6 +1394,8 @@ async fn t08_t13_t15_editor_and_origin_history_use_finite_native_ledger_identity
         let connection = AppServerConnection::new(fixture.host.clone());
         initialize(&connection).await;
         let receipt = call(&connection, 46_700, Method::SessionFork {
+            numbered_title: false,
+            correlation: uuid::Uuid::new_v4().to_string(),
             session_id:source.id.clone(), node_id:None, surface_revision:revision,
             boundary:locator.clone(), side:LineageSide::Before,
         }).await;
@@ -1400,12 +1404,12 @@ async fn t08_t13_t15_editor_and_origin_history_use_finite_native_ledger_identity
         let (_retained, origin) = controller.acquire_read_origin(&session.id, &session.active_node).await.unwrap();
         assert_eq!(origin.source_locator, locator);
         let recovered = read_editor(&connection, editor.clone()).await;
-        assert_eq!(recovered, vec![crate::local_runtime::session::uploads::UserInputBlock::Text(crate::message::TextBlock {text})]);
+        assert_eq!(recovered, vec![crate::local_runtime::session::uploads::UserInputBlock::Text(rustx_transcript::message::content::TextBlock {text})]);
         let MethodResult::SessionHistory { window, .. } = call(&connection, 46_701, Method::SessionNodeOriginHistory {
             session_id:session.id.clone(), node_id:session.active_node.clone(), limit:32,
         }).await else { panic!("finite original history anchor"); };
         assert!(serde_json::to_vec(&window).unwrap().len() <= 786_432);
-        assert!(window.page.content.iter().chain(window.page.deferred_entries.iter().flat_map(|entry| entry.content.iter())).any(|entry| matches!(&entry.content_ref.source, crate::observation::content::ContentSource::CanonicalMessageBlock { locator: found, .. } if found == &locator)));
+        assert!(window.page.content.iter().chain(window.page.deferred_entries.iter().flat_map(|entry| entry.content.iter())).any(|entry| matches!(&entry.content_ref.source, rustx_observation::content::ContentSource::CanonicalMessageBlock { locator: found, .. } if found == &locator)));
         let mut foreign = editor;
         foreign.source_node = session.active_node;
         rejected(&connection, Method::SessionEditorRead { locator:foreign, block_index:0, offset:0, max_bytes:1 }).await;
@@ -1416,20 +1420,19 @@ async fn t08_t13_t15_editor_and_origin_history_use_finite_native_ledger_identity
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn projection_detail_resumes_after_the_last_delivered_activation() {
     bounded(async {
-        use crate::context::checkpoint::ProjectionActivationId;
+        use rustx_model::context::checkpoint::ProjectionActivationId;
 
-        use crate::durable::SqliteConversationStore;
-        use crate::message::types::{InboundKind, MessageBlock, UserMessageBlock, UserSource};
         use crate::runtime::identity::MessageId;
+        use rustx_session::Session;
+        use rustx_transcript::message::types::{
+            InboundKind, MessageBlock, UserMessageBlock, UserSource,
+        };
         let f = Fixture::with_session_count(None, 1).await;
         let source = &f.sessions[0];
         let controller = f.manager.session_controller();
         let access = controller.acquire_session(&source.id, None).await.unwrap();
-        let store = SqliteConversationStore::open(
-            source.active_conversation_id.clone(),
-            &access.database_path,
-        )
-        .unwrap();
+        let store =
+            Session::open(source.active_conversation_id.clone(), &access.database_path).unwrap();
         store
             .append_canonical(&MessageBlock::User(UserMessageBlock {
                 id: MessageId::new("canonical-source"),
@@ -1494,21 +1497,20 @@ async fn projection_detail_resumes_after_the_last_delivered_activation() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn projection_history_and_activation_fork_cross_native_app_server_boundary() {
     bounded(async {
-        use crate::context::checkpoint::ProjectionActivationId;
-        use crate::context::resources::LedgerFrontier;
-        use crate::durable::SqliteConversationStore;
-        use crate::message::types::{InboundKind, MessageBlock, UserMessageBlock, UserSource};
         use crate::runtime::identity::MessageId;
         use base64::Engine as _;
+        use rustx_model::context::checkpoint::ProjectionActivationId;
+        use rustx_model::context::resources::LedgerFrontier;
+        use rustx_session::Session;
+        use rustx_transcript::message::types::{
+            InboundKind, MessageBlock, UserMessageBlock, UserSource,
+        };
         let f = Fixture::with_session_count(None, 1).await;
         let source = &f.sessions[0];
         let controller = f.manager.session_controller();
         let access = controller.acquire_session(&source.id, None).await.unwrap();
-        let store = SqliteConversationStore::open(
-            source.active_conversation_id.clone(),
-            &access.database_path,
-        )
-        .unwrap();
+        let store =
+            Session::open(source.active_conversation_id.clone(), &access.database_path).unwrap();
         let original = "界 immutable execution content";
         store
             .append_canonical(&MessageBlock::User(UserMessageBlock {
@@ -1623,6 +1625,7 @@ async fn projection_history_and_activation_fork_cross_native_app_server_boundary
                 &connection,
                 50,
                 Method::SessionForkProjection {
+                    correlation: uuid::Uuid::new_v4().to_string(),
                     session_id: source.id.clone(),
                     node_id: Some(source.active_node.clone()),
                     ledger: LedgerFrontier(1),
@@ -1634,7 +1637,7 @@ async fn projection_history_and_activation_fork_cross_native_app_server_boundary
                 panic!("activation fork")
             };
             let access = controller.acquire_session(&session.id, None).await.unwrap();
-            let child = SqliteConversationStore::open_existing(
+            let child = Session::open_existing(
                 session.active_conversation_id.clone(),
                 &access.database_path,
             )
@@ -1658,7 +1661,7 @@ async fn projection_history_and_activation_fork_cross_native_app_server_boundary
                     .iter()
                     .all(|e| !matches!(
                         e.event,
-                        crate::events::RuntimeEvent::CompactionCompleted { .. }
+                        rustx_events::types::RuntimeEvent::CompactionCompleted { .. }
                     ))
             );
         }
@@ -1674,25 +1677,22 @@ async fn projection_history_and_activation_fork_cross_native_app_server_boundary
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_tree_nodes_advertised_history_cut_survives_its_next_turn() {
     bounded(async {
-        use crate::durable::SqliteConversationStore;
-        use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
         use crate::local_runtime::session::LineageSide;
-        use crate::message::TextBlock;
-        use crate::message::types::{
+        use crate::runtime::identity::{AttemptId, EventId, MessageId};
+        use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
+        use rustx_session::Session;
+        use rustx_transcript::message::content::TextBlock;
+        use rustx_transcript::message::types::{
             AssistantContentBlock, AssistantMessageBlock, InboundKind, MessageBlock,
             UserContentBlock, UserSource,
         };
-        use crate::model::finish::ModelFinishReason;
-        use crate::runtime::identity::{AttemptId, EventId, MessageId};
+        use rustx_transcript::model::finish::ModelFinishReason;
         let f = Fixture::with_session_count(None, 1).await;
         let source = &f.sessions[0];
         let controller = f.manager.session_controller();
         let access = controller.acquire_session(&source.id, None).await.unwrap();
-        let store = SqliteConversationStore::open(
-            source.active_conversation_id.clone(),
-            &access.database_path,
-        )
-        .unwrap();
+        let store =
+            Session::open(source.active_conversation_id.clone(), &access.database_path).unwrap();
         let event = |attempt: &str, kind| RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
@@ -1709,7 +1709,7 @@ async fn a_tree_nodes_advertised_history_cut_survives_its_next_turn() {
         };
         let turn = |input: &str, output: &str, attempt: &str| {
             let accepted = store
-                .accept_inbound(crate::durable::InboundDraft {
+                .accept_inbound(rustx_session::InboundDraft {
                     message_id: Some(MessageId::new(input)),
                     source: UserSource::Human,
                     kind: InboundKind::Message,
@@ -1719,7 +1719,7 @@ async fn a_tree_nodes_advertised_history_cut_survives_its_next_turn() {
                 })
                 .unwrap();
             store
-                .append_event(event(
+                .append_fixture_event(event(
                     attempt,
                     RuntimeEvent::AttemptStarted {
                         attempt_id: AttemptId::new(attempt),
@@ -1729,7 +1729,7 @@ async fn a_tree_nodes_advertised_history_cut_survives_its_next_turn() {
             store
                 .adopt_pending_batch(accepted.sequence, Some(AttemptId::new(attempt)))
                 .unwrap();
-            crate::runtime_client::response::tests::request(&store, attempt, 0, None);
+            crate::session_view::response::tests::request(&store, attempt, 0, None);
             store
                 .append_canonical_with_event(
                     &MessageBlock::Assistant(AssistantMessageBlock {
@@ -1749,7 +1749,7 @@ async fn a_tree_nodes_advertised_history_cut_survives_its_next_turn() {
                 )
                 .unwrap();
             store
-                .append_event(event(
+                .append_fixture_event(event(
                     attempt,
                     RuntimeEvent::AttemptCompleted {
                         attempt_id: AttemptId::new(attempt),
@@ -1787,9 +1787,10 @@ async fn a_tree_nodes_advertised_history_cut_survives_its_next_turn() {
             &connection,
             4101,
             Method::SessionHistory {
+                statistics: false,
                 session_id: session.id.clone(),
                 node_id: Some(session.active_node.clone()),
-                at: crate::durable::reading::ConversationWindowAt::Latest,
+                at: rustx_session::reading::ConversationWindowAt::Latest,
                 limit: 32,
             },
         )
@@ -1804,7 +1805,7 @@ async fn a_tree_nodes_advertised_history_cut_survives_its_next_turn() {
             .read
             .entry_cut();
         assert_eq!(advertised.conversation_id, session.active_conversation_id);
-        let read_page = |id: i64, cut: crate::durable::reading::EntryReadCut| {
+        let read_page = |id: i64, cut: rustx_session::reading::EntryReadCut| {
             let connection = &connection;
             let session = &session;
             async move {
@@ -1831,7 +1832,7 @@ async fn a_tree_nodes_advertised_history_cut_survives_its_next_turn() {
             ),
             "the advertised cut is served while the node still has no own entries"
         );
-        let child = SqliteConversationStore::open_bound_existing(
+        let child = Session::open_bound_existing(
             session.active_conversation_id.clone(),
             &f.manager
                 .session_controller()
@@ -1857,7 +1858,7 @@ async fn a_tree_nodes_advertised_history_cut_survives_its_next_turn() {
             event: kind,
         };
         let accepted = child
-            .accept_inbound(crate::durable::InboundDraft {
+            .accept_inbound(rustx_session::InboundDraft {
                 message_id: Some(MessageId::new("tree-user-b")),
                 source: UserSource::Human,
                 kind: InboundKind::Message,
@@ -1869,14 +1870,14 @@ async fn a_tree_nodes_advertised_history_cut_survives_its_next_turn() {
             })
             .unwrap();
         child
-            .append_event(child_event(RuntimeEvent::AttemptStarted {
+            .append_fixture_event(child_event(RuntimeEvent::AttemptStarted {
                 attempt_id: AttemptId::new("tree-b"),
             }))
             .unwrap();
         child
             .adopt_pending_batch(accepted.sequence, Some(AttemptId::new("tree-b")))
             .unwrap();
-        crate::runtime_client::response::tests::request(&child, "tree-b", 0, None);
+        crate::session_view::response::tests::request(&child, "tree-b", 0, None);
         child
             .append_canonical_with_event(
                 &MessageBlock::Assistant(AssistantMessageBlock {
@@ -1893,7 +1894,7 @@ async fn a_tree_nodes_advertised_history_cut_survives_its_next_turn() {
             )
             .unwrap();
         child
-            .append_event(child_event(RuntimeEvent::AttemptCompleted {
+            .append_fixture_event(child_event(RuntimeEvent::AttemptCompleted {
                 attempt_id: AttemptId::new("tree-b"),
                 finish_reason: ModelFinishReason::Stop,
             }))
@@ -1925,9 +1926,9 @@ async fn durable_trace_reads_survive_cache_replacement_and_mutation_advance() {
             6100,
             Method::TurnStart {
                 input_id: uuid::Uuid::new_v4().to_string(),
-                target: target.clone(),
+                target: target.input_target(),
                 content: vec![crate::app_server::protocol::UserInputBlock::Text(
-                    crate::message::TextBlock {
+                    rustx_transcript::message::content::TextBlock {
                         text: original_text.clone(),
                     },
                 )],
@@ -2049,7 +2050,7 @@ async fn durable_trace_reads_survive_cache_replacement_and_mutation_advance() {
             .map(|binding| binding.content_ref.as_ref())
             .find(|reference| {
                 reference.representation
-                    == crate::observation::content::ContentRepresentation::Utf8Text
+                    == rustx_observation::content::ContentRepresentation::Utf8Text
                     && reference.readable_end == original_text.len() as u64
             })
             .expect("turn 1 canonical user message ContentRef")
@@ -2082,9 +2083,9 @@ async fn durable_trace_reads_survive_cache_replacement_and_mutation_advance() {
             6203,
             Method::TurnStart {
                 input_id: uuid::Uuid::new_v4().to_string(),
-                target: target.clone(),
+                target: target.input_target(),
                 content: vec![crate::app_server::protocol::UserInputBlock::Text(
-                    crate::message::TextBlock {
+                    rustx_transcript::message::content::TextBlock {
                         text: "second turn replacing trace cache".into(),
                     },
                 )],
@@ -2307,9 +2308,9 @@ async fn durable_trace_reads_succeed_across_unloaded_loading_loaded_and_reloaded
             6400,
             Method::TurnStart {
                 input_id: uuid::Uuid::new_v4().to_string(),
-                target: initial_target.clone(),
+                target: initial_target.input_target(),
                 content: vec![crate::app_server::protocol::UserInputBlock::Text(
-                    crate::message::TextBlock {
+                    rustx_transcript::message::content::TextBlock {
                         text: original_text.clone(),
                     },
                 )],
@@ -2319,11 +2320,12 @@ async fn durable_trace_reads_succeed_across_unloaded_loading_loaded_and_reloaded
         f.gates[0].wait_entered().await;
         let read = || Method::SessionRead {
             session_id: session_id.clone(),
+            browse: true,
         };
         assert!(matches!(
             call(&initial_conn, 6399, read()).await,
             MethodResult::Session {
-                idle_history: false,
+                idle_history_generation: None,
                 ..
             }
         ));
@@ -2398,15 +2400,16 @@ async fn durable_trace_reads_succeed_across_unloaded_loading_loaded_and_reloaded
             .map(|binding| binding.content_ref.as_ref())
             .find(|reference| {
                 reference.representation
-                    == crate::observation::content::ContentRepresentation::Utf8Text
+                    == rustx_observation::content::ContentRepresentation::Utf8Text
                     && reference.readable_end == original_text.len() as u64
             })
             .expect("canonical content ref")
             .clone();
         let latest = || Method::SessionHistory {
+            statistics: true,
             session_id: session_id.clone(),
             node_id: None,
-            at: crate::durable::reading::ConversationWindowAt::Latest,
+            at: rustx_session::reading::ConversationWindowAt::Latest,
             limit: 32,
         };
         let MethodResult::Checkpoint { checkpoint } = call(
@@ -2426,6 +2429,53 @@ async fn durable_trace_reads_succeed_across_unloaded_loading_loaded_and_reloaded
             panic!("resident history")
         };
         assert_eq!(window.statuses, checkpoint.snapshot.statuses);
+        let published = f
+            .manager
+            .published_history(
+                &id,
+                crate::session_view::history_observation::HistoryDemand::Latest(32),
+            )
+            .unwrap()
+            .unwrap();
+        assert!(std::sync::Arc::ptr_eq(
+            window.page.entries.last().unwrap(),
+            published.transcript.entries.last().unwrap(),
+        ));
+        let mut resident = window;
+        resident.statuses.clear();
+        let stats = || Method::SessionStatistics {
+            session_id: session_id.clone(),
+            node_id: Some(session.active_node.clone()),
+        };
+        let previous = || Method::SessionHistory {
+            statistics: false,
+            session_id: session_id.clone(),
+            node_id: Some(session.active_node.clone()),
+            at: rustx_session::reading::ConversationWindowAt::Older {
+                before: rustx_transcript::durable::canonical::TranscriptCursor::new(
+                    resident.cut.transcript,
+                ),
+                cut: Some(resident.cut.clone()),
+            },
+            limit: 1,
+        };
+        let totals = call(&initial_conn, 6455, stats()).await;
+        let MethodResult::SessionStatistics {
+            statistics,
+            occupancy,
+            read_cut,
+            ..
+        } = &totals
+        else {
+            panic!("session totals")
+        };
+        assert_eq!(resident.page.statistics.as_ref(), Some(statistics));
+        assert_eq!(&resident.occupancy, occupancy);
+        assert_eq!(
+            resident.page.source_cut.as_ref(),
+            read_cut.source_cut.as_ref()
+        );
+        let older = call(&initial_conn, 6456, previous()).await;
         initial_conn.close();
         f.manager.unload(&id).await.unwrap();
 
@@ -2437,7 +2487,9 @@ async fn durable_trace_reads_succeed_across_unloaded_loading_loaded_and_reloaded
         else {
             panic!("cold history")
         };
-        assert_eq!(window.statuses, []);
+        assert_eq!(window, resident);
+        assert_eq!(call(&connection, 6457, stats()).await, totals);
+        assert_eq!(call(&connection, 6458, previous()).await, older);
 
         let verify_all_reads =
             |state_label: &'static str,
@@ -2530,7 +2582,7 @@ async fn durable_trace_reads_succeed_across_unloaded_loading_loaded_and_reloaded
         assert!(matches!(
             call(&connection, 6499, read()).await,
             MethodResult::Session {
-                idle_history: true,
+                idle_history_generation: Some(_),
                 ..
             }
         ));
@@ -2552,7 +2604,7 @@ async fn durable_trace_reads_succeed_across_unloaded_loading_loaded_and_reloaded
         assert!(matches!(
             call(&connection, 6498, read()).await,
             MethodResult::Session {
-                idle_history: false,
+                idle_history_generation: None,
                 ..
             }
         ));
@@ -2592,9 +2644,9 @@ async fn durable_trace_security_and_integrity_bounds() {
             6600,
             Method::TurnStart {
                 input_id: uuid::Uuid::new_v4().to_string(),
-                target,
+                target: target.input_target(),
                 content: vec![crate::app_server::protocol::UserInputBlock::Text(
-                    crate::message::TextBlock {
+                    rustx_transcript::message::content::TextBlock {
                         text: "bounds check".into(),
                     },
                 )],
@@ -2707,7 +2759,7 @@ async fn durable_trace_security_and_integrity_bounds() {
             .source_cut
             .as_mut()
             .unwrap()
-            .inherited_through = crate::durable::TranscriptCursor::new(99);
+            .inherited_through = rustx_transcript::durable::canonical::TranscriptCursor::new(99);
         assert_eq!(
             rejected(&connection, page_with(tampered_inherited)).await,
             ErrorData::ReadCutExpired
@@ -2756,17 +2808,17 @@ async fn durable_trace_security_and_integrity_bounds() {
             ErrorData::UnknownNode { node_id, .. } if node_id == missing_node
         ));
 
-        let missing_content = crate::observation::content::ContentRef {
+        let missing_content = rustx_observation::content::ContentRef {
             conversation_id: valid_cut.conversation_id.clone(),
-            representation: crate::observation::content::ContentRepresentation::Utf8Text,
+            representation: rustx_observation::content::ContentRepresentation::Utf8Text,
             content_revision: 1,
             readable_end: 10,
-            source: crate::observation::content::ContentSource::CanonicalMessageBlock {
-                component: crate::observation::content::CanonicalContentComponent::Payload,
+            source: rustx_observation::content::ContentSource::CanonicalMessageBlock {
+                component: rustx_observation::content::CanonicalContentComponent::Payload,
                 locator: CanonicalContentLocator::ByMessageId {
                     message_id: crate::runtime::identity::MessageId::new("absent-message-id"),
                 },
-                block_index: crate::message::types::ContentBlockIndex::new(0),
+                block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
             },
         };
         assert_eq!(
@@ -2786,7 +2838,7 @@ async fn durable_trace_security_and_integrity_bounds() {
         );
 
         let future_config_content =
-            crate::observation::content::ContentRef::configuration_instructions(
+            rustx_observation::content::ContentRef::configuration_instructions(
                 valid_cut.conversation_id.clone(),
                 valid_cut.through + 50,
                 10,
@@ -2817,28 +2869,28 @@ async fn durable_trace_security_and_integrity_bounds() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn forked_lineage_ancestor_and_local_suffix_remain_readable_after_turns_on_both() {
     bounded(async {
-        use crate::durable::SqliteConversationStore;
-        use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
         use crate::local_runtime::session::LineageSide;
-        use crate::message::TextBlock;
-        use crate::message::types::{
+        use crate::runtime::identity::{AttemptId, ConversationId, EventId, MessageId};
+        use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
+        use rustx_session::Session;
+        use rustx_transcript::message::content::TextBlock;
+        use rustx_transcript::message::types::{
             AssistantContentBlock, AssistantMessageBlock, InboundKind, MessageBlock,
             UserContentBlock, UserSource,
         };
-        use crate::model::finish::ModelFinishReason;
-        use crate::runtime::identity::{AttemptId, ConversationId, EventId, MessageId};
+        use rustx_transcript::model::finish::ModelFinishReason;
 
         let f = Fixture::with_session_count(None, 1).await;
         let source = &f.sessions[0];
         let controller = f.manager.session_controller();
         let source_access = controller.acquire_session(&source.id, None).await.unwrap();
-        let source_store = SqliteConversationStore::open(
+        let source_store = Session::open(
             source.active_conversation_id.clone(),
             &source_access.database_path,
         )
         .unwrap();
 
-        let commit_turn = |store: &SqliteConversationStore,
+        let commit_turn = |store: &Session,
                            conversation_id: &ConversationId,
                            user_id: &str,
                            assistant_id: &str,
@@ -2858,7 +2910,7 @@ async fn forked_lineage_ancestor_and_local_suffix_remain_readable_after_turns_on
                 event: kind,
             };
             let accepted = store
-                .accept_inbound(crate::durable::InboundDraft {
+                .accept_inbound(rustx_session::InboundDraft {
                     message_id: Some(MessageId::new(user_id)),
                     source: UserSource::Human,
                     kind: InboundKind::Message,
@@ -2870,14 +2922,14 @@ async fn forked_lineage_ancestor_and_local_suffix_remain_readable_after_turns_on
                 })
                 .unwrap();
             store
-                .append_event(make_event(RuntimeEvent::AttemptStarted {
+                .append_fixture_event(make_event(RuntimeEvent::AttemptStarted {
                     attempt_id: AttemptId::new(attempt),
                 }))
                 .unwrap();
             store
                 .adopt_pending_batch(accepted.sequence, Some(AttemptId::new(attempt)))
                 .unwrap();
-            crate::runtime_client::response::tests::request(store, attempt, 0, None);
+            crate::session_view::response::tests::request(store, attempt, 0, None);
             store
                 .append_canonical_with_event(
                     &MessageBlock::Assistant(AssistantMessageBlock {
@@ -2894,7 +2946,7 @@ async fn forked_lineage_ancestor_and_local_suffix_remain_readable_after_turns_on
                 )
                 .unwrap();
             store
-                .append_event(make_event(RuntimeEvent::AttemptCompleted {
+                .append_fixture_event(make_event(RuntimeEvent::AttemptCompleted {
                     attempt_id: AttemptId::new(attempt),
                     finish_reason: ModelFinishReason::Stop,
                 }))
@@ -2922,6 +2974,8 @@ async fn forked_lineage_ancestor_and_local_suffix_remain_readable_after_turns_on
             &connection,
             6700,
             Method::SessionFork {
+                numbered_title: false,
+                correlation: uuid::Uuid::new_v4().to_string(),
                 session_id: source.id.clone(),
                 node_id: Some(source.active_node.clone()),
                 surface_revision: fork_revision,
@@ -2940,7 +2994,7 @@ async fn forked_lineage_ancestor_and_local_suffix_remain_readable_after_turns_on
             .acquire_session(&forked.id, Some(&forked.active_node))
             .await
             .unwrap();
-        let fork_store = SqliteConversationStore::open_bound_existing(
+        let fork_store = Session::open_bound_existing(
             forked.active_conversation_id.clone(),
             &fork_access.database_path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
@@ -3158,19 +3212,16 @@ async fn forked_lineage_ancestor_and_local_suffix_remain_readable_after_turns_on
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cold_tool_location_resolves_only_the_selected_fork_prefix() {
     bounded(async {
-        use crate::durable::SqliteConversationStore;
         use crate::local_runtime::session::LineageSide;
-        use crate::runtime_client::trace::TraceToolLocator;
+        use crate::session_view::trace::TraceToolLocator;
+        use rustx_session::Session;
         let fixture = Fixture::with_session_count(None, 1).await;
         let source = &fixture.sessions[0];
         let controller = fixture.manager.session_controller();
         let access = controller.acquire_session(&source.id, None).await.unwrap();
-        let store = SqliteConversationStore::open(
-            source.active_conversation_id.clone(),
-            &access.database_path,
-        )
-        .unwrap();
-        crate::durable::sqlite::append_completed_turns(&store, 0, 2, true);
+        let store =
+            Session::open(source.active_conversation_id.clone(), &access.database_path).unwrap();
+        rustx_session::sqlite::append_completed_turns(&store, 0, 2, true);
         let messages = store.load_canonical().unwrap();
         let closing = messages[3].id().clone();
         let revision = store.message_append_revision(&closing).unwrap().unwrap();
@@ -3179,11 +3230,11 @@ async fn cold_tool_location_resolves_only_the_selected_fork_prefix() {
         let connection = AppServerConnection::new(fixture.host.clone());
         initialize(&connection).await;
         let locator = |index: usize| TraceToolLocator {
-            occurrence: crate::observation::tool::RuntimeClientToolOccurrence {
+            occurrence: crate::observation::tool::ViewToolOccurrence {
                 locator: CanonicalContentLocator::ByMessageId {
                     message_id: messages[index].id().clone(),
                 },
-                block_index: crate::message::types::ContentBlockIndex::new(0),
+                block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
             },
             call_id: None,
             tool_id: None,
@@ -3209,6 +3260,8 @@ async fn cold_tool_location_resolves_only_the_selected_fork_prefix() {
             &connection,
             713,
             Method::SessionFork {
+                numbered_title: false,
+                correlation: uuid::Uuid::new_v4().to_string(),
                 session_id: source.id.clone(),
                 node_id: Some(source.active_node.clone()),
                 surface_revision: revision,
@@ -3253,6 +3306,92 @@ async fn cold_tool_location_resolves_only_the_selected_fork_prefix() {
         }
         connection.close();
         fixture.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn branch_submission_rejects_retired_or_foreign_sources_before_activation() {
+    bounded(async {
+        let f = Fixture::new().await;
+        let source = &f.sessions[0];
+        let foreign = &f.sessions[1];
+        let connection = AppServerConnection::new(f.host.clone());
+        initialize(&connection).await;
+        let controller = f.manager.session_controller();
+        let generation = controller
+            .read_session_summary(&source.id)
+            .await
+            .unwrap()
+            .ownership_generation;
+        let submit = |node_id, conversation_id, ownership_generation| Method::SessionSubmitBranch {
+            target: SessionInputTarget {
+                session_id: source.id.clone(),
+                node_id,
+                conversation_id,
+            },
+            ownership_generation,
+            correlation: "foreign-edit".into(),
+            boundary: CanonicalContentLocator::ByLedgerPosition { position: 1 },
+            surface_revision: None,
+            replacement: Some("replacement".into()),
+        };
+        let conversation = &source.active_conversation_id;
+        let node = &source.active_node;
+        assert_eq!(
+            rejected(
+                &connection,
+                submit(node.clone(), conversation.clone(), "0".into())
+            )
+            .await,
+            ErrorData::OperationFailed
+        );
+        assert_eq!(
+            rejected(
+                &connection,
+                submit(
+                    node.clone(),
+                    foreign.active_conversation_id.clone(),
+                    generation.clone()
+                )
+            )
+            .await,
+            ErrorData::InvalidParams
+        );
+        assert_eq!(
+            rejected(
+                &connection,
+                submit(
+                    foreign.active_node.clone(),
+                    conversation.clone(),
+                    generation
+                )
+            )
+            .await,
+            ErrorData::UnknownNode {
+                session_id: source.id.clone(),
+                node_id: foreign.active_node.clone(),
+            }
+        );
+        assert!(
+            controller
+                .branch_receipt(&source.id, "foreign-edit")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            controller
+                .read_session(&source.id)
+                .await
+                .unwrap()
+                .active_node,
+            *node
+        );
+        assert!(f.manager.is_empty());
+        assert_eq!(connection.attachment_counts(), (0, 0));
+        connection.close();
+        f.close().await;
     })
     .await;
 }

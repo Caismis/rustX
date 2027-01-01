@@ -24,12 +24,12 @@ mod source_documents;
 mod sources;
 
 struct SettlementReceiptWait {
-    runtime: crate::runtime::ConversationRuntime,
+    runtime: crate::runtime::SessionDriver,
     after: u64,
 }
 
 impl SettlementReceiptWait {
-    fn capture(runtime: &crate::runtime::ConversationRuntime) -> Self {
+    fn capture(runtime: &crate::runtime::SessionDriver) -> Self {
         Self {
             runtime: runtime.clone(),
             after: runtime.settlement_ordinal_for_test(),
@@ -121,19 +121,19 @@ pub(super) async fn session_applied(
 }
 
 pub(super) fn configuration_changes(
-    runtime: &crate::runtime::ConversationRuntime,
-) -> Vec<crate::runtime::configuration_commit::ConfigurationChange> {
+    runtime: &crate::runtime::SessionDriver,
+) -> Vec<rustx_transcript::runtime::configuration_commit::ConfigurationChange> {
     events(runtime)
         .into_iter()
         .filter_map(|event| match event {
-            crate::events::types::RuntimeEvent::ConfigurationApplied { change } => Some(change),
+            rustx_events::types::RuntimeEvent::ConfigurationApplied { change } => Some(change),
             _ => None,
         })
         .collect()
 }
 
 pub(super) fn configuration_catalogs(
-    store: &Arc<dyn crate::durable::ConversationStore>,
+    store: &Arc<rustx_session::Session>,
 ) -> Vec<serde_json::Value> {
     store
         .read_events(None, 256)
@@ -141,8 +141,8 @@ pub(super) fn configuration_catalogs(
         .events
         .into_iter()
         .filter_map(|event| match &event.event {
-            crate::events::types::RuntimeEvent::ConfigurationApplied { change } => Some(
-                crate::observation::content::ContentRef::configuration_catalog(
+            rustx_events::types::RuntimeEvent::ConfigurationApplied { change } => Some(
+                rustx_observation::content::ContentRef::configuration_catalog(
                     event.conversation_id.clone(),
                     event.sequence,
                     change.catalog_bytes,
@@ -230,7 +230,7 @@ fn issue459_profiles(
     default: &str,
     profiles: &[(&str, serde_json::Value)],
 ) -> ConfigMutation {
-    use crate::model::catalog::ModelProfileId;
+    use rustx_declarations::model::catalog::ModelProfileId;
     let mut model = authored.clone();
     model.request_params = None;
     model.default_profile = Some(ModelProfileId::new(default));
@@ -272,16 +272,16 @@ async fn issue459_authored_a(fixture: &Fixture) -> crate::model::authoring::Mode
 
 fn issue459_pinned(profile: Option<&str>) -> crate::model::session::SessionModelConfig {
     crate::model::session::SessionModelConfig {
-        profile: profile.map(crate::model::catalog::ModelProfileId::new),
+        profile: profile.map(rustx_declarations::model::catalog::ModelProfileId::new),
         ..crate::model::session::SessionModelConfig::of(
-            crate::model::catalog::ModelRef::parse("local/a").unwrap(),
+            rustx_declarations::model::catalog::ModelRef::parse("local/a").unwrap(),
         )
     }
 }
 
-fn issue459_text(text: &str) -> Vec<crate::message::types::UserContentBlock> {
-    vec![crate::message::types::UserContentBlock::Text(
-        crate::message::content::TextBlock { text: text.into() },
+fn issue459_text(text: &str) -> Vec<rustx_transcript::message::types::UserContentBlock> {
+    vec![rustx_transcript::message::types::UserContentBlock::Text(
+        rustx_transcript::message::content::TextBlock { text: text.into() },
     )]
 }
 
@@ -338,9 +338,7 @@ async fn issue459_apply_instructions(fixture: &Fixture, text: &str) {
     applied(fixture, 0).await;
 }
 
-fn issue459_model_refs(
-    runtime: &crate::runtime::conversation_runtime::ConversationRuntime,
-) -> Vec<String> {
+fn issue459_model_refs(runtime: &crate::runtime::driver::SessionDriver) -> Vec<String> {
     runtime
         .model_catalog()
         .models

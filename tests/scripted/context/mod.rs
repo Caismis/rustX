@@ -6,7 +6,7 @@
 //!   current-Surface projection, token accounting, compaction planning and
 //!   span selection, complete tool-unit preservation, no resurrection of
 //!   retired messages, and summary lineage inputs. Tests drive
-//!   `ContextEngine` / `ConversationState` directly.
+//!   `ContextEngine` / `WorkingSet` directly.
 //! - [`compaction_pipeline`] owns the shared committed transition — plan →
 //!   summarize → validate exact post-summary fit → durable commit →
 //!   hot-state installation — driven through the real `execute_compaction`
@@ -21,8 +21,8 @@
 //!   invalidation, and drained-inbound interaction. It asserts observable
 //!   boundary contracts and relies on the lower-layer owners for internal
 //!   semantics.
-//! - [`runtime_multi_compaction`] owns multi-attempt `ConversationRuntime`
-//!   composition: historical request reconstruction, Runtime Client
+//! - [`runtime_multi_compaction`] owns multi-attempt `SessionDriver`
+//!   composition: historical request reconstruction, session view
 //!   detach/reattach, continuation ownership across attempts, and the frozen
 //!   session summary model.
 

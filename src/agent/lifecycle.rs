@@ -19,7 +19,7 @@
 //! Assistant(ToolCall A, ToolCall B) committed
 //!     ↓ ToolRegistry preflight is already complete
 //! PreToolPolicy → Allow | Deny(reason) | Ask(reason)
-//!     ↓ on Ask: ConversationRuntime-owned InteractionCoordinator
+//!     ↓ on Ask: SessionDriver-owned InteractionCoordinator
 //!     ↓ cancellation/start frontier
 //! exact original PreparedInvocation → executor (or denied result slot)
 //!     ↓ execute, settle every CallSlot, commit ToolResult A then ToolResult B
@@ -60,7 +60,7 @@
 //! [`AttemptLifecycle::with_extension_tool_result_observer`] only says "run
 //! this code for that owner"; if the attempt's Context Assembly does not know
 //! the key, the deferred proposals are rejected, no
-//! [`UserSource::Extension`](crate::message::types::UserSource) is assigned,
+//! [`UserSource::Extension`](rustx_transcript::message::types::UserSource) is assigned,
 //! and no generation is synthesized. There is exactly one place where an
 //! extension becomes trusted.
 //!
@@ -136,33 +136,32 @@
 //!   **turn-stopping/forced continuation**: each remains outside this bounded
 //!   pre-tool seam. The native `ask_user_question` Tool owns its Questionnaire interaction
 //!   through the normal Tool Plane instead of adding an Agent Loop branch.
-//!
-//! [`AgentExecutionObserver`](super::AgentExecutionObserver) is a different
-//! responsibility and stays a read-only projection observer of committed
-//! facts; it is not a policy or a deferred-context producer.
 
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 
 use crate::context::{AcceptedContext, DeferredContextProducer};
-use crate::conversation::SurfaceRevision;
-use crate::runtime::cancellation::ExecutionCancellation;
 use crate::runtime::identity::{
     AttemptId, CertifiedExtensionIdentity, ConversationId, ToolCallId, ToolId,
 };
 #[cfg(test)]
 use crate::runtime::interaction::TestInteractionRendezvous;
-use crate::runtime::interaction::{
-    ApprovalFacts, InteractionCoordinator, InteractionFailure, InteractionOutcome,
-    QuestionnaireRequester,
+use rustx_declarations::runtime::permission::mode::ExecutionPermissionMode as ApprovalMode;
+use rustx_session::working_set::SurfaceRevision;
+use rustx_transcript::runtime::cancellation::ExecutionCancellation;
+use rustx_transcript::tools::types::{ToolExecutionResult, ToolInvocationMode, ToolOrigin};
+use {
+    crate::runtime::interaction::{ApprovalFacts, InteractionCoordinator, QuestionnaireRequester},
+    rustx_events::runtime::interaction::{InteractionFailure, InteractionOutcome},
 };
-use crate::runtime::permission::{
-    ClassificationHints, PermissionDecisionKind, PermissionFacts, ResourcePermissionValue,
-    classify_tool_kind, evaluate_permission,
+use {
+    crate::runtime::permission::{
+        ClassificationHints, PermissionDecisionKind, PermissionFacts, classify_tool_kind,
+        evaluate_permission,
+    },
+    rustx_declarations::runtime::permission::resource::ResourcePermissionValue,
 };
-use crate::runtime::types::ApprovalMode;
-use crate::tools::types::{ToolExecutionResult, ToolInvocationMode, ToolOrigin};
 
 /// The bounded failure of one lifecycle extension invocation.
 ///
@@ -173,8 +172,8 @@ use crate::tools::types::{ToolExecutionResult, ToolInvocationMode, ToolOrigin};
 /// with the attempt terminal settlement; successful durable publication
 /// commits the corresponding terminal event.
 ///
-/// [`RuntimeError::PreStepPolicyFailed`]: crate::runtime::types::RuntimeError::PreStepPolicyFailed
-/// [`RuntimeError::ToolResultObservationFailed`]: crate::runtime::types::RuntimeError::ToolResultObservationFailed
+/// [`RuntimeError::PreStepPolicyFailed`]: rustx_transcript::runtime::types::RuntimeError::PreStepPolicyFailed
+/// [`RuntimeError::ToolResultObservationFailed`]: rustx_transcript::runtime::types::RuntimeError::ToolResultObservationFailed
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LifecycleError {
     /// The bounded diagnostic message.
@@ -297,9 +296,9 @@ pub struct PreToolView<'a> {
     /// The owning conversation.
     pub conversation_id: &'a ConversationId,
     /// Actual model turn or durable Scheduled run.
-    pub execution: crate::runtime::interaction::InteractionExecution,
+    pub execution: rustx_events::runtime::interaction::InteractionExecution,
     /// Correlation with the caller's invocation authority.
-    pub invocation_id: &'a crate::tools::types::ToolInvocationId,
+    pub invocation_id: &'a rustx_transcript::tools::types::ToolInvocationId,
     /// The registry-resolved tool identity.
     pub tool_id: &'a ToolId,
     /// The registry-resolved model-facing name.
@@ -364,7 +363,7 @@ enum InteractionBinding {
 impl InteractionBinding {
     fn request_approval(
         &self,
-        execution: crate::runtime::interaction::InteractionExecution,
+        execution: rustx_events::runtime::interaction::InteractionExecution,
         facts: ApprovalFacts,
         cancellation: ExecutionCancellation,
     ) -> BoxFuture<'_, Result<InteractionOutcome, InteractionFailure>> {
@@ -527,6 +526,15 @@ impl PreToolPolicy for ConfiguredApprovalPolicy {
                     {
                         return Ok(PreToolDecision::Ask { reason });
                     }
+                    // The original reviewer already asked a human. Rebuild the
+                    // question, whose full digest is checked before publication.
+                    if let Some(previous) =
+                        crate::runtime::wait::NativeWait::pending_approval(view.invocation_id)
+                    {
+                        return Ok(PreToolDecision::Ask {
+                            reason: previous.reason.clone(),
+                        });
+                    }
                     let verdict = match &self.reviewer {
                         Some(reviewer) => {
                             reviewer
@@ -663,8 +671,8 @@ pub struct ToolResultObservation<'a> {
 /// # What an observer does not decide
 ///
 /// An observer returns *content*, never *semantics*. It cannot select a
-/// [`UserSource`](crate::message::types::UserSource), a
-/// [`ContextKind`](crate::message::types::ContextKind), a semantic lane, or a
+/// [`UserSource`](rustx_transcript::message::types::UserSource), a
+/// [`ContextKind`](rustx_transcript::message::types::ContextKind), a semantic lane, or a
 /// contributor identity: Context Assembly derives those after resolving the
 /// producer this observer was registered under against its own registrations.
 /// It also may not mutate the result, reject or undo it, create a second
@@ -816,7 +824,7 @@ impl AttemptLifecycle {
 
     pub(crate) fn request_approval(
         &self,
-        execution: crate::runtime::interaction::InteractionExecution,
+        execution: rustx_events::runtime::interaction::InteractionExecution,
         facts: ApprovalFacts,
         cancellation: ExecutionCancellation,
     ) -> BoxFuture<'_, Result<InteractionOutcome, InteractionFailure>> {
@@ -943,17 +951,17 @@ impl AttemptLifecycle {
 #[cfg(test)]
 mod tests {
     use super::{ConfiguredApprovalPolicy, PreToolDecision, PreToolPolicy, PreToolView};
-    use crate::runtime::ApprovalMode;
-    use crate::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
     use crate::runtime::identity::{AttemptId, ConversationId, ToolCallId, ToolId};
-    use crate::runtime::permission::ResourcePermissionValue;
-    use crate::runtime::types::CancellationReason;
-    use crate::tools::types::{ToolInvocationMode, ToolOrigin};
+    use rustx_declarations::runtime::permission::mode::ExecutionPermissionMode as ApprovalMode;
+    use rustx_declarations::runtime::permission::resource::ResourcePermissionValue;
+    use rustx_transcript::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
+    use rustx_transcript::runtime::types::CancellationReason;
+    use rustx_transcript::tools::types::{ToolInvocationMode, ToolOrigin};
 
     fn view<'a>(
         conversation_id: &'a ConversationId,
         attempt_id: &'a AttemptId,
-        invocation_id: &'a crate::tools::types::ToolInvocationId,
+        invocation_id: &'a rustx_transcript::tools::types::ToolInvocationId,
         tool_id: &'a ToolId,
         origin: &'a ToolOrigin,
         tool_name: &'a str,
@@ -963,7 +971,7 @@ mod tests {
             bash_analysis: None,
             task: None,
             conversation_id,
-            execution: crate::runtime::interaction::InteractionExecution::Attempt {
+            execution: rustx_events::runtime::interaction::InteractionExecution::Attempt {
                 attempt_id: attempt_id.clone(),
                 turn: 1,
             },
@@ -984,7 +992,7 @@ mod tests {
     async fn fleet_spawn_keeps_denials_and_requires_review_even_in_full_access() {
         let conversation = ConversationId::new("conv_6ae353db-f482-746d-8f8d-b42ad2fef7a7");
         let attempt = AttemptId::new("spawn");
-        let call = crate::tools::types::ToolInvocationId::Agent {
+        let call = rustx_transcript::tools::types::ToolInvocationId::Agent {
             call_id: ToolCallId::new("spawn"),
         };
         let tool = ToolId::new(crate::tools::native::fleet::SPAWN_ID);
@@ -1026,7 +1034,7 @@ mod tests {
     async fn permission_mode_changes_only_the_execution_decision() {
         let conversation_id = ConversationId::new("conv_6ae353db-f482-746d-8f8d-b42ad2fef7a7");
         let attempt_id = AttemptId::new("approval-policy-attempt");
-        let call_id = crate::tools::types::ToolInvocationId::Agent {
+        let call_id = rustx_transcript::tools::types::ToolInvocationId::Agent {
             call_id: ToolCallId::new("approval-policy-call"),
         };
         let tool_id = ToolId::new("tool-write");

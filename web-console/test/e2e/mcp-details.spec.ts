@@ -1,6 +1,6 @@
 import { openSettingsPage } from './shell-actions';
 import { expect, test, type Page } from '@playwright/test';
-import type { Request } from '../../../protocol/app-server/v108';
+import type { Request } from '../../../protocol/app-server/v109';
 import { choose, editMcpConnection, openResourceModule } from './shell-actions';
 
 const fixture = `http://127.0.0.1:${process.env.RUSTX_E2E_FIXTURE_PORT ?? 5174}/test/fixtures/settings.html?scenario=mcp-details`;

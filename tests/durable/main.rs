@@ -2,7 +2,7 @@
 //!
 //! Every suite here speaks to the real file-backed durable authority. The
 //! crash boundary is a store `drop` and the reopen is a
-//! `SqliteConversationStore::open`; recovery classification runs the real
+//! `Session::open`; recovery classification runs the real
 //! recovery pipeline. There is no sleep, no timer, and no timing assumption:
 //! an exact committed prefix is the synchronization.
 //!
@@ -27,14 +27,23 @@ mod identity_fixture;
 #[path = "../common/agent_authority.rs"]
 mod agent_authority;
 
+fn audit_id(
+    attempt: &rustx::runtime::identity::AttemptId,
+    ordinal: u64,
+) -> rustx::runtime::identity::InteractionId {
+    rustx::runtime::identity::InteractionId::new(format!("{attempt}-interaction-{ordinal}"))
+}
+
 fn checkpoint(
-    store: &dyn rustx::durable::ConversationStore,
+    store: &rustx_session::Session,
     id: &str,
     retired: usize,
     text: &str,
-) -> rustx::durable::projection::ProjectionCommitReceipt {
-    use rustx::context::checkpoint::{CheckpointCandidate, CheckpointItem, CheckpointMessage};
-    use rustx::model::projected::{
+) -> rustx_session::projection::ProjectionCommitReceipt {
+    use rustx_model::context::checkpoint::{
+        CheckpointCandidate, CheckpointItem, CheckpointMessage,
+    };
+    use rustx_model::projected::{
         CanonicalMessageRef, CheckpointSourceRef, DerivedModelMessage, ProjectedMessage,
         SemanticTransformation,
     };
@@ -43,11 +52,11 @@ fn checkpoint(
     let mut items = vec![CheckpointItem {
         message: CheckpointMessage::Derived(Box::new(DerivedModelMessage {
             message: ProjectedMessage::User {
-                content: vec![rustx::message::types::UserContentBlock::Text(
-                    rustx::message::TextBlock { text: text.into() },
+                content: vec![rustx_transcript::message::types::UserContentBlock::Text(
+                    rustx_transcript::message::content::TextBlock { text: text.into() },
                 )],
-                source: rustx::message::types::UserSource::Runtime,
-                kind: rustx::model::projected::ProjectedUserKind::Message,
+                source: rustx_transcript::message::types::UserSource::Runtime,
+                kind: rustx_model::projected::ProjectedUserKind::Message,
                 timestamp: None,
             },
             sources: history
@@ -65,7 +74,7 @@ fn checkpoint(
                         .messages
                         .iter()
                         .take(retired)
-                        .any(|m| matches!(m, rustx::model::ModelInputMessage::Derived(_)))
+                        .any(|m| matches!(m, rustx_model::input::ModelInputMessage::Derived(_)))
                 })
                 .map(|p| CheckpointSourceRef {
                     conversation_id: store.conversation_id().clone(),
@@ -90,11 +99,11 @@ fn checkpoint(
     let operation_id =
         rustx::runtime::identity::CompactionOperationId::new(format!("operation:{id}"));
     store
-        .commit_projection(rustx::durable::projection::ProjectionCommitInput {
-            direct: rustx::durable::DirectDeclarations::default(),
+        .commit_projection(rustx_session::projection::ProjectionCommitInput {
+            direct: rustx_session::DirectDeclarations::default(),
             code_mode: None,
             prefix_proof: None,
-            grant: rustx::runtime::CancellationSignal::new()
+            grant: rustx_transcript::runtime::cancellation::CancellationSignal::new()
                 .authorize_compaction_commit(operation_id.clone())
                 .unwrap(),
             operation_id,
@@ -109,9 +118,9 @@ fn checkpoint(
                 summary_generation: None,
             },
             owner: store.projection_owner(None).unwrap(),
-            tokens_before: rustx::runtime::TokenMeasurement {
+            tokens_before: rustx_transcript::runtime::types::TokenMeasurement {
                 input_tokens: 20,
-                source: rustx::runtime::TokenMeasurementSource::Estimated,
+                source: rustx_transcript::runtime::types::TokenMeasurementSource::Estimated,
             },
             estimated_tokens_after: 4,
             occupancy: None,
@@ -121,22 +130,19 @@ fn checkpoint(
         .unwrap()
 }
 
-fn freeze_request(
-    store: &dyn rustx::durable::ConversationStore,
-    snapshot: &mut rustx::model::RequestSnapshot,
-) {
+fn freeze_request(store: &rustx_session::Session, snapshot: &mut rustx::model::RequestSnapshot) {
     let history = store.projected_history().unwrap();
     snapshot.history_cut = history.cut;
     snapshot
         .freeze_input(
             store.conversation_id(),
-            &rustx::model::ModelRequest {
+            &rustx_model::types::ModelRequest {
                 prompt_fallback_authorization:
-                    rustx::model::types::PromptFallbackAuthorization::default(),
+                    rustx_model::types::PromptFallbackAuthorization::default(),
                 response_schema: None,
                 response_byte_limit: None,
                 messages: history.messages.clone(),
-                images: rustx::model::images::ResolvedImages::new(),
+                images: rustx_model::images::ResolvedImages::new(),
                 invocation: snapshot.invocation.clone(),
                 tools: snapshot.tool_definitions.clone(),
                 effective_system_prompt: snapshot.effective_system_prompt.clone(),

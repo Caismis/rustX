@@ -1,19 +1,19 @@
 import { useRef, useState } from 'react';
 import { entryReadCut, sameEntryReadCut } from '../../../../protocol/app-server/content-identity';
-import type { ObservationReadCut, RuntimeClientProjectionHeadView } from '../../../../protocol/app-server/v108';
+import type { ObservationReadCut, LiveProjectionHeadView } from '../../../../protocol/app-server/v109';
 import { canActivateHistory } from '../../bindings/projection';
 import type { AppServerClient } from '../../client/app-server';
 import { sameValue, useClientSelector } from '../../client/selectors';
 import { useReadSnapshot } from '../useReadSnapshot';
 
 const PAGE = 16n;
-type SummaryPage = { key: string; active?: RuntimeClientProjectionHeadView; records: RuntimeClientProjectionHeadView[]; error?: string };
-type Marker = { head: RuntimeClientProjectionHeadView; command: boolean };
+type SummaryPage = { key: string; active?: LiveProjectionHeadView; records: LiveProjectionHeadView[]; error?: string };
+type Marker = { head: LiveProjectionHeadView; command: boolean };
 
 async function historyPage(client: AppServerClient, id: string, node: string, entry: ObservationReadCut, start: bigint, current: () => boolean) {
   const admission = await client.admitSessionOperation(id, current);
   if (!admission) throw Error('Projection history source changed.');
-  const records: RuntimeClientProjectionHeadView[] = [];
+  const records: LiveProjectionHeadView[] = [];
   let offset = start, total: string | undefined;
   for (;;) {
     const limit = Number(PAGE) - records.length;
@@ -24,7 +24,7 @@ async function historyPage(client: AppServerClient, id: string, node: string, en
     if (!admission.current() || page.domain !== 'projections' || page.read_cut.conversation_id !== entry.read.conversation_id
       || !sameEntryReadCut(page.read_cut.source_cut, entry) || total !== page.total || page.items.length > limit) throw Error('Projection history source changed.');
     for (const item of page.items) {
-      const head = item.value as RuntimeClientProjectionHeadView | undefined;
+      const head = item.value as LiveProjectionHeadView | undefined;
       if (!head || item.offset !== String(offset) || item.identity !== head.activation_id || head.activation_id !== String(BigInt(total) - offset)
         || typeof head.transcript_anchor !== 'string') throw Error('Projection history page did not advance.');
       records.push(head);

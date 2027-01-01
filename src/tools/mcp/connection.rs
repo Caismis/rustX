@@ -80,12 +80,12 @@ use std::sync::{Arc, Mutex};
 
 use futures_util::future::BoxFuture;
 
-use crate::runtime::cancellation::CancellationSignal;
 use crate::runtime::identity::McpServerId;
 use crate::tools::mcp::{
     McpError, McpInvalidationState, McpServerBinding, McpServerRuntime, OwnedConnect,
 };
 use crate::tools::workspace::Workspace;
+use rustx_transcript::runtime::cancellation::CancellationSignal;
 
 pub(super) mod catalog;
 #[cfg(all(test, feature = "mcp-fixture"))]
@@ -284,7 +284,7 @@ impl McpConnection {
     #[allow(clippy::too_many_lines)]
     pub(super) async fn acquire_owned(
         &self,
-        cancellation: Option<&crate::runtime::ExecutionCancellation>,
+        cancellation: Option<&rustx_transcript::runtime::cancellation::ExecutionCancellation>,
     ) -> Result<Arc<McpConnectionGeneration>, McpError> {
         let mut state = match cancellation {
             Some(cancellation) => tokio::select! {

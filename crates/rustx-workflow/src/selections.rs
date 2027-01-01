@@ -1,10 +1,10 @@
 //! Workflow model/tool selection declarations.
 
 use crate::compile_error::WorkflowCompileError;
-use rustx_types::capabilities::selection::ExactToolSelector;
-use rustx_types::model::catalog::{ModelProfileId, ModelRef};
-use rustx_types::model::request_params::RequestParams;
-use rustx_types::model::session::DirectModelPolicy;
+use rustx_declarations::capabilities::selection::ExactToolSelector;
+use rustx_declarations::model::catalog::{ModelProfileId, ModelRef};
+use rustx_declarations::model::request_params::RequestParams;
+use rustx_declarations::model::session::DirectModelPolicy;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, schemars::JsonSchema)]
@@ -100,7 +100,7 @@ impl WorkflowToolSelector {
         Ok(match self {
             Self::Builtin { name } => ExactToolSelector::Builtin { name: name.clone() },
             Self::Source { source_id, name } => ExactToolSelector::Source {
-                source_id: rustx_types::capabilities::source::ToolSourceId::try_from(
+                source_id: rustx_declarations::capabilities::source::ToolSourceId::try_from(
                     source_id.clone(),
                 )
                 .map_err(|_| {

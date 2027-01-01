@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import type { AttachmentTarget, RuntimeClientSessionDeletionResult } from '../../protocol/app-server/v108';
+import type { AttachmentTarget, ViewSessionDeletionResult } from '../../protocol/app-server/v109';
 import { SessionLifecycles } from '../src/client/session-lifecycle/system';
 import { controlCurrent, type LifecycleContext } from '../src/client/session-lifecycle/machine';
 import type { Admission, Attached, FailureKind, SessionLifecyclePort } from '../src/client/session-lifecycle/port';
@@ -65,7 +65,7 @@ class Harness {
       const conversation = `conversation-${call.node}`;
       if (this.resident && this.resident !== conversation) { call.result.reject(new Failure('refused')); return; }
       expect(this.claims.size).toBe(0); this.resident = conversation;
-      const target = { session_id: 'S', conversation_id: conversation, runtime_incarnation: '1', attachment_id: String(++this.sequence) };
+      const target = { node_id: 'node_00000000-0000-7000-8000-000000000001', session_id: 'S', conversation_id: conversation, runtime_incarnation: '1', attachment_id: String(++this.sequence) };
       if (call.generation === this.generation && this.connected) this.claims.add(target);
       call.result.resolve({type:'attached', target, configuration_revision:'0', attachment_kind:'writable', observation_source:'live'});
     } else if (call.kind === 'switch') {
@@ -235,7 +235,7 @@ it('Delete admitted first excludes Switch; a rejected Delete never restores cont
   const h = new Harness(), old = await h.attached();
   const work = h.command('delete'), call = await h.next('delete');
   expect(controlCurrent(h.context, old)).toBe(false); await expect(h.command('switch', 'B')).rejects.toThrow();
-  call.result.resolve({ status: 'stale', session_id: 'S' } satisfies RuntimeClientSessionDeletionResult); await work;
+  call.result.resolve({ status: 'stale', session_id: 'S' } satisfies ViewSessionDeletionResult); await work;
   expect(h.facts.deleting).toBe(false); expect(controlCurrent(h.context, old)).toBe(false);
   expect(h.calls.map(c => c.kind)).toEqual(['attach', 'delete']);
 });

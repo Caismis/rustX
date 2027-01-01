@@ -32,8 +32,8 @@ use super::{
     protocol::{ErrorData, MethodResult, RequestId, Response, RpcError},
     rpc_error::{client_error, domain, host_error, manager_error},
 };
-use crate::tools::session_files::SessionFileReadFailure as FileFailure;
 use base64::Engine;
+use rustx_transcript::tools::session_files::SessionFileReadFailure as FileFailure;
 use std::{
     io,
     path::PathBuf,
@@ -57,7 +57,7 @@ pub(crate) enum Access {
     Location,
     Preview {
         agent_id: Option<crate::runtime::identity::AgentId>,
-        options: crate::tools::session_files::preview::ReadOptions,
+        options: rustx_transcript::tools::session_files::preview::ReadOptions,
     },
 }
 
@@ -81,7 +81,7 @@ pub(crate) fn unauthorized() -> RpcError {
 
 fn validate_index(index: usize) -> Result<(), RpcError> {
     let index = u64::try_from(index).map_err(|_| domain(ErrorData::InvalidParams))?;
-    if index > crate::observation::content::CONTENT_SAFE_INTEGER_MAX {
+    if index > rustx_observation::content::CONTENT_SAFE_INTEGER_MAX {
         return Err(domain(ErrorData::InvalidParams));
     }
     Ok(())
@@ -90,15 +90,16 @@ fn validate_index(index: usize) -> Result<(), RpcError> {
 pub(super) async fn request(
     host: AppServerHost,
     route: Arc<Route>,
-    locator: crate::observation::content::CanonicalContentLocator,
+    locator: rustx_observation::content::CanonicalContentLocator,
     delivery_index: usize,
     roots: Roots,
     access: Access,
     authorization: CancellationToken,
 ) -> Result<MethodResult, RpcError> {
     if let Access::Preview { options, .. } = &access {
-        let crate::tools::session_files::preview::ReadOptions::Bytes {
-            range: Some(range), ..
+        let rustx_transcript::tools::session_files::preview::ReadOptions::Bytes {
+            range: Some(range),
+            ..
         } = options
         else {
             return Err(domain(ErrorData::InvalidParams));
@@ -107,7 +108,7 @@ pub(super) async fn request(
             || range
                 .offset
                 .checked_add(range.length as u64)
-                .is_none_or(|end| end > crate::observation::content::CONTENT_SAFE_INTEGER_MAX)
+                .is_none_or(|end| end > rustx_observation::content::CONTENT_SAFE_INTEGER_MAX)
         {
             return Err(domain(ErrorData::InvalidParams));
         }
@@ -138,7 +139,7 @@ pub(super) async fn request(
             inode: location.inode.to_string(),
         },
         Resolved::Preview(page) => {
-            if page.bytes > crate::observation::content::CONTENT_SAFE_INTEGER_MAX
+            if page.bytes > rustx_observation::content::CONTENT_SAFE_INTEGER_MAX
                 || page.offset > page.bytes
             {
                 return Err(domain(ErrorData::InvalidParams));
@@ -156,14 +157,14 @@ pub(super) async fn request(
 }
 
 pub(super) struct DeliveryReadResult {
-    pub file: crate::tools::session_files::SessionFileReference,
+    pub file: rustx_transcript::tools::session_files::SessionFileReference,
     pub content: Resolved,
 }
 
 pub(super) async fn request_data(
     host: AppServerHost,
     route: Arc<Route>,
-    locator: crate::observation::content::CanonicalContentLocator,
+    locator: rustx_observation::content::CanonicalContentLocator,
     delivery_index: usize,
     roots: Roots,
     access: Access,
@@ -216,7 +217,7 @@ fn workspace_root(
         None => mapped_root,
         Some(workspace) => {
             if workspace != mapped_root {
-                return Err(crate::tools::session_files::unavailable());
+                return Err(rustx_transcript::tools::session_files::unavailable());
             }
             workspace.as_path()
         }
@@ -236,9 +237,9 @@ fn workspace_root(
 async fn resolve(
     host: AppServerHost,
     route: &Arc<Route>,
-    authority: &Arc<crate::runtime_client::host::ClientInner>,
+    authority: &Arc<crate::session_view::host::ClientInner>,
     sessions: crate::local_runtime::session_controller::SessionController,
-    locator: crate::observation::content::CanonicalContentLocator,
+    locator: rustx_observation::content::CanonicalContentLocator,
     delivery_index: usize,
     roots: Roots,
     access: Access,
@@ -330,7 +331,7 @@ async fn resolve(
                 _ => false,
             };
             if !mapping_current || !child_current {
-                return Err(crate::tools::session_files::unavailable());
+                return Err(rustx_transcript::tools::session_files::unavailable());
             }
             read_route
                 .attachment
@@ -348,7 +349,7 @@ async fn resolve(
         let snapshot = reference
             .snapshot
             .as_ref()
-            .ok_or_else(crate::tools::session_files::unavailable)?;
+            .ok_or_else(rustx_transcript::tools::session_files::unavailable)?;
         let artifacts = crate::tools::ArtifactStore::session_root(&access_lease.database_path);
         authorized()?;
         let sealed = crate::tools::ArtifactStore::open_owned_reader(
@@ -356,12 +357,14 @@ async fn resolve(
             &reference.scope.conversation_id,
             &snapshot.artifact_id,
         )
-        .map_err(|_| crate::tools::session_files::unavailable())?;
+        .map_err(|_| rustx_transcript::tools::session_files::unavailable())?;
         authorized()?;
         let resolved = match access {
             Access::Bytes | Access::AgentBytes(_) => {
-                if sealed.len > crate::tools::session_files::SESSION_FILE_MAX_BYTES as u64 {
-                    return Err(crate::tools::session_files::inline_too_large());
+                if sealed.len
+                    > rustx_transcript::tools::session_files::SESSION_FILE_MAX_BYTES as u64
+                {
+                    return Err(rustx_transcript::tools::session_files::inline_too_large());
                 }
                 let mut bytes = Vec::new();
                 sealed.stream_verified(|chunk| {
@@ -371,11 +374,13 @@ async fn resolve(
                 })?;
                 Resolved::Bytes(bytes)
             }
-            Access::Location | Access::AgentLocation(_) => Resolved::Location(
-                crate::tools::session_files::locate_authorized(&root, &reference, authorized)?,
-            ),
+            Access::Location | Access::AgentLocation(_) => {
+                Resolved::Location(rustx_transcript::tools::session_files::locate_authorized(
+                    &root, &reference, authorized,
+                )?)
+            }
             Access::Preview { options, .. } => {
-                Resolved::Preview(crate::tools::session_files::preview::read_from(
+                Resolved::Preview(rustx_transcript::tools::session_files::preview::read_from(
                     sealed.len,
                     sealed.version(),
                     &options,
@@ -394,7 +399,7 @@ async fn resolve(
     })
     .await
     .map_err(|_| domain(ErrorData::OperationFailed))?
-    .map_err(|error| failed(crate::tools::session_files::read_failure(&error)))?;
+    .map_err(|error| failed(rustx_transcript::tools::session_files::read_failure(&error)))?;
     route.attachment.read_authority().map_err(client_error)?;
     check_rpc(&authorization)?;
     Ok(DeliveryReadResult {
@@ -405,7 +410,7 @@ async fn resolve(
 
 struct SnapshotReader<'a> {
     offset: u64,
-    sealed: &'a rustx_durable::artifacts::ArtifactReadHandle,
+    sealed: &'a rustx_session::artifacts::ArtifactReadHandle,
 }
 
 impl io::Read for SnapshotReader<'_> {
@@ -415,7 +420,7 @@ impl io::Read for SnapshotReader<'_> {
         }
         let bytes = self.sealed.read_range(
             self.offset,
-            buffer.len().min(rustx_durable::artifacts::seal::CHUNK),
+            buffer.len().min(rustx_session::artifacts::seal::CHUNK),
         )?;
         buffer[..bytes.len()].copy_from_slice(&bytes);
         self.offset += bytes.len() as u64;
@@ -425,8 +430,8 @@ impl io::Read for SnapshotReader<'_> {
 
 pub(super) enum Resolved {
     Bytes(Vec<u8>),
-    Location(crate::tools::session_files::SessionFileLocation),
-    Preview(crate::tools::session_files::preview::PreviewRead),
+    Location(rustx_transcript::tools::session_files::SessionFileLocation),
+    Preview(rustx_transcript::tools::session_files::preview::PreviewRead),
 }
 
 /// Orders every revocation of delivery authority against every publication.
@@ -672,7 +677,7 @@ mod workspace_tests {
         let registrations = Roots::Registered(vec![parent.clone(), unrelated.clone()]);
         let child = unrelated.clone();
         assert_eq!(
-            crate::tools::session_files::read_failure(
+            rustx_transcript::tools::session_files::read_failure(
                 &workspace_root(&parent, Some(&child), &registrations).unwrap_err()
             ),
             FileFailure::Unavailable

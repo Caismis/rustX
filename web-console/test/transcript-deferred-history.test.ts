@@ -1,13 +1,13 @@
 import { afterEach, expect, it } from 'vitest';
-import type { RuntimeClientMessageDescriptor, RuntimeClientTranscriptEntry, RuntimeClientTranscriptPage } from '../../protocol/app-server/v108';
+import type { ViewMessageDescriptor, ViewTranscriptEntry, ViewTranscriptPage } from '../../protocol/app-server/v109';
 import { deferredToolDescriptors } from '../src/bindings/deferred-tools';
 import { AgentReading } from '../src/client/agent-reading';
 import { extendTranscriptWindow, refreshTranscript, replaceTranscript } from '../src/client/transcript';
 import { Server, readingWindow, snapshot } from './fixture';
-const row = (n: number): RuntimeClientTranscriptEntry => ({ cursor: String(n), item: { type: 'message', message: { id: `m${n}`, role: 'assistant', content: [{ type: 'text', text: `Message ${n}` }] } } });
-const descriptor = (n: number): RuntimeClientMessageDescriptor => ({ identity: `m${n}`, locator: { type: 'by_ledger_position', position: n }, role: 'assistant', kind: 'message', block_count: '33', tool_call_count: '0', tool_calls: [], collections: [{ domain: `messages.ledger:${n}.blocks`, revision: '1', loaded: '0', total: '33', next_offset: '0' }], content: [{ path: ['content','0','text'], deferred: true, content_ref: { conversation_id: 'conversation-A', source: { type: 'canonical_message_block', locator: { type: 'by_ledger_position', position: n }, component: 'payload', block_index: 0 }, representation: 'utf8_text', content_revision: 1, readable_end: 3 } }] });
-const page = (n: number): RuntimeClientTranscriptPage => ({ entries: [row(n - 1)], deferred_entries: [{ offset: String(n), identity: `m${n}`, value: descriptor(n), content: descriptor(n).content, deferred: true }], collections: descriptor(n).collections, next_cursor: null });
-function check(page: RuntimeClientTranscriptPage, n: number) {
+const row = (n: number): ViewTranscriptEntry => ({ cursor: String(n), item: { type: 'message', message: { id: `m${n}`, role: 'assistant', content: [{ type: 'text', text: `Message ${n}` }] } } });
+const descriptor = (n: number): ViewMessageDescriptor => ({ identity: `m${n}`, locator: { type: 'by_ledger_position', position: n }, role: 'assistant', kind: 'message', block_count: '33', tool_call_count: '0', tool_calls: [], collections: [{ domain: `messages.ledger:${n}.blocks`, revision: '1', loaded: '0', total: '33', next_offset: '0' }], content: [{ path: ['content','0','text'], deferred: true, content_ref: { conversation_id: 'conversation-A', source: { type: 'canonical_message_block', locator: { type: 'by_ledger_position', position: n }, component: 'payload', block_index: 0 }, representation: 'utf8_text', content_revision: 1, readable_end: 3 } }] });
+const page = (n: number): ViewTranscriptPage => ({ entries: [row(n - 1)], deferred_entries: [{ offset: String(n), identity: `m${n}`, value: descriptor(n), content: descriptor(n).content, deferred: true }], collections: descriptor(n).collections, next_cursor: null });
+function check(page: ViewTranscriptPage, n: number) {
  const parsed = deferredToolDescriptors([], page, page.entries ?? [], false).find(item => item.identity === `m${n}`);
  expect(parsed).toEqual(descriptor(n));
  expect(page.collections).toContainEqual(descriptor(n).collections[0]);

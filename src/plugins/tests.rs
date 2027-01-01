@@ -3,7 +3,10 @@ use super::loader::{PluginReader, load_descriptor, read_manifest};
 use super::manifest::MANIFEST_SCHEMA;
 use super::reader::{CollectionAccess, PackageReader, ReadBudget, STANDARD_OPERATIONS};
 use super::*;
-use crate::runtime::CancellationSignal;
+use rustx_declarations::plugins::{
+    PluginBindingKey, PluginRef, PluginRelease, PluginSourceId, PluginSourceScope,
+};
+use rustx_transcript::runtime::cancellation::CancellationSignal;
 use std::{
     cell::RefCell,
     fs, io,
@@ -508,7 +511,9 @@ fn plugin_scale_observe_watch_decode_and_advance_cross_pages() {
                 Some(&bytes),
                 &agents,
                 super::reader::CollectionAccess::Local,
-                &super::reader::ReadBudget::new(&crate::runtime::CancellationSignal::new()),
+                &super::reader::ReadBudget::new(
+                    &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+                ),
             )
             .unwrap();
             assert_eq!(

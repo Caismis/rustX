@@ -2,10 +2,10 @@ import { actionError } from '../../bindings/action-error';
 import { assign, fromCallback, fromPromise, setup, type ActorRefFrom } from 'xstate';
 import type { AppServerClient } from '../../client/app-server';
 import type { SessionView } from '../../client/contracts';
-import type { CanonicalContentLocator, CompletedResponseView, UserInputBlock } from '../../../../protocol/app-server/v108';
+import type { CanonicalContentLocator, CompletedResponseView, UserInputBlock } from '../../../../protocol/app-server/v109';
 import type { Observation } from '../../client/session-lifecycle/port';
 import { RpcFailure } from '../../client/errors';
-import { CommandSession, type HistoricalSelection, type HistoryAction } from '../commands/native';
+import { CommandSession, submitRetry, type HistoricalSelection, type HistoryAction } from '../commands/native';
 import type { CommandRequest } from '../commands/CommandPanel';
 import type { SettingsNavigationActor, SettingsNavigationEvent } from '../settings/machines/navigation';
 import { firstSubmissions } from '../new-conversation/first-submit';
@@ -251,18 +251,19 @@ async function prepare(input: { client: AppServerClient; host: ProductHostWorksp
     const child = await forkLatestSession(client, sessionId, current);
     if (!child) throw new RetiredPreparation();
     return { pending, warning: child.warning, route: pending.route, observation: pending.route.kind === 'session' ? client.getSnapshot().views[pending.route.sessionId]?.attachmentObservation : undefined };
+  } else if (destination.kind === 'retry-message' || destination.kind === 'transition' && destination.action === 'retry' && destination.response && !destination.selection) {
+    const result = destination.kind === 'retry-message'
+      ? await submitRetry(client, sessionId, current, destination.locator, destination.replacementText)
+      : destination.response!.retry_locator && await submitRetry(client, sessionId, current, destination.response!.retry_locator, undefined, destination.response!.surface_revision);
+    if (!result) throw new RetiredPreparation();
+    content = result.content;
+    replay = result.replay;
   } else {
     await client.ensureAttached(sessionId, current);
     if (!current()) throw new RetiredPreparation();
     const scope = new CommandSession(client, sessionId, current);
     if (destination.kind === 'node') {
       if (!await scope.openNode(destination.nodeId, destination.conversationId)) throw new Error('Node navigation retired.');
-    } else if (destination.kind === 'retry-message') {
-      const selection = await scope.userSelection(destination.locator);
-      const result = await scope.transition('retry', selection, destination.replacementText);
-      if (!result) throw new RetiredPreparation();
-      content = result.content;
-      replay = result.replay;
     } else {
       const selection = destination.selection ?? await scope.responseSelection(destination.response!);
       const result = await scope.transition(destination.action, selection);

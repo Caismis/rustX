@@ -1,6 +1,6 @@
 import { cleanup, render } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
-import type { MessageBlock, RuntimeClientSnapshot, RuntimeClientTranscriptEntry, UserMessageBlock } from '../../protocol/app-server/v108';
+import type { MessageBlock, ViewSnapshot, ViewTranscriptEntry, UserMessageBlock } from '../../protocol/app-server/v109';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { conversationPreferences } from '../src/app/conversation-preferences';
 import { snapshot } from './fixture';
@@ -9,7 +9,7 @@ afterEach(() => { cleanup(); conversationPreferences().update({ transcriptMode: 
 
 const user = (id: string, kind: UserMessageBlock['kind'], text: string): MessageBlock =>
   ({ role: 'user', id, source: kind === 'message' ? 'human' : 'runtime', kind, content: [{ type: 'text', text }] });
-const entry = (cursor: string, message: MessageBlock): RuntimeClientTranscriptEntry => ({ cursor, item: { type: 'message', message } });
+const entry = (cursor: string, message: MessageBlock): ViewTranscriptEntry => ({ cursor, item: { type: 'message', message } });
 
 /** Harness hidden rows: ordinary Context injections never reach Chat — not from
  * the loaded transcript, not as not-yet-durable current context — in any
@@ -17,7 +17,7 @@ const entry = (cursor: string, message: MessageBlock): RuntimeClientTranscriptEn
  * visible. */
 it.each(['compact', 'standard', 'detailed', 'verbose'] as const)('ordinary Context stays hidden in %s mode', mode => {
   conversationPreferences().update({ transcriptMode: mode });
-  const live: RuntimeClientSnapshot = {
+  const live: ViewSnapshot = {
     ...snapshot(),
     transcript: { entries: [
       entry('1', user('u1', 'message', 'Ask the question')),

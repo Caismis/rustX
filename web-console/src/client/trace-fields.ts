@@ -1,4 +1,4 @@
-import type { AttachmentTarget, ViewSources, ObservationReadCut } from '../../../protocol/app-server/v108';
+import type { AttachmentTarget, ViewSources, ObservationReadCut } from '../../../protocol/app-server/v109';
 import { viewSourcesKey, entryReadCut, sameEntryReadCut } from '../../../protocol/app-server/content-identity';
 import type { ConnectionRequest } from './contracts';
 import { TraceScopeReplacedError } from './errors';

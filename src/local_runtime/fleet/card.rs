@@ -3,10 +3,13 @@ use super::{
     TransactionBehavior, database, existing, params,
 };
 use crate::local_runtime::session_runtime_manager::status::{FleetObserver, ThreadRuntimeStatus};
-use crate::runtime::{conversation_runtime::EffectiveConfiguration, types::ApprovalMode};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use {
+    crate::runtime::driver::EffectiveConfiguration,
+    rustx_declarations::runtime::permission::mode::ExecutionPermissionMode as ApprovalMode,
+};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]

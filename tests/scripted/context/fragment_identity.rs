@@ -1,13 +1,13 @@
 use rustx::context::summarizer::SummaryGeneration;
-use rustx::message::content::TextBlock;
-use rustx::message::types::{
-    InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
-};
-use rustx::model::ModelInputMessage;
-use rustx::model::projected::{
+use rustx::runtime::identity::{AgentId, CertifiedExtensionIdentity, MessageId};
+use rustx_model::input::ModelInputMessage;
+use rustx_model::projected::{
     DerivedModelMessage, ProjectedMessage, ProjectedUserKind, SemanticTransformation,
 };
-use rustx::runtime::identity::{AgentId, CertifiedExtensionIdentity, MessageId};
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
+    InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
+};
 
 fn canonical(source: UserSource) -> ModelInputMessage {
     MessageBlock::User(UserMessageBlock {
@@ -29,7 +29,8 @@ fn extension_context() -> ModelInputMessage {
     let ModelInputMessage::Canonical(MessageBlock::User(user)) = &mut message else {
         unreachable!()
     };
-    user.kind = InboundKind::Context(rustx::message::types::ContextKind::ExtensionEnvironment);
+    user.kind =
+        InboundKind::Context(rustx_transcript::message::types::ContextKind::ExtensionEnvironment);
     message
 }
 
@@ -94,7 +95,7 @@ fn every_fragment_identifies_its_source_after_a_lossy_summary() {
                         .messages
                         .iter()
                         .map(|message| {
-                            let rustx::model::projected::ModelMessageView::User(content) =
+                            let rustx_model::projected::ModelMessageView::User(content) =
                                 message.view()
                             else {
                                 unreachable!()
@@ -108,7 +109,7 @@ fn every_fragment_identifies_its_source_after_a_lossy_summary() {
                 })
                 .unwrap();
             let input = request.model_input();
-            let rustx::model::projected::ModelMessageView::User(content) = input.messages[0].view()
+            let rustx_model::projected::ModelMessageView::User(content) = input.messages[0].view()
             else {
                 unreachable!()
             };

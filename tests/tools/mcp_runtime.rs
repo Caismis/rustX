@@ -10,12 +10,12 @@ mod unix_tests {
     use rustx::tools::mcp::{
         McpError, McpInvalidationState, McpServerBinding, McpServerRuntime, McpTransportConfig,
     };
-    use rustx::tools::types::ToolInvocationPolicy;
+    use rustx_transcript::tools::types::ToolInvocationPolicy;
 
     struct NoProgress;
 
-    impl rustx::tools::executor::ProgressReporter for NoProgress {
-        fn report(&self, _progress: rustx::tools::types::ToolProgress) {}
+    impl rustx_host::tools::ProgressReporter for NoProgress {
+        fn report(&self, _progress: rustx_transcript::tools::types::ToolProgress) {}
     }
 
     const MODELS_TOML: &str = r#"[providers.local]
@@ -85,7 +85,7 @@ chat_reasoning_replay = "omit"
         name: &str,
         workspace_dir: &tempfile::TempDir,
         conversation: &str,
-    ) -> rustx::tools::types::ToolExecutionResult {
+    ) -> rustx_transcript::tools::types::ToolExecutionResult {
         call_canonical_tool_with(
             runtime,
             server_id,
@@ -106,7 +106,7 @@ chat_reasoning_replay = "omit"
         arguments: serde_json::Value,
         workspace_dir: &tempfile::TempDir,
         conversation: &str,
-    ) -> rustx::tools::types::ToolExecutionResult {
+    ) -> rustx_transcript::tools::types::ToolExecutionResult {
         let definitions = rustx::tools::mcp::definitions(
             server_id,
             ToolInvocationPolicy::default(),
@@ -126,21 +126,21 @@ chat_reasoning_replay = "omit"
         .expect("tool runtime");
         rustx::tools::executor::ToolExecutor::start(
             executor.as_ref(),
-            rustx::tools::types::ToolInvocation {
-                id: rustx::tools::types::ToolInvocationId::Agent {
+            rustx_transcript::tools::types::ToolInvocation {
+                id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                     call_id: rustx::runtime::identity::ToolCallId::new("canonical-call"),
                 },
                 tool_id: definition.id.clone(),
                 tool_name: name.to_owned(),
-                mode: rustx::tools::types::ToolInvocationMode::Foreground,
+                mode: rustx_transcript::tools::types::ToolInvocationMode::Foreground,
                 arguments,
             },
             rustx::tools::executor::ToolExecutionContext::new(
                 bundle.conversation_id(),
                 None,
-                rustx::runtime::ExecutionCancellation::detached(
-                    rustx::runtime::CancellationSignal::new(),
-                    rustx::runtime::types::CancellationReason::UserRequested,
+                rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+                    rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+                    rustx_transcript::runtime::types::CancellationReason::UserRequested,
                 ),
                 bundle.workspace(),
                 &NoProgress,
@@ -229,7 +229,7 @@ chat_reasoning_replay = "omit"
         .await;
         assert!(matches!(
             result.status,
-            rustx::tools::types::ToolExecutionStatus::Success
+            rustx_transcript::tools::types::ToolExecutionStatus::Success
         ));
         tokio::time::timeout(
             std::time::Duration::from_secs(5),
@@ -383,7 +383,7 @@ chat_reasoning_replay = "omit"
         .await;
         assert!(matches!(
             result.status,
-            rustx::tools::types::ToolExecutionStatus::Success
+            rustx_transcript::tools::types::ToolExecutionStatus::Success
         ));
         tokio::time::timeout(
             std::time::Duration::from_secs(5),
@@ -810,7 +810,7 @@ chat_reasoning_replay = "omit"
             ),
         );
 
-        let runtime = rustx::local_runtime::composition::LocalConversationRuntime::compose(
+        let runtime = rustx::local_runtime::composition::LocalSessionDriver::compose(
             &(LaunchFixture {
                 config: config_path,
                 startup_session: rustx::local_runtime::StartupSession::Empty,
@@ -839,7 +839,7 @@ chat_reasoning_replay = "omit"
             .filter(|definition| {
                 matches!(
                     &definition.origin,
-                    rustx::tools::types::ToolOrigin::Mcp { server_id , .. }
+                    rustx_transcript::tools::types::ToolOrigin::Mcp { server_id , .. }
                         if server_id.as_str() == "exa-local"
                 )
             })
@@ -856,7 +856,7 @@ chat_reasoning_replay = "omit"
         for definition in &mcp_tools {
             assert_eq!(
                 definition.execution_policy,
-                rustx::tools::types::ToolExecutionPolicy::ForegroundOnly,
+                rustx_transcript::tools::types::ToolExecutionPolicy::ForegroundOnly,
                 "MCP tools inherit the product-default foreground execution policy"
             );
         }
@@ -1003,7 +1003,7 @@ chat_reasoning_replay = "omit"
     async fn raw_echo(
         runtime: &Arc<McpServerRuntime>,
     ) -> (
-        rustx::tools::types::ToolDefinition,
+        rustx_transcript::tools::types::ToolDefinition,
         Arc<dyn rustx::tools::executor::ToolExecutor>,
     ) {
         let tools = runtime.list_tools().await.expect("tools/list");
@@ -1022,11 +1022,11 @@ chat_reasoning_replay = "omit"
     }
 
     async fn execute_raw(
-        definition: &rustx::tools::types::ToolDefinition,
+        definition: &rustx_transcript::tools::types::ToolDefinition,
         executor: &dyn rustx::tools::executor::ToolExecutor,
         workspace_dir: &tempfile::TempDir,
         call_id: &str,
-    ) -> rustx::tools::types::ToolExecutionResult {
+    ) -> rustx_transcript::tools::types::ToolExecutionResult {
         let artifacts_dir = tempfile::tempdir().expect("artifacts");
         let bundle = rustx::tools::runtime::ConversationToolRuntime::new(
             rustx::runtime::identity::ConversationId::new(
@@ -1038,21 +1038,21 @@ chat_reasoning_replay = "omit"
         .expect("tool runtime");
         rustx::tools::executor::ToolExecutor::start(
             executor,
-            rustx::tools::types::ToolInvocation {
-                id: rustx::tools::types::ToolInvocationId::Agent {
+            rustx_transcript::tools::types::ToolInvocation {
+                id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                     call_id: rustx::runtime::identity::ToolCallId::new(call_id),
                 },
                 tool_id: definition.id.clone(),
                 tool_name: "echo".to_owned(),
-                mode: rustx::tools::types::ToolInvocationMode::Foreground,
+                mode: rustx_transcript::tools::types::ToolInvocationMode::Foreground,
                 arguments: serde_json::json!({}),
             },
             rustx::tools::executor::ToolExecutionContext::new(
                 bundle.conversation_id(),
                 None,
-                rustx::runtime::ExecutionCancellation::detached(
-                    rustx::runtime::CancellationSignal::new(),
-                    rustx::runtime::types::CancellationReason::UserRequested,
+                rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+                    rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+                    rustx_transcript::runtime::types::CancellationReason::UserRequested,
                 ),
                 bundle.workspace(),
                 &NoProgress,
@@ -1083,7 +1083,7 @@ chat_reasoning_replay = "omit"
         assert!(
             matches!(
                 result.status,
-                rustx::tools::types::ToolExecutionStatus::Success
+                rustx_transcript::tools::types::ToolExecutionStatus::Success
             ),
             "the call completes: {:?}",
             result.status
@@ -1167,7 +1167,7 @@ chat_reasoning_replay = "omit"
         let server_id = McpServerId::new("raw-fixture");
         let coordinator = rustx::capabilities::CapabilityCoordinator::new(
             rustx::capabilities::CapabilityCoordinatorConfig {
-                source_demand: rustx::capabilities::source::ToolSourceDemand::new([rustx::capabilities::ToolSourceId::Mcp(server_id.clone())], rustx::runtime::resources::ManagedPythonCatalog::default()),
+                source_demand: rustx::capabilities::source::ToolSourceDemand::new([rustx_declarations::capabilities::source::ToolSourceId::Mcp(server_id.clone())], rustx::runtime::resources::ManagedPythonCatalog::default()),
                 conversation_id: rustx::runtime::identity::ConversationId::new("conv_c90c2ce4-eb49-73e1-8376-16a2c1985b60"),
                 workspace: rustx::tools::Workspace::new(workspace_dir.path()).expect("workspace"),
                 base_tool_registry: Arc::new(rustx::tools::executor::ToolRegistry::new()),
@@ -1196,9 +1196,10 @@ chat_reasoning_replay = "omit"
         .await
         .expect("protocol corruption must not hang capability preparation")
         .expect("optional MCP failure remains a preparable source outcome");
-        let source = rustx::capabilities::ToolSourceId::Mcp(server_id);
-        let rustx::capabilities::CapabilitySourceState::Unavailable { reason } =
-            &candidate.availability()[&source]
+        let source = rustx_declarations::capabilities::source::ToolSourceId::Mcp(server_id);
+        let rustx_declarations::capabilities::availability::CapabilitySourceState::Unavailable {
+            reason,
+        } = &candidate.availability()[&source]
         else {
             panic!("protocol corruption must make its own source unavailable");
         };
@@ -1211,7 +1212,7 @@ chat_reasoning_replay = "omit"
         assert_eq!(published.available_tools().tools(), []);
         assert!(matches!(
             coordinator.availability()[&source],
-            rustx::capabilities::CapabilitySourceState::Unavailable { .. }
+            rustx_declarations::capabilities::availability::CapabilitySourceState::Unavailable { .. }
         ));
     }
 
@@ -1231,7 +1232,8 @@ chat_reasoning_replay = "omit"
         .expect("the handshake and discovery are clean in the call-phase fixture");
         let (definition, executor) = raw_echo(&runtime).await;
         let result = execute_raw(&definition, executor.as_ref(), &workspace_dir, "raw-echo").await;
-        let rustx::tools::types::ToolExecutionStatus::OutcomeUnknown { detail } = &result.status
+        let rustx_transcript::tools::types::ToolExecutionStatus::OutcomeUnknown { detail } =
+            &result.status
         else {
             panic!(
                 "a call crossed by a protocol violation after dispatch has an unknown outcome: {:?}",
@@ -1244,7 +1246,8 @@ chat_reasoning_replay = "omit"
         );
         let second =
             execute_raw(&definition, executor.as_ref(), &workspace_dir, "raw-echo-2").await;
-        let rustx::tools::types::ToolExecutionStatus::Failed { error } = &second.status else {
+        let rustx_transcript::tools::types::ToolExecutionStatus::Failed { error } = &second.status
+        else {
             panic!(
                 "a poisoned generation must reject later calls: {:?}",
                 second.status
@@ -1490,7 +1493,7 @@ chat_reasoning_replay = "omit"
         .await;
         assert!(matches!(
             result.status,
-            rustx::tools::types::ToolExecutionStatus::Success
+            rustx_transcript::tools::types::ToolExecutionStatus::Success
         ));
         runtime.wait_for_change(epoch_before).await;
         assert_eq!(
@@ -1661,7 +1664,7 @@ chat_reasoning_replay = "omit"
         assert!(
             matches!(
                 result.status,
-                rustx::tools::types::ToolExecutionStatus::Success
+                rustx_transcript::tools::types::ToolExecutionStatus::Success
             ),
             "the routed call succeeded: {result:?}"
         );
@@ -1751,14 +1754,14 @@ chat_reasoning_replay = "omit"
             assert!(
                 matches!(
                     result.status,
-                    rustx::tools::types::ToolExecutionStatus::Success
+                    rustx_transcript::tools::types::ToolExecutionStatus::Success
                 ),
                 "{tool} must succeed: {result:?}"
             );
             assert!(
                 result.content.iter().any(|content| matches!(
                     content,
-                    rustx::tools::types::ToolResultContent::Json { value } if *value == expected
+                    rustx_transcript::tools::types::ToolResultContent::Json { value } if *value == expected
                 )),
                 "{tool} projects its structured content verbatim: {:?}",
                 result.content
@@ -1790,7 +1793,7 @@ async fn measure_configured_http_mcp() {
             endpoint,
             headers: std::collections::BTreeMap::default(),
         },
-        policy: rustx::tools::types::ToolInvocationPolicy::default(),
+        policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
         permissions: None,
         selection: None,
         resources: true,

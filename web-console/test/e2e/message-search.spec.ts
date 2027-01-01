@@ -100,7 +100,11 @@ for (const theme of ['light', 'dark']) for (const width of [390, 1280]) {
       await inherited.click();
       await expect(page.locator('[data-chat-anchor-key][data-search-highlight]').filter({ hasText: 'inheritedquartz' }).first()).toBeInViewport();
       const tools = await findMessage(page, 'amberreceipt');
-      await expect(page.getByText('No matching messages', { exact: true })).toBeVisible();
+      const refresh = page.getByRole('group', { name: 'Session browser' }).getByRole('button', { name: 'Refresh', exact: true });
+      await expect.poll(async () => {
+        if (await refresh.isVisible()) await refresh.click();
+        return page.getByText('No matching messages', { exact: true }).isVisible();
+      }).toBe(true);
       await expect(tools).toHaveCount(0);
       await page.getByRole('checkbox', { name: 'Include tools', exact: true }).click();
       await expect(tools).toHaveCount(1);

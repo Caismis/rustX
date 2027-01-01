@@ -2,7 +2,7 @@ import { useState, useSyncExternalStore } from 'react';
 import { useReadSnapshot } from '../../useReadSnapshot';
 import { domainItems, domainValue } from '../../../../../protocol/app-server/domain-observation';
 import { viewSourcesKey } from '../../../../../protocol/app-server/content-identity';
-import type { AgentInspection, ExecutionPermissionMode, RuntimeClientAgent } from '../../../../../protocol/app-server/v108';
+import type { AgentInspection, ExecutionPermissionMode, ViewAgent } from '../../../../../protocol/app-server/v109';
 import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '@/components/ui/button';
@@ -35,7 +35,7 @@ function AttachedTools({ client, session }: { client: AppServerClient; session: 
   const [children, setChildren] = useState(false);
   const proof = client.getSnapshot().views[session]?.attachmentObservation;
   const listing = children && !agentId;
-  const list = useReadSnapshot<{ agents: RuntimeClientAgent[]; failed: boolean }>((signal, publish, previous) => {
+  const list = useReadSnapshot<{ agents: ViewAgent[]; failed: boolean }>((signal, publish, previous) => {
     if (!proof) return;
     const current = () => !signal.aborted && client.isAttachmentObservationCurrent(session, proof);
     const target = proof.target;
@@ -43,9 +43,9 @@ function AttachedTools({ client, session }: { client: AppServerClient; session: 
     const reader = client.reads.domainReader(target, current);
     void (async () => {
       let { page } = await client.request({ method: 'agent/list', params: { target } }, 'domain_page', undefined, current, signal);
-      const agents: RuntimeClientAgent[] = [];
+      const agents: ViewAgent[] = [];
       for (;;) {
-        const items = await domainItems<RuntimeClientAgent>(page, reader);
+        const items = await domainItems<ViewAgent>(page, reader);
         agents.push(...items);
         if (page.next_offset == null) break;
         const next = await reader.page(page, Number(page.next_offset));

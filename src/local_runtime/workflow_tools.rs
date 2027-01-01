@@ -11,12 +11,15 @@ use super::session_runtime_manager::{
 };
 use crate::runtime::resources::SourceScope;
 use crate::runtime::workflow::WorkflowToolChoice;
-use crate::runtime::{CancellationSignal, identity::McpServerId};
 use crate::tools::mcp::catalog::McpServerDisplay;
 use crate::tools::mcp::catalog_store::{self, CatalogKey};
 use crate::tools::mcp::{McpNegotiatedCapabilities, McpServerBinding, McpTransportConfig};
 use crate::tools::workspace::Workspace;
 use std::collections::BTreeMap;
+use {
+    crate::runtime::identity::McpServerId,
+    rustx_transcript::runtime::cancellation::CancellationSignal,
+};
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
@@ -207,8 +210,8 @@ impl SessionRuntimeManager {
         let _cancel = CancelOnDrop(cancellation.clone());
         tokio::spawn(async move {
             let _request_owner = request_owner;
-            let deadline =
-                tokio::time::Instant::now() + crate::tools::deadline::DEFAULT_TOOL_HARD_DEADLINE;
+            let deadline = tokio::time::Instant::now()
+                + rustx_transcript::tools::deadline::DEFAULT_TOOL_HARD_DEADLINE;
             let capture_manager = manager.clone();
             let capture_target = target.clone();
             let (plans, workspace) = tokio::task::spawn_blocking(move || {
@@ -513,8 +516,8 @@ fn capture(
     let (_, plugins) = owner.configured_plugin_components(target, endpoint.as_deref())?;
     for plugin in plugins.enabled() {
         let scope = match plugin.provenance.reference.source.scope {
-            rustx_types::plugins::PluginSourceScope::User => SourceScope::User,
-            rustx_types::plugins::PluginSourceScope::Workspace => SourceScope::Workspace,
+            rustx_declarations::plugins::PluginSourceScope::User => SourceScope::User,
+            rustx_declarations::plugins::PluginSourceScope::Workspace => SourceScope::Workspace,
         };
         for server in plugin.active_servers() {
             let source = crate::tools::mcp::plugin_registration(

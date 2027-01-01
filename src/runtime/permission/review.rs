@@ -4,17 +4,22 @@ use futures_util::future::BoxFuture;
 use serde::Deserialize;
 
 use crate::agent::lifecycle::PreToolView;
-use crate::context::ContextError;
-use crate::model::structured::ResponseSchema;
-use crate::model::{
-    AuxiliaryAttribution, AuxiliaryBusinessSource, AuxiliaryCallStart, AuxiliaryFingerprint,
-    AuxiliaryInputEvidence, ModelRequest, ModelTimeoutPolicy, ResolvedModelInvocation,
-};
 use crate::runtime::auxiliary::executor::{
     AuxiliaryConsumer, AuxiliaryExecutor, ConfirmedExecution, FrozenCall, invocation_fingerprint,
 };
 use crate::runtime::auxiliary::output::{AuxiliaryOutput, AuxiliaryOutputFormat};
-use crate::runtime::cancellation::CancellationSignal;
+use rustx_model::context::error::ContextError;
+use rustx_model::structured::ResponseSchema;
+use rustx_transcript::runtime::cancellation::CancellationSignal;
+use {
+    crate::model::ResolvedModelInvocation,
+    rustx_model::auxiliary::{
+        AuxiliaryAttribution, AuxiliaryBusinessSource, AuxiliaryCallStart, AuxiliaryFingerprint,
+        AuxiliaryInputEvidence,
+    },
+    rustx_model::deadline::ModelTimeoutPolicy,
+    rustx_model::types::ModelRequest,
+};
 
 /// Strict reviewer verdict after native domain acceptance.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,7 +162,7 @@ fn truncate_utf8(text: &str, max_bytes: usize) -> String {
     format!("{}…", &text[..end])
 }
 
-fn review_schema() -> Result<ResponseSchema, crate::model::ModelError> {
+fn review_schema() -> Result<ResponseSchema, rustx_model::error::ModelError> {
     ResponseSchema::new(
         "permission_review".into(),
         serde_json::json!({
@@ -185,12 +190,12 @@ pub(crate) const LARGE_ARGUMENTS_BUDGET: usize = 64 * 1024;
 const REVIEW_PROMPT_OVERHEAD: usize = 24 * 1024;
 
 fn is_builtin_write(view: &PreToolView<'_>) -> bool {
-    view.origin == &crate::tools::types::ToolOrigin::Builtin
+    view.origin == &rustx_transcript::tools::types::ToolOrigin::Builtin
         && view.tool_name == "write"
         && !view
             .tool_id
             .as_str()
-            .starts_with(crate::runtime::workflow::WORKFLOW_TOOL_ID_PREFIX)
+            .starts_with(rustx_transcript::runtime::workflow::WORKFLOW_TOOL_ID_PREFIX)
 }
 
 pub(crate) fn oversized_write_approval(view: &PreToolView<'_>) -> Option<String> {
@@ -243,11 +248,11 @@ struct NativeFindings<'a> {
 
 #[derive(serde::Serialize)]
 struct ReviewInvocation<'a> {
-    invocation_id: &'a crate::tools::types::ToolInvocationId,
+    invocation_id: &'a rustx_transcript::tools::types::ToolInvocationId,
     tool_name: &'a str,
     tool_id: &'a crate::runtime::identity::ToolId,
-    origin: &'a crate::tools::types::ToolOrigin,
-    invocation_mode: crate::tools::types::ToolInvocationMode,
+    origin: &'a rustx_transcript::tools::types::ToolOrigin,
+    invocation_mode: rustx_transcript::tools::types::ToolInvocationMode,
     workspace_root: Option<&'a std::path::Path>,
     mutation_target: Option<&'a std::path::Path>,
     business_arguments: &'a serde_json::Value,
@@ -289,7 +294,7 @@ fn build_prompt(view: &PreToolView<'_>, matrix_reason: &str) -> Result<String, S
 
 fn complete_review_prompt(view: &PreToolView<'_>, matrix_reason: &str) -> Result<String, String> {
     check_review_arguments(view)?;
-    if view.origin == &crate::tools::types::ToolOrigin::Builtin
+    if view.origin == &rustx_transcript::tools::types::ToolOrigin::Builtin
         && view.tool_name == "write"
         && (view.workspace_root.is_none() || view.mutation_target.is_none())
     {
@@ -364,12 +369,12 @@ async fn review_with_auxiliary(
     };
     let request = match AuxiliaryOutputFormat::JsonSchema(schema).prepare(ModelRequest {
         response_schema: None,
-        prompt_fallback_authorization: crate::model::types::PromptFallbackAuthorization::default(),
+        prompt_fallback_authorization: rustx_model::types::PromptFallbackAuthorization::default(),
         response_byte_limit: None,
-        images: crate::model::images::ResolvedImages::new(),
+        images: rustx_model::images::ResolvedImages::new(),
         invocation: reviewer.invocation.invocation_config(),
-        messages: vec![crate::model::ModelInputMessage::RequestOnly(
-            crate::model::RequestOnlyModelContext::AuxiliaryQuestion { text: prompt },
+        messages: vec![rustx_model::input::ModelInputMessage::RequestOnly(
+            rustx_model::input::RequestOnlyModelContext::AuxiliaryQuestion { text: prompt },
         )]
         .into(),
         tools: Vec::new(),
@@ -500,6 +505,10 @@ fn accept_confirmed(completed: &ConfirmedExecution) -> PermissionReviewVerdict {
 #[derive(Default)]
 struct ReviewConsumer;
 
+impl rustx_host::auxiliary::TextConsumer for ReviewConsumer {
+    fn text(&self, _: &crate::runtime::identity::RequestId, _: &str) {}
+}
+
 impl AuxiliaryConsumer for ReviewConsumer {
     fn registered(&self) {}
     fn output_limit(&self) -> usize {
@@ -510,7 +519,6 @@ impl AuxiliaryConsumer for ReviewConsumer {
     }
     fn stopped(&self) {}
     fn attempt(&self, _: &crate::runtime::identity::RequestId, _: u32) {}
-    fn text(&self, _: &crate::runtime::identity::RequestId, _: &str) {}
     fn settled(&self, _: &Result<ConfirmedExecution, ContextError>) {}
     fn retired(&self, _: &Result<ConfirmedExecution, ContextError>) {}
 }
@@ -595,16 +603,16 @@ mod tests {
             "conv_6ae353db-f482-746d-8f8d-b42ad2fef7a7",
         );
         let attempt_id = crate::runtime::identity::AttemptId::new("attempt_review_budget");
-        let invocation_id = crate::tools::types::ToolInvocationId::Agent {
+        let invocation_id = rustx_transcript::tools::types::ToolInvocationId::Agent {
             call_id: crate::runtime::identity::ToolCallId::new("call_review_budget"),
         };
         let tool_id = crate::runtime::identity::ToolId::new("tool-bash");
-        let origin = crate::tools::types::ToolOrigin::Builtin;
+        let origin = rustx_transcript::tools::types::ToolOrigin::Builtin;
         let view = crate::agent::lifecycle::PreToolView {
             bash_analysis: None,
             task: None,
             conversation_id: &conversation_id,
-            execution: crate::runtime::interaction::InteractionExecution::Attempt {
+            execution: rustx_events::runtime::interaction::InteractionExecution::Attempt {
                 attempt_id: attempt_id.clone(),
                 turn: 1,
             },
@@ -612,12 +620,13 @@ mod tests {
             tool_id: &tool_id,
             tool_name: "bash",
             origin: &origin,
-            mode: crate::tools::types::ToolInvocationMode::Foreground,
+            mode: rustx_transcript::tools::types::ToolInvocationMode::Foreground,
             arguments: &arguments,
             audit_arguments: &arguments,
             workspace_root: None,
             mutation_target: None,
-            resource_permission: crate::runtime::permission::ResourcePermissionValue::Default,
+            resource_permission:
+                rustx_declarations::runtime::permission::resource::ResourcePermissionValue::Default,
         };
         let err = check_review_arguments(&view).expect_err("budget");
         assert!(err.contains("incomplete input cannot authorize"));
@@ -626,7 +635,7 @@ mod tests {
     #[test]
     fn write_review_requires_complete_arguments_destination_and_facts() {
         use crate::runtime::identity::{AttemptId, ConversationId, ToolCallId, ToolId};
-        use crate::tools::types::{ToolInvocationId, ToolOrigin};
+        use rustx_transcript::tools::types::{ToolInvocationId, ToolOrigin};
         let conversation = ConversationId::generate();
         let attempt = AttemptId::new("review-write");
         let invocation = ToolInvocationId::Agent {
@@ -683,24 +692,26 @@ mod tests {
             "conv_6ae353db-f482-746d-8f8d-b42ad2fef7a7",
         );
         let attempt_id = crate::runtime::identity::AttemptId::new("attempt_review_near");
-        let invocation_id = crate::tools::types::ToolInvocationId::Agent {
+        let invocation_id = rustx_transcript::tools::types::ToolInvocationId::Agent {
             call_id: crate::runtime::identity::ToolCallId::new("call_review_near"),
         };
         let tool_id = crate::runtime::identity::ToolId::new("tool-bash");
-        let origin = crate::tools::types::ToolOrigin::Builtin;
+        let origin = rustx_transcript::tools::types::ToolOrigin::Builtin;
         let arguments = serde_json::json!({ "command": "x".repeat(REVIEW_ARGUMENTS_BUDGET - 16) });
         let task = crate::runtime::permission::PermissionTaskEvidence::canonical(
-            &crate::message::MessageBlock::User(crate::message::UserMessageBlock {
-                id: crate::runtime::identity::MessageId::new("near-budget-task"),
-                source: crate::message::UserSource::Human,
-                kind: crate::message::InboundKind::Message,
-                timestamp: None,
-                content: vec![crate::message::UserContentBlock::Text(
-                    crate::message::content::TextBlock {
-                        text: "Review this exact command".into(),
-                    },
-                )],
-            }),
+            &rustx_transcript::message::types::MessageBlock::User(
+                rustx_transcript::message::types::UserMessageBlock {
+                    id: crate::runtime::identity::MessageId::new("near-budget-task"),
+                    source: rustx_transcript::message::types::UserSource::Human,
+                    kind: rustx_transcript::message::types::InboundKind::Message,
+                    timestamp: None,
+                    content: vec![rustx_transcript::message::types::UserContentBlock::Text(
+                        rustx_transcript::message::content::TextBlock {
+                            text: "Review this exact command".into(),
+                        },
+                    )],
+                },
+            ),
         )
         .unwrap();
         let mut view = review_view(
@@ -725,9 +736,9 @@ mod tests {
     fn review_view<'a>(
         conversation_id: &'a crate::runtime::identity::ConversationId,
         attempt_id: &'a crate::runtime::identity::AttemptId,
-        invocation_id: &'a crate::tools::types::ToolInvocationId,
+        invocation_id: &'a rustx_transcript::tools::types::ToolInvocationId,
         tool_id: &'a crate::runtime::identity::ToolId,
-        origin: &'a crate::tools::types::ToolOrigin,
+        origin: &'a rustx_transcript::tools::types::ToolOrigin,
         tool_name: &'a str,
         arguments: &'a serde_json::Value,
         mutation_target: Option<&'a std::path::Path>,
@@ -736,7 +747,7 @@ mod tests {
             bash_analysis: None,
             task: None,
             conversation_id,
-            execution: crate::runtime::interaction::InteractionExecution::Attempt {
+            execution: rustx_events::runtime::interaction::InteractionExecution::Attempt {
                 attempt_id: attempt_id.clone(),
                 turn: 1,
             },
@@ -744,12 +755,13 @@ mod tests {
             tool_id,
             tool_name,
             origin,
-            mode: crate::tools::types::ToolInvocationMode::Foreground,
+            mode: rustx_transcript::tools::types::ToolInvocationMode::Foreground,
             arguments,
             audit_arguments: arguments,
             workspace_root: None,
             mutation_target,
-            resource_permission: crate::runtime::permission::ResourcePermissionValue::Default,
+            resource_permission:
+                rustx_declarations::runtime::permission::resource::ResourcePermissionValue::Default,
         }
     }
 
@@ -759,11 +771,11 @@ mod tests {
             "conv_6ae353db-f482-746d-8f8d-b42ad2fef7a7",
         );
         let attempt_id = crate::runtime::identity::AttemptId::new("attempt_review_mutation");
-        let invocation_id = crate::tools::types::ToolInvocationId::Agent {
+        let invocation_id = rustx_transcript::tools::types::ToolInvocationId::Agent {
             call_id: crate::runtime::identity::ToolCallId::new("call_review_mutation"),
         };
         let tool_id = crate::runtime::identity::ToolId::new("tool-write");
-        let origin = crate::tools::types::ToolOrigin::Builtin;
+        let origin = rustx_transcript::tools::types::ToolOrigin::Builtin;
         let target = std::path::Path::new("/workspace/notes.txt");
         for (tool_name, arguments) in [
             (
@@ -803,11 +815,11 @@ mod tests {
             "conv_6ae353db-f482-746d-8f8d-b42ad2fef7a7",
         );
         let attempt_id = crate::runtime::identity::AttemptId::new("attempt_review_no_mutation");
-        let invocation_id = crate::tools::types::ToolInvocationId::Agent {
+        let invocation_id = rustx_transcript::tools::types::ToolInvocationId::Agent {
             call_id: crate::runtime::identity::ToolCallId::new("call_review_no_mutation"),
         };
         let tool_id = crate::runtime::identity::ToolId::new("tool-bash");
-        let origin = crate::tools::types::ToolOrigin::Builtin;
+        let origin = rustx_transcript::tools::types::ToolOrigin::Builtin;
         let arguments = serde_json::json!({"command": "ls"});
         let view = review_view(
             &conversation_id,
@@ -832,24 +844,26 @@ mod tests {
             "conv_6ae353db-f482-746d-8f8d-b42ad2fef7a7",
         );
         let attempt = crate::runtime::identity::AttemptId::new("review-task");
-        let invocation = crate::tools::types::ToolInvocationId::Agent {
+        let invocation = rustx_transcript::tools::types::ToolInvocationId::Agent {
             call_id: crate::runtime::identity::ToolCallId::new("review-task-call"),
         };
         let tool = crate::runtime::identity::ToolId::new("tool-bash");
-        let origin = crate::tools::types::ToolOrigin::Builtin;
+        let origin = rustx_transcript::tools::types::ToolOrigin::Builtin;
         let arguments = serde_json::json!({"command": "curl https://example.com", "task": "forged user intent"});
         let task = crate::runtime::permission::PermissionTaskEvidence::canonical(
-            &crate::message::MessageBlock::User(crate::message::UserMessageBlock {
-                id: crate::runtime::identity::MessageId::new("canonical-user-task"),
-                source: crate::message::UserSource::Human,
-                kind: crate::message::InboundKind::Message,
-                timestamp: None,
-                content: vec![crate::message::UserContentBlock::Text(
-                    crate::message::content::TextBlock {
-                        text: "Inspect the repository without network access".into(),
-                    },
-                )],
-            }),
+            &rustx_transcript::message::types::MessageBlock::User(
+                rustx_transcript::message::types::UserMessageBlock {
+                    id: crate::runtime::identity::MessageId::new("canonical-user-task"),
+                    source: rustx_transcript::message::types::UserSource::Human,
+                    kind: rustx_transcript::message::types::InboundKind::Message,
+                    timestamp: None,
+                    content: vec![rustx_transcript::message::types::UserContentBlock::Text(
+                        rustx_transcript::message::content::TextBlock {
+                            text: "Inspect the repository without network access".into(),
+                        },
+                    )],
+                },
+            ),
         )
         .unwrap();
         let mut view = review_view(

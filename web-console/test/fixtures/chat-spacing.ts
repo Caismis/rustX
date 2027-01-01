@@ -1,11 +1,11 @@
-import type { ContentRef, RuntimeClientMessageDescriptor, RuntimeClientSnapshot, TurnProcessView } from '../../../protocol/app-server/v108';
+import type { ContentRef, ViewMessageDescriptor, ViewSnapshot, TurnProcessView } from '../../../protocol/app-server/v109';
 import type { Server } from '../fixture';
 import { workflowRunsFixture } from './workflow-runs';
 import { chatFlowFixture } from './chat-flow';
 import { workflowTurnsFixture } from './workflow-turns';
 
 /** Native layouts that put multiple visible surfaces in one canonical seat. */
-export function chatSpacingFixture(server: Server, current: RuntimeClientSnapshot, kind: string | null) {
+export function chatSpacingFixture(server: Server, current: ViewSnapshot, kind: string | null) {
   if (kind === 'mailbox') {
     const schedule = { role: 'user' as const, id: 'scheduled', source: 'runtime' as const, kind: 'message' as const,
       content: [{ type: 'text' as const, text: 'Prepare the release notes' }] };
@@ -96,7 +96,7 @@ export function chatSpacingFixture(server: Server, current: RuntimeClientSnapsho
   const content_ref: ContentRef = { conversation_id: current.conversation_id,
     source: { type: 'canonical_message_block', component: 'payload', locator, block_index: 0 },
     representation: 'utf8_text', content_revision: 1, readable_end: body.length };
-  const descriptor: RuntimeClientMessageDescriptor = { identity: id, locator, role: 'assistant', kind: 'message', block_count: '1', tool_call_count: '0',
+  const descriptor: ViewMessageDescriptor = { identity: id, locator, role: 'assistant', kind: 'message', block_count: '1', tool_call_count: '0',
     tool_calls: [], collections: [], turn_process: owner,
     content: [{ path: ['content', '0', 'text'], content_ref, deferred: true }],
     completed_response: { origin: { conversation_id: owner.conversation_id, attempt_id: owner.attempt_id, attempt_id_source: null, closing_message_id: id },

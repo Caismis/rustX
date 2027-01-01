@@ -60,9 +60,9 @@ pub(crate) struct UploadTransfers {
     #[cfg(test)]
     pub(crate) listener_settled: tokio::sync::Notify,
     #[cfg(test)]
-    pub(crate) reply_gate: Mutex<Option<Arc<crate::runtime::conversation_runtime::Gate>>>,
+    pub(crate) reply_gate: Mutex<Option<Arc<crate::runtime::driver::Gate>>>,
     #[cfg(test)]
-    pub(crate) actor_gate: Mutex<Option<Arc<crate::runtime::conversation_runtime::Gate>>>,
+    pub(crate) actor_gate: Mutex<Option<Arc<crate::runtime::driver::Gate>>>,
     actors: TaskTracker,
     transfers: Mutex<BTreeMap<String, Arc<Transfer>>>,
     capacity: Arc<tokio::sync::Semaphore>,

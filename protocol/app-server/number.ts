@@ -76,7 +76,7 @@
  * runtime does.
  */
 
-import type { AnswerSpecification, ExactInteger, FiniteNumber as FiniteNumberWire, QuestionnaireAnswer } from "./v108.ts";
+import type { AnswerSpecification, ExactInteger, FiniteNumber as FiniteNumberWire, QuestionnaireAnswer } from "./v109.ts";
 
 /** The exact width of a canonical `Number` wire spelling. */
 export const FINITE_NUMBER_WIRE_CHARS = 16;
@@ -95,7 +95,7 @@ export class FiniteNumberWireError extends Error {
 }
 
 /**
- * Encodes one finite binary64 as its canonical Runtime Client spelling.
+ * Encodes one finite binary64 as its canonical session view spelling.
  *
  * The caller is expected to have established the value already — this is the
  * encoding step, not the admissibility step, and it deliberately performs no
@@ -116,7 +116,7 @@ export function finiteNumberToWire(value: number): FiniteNumberWire {
 }
 
 /**
- * Decodes one canonical Runtime Client `Number` spelling.
+ * Decodes one canonical session view `Number` spelling.
  *
  * Reconstruction is exact by construction: the bits are the value. Every
  * `Number` bound and every decoded `Number` answer in this client goes through

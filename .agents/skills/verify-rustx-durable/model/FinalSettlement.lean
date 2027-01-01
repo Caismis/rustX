@@ -33,4 +33,42 @@ theorem terminal_count_matches_boundary (attempts : List (Option Branch)) :
 
 #print axioms committed_boundary_survives
 #print axioms terminal_count_matches_boundary
+inductive Write where
+  | checkpoint | provider | accept | rollback
+
+structure Facts where
+  saved : Bool
+  known : Bool
+  canonical : Bool
+
+def write (workflow : Bool) (s : Facts) : Write → Facts
+  | .checkpoint => if s.known then s else {s with saved := true}
+  | .provider => if workflow then {s with known := true} else s
+  | .accept => if workflow && !s.known then s else {s with known := true, canonical := true}
+  | .rollback => s
+
+theorem normal_atomic (xs : List Write) (s : Facts) (h : s.known = s.canonical) :
+    let result := xs.foldl (write false) s
+    result.known = result.canonical := by
+  induction xs generalizing s with
+  | nil => exact h
+  | cons x xs ih =>
+    apply ih
+    cases x <;> simp [write, h]
+    split <;> simp [h]
+
+theorem workflow_requires_outcome (p : Bool) :
+    write true ⟨p, false, false⟩ .accept = ⟨p, false, false⟩ := by rfl
+
+theorem known_survives (xs : List Write) (s : Facts) (h : s.known = true) :
+    (xs.foldl (write true) s).known = true := by
+  induction xs generalizing s with
+  | nil => exact h
+  | cons x xs ih =>
+    apply ih
+    cases x <;> simp [write, h]
+
+#print axioms normal_atomic
+#print axioms workflow_requires_outcome
+#print axioms known_survives
 end FinalSettlement

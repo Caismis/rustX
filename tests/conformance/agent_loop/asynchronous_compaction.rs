@@ -1,11 +1,13 @@
 use super::*;
-use rustx::context::operation::{CompactionOperationPhase as Phase, CompactionOperationStatus};
-use rustx::events::types::RuntimeEvent as E;
-use rustx::model::auxiliary::{
+use rustx::runtime::identity::{AttemptId, CompactionOperationId};
+use rustx_events::context::operation::{
+    CompactionOperationPhase as Phase, CompactionOperationStatus,
+};
+use rustx_events::types::RuntimeEvent as E;
+use rustx_model::auxiliary::{
     AuxiliaryBusinessSource, AuxiliaryCallOutcome, AuxiliaryInputEvidence,
 };
-use rustx::model::structured::StructuredOutputStrategy;
-use rustx::runtime::identity::{AttemptId, CompactionOperationId};
+use rustx_model::structured::StructuredOutputStrategy;
 
 const NEXT_TURN: &str = "async: cancelled later user tail";
 const FINAL_TURN: &str = "async: fresh final user tail";
@@ -16,7 +18,7 @@ pub(super) async fn next_status(
     expected: Option<&CompactionOperationId>,
 ) -> CompactionOperationStatus {
     fn selected(
-        context: &rustx::runtime_client::snapshot::RuntimeClientContextView,
+        context: &rustx::session_view::snapshot::ViewContext,
         phase: Phase,
         expected: Option<&CompactionOperationId>,
     ) -> Option<CompactionOperationStatus> {
@@ -79,14 +81,14 @@ pub(super) async fn next_status(
 }
 
 fn assert_terminal_is_last_owned(
-    journal: &[rustx::events::types::RuntimeEventEnvelope],
+    journal: &[rustx_events::types::RuntimeEventEnvelope],
     id: &AttemptId,
 ) {
     let owned: Vec<_> = journal
         .iter()
         .filter(|entry| entry.attempt_id.as_ref() == Some(id))
         .collect();
-    assert_ne!(owned, [] as [&rustx::events::RuntimeEventEnvelope; 0]);
+    assert_ne!(owned, [] as [&rustx_events::types::RuntimeEventEnvelope; 0]);
     assert_eq!(
         owned
             .iter()
@@ -134,7 +136,7 @@ async fn detached_summary_outlives_two_attempts_and_installs_only_after_idle() {
     emulator.release_gate("async-primary").await;
     let (_, outcome) = driver.settle().await;
     assert!(
-        matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+        matches!(outcome, ViewOutcome::Completed { .. }),
         "{outcome:?}"
     );
     assert!(driver.store.projection_head().unwrap().is_none());
@@ -182,7 +184,7 @@ async fn detached_summary_outlives_two_attempts_and_installs_only_after_idle() {
     emulator.release_gate("async-next-primary").await;
     let (second_events, outcome) = driver.settle().await;
     assert!(
-        matches!(outcome, RuntimeClientOutcome::Cancelled { .. }),
+        matches!(outcome, ViewOutcome::Cancelled { .. }),
         "{outcome:?}"
     );
     let committed = second_events
@@ -215,7 +217,10 @@ async fn detached_summary_outlives_two_attempts_and_installs_only_after_idle() {
     assert_eq!(
         driver
             .store
-            .projection_timeline(rustx::context::checkpoint::ProjectionActivationId(0), 32)
+            .projection_timeline(
+                rustx_model::context::checkpoint::ProjectionActivationId(0),
+                32
+            )
             .unwrap()
             .len(),
         1
@@ -225,7 +230,7 @@ async fn detached_summary_outlives_two_attempts_and_installs_only_after_idle() {
     let (_, outcome) = driver.settle().await;
 
     assert!(
-        matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+        matches!(outcome, ViewOutcome::Completed { .. }),
         "{outcome:?}"
     );
     let requests = emulator.requests().await;
@@ -277,7 +282,7 @@ async fn detached_summary_outlives_two_attempts_and_installs_only_after_idle() {
         .filter_map(|entry| match &entry.event {
             E::ModelRequestStarted {
                 request_id,
-                owner: rustx::model::ModelRequestOwner::Agent { identity },
+                owner: rustx_model::snapshot::ModelRequestOwner::Agent { identity },
                 ..
             } => Some((entry.sequence, request_id, identity)),
             _ => None,
@@ -525,14 +530,14 @@ async fn detached_summary_outlives_two_attempts_and_installs_only_after_idle() {
                 && matches!(
                     &entry.event,
                     E::ModelRequestStarted {
-                        owner: rustx::model::ModelRequestOwner::Agent { .. },
+                        owner: rustx_model::snapshot::ModelRequestOwner::Agent { .. },
                         ..
                     }
                 )
         })
         .unwrap()
         .timestamp;
-    let usage_component = |select: fn(&rustx::model::types::ModelUsage) -> Option<u64>| {
+    let usage_component = |select: fn(&rustx_model::types::ModelUsage) -> Option<u64>| {
         let known: u128 = observed_usage
             .iter()
             .filter_map(|usage| usage.as_ref().and_then(select))
@@ -559,7 +564,7 @@ async fn detached_summary_outlives_two_attempts_and_installs_only_after_idle() {
             "accepted_fragments": accepted.len(),
             "physical_requests": starts.len(),
             "blocking_operations": journal.iter().filter(|entry| matches!(&entry.event,
-                E::CompactionStarted { mode: rustx::context::operation::CompactionMode::Blocking, .. }
+                E::CompactionStarted { mode: rustx_events::context::operation::CompactionMode::Blocking, .. }
             )).count(),
             "input_usage": usage_component(|usage| usage.input_tokens),
             "output_usage": usage_component(|usage| usage.output_tokens),

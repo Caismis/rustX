@@ -6,12 +6,7 @@ use std::sync::{Arc, OnceLock};
 #[derive(Clone, Debug)]
 pub(crate) struct ResourceReadSource {
     source: Arc<crate::runtime::resources::RuntimeResourceSnapshot>,
-    header: Arc<
-        OnceLock<(
-            RuntimeClientResourcesView,
-            Vec<super::cut::CollectionFrontier>,
-        )>,
-    >,
+    header: Arc<OnceLock<(ViewResources, Vec<super::cut::CollectionFrontier>)>>,
 }
 impl ResourceReadSource {
     pub(crate) fn new(source: Arc<crate::runtime::resources::RuntimeResourceSnapshot>) -> Self {
@@ -35,10 +30,8 @@ impl ResourceReadSource {
                         path: &file.path,
                         bytes: file.content.len() as u64,
                     };
-                    let result =
-                        super::bounded::bounded_item_bytes(&value, 2048).and_then(|bytes| {
-                            serde_json::from_slice::<RuntimeClientContextFile>(&bytes).ok()
-                        });
+                    let result = super::bounded::bounded_item_bytes(&value, 2048)
+                        .and_then(|bytes| serde_json::from_slice::<ViewContextFile>(&bytes).ok());
                     omitted |= result.is_none();
                     result
                 })
@@ -65,7 +58,7 @@ impl ResourceReadSource {
                 },
             ];
             (
-                RuntimeClientResourcesView {
+                ViewResources {
                     inspection: inspection.map(Box::new),
                     revision: self.source.revision(),
                     context_files,
@@ -75,7 +68,7 @@ impl ResourceReadSource {
             )
         });
     }
-    pub(crate) fn header(&self) -> RuntimeClientResourcesView {
+    pub(crate) fn header(&self) -> ViewResources {
         self.header
             .get()
             .expect("resource source prepared outside Projection")
@@ -107,7 +100,7 @@ impl Serialize for ResourceReadSource {
                 seq.end()
             }
         }
-        let mut view = serializer.serialize_struct("RuntimeClientResourcesView", 4)?;
+        let mut view = serializer.serialize_struct("ViewResources", 4)?;
         view.serialize_field("inspection", self.source.inspection())?;
         view.serialize_field("revision", &self.source.revision())?;
         view.serialize_field("context_files", &Files(&self.source))?;
@@ -120,7 +113,7 @@ impl schemars::JsonSchema for ResourceReadSource {
         "ResourceReadSource".into()
     }
     fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        generator.subschema_for::<RuntimeClientResourcesView>()
+        generator.subschema_for::<ViewResources>()
     }
 }
 
@@ -137,44 +130,44 @@ pub(crate) enum ResourceNode<'a> {
     Diagnostic(&'a crate::runtime::capability_inspection::ResourceDiagnostic),
     Tools(&'a [crate::runtime::capability_inspection::ToolInspection]),
     Tool(&'a crate::runtime::capability_inspection::ToolInspection),
-    Selection(&'a crate::capabilities::selection::ToolSelectionDocument),
+    Selection(&'a rustx_declarations::capabilities::selection::ToolSelectionDocument),
     Routes(&'a crate::runtime::capability_inspection::EffectiveToolRoutes),
     Skills(&'a [crate::skills::SkillProvenance]),
     Skill(&'a crate::skills::SkillProvenance),
     ShadowedSkills(&'a [crate::skills::ShadowedSkill]),
     ShadowedSkill(&'a crate::skills::ShadowedSkill),
-    SkillSource(&'a crate::skills::SkillSource),
-    Plugin(&'a rustx_types::plugins::PluginProvenance),
-    ToolOrigin(&'a crate::tools::types::ToolOrigin),
+    SkillSource(&'a rustx_packages::skills::source::SkillSource),
+    Plugin(&'a rustx_declarations::plugins::PluginProvenance),
+    ToolOrigin(&'a rustx_transcript::tools::types::ToolOrigin),
     Family(crate::runtime::capability_inspection::ResourceFamily),
     Location(&'a crate::runtime::resources::ResourceLocation),
     Subject(&'a crate::runtime::capability_inspection::ResourceDiagnosticSubject),
     Boolean(bool),
     SkillDiagnostics(&'a [crate::skills::SkillDiagnostic]),
     SkillDiagnostic(&'a crate::skills::SkillDiagnostic),
-    AgentNames(&'a [crate::runtime::subagent::SubagentName]),
-    AgentName(&'a crate::runtime::subagent::SubagentName),
-    WorkflowNames(&'a [crate::runtime::workflow::WorkflowId]),
-    WorkflowName(&'a crate::runtime::workflow::WorkflowId),
+    AgentNames(&'a [rustx_events::runtime::subagent::SubagentName]),
+    AgentName(&'a rustx_events::runtime::subagent::SubagentName),
+    WorkflowNames(&'a [rustx_transcript::runtime::workflow::WorkflowId]),
+    WorkflowName(&'a rustx_transcript::runtime::workflow::WorkflowId),
     Extensions(&'a [crate::runtime::capability_inspection::ExtensionInspection]),
     Extension(&'a crate::runtime::capability_inspection::ExtensionInspection),
     AgentDiagnostics(&'a [crate::runtime::agent_profile::AgentProfileDiagnostic]),
     AgentDiagnostic(&'a crate::runtime::agent_profile::AgentProfileDiagnostic),
     Agents(
         &'a std::collections::BTreeMap<
-            crate::runtime::subagent::SubagentName,
+            rustx_events::runtime::subagent::SubagentName,
             crate::runtime::capability_inspection::AgentInspection,
         >,
     ),
     Workflows(
         &'a std::collections::BTreeMap<
-            crate::runtime::workflow::WorkflowId,
+            rustx_transcript::runtime::workflow::WorkflowId,
             crate::runtime::capability_inspection::WorkflowInspection,
         >,
     ),
     Sources(
         &'a std::collections::BTreeMap<
-            crate::capabilities::ToolSourceId,
+            rustx_declarations::capabilities::source::ToolSourceId,
             crate::runtime::capability_inspection::SourceInspection,
         >,
     ),
@@ -206,8 +199,8 @@ impl ResourceNode<'_> {
             },
             Self::WorkflowDiagnostics(v) => v.len(),
             Self::ToolOrigin(v) => match v {
-                crate::tools::types::ToolOrigin::Builtin => 0,
-                crate::tools::types::ToolOrigin::Mcp {
+                rustx_transcript::tools::types::ToolOrigin::Builtin => 0,
+                rustx_transcript::tools::types::ToolOrigin::Mcp {
                     source: Some(_), ..
                 } => 2,
                 _ => 1,
@@ -319,10 +312,12 @@ impl ResourceReadSource {
                 .iter()
                 .position(|field| *field == name),
             ResourceNode::ToolOrigin(value) => match (value, name) {
-                (crate::tools::types::ToolOrigin::Mcp { .. }, "server_id")
-                | (crate::tools::types::ToolOrigin::ManagedPython { .. }, "package") => Some(0),
+                (rustx_transcript::tools::types::ToolOrigin::Mcp { .. }, "server_id")
+                | (rustx_transcript::tools::types::ToolOrigin::ManagedPython { .. }, "package") => {
+                    Some(0)
+                }
                 (
-                    crate::tools::types::ToolOrigin::Mcp {
+                    rustx_transcript::tools::types::ToolOrigin::Mcp {
                         source: Some(_), ..
                     },
                     "source",
@@ -415,10 +410,10 @@ impl ResourceReadSource {
                     None,
                     Node::SourceEntry(ResourceSourceEntry {
                         identity: match key {
-                            crate::capabilities::ToolSourceId::Mcp(id) => {
+                            rustx_declarations::capabilities::source::ToolSourceId::Mcp(id) => {
                                 ResourceSourceIdentity::Mcp { server_id: id }
                             }
-                            crate::capabilities::ToolSourceId::ManagedPython(package) => {
+                            rustx_declarations::capabilities::source::ToolSourceId::ManagedPython(package) => {
                                 ResourceSourceIdentity::ManagedPython { package }
                             }
                         },
@@ -466,7 +461,7 @@ impl schemars::JsonSchema for ContextFileRead<'_> {
         "ContextFileRead".into()
     }
     fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        generator.subschema_for::<RuntimeClientContextFile>()
+        generator.subschema_for::<ViewContextFile>()
     }
 }
 
@@ -620,17 +615,17 @@ fn metadata_child<'a>(
         },
         Node::WorkflowDiagnostics(v) => Some((None, Node::WorkflowDiagnostic(v.get(position)?))),
         Node::ToolOrigin(v) => match (v, position) {
-            (crate::tools::types::ToolOrigin::Mcp { server_id, .. }, 0) => {
+            (rustx_transcript::tools::types::ToolOrigin::Mcp { server_id, .. }, 0) => {
                 Some((Some("server_id"), Node::Text(server_id.as_str())))
             }
             (
-                crate::tools::types::ToolOrigin::Mcp {
+                rustx_transcript::tools::types::ToolOrigin::Mcp {
                     source: Some(source),
                     ..
                 },
                 1,
             ) => Some((Some("source"), Node::Text(source))),
-            (crate::tools::types::ToolOrigin::ManagedPython { package }, 0) => {
+            (rustx_transcript::tools::types::ToolOrigin::ManagedPython { package }, 0) => {
                 Some((Some("package"), Node::Text(package)))
             }
             _ => None,
@@ -649,7 +644,7 @@ fn metadata_child<'a>(
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
-pub struct RuntimeClientResourcesView {
+pub struct ViewResources {
     /// Facts copied from the same immutable generation as this revision.
     /// Deferred inspection facts are loaded through finite native field pages.
     pub inspection: Option<Box<crate::runtime::capability_inspection::CapabilityInspection>>,
@@ -659,7 +654,7 @@ pub struct RuntimeClientResourcesView {
     /// The runtime-loaded project instruction files, root-most to
     /// workspace, in the exact order the runtime concatenated them.
     #[serde(default)]
-    pub context_files: Vec<RuntimeClientContextFile>,
+    pub context_files: Vec<ViewContextFile>,
     /// Whether an immutable agent profile/persona is frozen into this
     /// generation. The persona text itself is runtime-owned request input.
     #[serde(default)]
@@ -669,7 +664,7 @@ pub struct RuntimeClientResourcesView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
-pub struct RuntimeClientContextFile {
+pub struct ViewContextFile {
     /// The canonical absolute host path the runtime read.
     pub path: String,
     /// The exact byte length of the loaded content.

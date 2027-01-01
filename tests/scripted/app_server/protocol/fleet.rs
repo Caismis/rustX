@@ -48,12 +48,15 @@ async fn fleet_binding_survives_detach_and_invalidates_another_clients_deletion_
         }
         let MethodResult::Fleets { fleets, next: None } = call(&b, 2, Method::FleetList { after: None }).await else { panic!("expected roster") };
         assert_eq!(fleets[0].members.len(), 2);
-        for method in [
-            Method::SessionSwitchNode { target: target.clone(), node_id: root.active_node.clone() },
-            Method::ThreadArchive { thread_id: target.conversation_id.clone() },
-        ] {
-            assert_eq!(rejected(&b, method).await, ErrorData::OperationFailed);
-        }
+        // A bound session rejects the switch before unload. Both clients keep this route.
+        assert_eq!(
+            rejected(&b, Method::SessionSwitchNode { target: target.clone(), node_id: root.active_node.clone() }).await,
+            ErrorData::InvalidState
+        );
+        assert_eq!(
+            rejected(&b, Method::ThreadArchive { thread_id: target.conversation_id.clone() }).await,
+            ErrorData::OperationFailed
+        );
         call(&b, 3, Method::SessionCheckpoint { target: target.clone(), trace_records: vec![] }).await;
         call(&b, 4, Method::SessionDetach { target: target.clone() }).await;
         f.manager.unload(&target.conversation_id).await.unwrap();

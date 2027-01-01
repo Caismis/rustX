@@ -1,9 +1,9 @@
 use super::*;
-use crate::events::types::RuntimeEvent;
-use crate::model::adapter::validation::{
+use rustx_events::types::RuntimeEvent;
+use rustx_host::adapter::validation::{
     PreparedModelRequest, PreparedOwnershipProbe, take_preparation_work,
 };
-use crate::model::{ModelError, ModelRetryDisposition};
+use rustx_model::error::{ModelError, ModelRetryDisposition};
 
 struct RetryOwnership {
     prepared: PreparedOwnershipProbe,
@@ -61,12 +61,12 @@ impl ModelAdapter for RetryAdapter {
     }
     fn stream(&self, request: ModelRequest, _: CancellationSignal) -> ModelStream {
         assert_eq!(
-            crate::model::selected_input::take_materialized_items(),
+            rustx_model::selected_input::take_materialized_items(),
             0,
             "retries never materialize historical input values"
         );
         assert_eq!(
-            crate::model::selected_input::take_node_work(),
+            rustx_model::selected_input::take_node_work(),
             (0, 0, 0, 0),
             "retries retain selected input roots"
         );
@@ -215,8 +215,8 @@ fn retry_fixture_for_protocol(
     fixture.frozen.start.invocation_fingerprint =
         invocation_fingerprint(&fixture.frozen.request.invocation, 7).unwrap();
     fixture.frozen.invocation = invocation;
-    crate::model::selected_input::take_materialized_items();
-    crate::model::selected_input::take_node_work();
+    rustx_model::selected_input::take_materialized_items();
+    rustx_model::selected_input::take_node_work();
     crate::model::media::take_work();
     (fixture, adapter, receiver)
 }
@@ -300,8 +300,8 @@ async fn cancellation_after_retry_scheduled_is_call_only_and_retains_permits_thr
 {
     let (fixture, adapter, mut entries) = retry_fixture(vec![transient()]);
     let call_id = fixture.reservation.call_id().clone();
-    crate::model::selected_input::take_materialized_items();
-    crate::model::selected_input::take_node_work();
+    rustx_model::selected_input::take_materialized_items();
+    rustx_model::selected_input::take_node_work();
     crate::model::media::take_work();
     let reply = fixture.reservation.submit(fixture.frozen).unwrap();
     next_entry(&mut entries).await;
@@ -475,8 +475,8 @@ async fn retry_after_above_sixty_seconds_is_declined_without_clamping() {
     let mut failure = transient();
     failure.retry_after_ms = Some(60_001);
     let (fixture, adapter, mut entries) = retry_fixture(vec![failure]);
-    crate::model::selected_input::take_materialized_items();
-    crate::model::selected_input::take_node_work();
+    rustx_model::selected_input::take_materialized_items();
+    rustx_model::selected_input::take_node_work();
     crate::model::media::take_work();
     let reply = fixture.reservation.submit(fixture.frozen).unwrap();
     next_entry(&mut entries).await;
@@ -489,7 +489,7 @@ async fn retry_after_above_sixty_seconds_is_declined_without_clamping() {
 fn business_child(
     executor: &AuxiliaryExecutor,
     scope: &Arc<AuxiliaryScope>,
-    store: &Arc<SqliteConversationStore>,
+    store: &Arc<Session>,
     template: &ModelRequest,
     semantic_input: &str,
     script: Script,
@@ -753,7 +753,7 @@ async fn retry_keeps_selected_occurrences_and_captured_media_after_source_mutati
             UserContentBlock::Text(TextBlock {
                 text: "selected occurrence".into(),
             }),
-            UserContentBlock::Image(crate::message::content::ImageReference {
+            UserContentBlock::Image(rustx_transcript::message::content::ImageReference {
                 artifact_id: image_id.clone(),
                 alt: None,
             }),
@@ -784,8 +784,8 @@ async fn retry_keeps_selected_occurrences_and_captured_media_after_source_mutati
         AuxiliaryFingerprint::new(fixture.frozen.request.semantic_input_fingerprint()).unwrap();
     fixture.frozen.start.invocation_fingerprint =
         invocation_fingerprint(&fixture.frozen.request.invocation, 7).unwrap();
-    crate::model::selected_input::take_materialized_items();
-    crate::model::selected_input::take_node_work();
+    rustx_model::selected_input::take_materialized_items();
+    rustx_model::selected_input::take_node_work();
     crate::model::media::take_work();
     let reply = fixture.reservation.submit(fixture.frozen).unwrap();
     next_entry(&mut entries).await;
@@ -810,8 +810,8 @@ async fn retry_keeps_selected_occurrences_and_captured_media_after_source_mutati
     );
     drop(media);
     drop(artifacts);
-    crate::model::selected_input::take_materialized_items();
-    crate::model::selected_input::take_node_work();
+    rustx_model::selected_input::take_materialized_items();
+    rustx_model::selected_input::take_node_work();
     crate::model::media::take_work();
     adapter.release.notify_one();
     gates.committed.await.unwrap();

@@ -2,7 +2,7 @@
  * The App Server protocol as this client sees it.
  *
  * There is no wire transcription here. Every type below is either re-exported
- * from `protocol/app-server/v108.ts` — generated from the authoritative Rust DTOs
+ * from `protocol/app-server/v109.ts` — generated from the authoritative Rust DTOs
  * in `src/app_server/protocol.rs` — or **derived from one of those generated
  * types** with an indexed access. A derivation cannot drift: if the Rust DTO
  * changes shape, regeneration changes the type this file names, and every use
@@ -11,9 +11,9 @@
  * ```text
  * src/app_server/protocol.rs      (Rust authority)
  *        | schemars
- * protocol/app-server/v108.schema.json
+ * protocol/app-server/v109.schema.json
  *        | json-schema-to-typescript
- * protocol/app-server/v108.ts       (generated)
+ * protocol/app-server/v109.ts       (generated)
  *        | re-export + indexed access
  * this file                       (the only names the TUI spells)
  * ```
@@ -22,7 +22,7 @@
  * numbers structurally repeated definitions (`CapabilityView1`, `ToolCall1`).
  * Naming a numbered alias directly would be a guess about which occurrence the
  * projection receives, so the derivations below name each type by *the place it
- * actually appears on the wire* — `RuntimeClientSnapshot["capabilities"]` is by
+ * actually appears on the wire* — `ViewSnapshot["capabilities"]` is by
  * construction the type of the snapshot's capability section.
  *
  * # Exact integer domains
@@ -48,21 +48,21 @@ import type {
   Response,
   RpcError,
   RoutedInteraction as NativeRoutedInteraction,
-  RuntimeClientSnapshot,
+  ViewSnapshot,
   SessionNodeObservation as SessionNode,
   SessionPersistentState,
   SessionSnapshot,
   SessionSummary,
   SessionUserMessageBoundaryObservation,
   Success,
-} from "../../../protocol/app-server/v108.ts";
+} from "../../../protocol/app-server/v109.ts";
 
 export type {
   AttemptIdentitySource,
   CanonicalContentLocator,
   ViewSources,
-  RuntimeClientDeliveryHead,
-  RuntimeClientDeliveryItem,
+  ViewDeliveryHead,
+  ViewDeliveryItem,
   ConfigRepairChange,
   ConfigRepairReceipt,
   ConfigRepairStatus,
@@ -87,8 +87,8 @@ export type {
   GoalControl,
   GoalMutation,
   GoalRef,
-  RuntimeClientGoalSnapshot,
-  RuntimeClientGoalView,
+  ViewGoalSnapshot,
+  ViewGoal,
   InboundSequence,
   InitializeParams,
   InteractionRef,
@@ -112,10 +112,10 @@ export type {
   Response,
   ReviewResponse,
   RpcError,
-  RuntimeClientCursor,
+  ViewCursor,
   RoutedInteraction as NativeRoutedInteraction,
-  RuntimeClientSnapshot,
-  RuntimeClientTranscriptCursor,
+  ViewSnapshot,
+  ViewTranscriptCursor,
   RuntimeDurabilityFailure,
   RuntimeIncarnationId,
   ServerCapabilities,
@@ -142,7 +142,7 @@ export type {
   WorkflowDependencyFailure,
   WorkflowInspection,
   WorkflowState,
-} from "../../../protocol/app-server/v108.ts";
+} from "../../../protocol/app-server/v109.ts";
 
 /** Every method name the App Server admits. */
 export type MethodName = Request1["method"];
@@ -182,23 +182,23 @@ export type ContentBlockIndex = number;
 /** Canonical binary64 text; never a JSON number. See `./number.ts`. */
 export type FiniteNumberWire = string;
 
-export type CapabilityView = RuntimeClientSnapshot["capabilities"];
-export type RuntimeClientTool = NonNullable<CapabilityView["tools"]>[number];
-export type RuntimeClientSkill = NonNullable<CapabilityView["skills"]>[number];
+export type CapabilityView = ViewSnapshot["capabilities"];
+export type ViewTool = NonNullable<CapabilityView["tools"]>[number];
+export type ViewSkill = NonNullable<CapabilityView["skills"]>[number];
 export type CapabilitySourceView = NonNullable<
   CapabilityView["sources"]
 >[number];
 export type CapabilitySourceStateView = CapabilitySourceView["state"];
 
-export type RuntimeClientCompactionView = NonNullable<RuntimeClientContextView['latest_compaction']>;
-export type RuntimeClientProjectionHeadView = NonNullable<RuntimeClientContextView['projection_head']>;
-export type RuntimeClientContextView = NonNullable<
-  RuntimeClientSnapshot["context"]
+export type ViewCompaction = NonNullable<ViewContext['latest_compaction']>;
+export type LiveProjectionHeadView = NonNullable<ViewContext['projection_head']>;
+export type ViewContext = NonNullable<
+  ViewSnapshot["context"]
 >;
-export type RuntimeClientResourcesView = NonNullable<
-  RuntimeClientSnapshot["resources"]
+export type ViewResources = NonNullable<
+  ViewSnapshot["resources"]
 >;
-export type CapabilityInspectionView = NonNullable<RuntimeClientResourcesView["inspection"]>;
+export type CapabilityInspectionView = NonNullable<ViewResources["inspection"]>;
 export type SkillDiagnostic = NonNullable<
   CapabilityInspectionView["skill_diagnostics"]
 >[number];
@@ -206,31 +206,31 @@ export type AgentCapabilityInspection = NonNullable<
   CapabilityInspectionView["main"]
 >;
 
-export type RuntimeClientAttempt = NonNullable<RuntimeClientSnapshot["attempt"]>;
-export type RuntimeClientAttemptPhase = RuntimeClientAttempt["phase"];
-export type RuntimeClientOutcome = Extract<
-  RuntimeClientAttemptPhase,
+export type ViewAttempt = NonNullable<ViewSnapshot["attempt"]>;
+export type ViewAttemptPhase = ViewAttempt["phase"];
+export type ViewOutcome = Extract<
+  ViewAttemptPhase,
   { type: "settled" }
 >["outcome"];
-export type RuntimeClientAttemptFailure = Extract<
-  RuntimeClientOutcome,
+export type ViewAttemptFailure = Extract<
+  ViewOutcome,
   { type: "failed" }
 >["error"];
 /** The closed vocabulary of runtime-owned failures. */
 export type RuntimeError = Extract<
-  RuntimeClientAttemptFailure,
+  ViewAttemptFailure,
   { type: "runtime" }
 >["error"];
-export type ModelUsage = NonNullable<RuntimeClientAttempt["last_usage"]>;
+export type ModelUsage = NonNullable<ViewAttempt["last_usage"]>;
 export type InFlightAssistantMessage = NonNullable<
-  RuntimeClientAttempt["in_flight"]
+  ViewAttempt["in_flight"]
 >;
 export type ForegroundToolExecution = NonNullable<
-  RuntimeClientAttempt["foreground"]
+  ViewAttempt["foreground"]
 >[number];
 export type ForegroundToolState = ForegroundToolExecution["state"];
 
-export type InboundDiagnostics = RuntimeClientSnapshot["inbound"];
+export type InboundDiagnostics = ViewSnapshot["inbound"];
 export type RoutedInteraction = NativeRoutedInteraction;
 export type InteractionRequest = RoutedInteraction["request"];
 /** What a *live* interaction is asking for. */
@@ -265,57 +265,57 @@ export type QuestionnaireAnswer = QuestionnaireAnswerEntry["answer"];
 /** The exact shape of a legal answer to one question. */
 export type AnswerSpecification = QuestionSpecification["answer"];
 
-export type RuntimeClientJob = NonNullable<
-  RuntimeClientSnapshot["jobs"]
+export type ViewJob = NonNullable<
+  ViewSnapshot["jobs"]
 >[number];
-export type BackgroundLifecycle = RuntimeClientJob["state"];
+export type BackgroundLifecycle = ViewJob["state"];
 
-export type RuntimeClientAgent = NonNullable<
-  RuntimeClientSnapshot["agents"]
+export type ViewAgent = NonNullable<
+  ViewSnapshot["agents"]
 >[number];
-export type AgentState = RuntimeClientAgent["state"];
-export type RuntimeClientAgentWorkspace = NonNullable<
-  RuntimeClientAgent["workspace"]
+export type AgentState = ViewAgent["state"];
+export type ViewAgentWorkspace = NonNullable<
+  ViewAgent["workspace"]
 >;
-export type RuntimeClientAgentObservation = NonNullable<
-  RuntimeClientAgent["observation"]
+export type ViewAgentObservation = NonNullable<
+  ViewAgent["observation"]
 >;
-export type RuntimeClientAgentActivity =
-  RuntimeClientAgentObservation["activity"];
+export type ViewAgentActivity =
+  ViewAgentObservation["activity"];
 
 export type AgentStatusView = NonNullable<
-  RuntimeClientSnapshot["statuses"]
+  ViewSnapshot["statuses"]
 >[number];
-export type RuntimeClientStatusSection = NonNullable<
+export type ViewStatusSection = NonNullable<
   AgentStatusView["sections"]
 >[number];
 export type AgentStatusOpportunityView = AgentStatusView["opportunities"];
-export type RuntimeClientTodoStatusTask = NonNullable<
-  Extract<RuntimeClientStatusSection, { type: "todo" }>["tasks"]
+export type ViewTodoStatusTask = NonNullable<
+  Extract<ViewStatusSection, { type: "todo" }>["tasks"]
 >[number];
 
-export type TodoSnapshot = NonNullable<RuntimeClientSnapshot["todos"]>;
+export type TodoSnapshot = NonNullable<ViewSnapshot["todos"]>;
 export type TodoTask = TodoSnapshot["todos"][number];
 export type TodoStatus = TodoTask["status"];
 
-export type WorkflowSnapshot = RuntimeClientSnapshot["workflows"];
+export type WorkflowSnapshot = ViewSnapshot["workflows"];
 export type WorkflowRunView = NonNullable<WorkflowSnapshot["runs"]>[number];
 export type WorkflowInstanceView = NonNullable<
   WorkflowRunView["instances"]
 >[number];
 
-export type SessionModelView = NonNullable<RuntimeClientSnapshot["model"]>;
+export type SessionModelView = NonNullable<ViewSnapshot["model"]>;
 export type SessionModelConfig = SessionModelView["configured"];
 export type ModelInvocationView = NonNullable<SessionModelView["effective"]>;
-export type AttemptModelView = NonNullable<RuntimeClientAttempt["model"]>;
+export type AttemptModelView = NonNullable<ViewAttempt["model"]>;
 
-export type RuntimeClientTranscriptPage = RuntimeClientSnapshot["transcript"];
-export type RuntimeClientTranscriptEntry = NonNullable<
-  RuntimeClientTranscriptPage["entries"]
+export type ViewTranscriptPage = ViewSnapshot["transcript"];
+export type ViewTranscriptEntry = NonNullable<
+  ViewTranscriptPage["entries"]
 >[number];
-export type RuntimeClientTranscriptItem = RuntimeClientTranscriptEntry["item"];
+export type ViewTranscriptItem = ViewTranscriptEntry["item"];
 export type InteractionSettlement = Extract<
-  RuntimeClientTranscriptItem,
+  ViewTranscriptItem,
   { type: "interaction_settled" }
 >["settlement"];
 /**
@@ -326,7 +326,7 @@ export type InteractionSettlement = Extract<
  * routing detail the audit does not.
  */
 export type InteractionSubject = Extract<
-  RuntimeClientTranscriptItem,
+  ViewTranscriptItem,
   { type: "interaction_requested" }
 >["subject"];
 
@@ -340,7 +340,7 @@ export type AssistantContentBlock = AssistantMessageBlock["content"][number];
 export type ToolMessageBlock = Extract<MessageBlockValue, { role: "tool" }>;
 
 
-export type {ToolExecutionResult1 as ToolExecutionResult, ToolProgress} from "../../../protocol/app-server/v108.ts";
+export type {ToolExecutionResult1 as ToolExecutionResult, ToolProgress} from "../../../protocol/app-server/v109.ts";
 
 export type SessionDeleteResult = ResultOf<"deletion">["result"];
 export type SessionDeletePreview = Extract<
@@ -527,6 +527,6 @@ export function describeRpcError(error: RpcError): string {
 
 export type { SessionNode as SessionNodeView };
 export type { SessionSnapshot as SessionView };
-export type SessionSummaryView = Omit<SessionSummary, "thread_id"> & { thread_id?:string;thread_status?: import('../../../protocol/app-server/v108.ts').ThreadStatusEntry|null };
+export type SessionSummaryView = Omit<SessionSummary, "thread_id"> & { thread_id?:string;thread_status?: import('../../../protocol/app-server/v109.ts').ThreadStatusEntry|null };
 
 export type { SessionPersistentState as SessionSettings };

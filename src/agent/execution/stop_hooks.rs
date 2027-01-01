@@ -1,10 +1,13 @@
 use super::{AgentExecution, RuntimeEvent, terminal::Terminal};
-use crate::agent::cancellation::StartAdjudication;
-use crate::durable::hooks::{HookOccurrence, StopBoundary, StopBoundaryState};
-use crate::message::types::AssistantContentBlock;
 use crate::runtime::hooks::lifecycle::{PhaseIdentity, PhaseInput};
 use crate::runtime::identity::{MessageId, TurnId};
-use rustx_types::hooks::HookPhase;
+use rustx_host::cancellation::StartAdjudication;
+use rustx_transcript::hooks::HookPhase;
+use rustx_transcript::message::types::AssistantContentBlock;
+use {
+    rustx_session::hooks::HookOccurrence,
+    rustx_transcript::hooks::{StopBoundary, StopBoundaryState},
+};
 
 impl AgentExecution<'_> {
     pub(super) async fn plan_stop(
@@ -14,7 +17,7 @@ impl AgentExecution<'_> {
     ) -> Option<HookOccurrence> {
         let hooks = self.tool_runtime.hooks.as_ref()?;
         let policy = hooks.policy();
-        if self.workflow_output.is_some()
+        if self.role.workflow_output().is_some()
             || self.stop_boundary.is_some()
             || !policy
                 .hooks
@@ -29,10 +32,9 @@ impl AgentExecution<'_> {
             .select_steering_batch()
             .ok()?
             .is_some_and(|batch| {
-                batch
-                    .items()
-                    .iter()
-                    .any(|item| item.message().source == crate::message::UserSource::Human)
+                batch.items.iter().any(|item| {
+                    item.message.source == rustx_transcript::message::types::UserSource::Human
+                })
             })
         {
             return None;
@@ -103,7 +105,7 @@ impl AgentExecution<'_> {
         };
         let decision = match hooks
             .chain_owned(
-                &*store,
+                &store,
                 &plan,
                 None,
                 std::time::Instant::now(),
@@ -140,7 +142,7 @@ impl AgentExecution<'_> {
                     .map(|queued| (Some(queued), None))
             } else {
                 store
-                    .append_event(terminal)
+                    .commit_attempt_boundary(terminal)
                     .map(|event| (None, Some(event)))
             }
         });
@@ -154,7 +156,7 @@ impl AgentExecution<'_> {
                 steering.target = crate::runtime::inbound::SteeringTarget::Completed;
                 self.precommitted_terminal = Some(event.event.clone());
                 self.terminal_emitted = true;
-                self.record_persisted_event(event);
+                self.record_persisted_event(&event);
                 Some(Terminal::Completed { finish_reason })
             }
             Ok(StartAdjudication::Started(_)) => unreachable!("one native Stop winner"),
@@ -169,10 +171,9 @@ impl AgentExecution<'_> {
             .select_steering_batch()
             .map_err(|error| self.durable_failure_terminal("select Stop steering", &error))?;
         if selected.is_none_or(|batch| {
-            !batch
-                .items()
-                .iter()
-                .any(|item| item.message().source == crate::message::UserSource::Human)
+            !batch.items.iter().any(|item| {
+                item.message.source == rustx_transcript::message::types::UserSource::Human
+            })
         }) {
             return Ok(false);
         }
@@ -193,12 +194,12 @@ impl AgentExecution<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::cancellation::AgentCancellation;
     use crate::agent::execution::test_fixtures::*;
-    use crate::durable::CanonicalStore;
-    use crate::durable::{ConversationStore, JournalStore, SqliteConversationStore};
-    use crate::runtime::types::CancellationReason;
+    use rustx_host::cancellation::AgentCancellation;
+
     use crate::scripted_suites::common::{capability_lease, tool_runtime_with_store_and_execution};
+    use rustx_session::Session;
+    use rustx_transcript::runtime::types::CancellationReason;
     use std::sync::Arc;
 
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -222,8 +223,7 @@ mod tests {
         ];
         let adapter = Arc::new(ScriptedAdapter::new(scripts));
         let request = request(&adapter);
-        let store =
-            Arc::new(SqliteConversationStore::in_memory(request.conversation_id.clone()).unwrap());
+        let store = Arc::new(Session::in_memory(request.conversation_id.clone()).unwrap());
         let fixture = tool_runtime_with_store_and_execution(
             request.conversation_id.as_str(),
             Some(store.clone()),
@@ -273,7 +273,7 @@ mod tests {
                     let message = crate::scripted_suites::support::fake::inbound_message(
                         "steer",
                         "take the other path",
-                        crate::message::UserSource::Human,
+                        rustx_transcript::message::types::UserSource::Human,
                     );
                     mailbox.enqueue(message).unwrap();
                 }
@@ -300,7 +300,7 @@ mod tests {
         assert_stop_journal(&store, winner);
     }
 
-    fn assert_stop_journal(store: &SqliteConversationStore, winner: Winner) {
+    fn assert_stop_journal(store: &Session, winner: Winner) {
         let events = store.read_events(None, 128).unwrap();
         assert_eq!(
             events
@@ -321,11 +321,11 @@ mod tests {
                 .count(),
             1
         );
-        assert_eq!(store.load_canonical().unwrap().iter().filter(|msg|matches!(msg,crate::message::types::MessageBlock::User(u) if u.kind==crate::message::types::InboundKind::Context(crate::message::types::ContextKind::HookContinuation))).count(),usize::from(winner == Winner::Continuation));
+        assert_eq!(store.load_canonical().unwrap().iter().filter(|msg|matches!(msg,rustx_transcript::message::types::MessageBlock::User(u) if u.kind==rustx_transcript::message::types::InboundKind::Context(rustx_transcript::message::types::ContextKind::HookContinuation))).count(),usize::from(winner == Winner::Continuation));
         let disposition = match winner {
-            Winner::Continuation => rustx_types::hooks::HookDisposition::Applied,
-            Winner::Cancel => rustx_types::hooks::HookDisposition::DisplacedByCancellation,
-            Winner::Human => rustx_types::hooks::HookDisposition::DisplacedBySteering,
+            Winner::Continuation => rustx_transcript::hooks::HookDisposition::Applied,
+            Winner::Cancel => rustx_transcript::hooks::HookDisposition::DisplacedByCancellation,
+            Winner::Human => rustx_transcript::hooks::HookDisposition::DisplacedBySteering,
         };
         assert_eq!(events.events.iter().filter(|e|matches!(&e.event,RuntimeEvent::HookRunSettled{disposition:recorded,..} if *recorded==disposition)).count(),1);
     }

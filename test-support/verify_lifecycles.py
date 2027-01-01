@@ -11,6 +11,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
+from record_cargo_tests import successful_tests
 from formal_checks import JAR, LEAN, ROOT, check_lean, check_tlc, check_versions, run, theorem_lines
 
 SKILLS = ROOT / ".agents/skills"
@@ -22,12 +23,50 @@ CASES = {
         "restoring_one_model_follows_the_latest_user_value_without_touching_other_workspaces",
     ]),
     "AgentLoop": ("agent-loop", [
+        "ordinary_input_commit_survives_sigkill_without_replacing_the_attempt_or_turn",
+        "first_turn_admission_is_all_or_nothing_across_process_death",
+        "lean_checkpoints_match_killed_host_transactions",
+        "lean_rebuild_corrective_attempts_survive_kills_and_rollback",
+        "lean_rebuild_overflow_commits_once_across_three_restarts",
+        "lean_rebuild_no_progress_exhausts_the_same_attempt",
+        "lean_rebuild_combined_failure_retains_the_correction_after_compaction",
+        "after_tools_third_undeclared_batch_reaches_the_same_limit_after_sigkill",
+        "after_tools_steering_preserves_the_tool_anchor_and_todo_reminder_after_sigkill",
+        "a_handed_over_script_recovers_the_same_committed_todo_exactly_once",
+        "mixed_hook_batch_crash_keeps_one_result_per_sibling_and_truthful_gate_receipts",
+        "a_closed_approval_cannot_spend_its_grant_or_absorb_an_unanswered_sibling",
+        "mixed_approval_retains_identity_after_sibling_write",
+        "stopped_batch_publishes_completed_sibling_and_cancellation_atomically",
+        "workflow_cancel_before_output_commit_remains_cancelled",
+        "workflow_output_committed_before_cancel_remains_successful",
+        "settled_host_retains_distinct_overflow_request_snapshots",
+        "a_timer_checkpoint_is_the_only_recovered_prefix",
+        "no_boundary_accepts_an_assistant_without_its_outcome",
+        "rejected_tool_output_never_licenses_execution",
+        "interrupted_generation_preserves_input_and_retry_receipt_across_a_second_death",
+        "crash_after_overflow_schedules_the_first_transient_retry",
+        "new_request_after_four_lost_claims_keeps_the_model_retry_budget",
+        "five_lost_claims_stop_the_same_phase_without_sending_another_request",
+        "retry_budget_is_shared_by_successive_processes",
+        "live_transient_failure_partial_and_backoff_have_one_commit_point",
+        "deferred_wait_keeps_the_same_request_and_an_interrupted_fetch_reuses_the_latest_handle",
+        "deferred_poll_budget_survives_backoff_and_cancels_an_exhausted_fetch_on_reopen",
+        "deferred_fifth_lost_claim_cancels_once_even_if_cleanup_itself_dies",
+        "deferred_user_stop_cancels_the_job_without_submitting_again",
+        "authorized_read_restarts_without_repeating_admission_or_the_user_turn",
+        "recovery_never_repeats_an_external_append_with_or_without_a_committed_result",
+        "known_tool_outcome_is_preserved_into_the_canonical_slot",
+        "direct_approval_rejoins_twice_without_starting_or_reissuing",
+        "a_changed_write_target_invalidates_the_parked_review",
+        "an_answer_lost_before_start_cannot_reopen_as_a_grant",
+        "a_settled_approval_never_authorizes_a_later_execution",
         "cancellation_before_arbitration_never_commits",
         "committed_start_wins_over_concurrent_cancellation",
         "multiple_ordered_tool_calls_continue_once",
         "cancellation_interrupts_later_tool_call",
         "transient_and_overflow_recovery_share_ordinal_and_budgets",
         "cancellation_at_retry_start_frontier_uses_normal_arbitration",
+        "cancellation_selects_native_successor_while_view_is_held_and_source_is_damaged",
         "three_consecutive_malformed_batches_terminate_with_the_limit",
         "a_committed_attempt_accepts_the_next_input_before_slot_release",
         "direct_turn_steer_reports_steer_unavailable_non_admission_while_inbound_steer_stays_strict",
@@ -155,6 +194,9 @@ CASES = {
         "tree_branch_is_a_distinct_linear_node_and_failed_publication_is_invisible",
         "fork_rejects_equal_length_artifact_tamper_without_catalog_or_allocation_leaks",
         "fork_binary_copies_survive_ordinary_source_session_deletion_and_cold_reopen",
+        "fork_copy_ownership_precedes_materialization_and_cold_start_collects_only_unpublished_data",
+        "death_before_the_branch_visibility_commit_keeps_the_source_active",
+        "death_after_the_branch_visibility_commit_publishes_the_whole_lineage",
         "a_branched_lineage_cuts_the_history_and_inherits_no_durable_ownership",
         "a_forked_lineage_cuts_the_history_and_inherits_no_durable_ownership",
     ]),
@@ -257,16 +299,16 @@ def rust_tests(names):
     cargo = ["cargo", "test", "--locked", "--all-features", "-p", "rustx", "--lib"]
     subprocess.run([sys.executable, "test-support/prepare_native_tests.py", "--", *cargo, "--no-run"],
                    cwd=ROOT, check=True)
-    output = run([*cargo, "--", *tests, "--test-threads=1", "--format=pretty", "--color=never"], ROOT)
+    output = run([*cargo, "-p", "rustx-host", "--", *tests, "--test-threads=1", "--format=pretty", "--color=never"], ROOT)
     print(output.strip())
-    require_witnesses(tests, re.findall(r"^test (\S+) \.\.\. ok$", output, re.MULTILINE))
+    require_witnesses(tests, successful_tests(output))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("models", nargs="*", help=f"{', '.join(MODELS)}. Omit to include request input and durable models.")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--inventories", nargs=2, type=Path, help="audit both Rust shard inventories")
+    mode.add_argument("--inventories", nargs=3, type=Path, help="audit the member and both shard inventories")
     mode.add_argument("--formal-only", action="store_true", help="omit native integration tests")
     args = parser.parse_args()
     names = args.models or list(MODELS)
@@ -281,6 +323,7 @@ if __name__ == "__main__":
     check_versions()
     if not args.models:
         env = dict(os.environ, TLC_JAR=str(JAR), LEAN_BIN=shutil.which(LEAN) or LEAN)
+        subprocess.run([sys.executable, ROOT / "test-support/verify_kernel.py"], cwd=ROOT, env=env, check=True)
         for script in ("verify-request-input/verify.py", "verify-rustx-durable/model/check_models.py"):
             subprocess.run([sys.executable, SKILLS / script], cwd=ROOT, env=env, check=True)
     for name in names:

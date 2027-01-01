@@ -1,7 +1,7 @@
 import { backgroundWork } from "../../../../protocol/app-server/work-evidence.ts";
 import type {
   AgentStatusView,
-  RuntimeClientStatusSection,
+  ViewStatusSection,
 } from "../../protocol/app-server.ts";
 import { role } from "../theme.ts";
 
@@ -47,7 +47,7 @@ export function agentStatusFacets(status: AgentStatusView): AgentStatusFacet[] {
 }
 
 function facetOf(
-  section: RuntimeClientStatusSection,
+  section: ViewStatusSection,
 ): AgentStatusFacet | undefined {
   switch (section.type) {
     case "temporal": {

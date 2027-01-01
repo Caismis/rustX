@@ -10,7 +10,7 @@ use tokio::process::{ChildStdin, ChildStdout};
 use tokio::task::JoinHandle;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
-use crate::runtime::cancellation::ExecutionCancellation;
+use rustx_transcript::runtime::cancellation::ExecutionCancellation;
 
 const WORKER_BYTES: usize = 3 * VM_HEAP_BYTES + 3 * MAX_OUTPUT_CHARS + 2 * MAX_BRIDGE_BYTES;
 static RESERVED: AtomicUsize = AtomicUsize::new(0);

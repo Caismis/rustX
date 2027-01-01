@@ -1,4 +1,4 @@
-import type { AttachmentTarget, MethodResult, UserInputBlock, UploadReceipt } from '../../../../protocol/app-server/v108';
+import type { AttachmentTarget, SessionInputTarget, MethodResult, UserInputBlock, UploadReceipt } from '../../../../protocol/app-server/v109';
 import type { AttachmentIntake } from '../../client/uploads';
 import { editableContent } from './editor-content';
 
@@ -21,7 +21,7 @@ export interface DraftState {
 export class ComposerSubmission {
   outcome: SubmissionOutcome = 'pending';
   acceptance?: InputAcceptance;
-  target?: AttachmentTarget;
+  target?: SessionInputTarget;
   conversation?: ComposerConversation;
   receiptAuthority?: string;
   receipts: readonly UploadReceipt[];
@@ -32,7 +32,7 @@ export class ComposerSubmission {
     this.receipts = [...restored, ...files.flatMap(file => file.receipt ? [file.receipt] : [])];
   }
   /** First Submission acquires its native target/receipts before input dispatch. */
-  bind(target: AttachmentTarget, receiptAuthority: string, receipts: readonly UploadReceipt[]) {
+  bind(target: SessionInputTarget, receiptAuthority: string, receipts: readonly UploadReceipt[]) {
     if (this.conversation && !sameConversation(this.conversation, target)) throw new Error('Submission belongs to another Conversation.');
     this.target = target; this.conversation = target; this.receiptAuthority = receiptAuthority; this.receipts = receipts; this.owner.dispatched(this);
   }
@@ -157,7 +157,7 @@ export class ComposerDraft {
       revision: currentRevision ? state.revision + 1 : state.revision, selection: currentRevision ? undefined : state.selection });
   }
   fail(submission: ComposerSubmission, outcome: Exclude<SubmissionOutcome, 'pending' | 'accepted'>) {
-    if (submission.outcome !== 'pending') return;
+    if (submission.outcome !== 'pending' && !(submission.outcome === 'uncertain' && outcome === 'rejected')) return;
     submission.outcome = outcome;
     if (this.state?.incarnation === submission.incarnation) this.publish({ ...this.state });
   }

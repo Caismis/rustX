@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { waitFor } from 'xstate';
-import type { ThreadStatusEntry } from '../../protocol/app-server/v108';
+import type { ThreadStatusEntry } from '../../protocol/app-server/v109';
 import { draftSessionCurrent } from '../src/app/navigation/machine';
 import { saveRoute, SessionTabs } from '../src/app/navigation/preferences';
 import { PreviewWorkspaceOwner } from '../src/app/preview-workspace';

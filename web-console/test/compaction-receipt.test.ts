@@ -1,19 +1,19 @@
 import { afterEach, expect, it } from 'vitest';
 import { createElement } from 'react';
 import { act, cleanup, render } from '@testing-library/react';
-import type { RuntimeClientCompactionOperation, RuntimeClientCompactionView } from '../../protocol/app-server/v108';
+import type { ViewCompactionOperation, ViewCompaction } from '../../protocol/app-server/v109';
 import { compactionPresentation, ContextSeat } from '../src/app/agent/ContextSeat';
 import { Server, snapshot, projectionHead } from './fixture';
 
 let server: Server;
 afterEach(() => { cleanup(); server?.client.disconnect(); });
-const receipt = (generation: string): RuntimeClientCompactionView => ({
+const receipt = (generation: string): ViewCompaction => ({
   operation_id: `compaction-operation-${generation}`,
   generation, checkpoint_id:`conv_8498648a-66ba-716f-8243-8cf147533e5${generation}`, activation_id:generation,
   tokens_before:{input_tokens:'8400',source:'estimated'}, estimated_tokens_after:'1900',
 });
 
-function operation(id: string, generation: string, phase: RuntimeClientCompactionOperation['status']['phase']): RuntimeClientCompactionOperation {
+function operation(id: string, generation: string, phase: ViewCompactionOperation['status']['phase']): ViewCompactionOperation {
   return { live: false, status: { operation_id: id, admission_generation: generation, phase, accepted_fragments: 0,
     diagnostic: phase === 'failed' ? `${id} diagnostic` : null, triggering_attempt_id: null, waiting_attempt_id: null } };
 }

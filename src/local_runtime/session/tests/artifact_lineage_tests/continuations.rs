@@ -1,16 +1,12 @@
 use super::*;
 use crate::local_runtime::session::{LineageSide, deletion::SessionDeleteResult};
 use crate::runtime::identity::{AgentId, SubagentId};
-use crate::tools::{capture, types::ManagedOutputContinuation};
-use rustx_types::runtime::subagent::{ChildReport, ChildReportSource, ReportArchive};
+use rustx_events::runtime::subagent::{ChildReport, ChildReportSource, ReportArchive};
 use std::io::{Read, Write};
+use {crate::tools::capture, rustx_transcript::tools::types::ManagedOutputContinuation};
 
 fn nested_copy(
-    history: impl FnOnce(
-        &std::path::Path,
-        &ArtifactStore,
-        &SqliteConversationStore,
-    ) -> Vec<MessageBlock>,
+    history: impl FnOnce(&std::path::Path, &ArtifactStore, &Session) -> Vec<MessageBlock>,
 ) -> (TempDir, ArtifactStore, Vec<MessageBlock>) {
     let (root, mut catalog, _) = open_catalog();
     let (mut owner, mut session, _) = append_history(&catalog, &[]);
@@ -88,20 +84,20 @@ async fn nested_fork_owns_complete_child_reports_after_deletion() {
                 archive: Some(ReportArchive {
                     artifact_id,
                     client_path: Some(path.into()),
-                    reader: crate::capabilities::selection::SourceExposure::Disabled,
+                    reader: rustx_declarations::capabilities::selection::SourceExposure::Disabled,
                 }),
             };
             let id = super::super::deletion_tests::child(root, parent, 1, false);
             let child = SubagentId::for_conversation(parent.conversation_id(), 1);
             let agent = AgentId::new(format!("agent-{id}"));
             let now = Utc::now();
-            let (draft, event) = crate::durable::subagent_facts::terminal_publication(
+            let (draft, event) = rustx_session::subagent_facts::terminal_publication(
                 source.conversation_id(),
                 &child,
                 &agent,
-                crate::events::types::SubagentTerminalState::Succeeded,
+                rustx_events::types::SubagentTerminalState::Succeeded,
                 vec![text(
-                    &answer[..rustx_types::runtime::subagent::REPORT_INLINE_BYTES],
+                    &answer[..rustx_events::runtime::subagent::REPORT_INLINE_BYTES],
                 )],
                 Some(report),
                 true,
@@ -219,9 +215,9 @@ async fn assert_output(
     output: &[u8],
     complete: bool,
 ) {
-    let cancellation = crate::runtime::ExecutionCancellation::detached(
-        crate::runtime::CancellationSignal::new(),
-        crate::runtime::CancellationReason::UserRequested,
+    let cancellation = rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+        rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+        rustx_transcript::runtime::types::CancellationReason::UserRequested,
     );
     let mut reader = capture::open(store, locator, &cancellation)
         .await

@@ -8,7 +8,7 @@ import { WorkspaceAuthority } from '../src/workspaces/authority';
 import { routeFixture } from './shell-navigation-fixture';
 import { RpcFailure } from '../src/client/errors';
 import { WorkspaceHostError, type ProductHostWorkspaces } from '../shared/workspaces/host';
-import type { CatalogModelView, SourceSettings } from '../../protocol/app-server/v108';
+import type { CatalogModelView, SourceSettings } from '../../protocol/app-server/v109';
 import { cfg3Source } from './cfg3-data';
 import { Server, snapshot, endpoint } from './fixture';
 import { modelPreferences, NewSessionModelPreference } from '../src/app/model-preference';
@@ -49,16 +49,16 @@ async function mount({ current = () => true, source = workspaceSource(), configu
 }
 const methods = () => server.requests.map(r => r.request.method);
 
-it('first Send carries native submission intent in create, before any attachment wait', async () => {
+it('first Send creates the Session and waits for its route before sending', async () => {
   await mount();
   server.handlers.set('thread/start', () => ({  thread: threadFor({ id: 'A', active_node: 'node-A', active_conversation_id: 'conversation-A', node_count: 1, created_at: '0', updated_at: '0' }), type: 'session_transition', session: { id: 'A', active_node: 'node-A', active_conversation_id: 'conversation-A', node_count: 1, created_at: '0', updated_at: '0' } }));
   server.held.add('thread/resume');
   expect(methods()).not.toContain('thread/start');
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })));
   const create = await server.waitFor('thread/start', 1);
-  expect(create.params).toMatchObject({ settings: { cwd: '/workspace' }, submission: true });
+  expect(create.params).toMatchObject({ settings: { cwd: '/workspace' } });
   await server.waitFor('thread/resume', 1);
-  expect(methods().filter(method => ['thread/start', 'session/submissionIntent', 'thread/resume', 'turn/start'].includes(method))).toEqual(['thread/start', 'thread/resume']);
+  expect(methods().filter(method => ['thread/start', 'thread/resume', 'turn/start'].includes(method))).toEqual(['thread/start', 'thread/resume']);
 });
 const modelChoices = () => screen.queryAllByRole('menuitemradio').filter(item => !(item as HTMLButtonElement).disabled).map(item => item.getAttribute('aria-label') ?? '').filter(label => label.startsWith('fixture/'));
 async function openModelMenu() {
@@ -103,7 +103,7 @@ it('loads initial permissions and models silently without replacing the editor o
   expect(preparing).toHaveProperty('disabled', true);
   expect(preparing.getAttribute('aria-busy')).toBe('true');
   await act(async () => fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' }));
-  expect(methods().filter(method => ['thread/start', 'session/submissionIntent', 'session/setModel', 'inbound/queue', 'turn/start'].includes(method))).toEqual([]);
+  expect(methods().filter(method => ['thread/start', 'session/setModel', 'inbound/queue', 'turn/start'].includes(method))).toEqual([]);
   fireEvent.change(input, { target: { value: 'Typed while loading' } });
   input.setSelectionRange(2, 7);
   await act(async () => source.resolve({ kind: 'read', projection: workspaceSource() }));
@@ -204,7 +204,7 @@ it('a model choice is draft Session intent: nothing is written, created or start
   server.held.add('thread/resume');
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })));
   const request = await server.waitFor('thread/start', 1);
-  expect(request.params).toMatchObject({ submission: true, settings: { cwd: '/workspace', model: { model: 'fixture/native', profile: 'low' } } });
+  expect(request.params).toMatchObject({ settings: { cwd: '/workspace', model: { model: 'fixture/native', profile: 'low' } } });
   await server.waitFor('thread/resume', 1);
   expect(methods()).not.toContain('session/setModel');
   expect(methods()).not.toContain('turn/start');
@@ -264,7 +264,7 @@ it('a transport drop keeps the draft mounted with no Product Host traffic, and t
   expect((screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement).value).toBe('Preserved draft');
   server.held.add('thread/start');
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })));
-  expect((await server.waitFor('thread/start', 1)).params).toMatchObject({ submission: true, settings: { cwd: '/workspace' } });
+  expect((await server.waitFor('thread/start', 1)).params).toMatchObject({ settings: { cwd: '/workspace' } });
 });
 
 it.each(['ready', 'navigation', 'disconnect', 'rejection', 'branch'] as const)('existing conversation accepts a prompt during connection: %s', async outcome => {
@@ -294,7 +294,7 @@ it.each(['ready', 'navigation', 'disconnect', 'rejection', 'branch'] as const)('
     if (outcome === 'disconnect') server.socket.close(); else server.reply(request);
     await attaching;
   });
-  await waitFor(() => expect(firstSubmissions(server.client).draft('existing-A')?.phase).toBe(['ready', 'branch'].includes(outcome) ? 'admitted' : 'failed'));
+  await waitFor(() => expect(firstSubmissions(server.client).draft('existing-A')?.phase).toBe(['ready', 'branch'].includes(outcome) ? 'admitted' : outcome === 'disconnect' ? 'uncertain' : 'failed'));
   expect(methods().filter(method => method === 'turn/start')).toHaveLength(['ready', 'branch'].includes(outcome) ? 1 : 0);
   expect(methods().filter(method => method === 'thread/resume')).toHaveLength(1);
   expect(methods()).not.toContain('thread/start');
@@ -325,7 +325,7 @@ it('a draft Session pins or follows the native default Profile exactly as chosen
   server.handlers.set('thread/start', () => ({  thread: threadFor({ id: 'A', active_node: 'node-A', active_conversation_id: 'conversation-A', node_count: 1, created_at: '0', updated_at: '0' }), type: 'session_transition', session: { id: 'A', active_node: 'node-A', active_conversation_id: 'conversation-A', node_count: 1, created_at: '0', updated_at: '0' } }));
   server.held.add('thread/resume');
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })));
-  expect((await server.waitFor('thread/start', 1)).params).toMatchObject({ submission: true, settings: { cwd: '/workspace', model: { model: 'fixture/native', requestParams: { top_k: 1 } } } });
+  expect((await server.waitFor('thread/start', 1)).params).toMatchObject({ settings: { cwd: '/workspace', model: { model: 'fixture/native', requestParams: { top_k: 1 } } } });
   expect(methods()).not.toContain('session/setModel');
 });
 it('choosing the named default effort follows native defaults at Session creation', async () => {
@@ -336,7 +336,7 @@ it('choosing the named default effort follows native defaults at Session creatio
   server.handlers.set('thread/start', () => ({  thread: threadFor({ id: 'A', active_node: 'node-A', active_conversation_id: 'conversation-A', node_count: 1, created_at: '0', updated_at: '0' }), type: 'session_transition', session: { id: 'A', active_node: 'node-A', active_conversation_id: 'conversation-A', node_count: 1, created_at: '0', updated_at: '0' } }));
   server.held.add('thread/resume');
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })));
-  expect((await server.waitFor('thread/start', 1)).params).toMatchObject({ submission: true, settings: { cwd: '/workspace' } });
+  expect((await server.waitFor('thread/start', 1)).params).toMatchObject({ settings: { cwd: '/workspace' } });
 });
 it('the persisted new-Session preference keeps a pinned Profile and an absent one distinct across reloads', () => {
   const stored = new Map<string, string>();
@@ -381,7 +381,7 @@ it('a persisted Profile the catalog stops declaring blocks Send until it is clea
   server.handlers.set('thread/start', () => ({  thread: threadFor({ id: 'A', active_node: 'node-A', active_conversation_id: 'conversation-A', node_count: 1, created_at: '0', updated_at: '0' }), type: 'session_transition', session: { id: 'A', active_node: 'node-A', active_conversation_id: 'conversation-A', node_count: 1, created_at: '0', updated_at: '0' } }));
   server.held.add('thread/resume');
   await act(async () => fireEvent.click(send()));
-  expect((await server.waitFor('thread/start', 1)).params).toMatchObject({ submission: true, settings: { cwd: '/workspace', model: { model: 'example/chat' } } });
+  expect((await server.waitFor('thread/start', 1)).params).toMatchObject({ settings: { cwd: '/workspace', model: { model: 'example/chat' } } });
   expect(methods().filter(method => method === 'thread/start' || method === 'session/setModel')).toEqual(['thread/start']);
   expect(JSON.parse(stored.get('rustx-new-session-model-v1')!)).toEqual({ [endpoint]: { model: 'example/chat' } });
   expect(new NewSessionModelPreference({ getItem: key => stored.get(key) ?? null, setItem: () => {} }).read(endpoint)).toEqual({ model: 'example/chat' });

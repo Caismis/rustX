@@ -1,5 +1,6 @@
 use super::*;
 use crate::runtime::workflow::WorkflowModelPolicy;
+use rustx_transcript::runtime::workflow::{MAX_RUN_ID_COMPONENT_BYTES, WorkflowRunPolicy};
 
 fn model(output: WorkflowModelOutput) -> WorkflowNodeDefinition {
     WorkflowNodeDefinition::Model {

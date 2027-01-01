@@ -528,14 +528,7 @@ def gated_stream_cancellation() -> Scenario:
 
 
 def restart_after_request_start() -> Scenario:
-    """One request, suspended at a gate, whose client then dies (Issue #12).
-
-    The scenario declares **exactly one** step. That is the whole point: the
-    driver kills the first runtime while this response is still suspended,
-    reopens the same durable conversation, and recovers a second runtime. If
-    recovery resent the ambiguous request, a second request would arrive here
-    and the scenario would fail as unexpected rather than pass quietly.
-    """
+    """Only the interrupted request is allowed when the binding changes."""
     return Scenario(
         "restart_after_request_start",
         Step(
@@ -551,6 +544,17 @@ def restart_after_request_start() -> Scenario:
                 Finish("stop"),
             ),
             allow_disconnect=True,
+        ),
+    )
+
+
+def restart_with_frozen_input() -> Scenario:
+    return Scenario(
+        "restart_with_frozen_input",
+        *restart_after_request_start().steps,
+        Step(
+            Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=CHAT_MODEL, body_contains=(TURN_ONE,)),
+            Stream(Gate("before-answer"), Text("recovered answer"), Finish("stop")),
         ),
     )
 
@@ -1365,6 +1369,7 @@ SCENARIOS = {
     "provider_http_error": provider_http_error,
     "gated_stream_cancellation": gated_stream_cancellation,
     "restart_after_request_start": restart_after_request_start,
+    "restart_with_frozen_input": restart_with_frozen_input,
     "million_token_window": million_token_window,
     "compaction_session_summary": compaction_session_summary,
     "multi_source_summary": multi_source_summary,

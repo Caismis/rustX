@@ -1,27 +1,28 @@
 mod tests {
-    use crate::durable::observation::{WorkflowNodeTraceState, trace::TraceFieldSource};
+    use rustx_session::observation::WorkflowNodeTraceState;
+    use rustx_session::observation::trace::TraceFieldSource;
 
-    use crate::durable::sqlite::test_support::{envelope, store};
-    use crate::durable::{CanonicalStore, ConversationStore, JournalStore, ObservationStore};
-    use rustx_types::events::types::RuntimeEvent as E;
-    use rustx_types::runtime::workflow::{WorkflowExecutionOutcome as Outcome, WorkflowId};
+    use rustx_session::sqlite::test_support::{envelope, store};
+
+    use rustx_events::types::RuntimeEvent as E;
+    use rustx_transcript::runtime::workflow::{WorkflowExecutionOutcome as Outcome, WorkflowId};
 
     fn append_workflow_event(
-        store: &crate::durable::SqliteConversationStore,
+        store: &rustx_session::Session,
         event_id: &str,
-        event: rustx_types::events::types::RuntimeEvent,
+        event: rustx_events::types::RuntimeEvent,
     ) -> u64 {
         let envelope = envelope(store.conversation_id(), event_id, None, event);
         match &envelope.event {
-            rustx_types::events::types::RuntimeEvent::WorkflowStarted { workflow_id, .. } => {
+            rustx_events::types::RuntimeEvent::WorkflowStarted { workflow_id, .. } => {
                 let snapshot =
-                    crate::durable::workflow::snapshot::test_run_snapshot(workflow_id.clone());
+                    rustx_session::workflow::snapshot::test_run_snapshot(workflow_id.clone());
                 store
                     .publish_workflow_start(envelope, &snapshot)
                     .unwrap()
                     .sequence
             }
-            _ => store.append_event(envelope).unwrap().sequence,
+            _ => store.append_fixture_event(envelope).unwrap().sequence,
         }
     }
 
@@ -29,7 +30,8 @@ mod tests {
     fn workflow_nodes_keep_real_visits_original_cuts_and_bounded_bodies() {
         let store = store();
         store.initialize(&[]).unwrap();
-        let mut first = rustx_types::runtime::workflow::test_instance("trace_flow", "transform");
+        let mut first =
+            rustx_transcript::runtime::workflow::test_instance("trace_flow", "transform");
         first.block.run.conversation_id = store.conversation_id().clone();
         let run = first.block.run.clone();
         let workflow_id = WorkflowId::parse("trace_flow").unwrap();
@@ -51,7 +53,7 @@ mod tests {
         let input = r#"{"args":{"n":18446744073709551615},"variables":{}}"#.to_owned();
         append(E::WorkflowNodeInputRecorded {
             instance: first.clone(),
-            kind: rustx_types::runtime::workflow::read_model::WorkflowNodeKind::Template,
+            kind: rustx_transcript::runtime::workflow::read_model::WorkflowNodeKind::Template,
             value: Some(input.clone()),
         });
         append(E::WorkflowNodeOutputRecorded {
@@ -70,7 +72,7 @@ mod tests {
         });
         append(E::WorkflowNodeInputRecorded {
             instance: second.clone(),
-            kind: rustx_types::runtime::workflow::read_model::WorkflowNodeKind::Template,
+            kind: rustx_transcript::runtime::workflow::read_model::WorkflowNodeKind::Template,
             value: None,
         });
         append(E::WorkflowNodeSettled {
@@ -80,7 +82,7 @@ mod tests {
         append(E::WorkflowCancelled {
             workflow_id,
             run_id: run,
-            reason: rustx_types::runtime::types::CancellationReason::UserRequested,
+            reason: rustx_transcript::runtime::types::CancellationReason::UserRequested,
         });
         let cut = store.observation_read_cut().unwrap();
         let old = store
@@ -125,15 +127,16 @@ mod tests {
 
     #[test]
     fn reopened_workflow_nodes_require_terminals_and_preserve_original_cuts() {
-        use crate::durable::SqliteConversationStore;
-        use rustx_types::runtime::workflow::read_model::WorkflowWait;
+        use rustx_session::Session;
+        use rustx_transcript::runtime::workflow::read_model::WorkflowWait;
 
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("workflow-trace.sqlite");
-        let conversation = rustx_types::runtime::identity::ConversationId::generate();
-        let owner = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+        let conversation = rustx_identity::ConversationId::generate();
+        let owner = Session::open(conversation.clone(), &path).unwrap();
         owner.initialize(&[]).unwrap();
-        let mut started = rustx_types::runtime::workflow::test_instance("reopened", "start-only");
+        let mut started =
+            rustx_transcript::runtime::workflow::test_instance("reopened", "start-only");
         started.block.run.conversation_id = conversation.clone();
         let mut waiting = started.clone();
         waiting.node = "wait-only".into();
@@ -178,7 +181,7 @@ mod tests {
         assert!(finished.nodes[2].timing.ended_at.is_some());
         drop(owner);
 
-        let reopened = SqliteConversationStore::open_existing(conversation, &path).unwrap();
+        let reopened = Session::open_existing(conversation, &path).unwrap();
         let old = reopened
             .observation_workflow_nodes(&before_terminal, start, 0, 32)
             .unwrap();
@@ -199,18 +202,19 @@ mod tests {
     #[test]
     #[allow(clippy::too_many_lines)]
     fn agent_node_child_references_follow_exact_visit_and_cut() {
-        use crate::durable::SqliteConversationStore;
-        use rustx_types::runtime::identity::{AgentId, SubagentId};
-        use rustx_types::runtime::subagent::{AgentActivationOrigin, SubagentName};
-        use rustx_types::runtime::workflow::read_model::WorkflowNodeKind;
+        use rustx_events::runtime::subagent::{AgentActivationOrigin, SubagentName};
+        use rustx_identity::{AgentId, SubagentId};
+        use rustx_session::Session;
+        use rustx_transcript::runtime::workflow::read_model::WorkflowNodeKind;
 
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("workflow-agent-trace.sqlite");
-        let conversation = rustx_types::runtime::identity::ConversationId::generate();
-        let owner = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+        let conversation = rustx_identity::ConversationId::generate();
+        let owner = Session::open(conversation.clone(), &path).unwrap();
         owner.initialize(&[]).unwrap();
         let workflow_id = WorkflowId::parse("agent_visits").unwrap();
-        let mut first = rustx_types::runtime::workflow::test_instance("agent_visits", "worker");
+        let mut first =
+            rustx_transcript::runtime::workflow::test_instance("agent_visits", "worker");
         first.block.run.conversation_id = conversation.clone();
         let mut second = first.clone();
         second.visit = 2;
@@ -222,7 +226,7 @@ mod tests {
             ordinal += 1;
             let id = match &event {
                 E::SubagentOwnershipCommitted { subagent_id, .. } => {
-                    crate::durable::subagent_facts::subagent_ownership_event_id(subagent_id)
+                    rustx_session::subagent_facts::subagent_ownership_event_id(subagent_id)
                         .to_string()
                 }
                 _ => format!("agent-trace-{ordinal}"),
@@ -254,7 +258,7 @@ mod tests {
             expires_at: chrono::Utc::now() + chrono::TimeDelta::hours(1),
             subagent_id: subagent_1.clone(),
             child_agent_id: child_agent_1.clone(),
-            child_conversation_id: crate::durable::sqlite::test_support::child_conversation_id(
+            child_conversation_id: rustx_session::sqlite::test_support::child_conversation_id(
                 subagent_1.as_str(),
             ),
             origin: AgentActivationOrigin::Workflow {
@@ -263,7 +267,7 @@ mod tests {
             agent: "worker".into(),
             definition_digest: "sha256:def".into(),
             profile_digest: "sha256:prof".into(),
-            ownership: rustx_types::events::types::SubagentOwnershipKind::Workflow,
+            ownership: rustx_events::types::SubagentOwnershipKind::Workflow,
             workspace: directory.path().to_path_buf(),
         });
         let after_ownership = owner.observation_read_cut().unwrap();
@@ -297,7 +301,7 @@ mod tests {
             expires_at: chrono::Utc::now() + chrono::TimeDelta::hours(1),
             subagent_id: subagent_2.clone(),
             child_agent_id: child_agent_2.clone(),
-            child_conversation_id: crate::durable::sqlite::test_support::child_conversation_id(
+            child_conversation_id: rustx_session::sqlite::test_support::child_conversation_id(
                 subagent_2.as_str(),
             ),
             origin: AgentActivationOrigin::Workflow {
@@ -306,7 +310,7 @@ mod tests {
             agent: "worker".into(),
             definition_digest: "sha256:def".into(),
             profile_digest: "sha256:prof".into(),
-            ownership: rustx_types::events::types::SubagentOwnershipKind::Workflow,
+            ownership: rustx_events::types::SubagentOwnershipKind::Workflow,
             workspace: directory.path().to_path_buf(),
         });
         append(E::WorkflowAgentAdmitted {
@@ -331,7 +335,7 @@ mod tests {
         let after_all = owner.observation_read_cut().unwrap();
         drop(owner);
 
-        let reopened = SqliteConversationStore::open_existing(conversation, &path).unwrap();
+        let reopened = Session::open_existing(conversation, &path).unwrap();
         let before = reopened
             .observation_workflow_nodes(&before_admission, start, 0, 32)
             .unwrap();
@@ -368,21 +372,21 @@ mod tests {
 }
 
 mod workflow_tests {
-    use crate::durable::observation::trace::TraceCursor;
-    use crate::durable::sqlite::test_support::envelope;
-    use crate::durable::{CanonicalStore, JournalStore, ObservationStore, SqliteConversationStore};
-    use crate::runtime_client::trace::TraceProjection;
-    use rustx_types::events::types::RuntimeEvent;
-    use rustx_types::runtime::identity::{AttemptId, ConversationId};
-    use rustx_types::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowStartId;
-    use rustx_types::runtime::workflow::{WorkflowId, WorkflowRunId, WorkflowRunOrigin};
+    use crate::session_view::trace::TraceProjection;
+    use rustx_events::types::RuntimeEvent;
+    use rustx_identity::{AttemptId, ConversationId};
+    use rustx_session::Session;
+    use rustx_session::observation::trace::TraceCursor;
+    use rustx_session::sqlite::test_support::envelope;
+    use rustx_transcript::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowStartId;
+    use rustx_transcript::runtime::workflow::{WorkflowId, WorkflowRunId, WorkflowRunOrigin};
 
     #[test]
     fn indexed_workflow_location_preserves_old_long_ids_origins_cuts_and_reopen_without_writes() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("workflow-locate.sqlite");
         let conversation = ConversationId::generate();
-        let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+        let store = Session::open(conversation.clone(), &path).unwrap();
         store.initialize(&[]).unwrap();
         let before = store.observation_read_cut().unwrap();
         let mut run = WorkflowRunId {
@@ -408,7 +412,7 @@ mod workflow_tests {
                             run_id: run.clone(),
                         },
                     ),
-                    &crate::durable::workflow::snapshot::test_run_snapshot(workflow_id),
+                    &rustx_session::workflow::snapshot::test_run_snapshot(workflow_id),
                 )
                 .unwrap()
                 .sequence
@@ -448,7 +452,7 @@ mod workflow_tests {
                 .unwrap();
             assert_eq!(
                 root.kind,
-                crate::durable::observation::trace::TraceKind::Workflow
+                rustx_session::observation::trace::TraceKind::Workflow
             );
             if id == &tool {
                 assert!(root.native_id.is_none());
@@ -466,7 +470,7 @@ mod workflow_tests {
         assert_eq!(store.read_events(None, 256).unwrap().events, journal.events);
         drop(projection);
         drop(store);
-        let reopened = SqliteConversationStore::open_existing(conversation, &path).unwrap();
+        let reopened = Session::open_existing(conversation, &path).unwrap();
         assert_eq!(
             TraceProjection::new(&reopened)
                 .unwrap()
@@ -487,15 +491,16 @@ mod workflow_tests {
     fn workflow_started_only_exposes_exact_typed_run_and_workflow_identity_without_nodes() {
         let directory = tempfile::tempdir().unwrap();
         let conversation = ConversationId::generate();
-        let owner = SqliteConversationStore::open(
+        let owner = Session::open(
             conversation.clone(),
             &directory.path().join("start-only.sqlite"),
         )
         .unwrap();
         owner.initialize(&[]).unwrap();
-        let mut run = rustx_types::runtime::workflow::test_instance("start_only_flow", "start")
-            .block
-            .run;
+        let mut run =
+            rustx_transcript::runtime::workflow::test_instance("start_only_flow", "start")
+                .block
+                .run;
         run.conversation_id = conversation.clone();
         run.origin = WorkflowRunOrigin::Tool {
             occurrence: None,
@@ -516,7 +521,7 @@ mod workflow_tests {
                         run_id: run.clone(),
                     },
                 ),
-                &crate::durable::workflow::snapshot::test_run_snapshot(workflow_id),
+                &rustx_session::workflow::snapshot::test_run_snapshot(workflow_id),
             )
             .unwrap()
             .sequence;
@@ -532,24 +537,25 @@ mod workflow_tests {
         assert_eq!(nodes.total, 0);
         assert_eq!(
             nodes.nodes,
-            [] as [crate::durable::observation::WorkflowTraceNode; 0]
+            [] as [rustx_session::observation::WorkflowTraceNode; 0]
         );
         assert!(nodes.next_offset.is_none());
     }
 
     #[test]
     fn exact_visit_lookup_preserves_cut_omitted_and_cross_conversation_fences() {
-        use crate::durable::observation::WorkflowNodeTraceState;
-        use rustx_types::runtime::workflow::WorkflowExecutionOutcome as Outcome;
+        use rustx_session::observation::WorkflowNodeTraceState;
+        use rustx_transcript::runtime::workflow::WorkflowExecutionOutcome as Outcome;
         let directory = tempfile::tempdir().unwrap();
         let conversation = ConversationId::new("conv_19000000-0000-7000-8000-000000000777");
-        let owner = SqliteConversationStore::open(
+        let owner = Session::open(
             conversation.clone(),
             &directory.path().join("exact-visit.sqlite"),
         )
         .unwrap();
         owner.initialize(&[]).unwrap();
-        let mut instance = rustx_types::runtime::workflow::test_instance("exact_visit", "worker");
+        let mut instance =
+            rustx_transcript::runtime::workflow::test_instance("exact_visit", "worker");
         instance.block.run.conversation_id = conversation.clone();
         let mut ordinal = 0;
         let mut append = |event| {
@@ -563,13 +569,13 @@ mod workflow_tests {
             match &envelope.event {
                 RuntimeEvent::WorkflowStarted { workflow_id, .. } => {
                     let snapshot =
-                        crate::durable::workflow::snapshot::test_run_snapshot(workflow_id.clone());
+                        rustx_session::workflow::snapshot::test_run_snapshot(workflow_id.clone());
                     owner
                         .publish_workflow_start(envelope, &snapshot)
                         .unwrap()
                         .sequence
                 }
-                _ => owner.append_event(envelope).unwrap().sequence,
+                _ => owner.append_fixture_event(envelope).unwrap().sequence,
             }
         };
         append(RuntimeEvent::WorkflowStarted {
@@ -585,7 +591,7 @@ mod workflow_tests {
         let after_start = owner.observation_read_cut().unwrap();
         append(RuntimeEvent::WorkflowNodeInputRecorded {
             instance: instance.clone(),
-            kind: rustx_types::runtime::workflow::read_model::WorkflowNodeKind::Template,
+            kind: rustx_transcript::runtime::workflow::read_model::WorkflowNodeKind::Template,
             value: Some(r#"{"a":1}"#.into()),
         });
         append(RuntimeEvent::WorkflowNodeOutputRecorded {
@@ -636,23 +642,22 @@ mod workflow_tests {
         foreign.block.run.conversation_id = ConversationId::generate();
         assert!(matches!(
             owner.observation_workflow_node(&settled_cut, &foreign),
-            Err(crate::durable::ConversationStoreError::InvalidReference(_))
+            Err(rustx_session::StoreError::InvalidReference(_))
         ));
         let mut too_long = instance;
-        too_long.node = "n".repeat(crate::durable::sqlite::workflow_trace::INSTANCE_JSON_MAX + 1);
+        too_long.node = "n".repeat(rustx_session::sqlite::workflow_trace::INSTANCE_JSON_MAX + 1);
         assert!(matches!(
             owner.observation_workflow_node(&settled_cut, &too_long),
-            Err(crate::durable::ConversationStoreError::InvalidReference(_))
+            Err(rustx_session::StoreError::InvalidReference(_))
         ));
     }
 
     #[test]
     fn admitted_depth_eight_visit_matches_between_paged_and_exact_lookup_at_same_cut() {
-        use crate::durable::ConversationStore;
-        use crate::durable::sqlite::test_support::store;
         use crate::runtime::workflow::WorkflowProgram;
-        use rustx_types::events::types::RuntimeEvent as E;
-        use rustx_types::runtime::workflow::{
+        use rustx_events::types::RuntimeEvent as E;
+        use rustx_session::sqlite::test_support::store;
+        use rustx_transcript::runtime::workflow::{
             MAX_BLOCK_DEPTH, WorkflowBlockInstance, WorkflowDefinitionPath,
             WorkflowExecutionOutcome as Outcome, WorkflowNodeInstance,
         };
@@ -667,7 +672,7 @@ mod workflow_tests {
 
         let store = store();
         store.initialize(&[]).unwrap();
-        let mut run = rustx_types::runtime::workflow::test_instance("maximum", "start_d8")
+        let mut run = rustx_transcript::runtime::workflow::test_instance("maximum", "start_d8")
             .block
             .run;
         run.conversation_id = store.conversation_id().clone();
@@ -710,7 +715,7 @@ mod workflow_tests {
             visit: 0,
         };
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 store.conversation_id(),
                 "max-depth-node-start",
                 None,
@@ -720,7 +725,7 @@ mod workflow_tests {
             ))
             .unwrap();
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 store.conversation_id(),
                 "max-depth-node-settled",
                 None,
@@ -746,9 +751,9 @@ mod workflow_tests {
     }
 
     fn assert_invalid_depth_eight_variants(
-        store: &crate::durable::sqlite::SqliteConversationStore,
-        cut: &crate::durable::observation::ObservationReadCut,
-        deepest: &rustx_types::runtime::workflow::WorkflowNodeInstance,
+        store: &rustx_session::Session,
+        cut: &rustx_session::observation::ObservationReadCut,
+        deepest: &rustx_transcript::runtime::workflow::WorkflowNodeInstance,
     ) {
         let mut over_depth = deepest.clone();
         over_depth
@@ -759,28 +764,28 @@ mod workflow_tests {
         over_depth.block.invocations.push(1);
         assert!(matches!(
             store.observation_workflow_node(cut, &over_depth),
-            Err(crate::durable::ConversationStoreError::InvalidReference(_))
+            Err(rustx_session::StoreError::InvalidReference(_))
         ));
 
         let mut over_invocations = deepest.clone();
         over_invocations.block.invocations.push(1);
         assert!(matches!(
             store.observation_workflow_node(cut, &over_invocations),
-            Err(crate::durable::ConversationStoreError::InvalidReference(_))
+            Err(rustx_session::StoreError::InvalidReference(_))
         ));
 
         let mut under_invocations = deepest.clone();
         under_invocations.block.invocations.pop();
         assert!(matches!(
             store.observation_workflow_node(cut, &under_invocations),
-            Err(crate::durable::ConversationStoreError::InvalidReference(_))
+            Err(rustx_session::StoreError::InvalidReference(_))
         ));
 
         let mut odd_blocks = deepest.clone();
         odd_blocks.block.definition.blocks.pop();
         assert!(matches!(
             store.observation_workflow_node(cut, &odd_blocks),
-            Err(crate::durable::ConversationStoreError::InvalidReference(_))
+            Err(rustx_session::StoreError::InvalidReference(_))
         ));
     }
 }

@@ -45,7 +45,7 @@ const CAPABILITIES = {
 
 function target(overrides: Partial<AttachmentTarget> = {}): AttachmentTarget {
   return {
-    session_id: "ses_fa57a52d-bf08-7902-9852-9730a3e99db6",
+    node_id: 'node_35971be6-e9bb-724a-8955-82fe0e42e048', session_id: "ses_fa57a52d-bf08-7902-9852-9730a3e99db6",
     conversation_id: "conv_bf9033a7-86e2-71aa-8314-b791ebfdbfec",
     runtime_incarnation: "1",
     attachment_id: "attach-1",
@@ -91,7 +91,7 @@ describe("initialization", () => {
   it("negotiates the protocol version once and records server capabilities", async () => {
     const { client, transport } = await initialized();
     const params = paramsOf(transport.log.matching("initialize")[0]!, "initialize");
-    assert.equal(APP_SERVER_PROTOCOL_VERSION, 108);
+    assert.equal(APP_SERVER_PROTOCOL_VERSION, 109);
     assert.equal(params.protocol_version, APP_SERVER_PROTOCOL_VERSION);
     assert.equal(params.client.name, "rustx-tui");
     assert.deepEqual(client.capabilities, CAPABILITIES);
@@ -119,7 +119,7 @@ describe("initialization", () => {
     assert.ok(transport.closed, "failed initialization releases its physical transport");
   });
 
-  for (const version of [101, 102, 103, 104, 105, 106, 107]) it(`refuses a v${version} server before using the v108 protocol contract`, async () => {
+  for (const version of [101, 102, 103, 104, 105, 106, 107, 108]) it(`refuses a v${version} server before using the v109 protocol contract`, async () => {
     const transport = new FakeTransport();
     const pending = AppServerClient.initialize({ transport });
     const [request] = await transport.log.awaitMethod("initialize");
@@ -128,7 +128,7 @@ describe("initialization", () => {
       protocol_version: version,
       capabilities: CAPABILITIES,
     });
-    await assert.rejects(pending, new RegExp(`negotiated protocol ${version}, this client speaks 108`));
+    await assert.rejects(pending, new RegExp(`negotiated protocol ${version}, this client speaks 109`));
     assert.equal(transport.log.count("initialize"), 1);
     assert.ok(transport.closed, "invalid initialization does not retain a listener slot");
   });
@@ -277,7 +277,7 @@ describe("Session routing and stale fencing", () => {
     const { client, transport } = await initialized();
     const a = await attached(client, transport, target());
     const b = await attached(client, transport, {
-      session_id: "ses_e8de016f-bd70-782f-ad23-25e81df82550",
+      node_id: 'node_35971be6-e9bb-724a-8955-82fe0e42e048', session_id: "ses_e8de016f-bd70-782f-ad23-25e81df82550",
       conversation_id: "conv_449370cc-308b-7409-94bd-ff539142e4fb",
       runtime_incarnation: "2",
       attachment_id: "attach-2",
@@ -708,7 +708,7 @@ describe("bounded request ownership", () => {
     await transport.log.awaitRequests(17);
     await assert.rejects(client.call('session/read',{session_id:target().session_id},'session'),/metadata capacity/);
     assert.equal(transport.log.count('session/read'),1,'metadata overflow never sends');
-    const controls=[client.call('session/submissionIntent',{session_id:target().session_id,node_id:sessionView().active_node},'submission_intent_accepted'),client.call('turn/interrupt',{ turnId:'attempt-1',target:target()},'cancellation_accepted')];
+    const controls=[client.call('session/retryInitialization',{session_id:target().session_id,node_id:sessionView().active_node},'initialization_retry_accepted'),client.call('turn/interrupt',{ turnId:'attempt-1',target:target()},'cancellation_accepted')];
     const controlSettled=Promise.allSettled(controls);await transport.log.awaitRequests(19);
     assert.equal(client.pendingCount,18);assert.equal(client.closed,undefined);
     await assert.rejects(client.call('turn/interrupt',{ turnId:'attempt-1',target:target()},'cancellation_accepted'),/control capacity/);
@@ -717,7 +717,7 @@ describe("bounded request ownership", () => {
     const nextMetadata=client.call('session/settings',{session_id:target().session_id},'settings');const nextMetadataSettled=nextMetadata.catch(error=>error);
     await transport.log.awaitMethod('session/settings',2);assert.equal(client.pendingCount,18);
     await assert.rejects(client.call('session/read',{session_id:target().session_id},'session'),/metadata capacity/);
-    const [intent]=await transport.log.awaitMethod('session/submissionIntent');transport.respond(intent!.id,{type:'submission_intent_accepted'});
+    const [intent]=await transport.log.awaitMethod('session/retryInitialization');transport.respond(intent!.id,{type:'initialization_retry_accepted'});
     await controls[0];assert.equal(client.pendingCount,17);
     const next=client.call('turn/interrupt',{ turnId:'attempt-1',target:target()},'cancellation_accepted');const nextSettled=next.catch(error=>error);
     await transport.log.awaitMethod('turn/interrupt',2);assert.equal(client.pendingCount,18);
@@ -730,7 +730,7 @@ describe("bounded request ownership", () => {
     assert.ok(await nextMetadataSettled instanceof TransportClosedError,'metadata loss remains a read failure');
     assert.ok(await nextSettled instanceof UncertainOutcomeError);
     assert.equal(transport.log.count('agent/observe'),8);assert.equal(transport.log.count('agent/wait')+transport.log.count('job/wait'),6,'no replay or domain cancellation');
-    assert.equal(transport.log.count('session/read'),1);assert.equal(transport.log.count('session/settings'),2);assert.equal(transport.log.count('session/submissionIntent'),1,'no metadata or intent replay');
+    assert.equal(transport.log.count('session/read'),1);assert.equal(transport.log.count('session/settings'),2);assert.equal(transport.log.count('session/retryInitialization'),1,'no metadata or intent replay');
   });
   it("thirty-two attachment lifetimes preserve metadata, ordinary and control capacity with a fifty-request bound", async t => {
     const {client,transport}=await initialized();t.after(()=>client.close());
@@ -744,7 +744,7 @@ describe("bounded request ownership", () => {
     const metadata=client.call('session/read',{session_id:ids[0]!},'session');
     const observations=Array.from({length:8},(_,i)=>client.call('agent/observe',{target:target(),agent_id:`child-${i}`,after:null},'agent_observe'));
     const waits=Array.from({length:6},(_,i)=>client.call('job/wait',{target:target(),job_id:`job-${i}`},'job_outcome'));
-    const controls=[client.call('session/submissionIntent',{session_id:ids[0]!,node_id:sessionView().active_node},'submission_intent_accepted'),client.call('turn/interrupt',{ turnId:'attempt-1',target:target()},'cancellation_accepted')];
+    const controls=[client.call('session/retryInitialization',{session_id:ids[0]!,node_id:sessionView().active_node},'initialization_retry_accepted'),client.call('turn/interrupt',{ turnId:'attempt-1',target:target()},'cancellation_accepted')];
     const otherResults=Promise.allSettled([creation,metadata,...observations,...waits,...controls]);
     await transport.log.awaitRequests(51);
     assert.equal(client.pendingCount,50);
@@ -981,7 +981,7 @@ it('T13 a lost native read-only MCP probe preserves connection-failure classific
 });
 
 it("derives parameter-sensitive Goal reads and lanes from the one shared method policy", () => {
-  const goal = (action: "show" | "mutate") => ({ method: "goal/control", params: { target: target(), control: { action } } }) as unknown as import("../../protocol/app-server/v108.ts").Request1;
+  const goal = (action: "show" | "mutate") => ({ method: "goal/control", params: { target: target(), control: { action } } }) as unknown as import("../../protocol/app-server/v109.ts").Request1;
   assert.equal(requestEffect(goal("show")), "read");
   assert.equal(requestEffect(goal("mutate")), "side_effecting");
   for (const [method, policy] of Object.entries(METHOD_POLICY)) {
@@ -996,7 +996,7 @@ it("derives parameter-sensitive Goal reads and lanes from the one shared method 
   assert.equal(METHOD_POLICY["session/read"].lane, "metadata");
   assert.equal(METHOD_POLICY["session/settings"].lane, "metadata");
   assert.equal(METHOD_POLICY["session/settingsValueRead"].lane, undefined);
-  assert.equal(METHOD_POLICY["session/submissionIntent"].lane, "control");
+  assert.equal(METHOD_POLICY["session/retryInitialization"].lane, "control");
 });
 
 it('the shared method policy has exactly the native admission special lanes', () => {
@@ -1020,7 +1020,6 @@ it('the shared method policy has exactly the native admission special lanes', ()
     'agent/interrupt': 'control',
     'job/cancel': 'control',
     'session/detach': 'control',
-    'session/submissionIntent': 'control',
     'session/retryInitialization': 'control',
   } satisfies Partial<Record<MethodName, ReturnType<typeof requestLane>>>;
   const methods = Object.keys(METHOD_POLICY) as MethodName[];

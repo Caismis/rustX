@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import type { RuntimeClientAgent, RuntimeClientSnapshot } from '../../../../protocol/app-server/v108';
+import type { ViewAgent, ViewSnapshot } from '../../../../protocol/app-server/v109';
 import type { AppServerClient } from '../../client/app-server';
 import type { Observation } from '../../client/session-lifecycle/port';
 import { AgentReading, type AgentReadingState } from '../../client/agent-reading';
@@ -18,8 +18,8 @@ const noopSubscribe = () => () => {};
 
 /** A child owns its reading window; the watch remains a separate live tail. */
 export function SubagentChat({ client, sessionId, admission, agent, snapshot, workflows, visible, children }: {
-  client?: AppServerClient; sessionId?: string; admission?: Observation; agent: RuntimeClientAgent;
-  snapshot?: RuntimeClientSnapshot; workflows?: RuntimeClientSnapshot['workflows']; visible: boolean; children?: ReactNode;
+  client?: AppServerClient; sessionId?: string; admission?: Observation; agent: ViewAgent;
+  snapshot?: ViewSnapshot; workflows?: ViewSnapshot['workflows']; visible: boolean; children?: ReactNode;
 }) {
   const tx = useTranslation(), viewport = useRef<ChatViewport>(null);
   const [active, setActive] = useState<string | null>();

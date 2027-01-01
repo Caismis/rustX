@@ -1,14 +1,14 @@
-import type { AgentStatistics, AttachmentTarget, RuntimeClientAgent } from '../../../protocol/app-server/v108';
+import type { AgentStatistics, AttachmentTarget, ViewAgent } from '../../../protocol/app-server/v109';
 
 /** Native observations invalidate a read; they never supply usage evidence. */
-export const meterDemand = (agent: RuntimeClientAgent) => JSON.stringify([
+export const meterDemand = (agent: ViewAgent) => JSON.stringify([
   agent.agent_id, agent.child_conversation_id, agent.activation_id,
   agent.state, agent.activation_state, agent.observation.revision,
 ]);
 export interface MeterScope {
   target?: AttachmentTarget;
   current: () => boolean;
-  inventory: () => readonly RuntimeClientAgent[];
+  inventory: () => readonly ViewAgent[];
 }
 export interface MeterReading { demand: string; metrics?: AgentStatistics; error?: string }
 export interface MeterView { scope?: MeterScope; readings: ReadonlyMap<string, MeterReading>; blocked: boolean }
@@ -64,7 +64,7 @@ export class AgentMeters {
     if (scope?.target && scope.current() && this.deferredAt === undefined) {
       const agents = scope.inventory();
       while (this.flights.size < 4 && [...this.flights].filter(flight => flight.scope === scope).length < 2) {
-        const eligible = (agent: RuntimeClientAgent) => this.readings.get(agent.agent_id)?.demand !== meterDemand(agent)
+        const eligible = (agent: ViewAgent) => this.readings.get(agent.agent_id)?.demand !== meterDemand(agent)
           && ![...this.flights].some(flight => flight.scope === scope && flight.id === agent.agent_id);
         const preferred = this.priority ? agents.find(agent => agent.agent_id === this.selected && eligible(agent)) : undefined;
         let next = preferred;

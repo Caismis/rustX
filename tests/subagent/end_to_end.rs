@@ -252,13 +252,15 @@ async fn wait_for_no_running_processes(pids: &[u32]) {
     .expect("the old child process must exit after parent death");
 }
 
-fn has_runtime_interrupted_notice(message: &rustx::message::types::MessageBlock) -> bool {
+fn has_runtime_interrupted_notice(
+    message: &rustx_transcript::message::types::MessageBlock,
+) -> bool {
     matches!(
         message,
-        rustx::message::types::MessageBlock::User(user)
-            if matches!(user.source, rustx::message::types::UserSource::Runtime)
+        rustx_transcript::message::types::MessageBlock::User(user)
+            if matches!(user.source, rustx_transcript::message::types::UserSource::Runtime)
                 && user.content.iter().any(|block| match block {
-                    rustx::message::types::UserContentBlock::Text(text) => {
+                    rustx_transcript::message::types::UserContentBlock::Text(text) => {
                         text.text.contains("was interrupted")
                     }
                     _ => false,
@@ -326,13 +328,15 @@ async fn a_real_child_shares_the_session_workspace_subdirectory() {
     for _ in 0..4_000 {
         let snapshot = process.snapshot().await;
         let answered = snapshot.messages.iter().any(|message| match message {
-            rustx::message::types::MessageBlock::User(user) => user.content.iter().any(|block| {
-                matches!(
-                    block,
-                    rustx::message::types::UserContentBlock::Text(text)
-                        if text.text.contains("CHILD-SCOPE-OVERLAY-OK")
-                )
-            }),
+            rustx_transcript::message::types::MessageBlock::User(user) => {
+                user.content.iter().any(|block| {
+                    matches!(
+                        block,
+                        rustx_transcript::message::types::UserContentBlock::Text(text)
+                            if text.text.contains("CHILD-SCOPE-OVERLAY-OK")
+                    )
+                })
+            }
             _ => false,
         });
         if snapshot.agents.iter().any(|subagent| {
@@ -426,7 +430,7 @@ async fn a_real_child_shares_the_session_workspace_subdirectory() {
 async fn original_child_request_messages(
     parent: &mut Parent,
     agent: &rustx::runtime::identity::AgentId,
-    detail: &rustx::runtime_client::checkpoint::CheckpointPage,
+    detail: &rustx::session_view::checkpoint::CheckpointPage,
     request: &str,
 ) -> Vec<serde_json::Value> {
     let sequence = request
@@ -585,21 +589,23 @@ max_output_tokens = { mode = "limit", tokens = 333 }"#,
     for _ in 0..4_000 {
         let snapshot = process.snapshot().await;
         let child_answer = snapshot.messages.iter().any(|message| match message {
-            rustx::message::types::MessageBlock::User(user) => {
-                matches!(user.source, rustx::message::types::UserSource::Agent { .. })
-                    && user.content.iter().any(|block| match block {
-                        rustx::message::types::UserContentBlock::Text(text) => {
-                            text.text.contains("CHILD-ANSWER")
-                        }
-                        _ => false,
-                    })
+            rustx_transcript::message::types::MessageBlock::User(user) => {
+                matches!(
+                    user.source,
+                    rustx_transcript::message::types::UserSource::Agent { .. }
+                ) && user.content.iter().any(|block| match block {
+                    rustx_transcript::message::types::UserContentBlock::Text(text) => {
+                        text.text.contains("CHILD-ANSWER")
+                    }
+                    _ => false,
+                })
             }
             _ => false,
         });
         let parent_consumed = snapshot.messages.iter().any(|message| match message {
-            rustx::message::types::MessageBlock::Assistant(assistant) => {
+            rustx_transcript::message::types::MessageBlock::Assistant(assistant) => {
                 assistant.content.iter().any(|block| match block {
-                    rustx::message::types::AssistantContentBlock::Text(text) => {
+                    rustx_transcript::message::types::AssistantContentBlock::Text(text) => {
                         text.text.contains("The child counted three files.")
                     }
                     _ => false,
@@ -711,14 +717,13 @@ max_output_tokens = { mode = "limit", tokens = 333 }"#,
     let Ok(MethodResult::DomainPage { page }) = response else {
         panic!("agent/status must succeed: {response:?}");
     };
-    let status: rustx::runtime_client::RuntimeClientAgent =
-        rustx::observation::bounded::decode_domain_value(
-            page.items[0]
-                .value
-                .clone()
-                .expect("small inline agent fixture"),
-        )
-        .expect("typed native agent");
+    let status: rustx::session_view::ViewAgent = rustx::observation::bounded::decode_domain_value(
+        page.items[0]
+            .value
+            .clone()
+            .expect("small inline agent fixture"),
+    )
+    .expect("typed native agent");
     assert_eq!(
         status.activation_state,
         rustx::runtime::subagent::SubagentState::Succeeded
@@ -730,7 +735,7 @@ max_output_tokens = { mode = "limit", tokens = 333 }"#,
         .messages
         .iter()
         .find_map(|message| match message {
-            rustx::message::types::MessageBlock::Tool(tool) => Some(tool.clone()),
+            rustx_transcript::message::types::MessageBlock::Tool(tool) => Some(tool.clone()),
             _ => None,
         })
         .expect("the subagent tool result is committed");
@@ -790,7 +795,7 @@ max_output_tokens = { mode = "limit", tokens = 333 }"#,
         .call(Method::AgentTranscript {
             target: reopened.target(),
             agent_id: agent_id.clone(),
-            at: rustx::durable::reading::ConversationWindowAt::Latest,
+            at: rustx_session::reading::ConversationWindowAt::Latest,
             limit: 32,
         })
         .await;
@@ -801,7 +806,8 @@ max_output_tokens = { mode = "limit", tokens = 333 }"#,
         .messages
         .iter()
         .find_map(|message| {
-            let rustx::message::types::MessageBlock::Assistant(assistant) = message else {
+            let rustx_transcript::message::types::MessageBlock::Assistant(assistant) = message
+            else {
                 return None;
             };
             assistant
@@ -809,16 +815,18 @@ max_output_tokens = { mode = "limit", tokens = 333 }"#,
                 .iter()
                 .enumerate()
                 .find_map(|(index, block)| {
-                    let rustx::message::types::AssistantContentBlock::ToolCall(call) = block else {
+                    let rustx_transcript::message::types::AssistantContentBlock::ToolCall(call) =
+                        block
+                    else {
                         return None;
                     };
-                    Some(rustx::runtime_client::trace::TraceToolLocator {
-                        occurrence: rustx::observation::tool::RuntimeClientToolOccurrence {
+                    Some(rustx::session_view::trace::TraceToolLocator {
+                        occurrence: rustx::observation::tool::ViewToolOccurrence {
                             locator:
-                                rustx::observation::content::CanonicalContentLocator::ByMessageId {
+                                rustx_observation::content::CanonicalContentLocator::ByMessageId {
                                     message_id: assistant.id.clone(),
                                 },
-                            block_index: rustx::message::types::ContentBlockIndex::new(
+                            block_index: rustx_transcript::message::types::ContentBlockIndex::new(
                                 u32::try_from(index).unwrap(),
                             ),
                         },
@@ -942,9 +950,9 @@ max_output_tokens = { mode = "limit", tokens = 333 }"#,
         .call(Method::AgentTraceLocateTool {
             target: reopened.target(),
             agent_id: agent_id.clone(),
-            locator: rustx::runtime_client::trace::TraceToolLocator {
-                occurrence: rustx::observation::tool::RuntimeClientToolOccurrence {
-                    locator: rustx::observation::content::CanonicalContentLocator::ByMessageId {
+            locator: rustx::session_view::trace::TraceToolLocator {
+                occurrence: rustx::observation::tool::ViewToolOccurrence {
+                    locator: rustx_observation::content::CanonicalContentLocator::ByMessageId {
                         message_id: request
                             .request
                             .as_ref()
@@ -955,7 +963,7 @@ max_output_tokens = { mode = "limit", tokens = 333 }"#,
                                 "the native fixture request has its bounded provisional identity",
                             ),
                     },
-                    block_index: rustx::message::types::ContentBlockIndex::new(0),
+                    block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
                 },
                 call_id: root_locator.call_id.clone(),
                 tool_id: root_locator.tool_id.clone(),
@@ -1371,16 +1379,16 @@ async fn running_child_inspection_is_execution_independent() {
                 assert!(
                     snapshot.messages.iter().any(|message| matches!(
                         message,
-                        rustx::message::types::MessageBlock::User(user)
+                        rustx_transcript::message::types::MessageBlock::User(user)
                             if user.content.iter().any(|block| matches!(
                                 block,
-                                rustx::message::types::UserContentBlock::Text(text)
+                                rustx_transcript::message::types::UserContentBlock::Text(text)
                                     if text.text.contains("hard parent death gate")
                             ))
                     )),
                     "the running inspector reads the child's own user message"
                 );
-                inspector.assert_read_only().await;
+                LiveInspector::assert_read_only(&socket).await;
                 Some((inspector, socket))
             }
             RunningChildInspection::EndpointUnavailable => {
@@ -1427,11 +1435,11 @@ async fn running_child_inspection_is_execution_independent() {
                 .messages
                 .iter()
                 .filter(|message| match message {
-                    rustx::message::types::MessageBlock::User(user) => {
+                    rustx_transcript::message::types::MessageBlock::User(user) => {
                         user.content.iter().any(|block| {
                             matches!(
                                 block,
-                                rustx::message::types::UserContentBlock::Text(text)
+                                rustx_transcript::message::types::UserContentBlock::Text(text)
                                     if text.text.contains("CHILD-ANSWER")
                             )
                         })
@@ -1475,8 +1483,8 @@ async fn running_child_inspection_is_execution_independent() {
                 } else {
                     snapshot.attempt.as_ref().is_some_and(|attempt|
                         attempt.attempt_id.as_ref() == Some(&preceding_attempt) && matches!(attempt.phase,
-                            rustx::runtime_client::snapshot::RuntimeClientAttemptPhase::Settled {
-                                outcome: rustx::runtime_client::event::RuntimeClientOutcome::Completed { .. }
+                            rustx::session_view::snapshot::ViewAttemptPhase::Settled {
+                                outcome: rustx::session_view::event::ViewOutcome::Completed { .. }
                             }))
                 };
                 if ready { break; }
@@ -1507,9 +1515,10 @@ async fn running_child_inspection_is_execution_independent() {
                 let view = parent.next_view().await;
                 if view.snapshot.attempt.as_ref().is_some_and(|attempt| {
                     attempt.attempt_id.as_ref() == Some(&final_attempt)
-                        && matches!(attempt.phase,
-                            rustx::runtime_client::RuntimeClientAttemptPhase::Settled {
-                                outcome: rustx::runtime_client::RuntimeClientOutcome::Completed { .. }
+                        && matches!(
+                            attempt.phase,
+                            rustx::session_view::ViewAttemptPhase::Settled {
+                                outcome: rustx::session_view::ViewOutcome::Completed { .. }
                             }
                         )
                 }) {
@@ -1529,8 +1538,8 @@ async fn running_child_inspection_is_execution_independent() {
         let parent_attempt_completed = final_snapshot.attempt.as_ref().is_some_and(|attempt| {
             matches!(
                 &attempt.phase,
-                rustx::runtime_client::snapshot::RuntimeClientAttemptPhase::Settled {
-                    outcome: rustx::runtime_client::event::RuntimeClientOutcome::Completed { .. }
+                rustx::session_view::snapshot::ViewAttemptPhase::Settled {
+                    outcome: rustx::session_view::event::ViewOutcome::Completed { .. }
                 }
             )
         });
@@ -1562,11 +1571,11 @@ async fn running_child_inspection_is_execution_independent() {
                 .messages
                 .iter()
                 .filter(|message| match message {
-                    rustx::message::types::MessageBlock::User(user) => {
+                    rustx_transcript::message::types::MessageBlock::User(user) => {
                         user.content.iter().any(|block| {
                             matches!(
                                 block,
-                                rustx::message::types::UserContentBlock::Text(text)
+                                rustx_transcript::message::types::UserContentBlock::Text(text)
                                     if text.text.contains("CHILD-ANSWER")
                             )
                         })
@@ -1743,7 +1752,7 @@ async fn hard_parent_death_recovery(kill_child_without_drain: bool) {
         .unwrap();
     }
 
-    // This is an actual abrupt parent death: no Runtime Client Shutdown and
+    // This is an actual abrupt parent death: no session view Shutdown and
     // no graceful transport EOF are sent before SIGKILL.
     kill(
         Pid::from_raw(i32::try_from(parent_pid).expect("pid fits")),
@@ -1820,13 +1829,14 @@ async fn hard_parent_death_recovery(kill_child_without_drain: bool) {
     );
     assert!(
         !snapshot.messages.iter().any(|message| match message {
-            rustx::message::types::MessageBlock::User(user) => user.content.iter().any(|block| {
-                matches!(
-                    block,
-                    rustx::message::types::UserContentBlock::Text(text)
-                        if text.text.contains("CHILD-ANSWER")
-                )
-            }),
+            rustx_transcript::message::types::MessageBlock::User(user) =>
+                user.content.iter().any(|block| {
+                    matches!(
+                        block,
+                        rustx_transcript::message::types::UserContentBlock::Text(text)
+                            if text.text.contains("CHILD-ANSWER")
+                    )
+                }),
             _ => false,
         }),
         "recovery never fabricates the gated child success"
@@ -1992,14 +2002,12 @@ impl LiveInspector {
 
     async fn call(
         &mut self,
-        build: impl FnOnce(
-            rustx::runtime_client::RequestId,
-        ) -> rustx::runtime_client::RuntimeClientRequest,
-    ) -> rustx::runtime_client::RuntimeClientResponse {
+        build: impl FnOnce(rustx::session_view::RequestId) -> rustx::session_view::InspectionQuery,
+    ) -> rustx::session_view::InspectionReply {
         use tokio::io::AsyncWriteExt;
         let id = self.next_id;
         self.next_id += 1;
-        let request = serde_json::to_string(&build(rustx::runtime_client::RequestId::new(id)))
+        let request = serde_json::to_string(&build(rustx::session_view::RequestId::new(id)))
             .expect("serialize the inspection request");
         tokio::time::timeout(LIVENESS, async {
             self.writer
@@ -2015,7 +2023,7 @@ impl LiveInspector {
                     .expect("the inspection socket answers");
                 let value: serde_json::Value = serde_json::from_str(&record).expect("JSONL record");
                 if value.get("id").is_some() {
-                    let response: rustx::runtime_client::RuntimeClientResponse =
+                    let response: rustx::session_view::InspectionReply =
                         serde_json::from_value(value).expect("inspection response");
                     assert_eq!(response.id.get(), id, "responses correlate");
                     return response;
@@ -2029,16 +2037,11 @@ impl LiveInspector {
     async fn initialize(
         &mut self,
         child: &rustx::runtime::identity::ConversationId,
-    ) -> rustx::runtime_client::RuntimeClientSnapshot {
+    ) -> rustx::session_view::ViewSnapshot {
         let response = self
-            .call(
-                |id| rustx::runtime_client::RuntimeClientRequest::Initialize {
-                    id,
-                    protocol_version: rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION,
-                },
-            )
+            .call(|id| rustx::session_view::InspectionQuery::Identity { id })
             .await;
-        let Some(rustx::runtime_client::RuntimeClientResult::Initialized {
+        let Some(rustx::session_view::InspectionAnswer::Identity {
             conversation_id, ..
         }) = response.result
         else {
@@ -2046,9 +2049,9 @@ impl LiveInspector {
         };
         assert_eq!(&conversation_id, child, "the exact running child");
         let checkpoint = self
-            .call(|id| rustx::runtime_client::RuntimeClientRequest::CheckpointGet { id })
+            .call(|id| rustx::session_view::InspectionQuery::CheckpointGet { id })
             .await;
-        let Some(rustx::runtime_client::RuntimeClientResult::Checkpoint { checkpoint }) =
+        let Some(rustx::session_view::InspectionAnswer::Checkpoint { checkpoint }) =
             checkpoint.result
         else {
             panic!("bounded explicit child checkpoint")
@@ -2056,43 +2059,23 @@ impl LiveInspector {
         checkpoint.snapshot
     }
 
-    async fn assert_read_only(&mut self) {
-        for response in [
-            self.call(
-                |id| rustx::runtime_client::RuntimeClientRequest::CancelCurrentAttempt { id },
-            )
-            .await,
-            self.call(
-                |id| rustx::runtime_client::RuntimeClientRequest::SubmitInbound {
-                    id,
-                    content: vec![rustx::message::types::UserContentBlock::Text(
-                        rustx::message::content::TextBlock {
-                            text: "an inspector must not start a turn".into(),
-                        },
-                    )],
-                },
-            )
-            .await,
+    async fn assert_read_only(socket: &std::path::Path) {
+        use tokio::io::AsyncWriteExt;
+        for query in [
+            serde_json::json!({"method":"cancel_current_attempt","id":1}),
+            serde_json::json!({"method":"submit_inbound","id":2,"content":[{"type":"text","text":"must never run"}]}),
+            serde_json::json!({"method":"detach","id":3}),
         ] {
-            assert!(
-                matches!(
-                    &response.error,
-                    Some(rustx::runtime_client::RuntimeClientError::InvalidState { message })
-                        if message == "conversation inspection is read-only"
-                ),
-                "{response:?}"
-            );
+            let mut peer = Self::connect(socket).await;
+            let mut record = serde_json::to_vec(&query).unwrap();
+            record.push(b'\n');
+            peer.writer.write_all(&record).await.unwrap();
+            assert!(peer.closed().await, "inspection accepted {query}");
         }
     }
-
     async fn detach(&mut self) {
-        let response = self
-            .call(|id| rustx::runtime_client::RuntimeClientRequest::Detach { id })
-            .await;
-        assert_eq!(
-            response.result,
-            Some(rustx::runtime_client::RuntimeClientResult::Detached)
-        );
+        use tokio::io::AsyncWriteExt;
+        self.writer.shutdown().await.unwrap();
     }
 
     async fn closed(&mut self) -> bool {
@@ -2192,18 +2175,19 @@ async fn child_durable_trace_reads_survive_live_to_exit_with_live_cut() {
     let tools_domain = format!("trace.records.{request_seq}.detail.request.tools");
     let messages_domain = format!("trace.records.{request_seq}.detail.request.messages");
 
-    let child_workflow_instance = rustx::runtime::workflow::WorkflowNodeInstance {
-        block: rustx::runtime::workflow::WorkflowBlockInstance {
-            run: rustx::runtime::workflow::WorkflowRunId {
+    let child_workflow_instance = rustx_transcript::runtime::workflow::WorkflowNodeInstance {
+        block: rustx_transcript::runtime::workflow::WorkflowBlockInstance {
+            run: rustx_transcript::runtime::workflow::WorkflowRunId {
                 conversation_id: live_agent.child_conversation_id.clone(),
                 invocation: 1,
-                origin: rustx::runtime::workflow::WorkflowRunOrigin::Tool {
+                origin: rustx_transcript::runtime::workflow::WorkflowRunOrigin::Tool {
                     occurrence: None,
                     attempt_id: rustx::runtime::identity::AttemptId::new("absent-workflow"),
                 },
             },
-            definition: rustx::runtime::workflow::WorkflowDefinitionPath {
-                workflow_id: rustx::runtime::workflow::WorkflowId::parse("absent").unwrap(),
+            definition: rustx_transcript::runtime::workflow::WorkflowDefinitionPath {
+                workflow_id: rustx_transcript::runtime::workflow::WorkflowId::parse("absent")
+                    .unwrap(),
                 blocks: Vec::new(),
             },
             invocations: vec![0],
@@ -2236,7 +2220,7 @@ async fn child_durable_trace_reads_survive_live_to_exit_with_live_cut() {
         .find(|reference| {
             !matches!(
                 reference.source,
-                rustx::observation::content::ContentSource::LivePublicationPrefix { .. }
+                rustx_observation::content::ContentSource::LivePublicationPrefix { .. }
             )
         })
         .cloned();
@@ -2265,7 +2249,7 @@ async fn child_durable_trace_reads_survive_live_to_exit_with_live_cut() {
                 .find(|reference| {
                     !matches!(
                         reference.source,
-                        rustx::observation::content::ContentSource::LivePublicationPrefix { .. }
+                        rustx_observation::content::ContentSource::LivePublicationPrefix { .. }
                     )
                 })
                 .cloned();
@@ -2327,21 +2311,21 @@ async fn child_durable_trace_reads_survive_live_to_exit_with_live_cut() {
             .find(|reference| {
                 !matches!(
                     reference.source,
-                    rustx::observation::content::ContentSource::LivePublicationPrefix { .. }
+                    rustx_observation::content::ContentSource::LivePublicationPrefix { .. }
                 )
             })
             .cloned()
-            .unwrap_or_else(|| rustx::observation::content::ContentRef {
+            .unwrap_or_else(|| rustx_observation::content::ContentRef {
                 conversation_id: live_agent.child_conversation_id.clone(),
-                source: rustx::observation::content::ContentSource::CanonicalMessageBlock {
-                    component: rustx::observation::content::CanonicalContentComponent::Payload,
+                source: rustx_observation::content::ContentSource::CanonicalMessageBlock {
+                    component: rustx_observation::content::CanonicalContentComponent::Payload,
                     locator:
-                        rustx::observation::content::CanonicalContentLocator::ByLedgerPosition {
+                        rustx_observation::content::CanonicalContentLocator::ByLedgerPosition {
                             position: 1,
                         },
-                    block_index: rustx::message::types::ContentBlockIndex::new(0),
+                    block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
                 },
-                representation: rustx::observation::content::ContentRepresentation::Utf8Text,
+                representation: rustx_observation::content::ContentRepresentation::Utf8Text,
                 content_revision: 1,
                 readable_end: 1,
             })

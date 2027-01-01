@@ -1,18 +1,18 @@
 import { useState } from 'react';
 import { viewSourcesKey } from '../../../../protocol/app-server/content-identity';
 import { domainItems } from '../../../../protocol/app-server/domain-observation';
-import type { RuntimeClientAgent } from '../../../../protocol/app-server/v108';
+import type { ViewAgent } from '../../../../protocol/app-server/v109';
 import type { AppServerClient } from '../../client/app-server';
 import { useClientSelector } from '../../client/selectors';
 
 interface CatalogPage {
   offset: number;
-  agents: RuntimeClientAgent[];
+  agents: ViewAgent[];
   next?: number;
 }
 
 /** The checkpoint owns the first window. Retain at most one continuation. */
-export function useAgentCatalog(client: AppServerClient, sessionId: string | undefined, owner: string, head: RuntimeClientAgent[], request: { current?: AbortController }) {
+export function useAgentCatalog(client: AppServerClient, sessionId: string | undefined, owner: string, head: ViewAgent[], request: { current?: AbortController }) {
   const collection = useClientSelector(client, state => sessionId ? state.views[sessionId]?.checkpoint?.read_cut.collection_cuts.agents : undefined);
   const total = collection?.total ?? 0;
   const key = JSON.stringify([owner, collection?.generation, total]);
@@ -42,7 +42,7 @@ export function useAgentCatalog(client: AppServerClient, sessionId: string | und
         || result.total !== String(total) || !result.items.length || end > total
         || result.items.some((item, index) => item.offset !== String(offset + index))
         || (end < total ? result.next_offset !== String(end) : result.next_offset != null)) throw Error('Invalid agent page');
-      const agents = await domainItems<RuntimeClientAgent>(result, client.reads.domainReader(target, current));
+      const agents = await domainItems<ViewAgent>(result, client.reads.domainReader(target, current));
       if (agents.some((agent, index) => !agent.agent_id || agent.agent_id !== result.items[index]?.identity)) throw Error('Invalid agent identity');
       if (current()) setRead({ key, page: { agents, offset, next: end < total ? end : undefined }, status: 'ready' });
     } catch {

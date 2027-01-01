@@ -19,12 +19,12 @@ use rmcp::model::ProtocolVersion;
 use rmcp::service::{RoleClient, RunningService};
 
 use crate::mcp_oauth::McpAuth;
-use crate::runtime::cancellation::CancellationSignal;
 use crate::runtime::identity::McpServerId;
 use crate::tools::workspace::Workspace;
 #[cfg(any(test, feature = "test-support"))]
 use rustx_process_supervisor::interactive_process::InteractiveProcessSpec;
 use rustx_process_supervisor::interactive_process::SupervisedInteractiveProcess;
+use rustx_transcript::runtime::cancellation::CancellationSignal;
 
 use super::handler::McpClientHandler;
 use super::invalidation::McpInvalidationState;
@@ -231,8 +231,8 @@ impl McpServerRuntime {
     #[allow(clippy::too_many_lines)]
     pub(crate) async fn connect_owned(request: OwnedConnect<'_>) -> Result<Arc<Self>, McpError> {
         #[cfg(test)]
-        crate::local_runtime::static_effects::observe(
-            crate::local_runtime::static_effects::Effect::Connect,
+        rustx_transcript::static_effects::observe(
+            rustx_transcript::static_effects::Effect::Connect,
         );
         if request.binding.paused {
             return Err(McpError::Configuration("MCP service paused".into()));
@@ -273,7 +273,9 @@ impl McpServerRuntime {
         if cancellation.is_cancelled() {
             return Err(cancelled_before_ownership());
         }
-        if binding.policy.execution != crate::tools::types::ToolExecutionPolicy::ForegroundOnly {
+        if binding.policy.execution
+            != rustx_transcript::tools::types::ToolExecutionPolicy::ForegroundOnly
+        {
             return Err(McpError::Configuration(format!(
                 "source {server_id}: MCP requires foreground execution; remove the obsolete background policy"
             )));
@@ -601,7 +603,7 @@ impl McpServerRuntime {
                 // this connection generation.
                 let workspace_plugin = binding.plugin.as_ref().is_some_and(|plugin| {
                     plugin.provenance.reference.source.scope
-                        == crate::plugins::PluginSourceScope::Workspace
+                        == rustx_declarations::plugins::PluginSourceScope::Workspace
                 });
                 let (mut client, ownership) = if workspace_plugin {
                     streamable_http::McpHttpClient::for_workspace_plugin(&endpoint)?
@@ -1054,7 +1056,7 @@ mod tests {
                     endpoint: "https://fixture.invalid/mcp".into(),
                     headers: [("Authorization".into(), "$API_AUTH".into())].into(),
                 },
-                policy: crate::tools::types::ToolInvocationPolicy::default(),
+                policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
                 permissions: None,
                 selection: None,
                 resources: true,
@@ -1079,7 +1081,7 @@ mod tests {
 
     #[tokio::test]
     async fn obsolete_mcp_background_policy_is_refused_before_the_peer_can_start() {
-        use crate::tools::types::{ToolExecutionPolicy, ToolInvocationPolicy};
+        use rustx_transcript::tools::types::{ToolExecutionPolicy, ToolInvocationPolicy};
 
         let root = tempfile::tempdir().unwrap();
         let workspace = Workspace::new(root.path()).unwrap();

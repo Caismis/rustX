@@ -1,6 +1,6 @@
 import { blockCss } from '../../presentation/agent/blockCss';
 import { useContext, useState } from 'react';
-import type { InteractionSettlement, QuestionnaireAnswerEntry, QuestionSpecification, RuntimeClientTranscriptEntry } from '../../../../protocol/app-server/v108';
+import type { InteractionSettlement, QuestionnaireAnswerEntry, QuestionSpecification, ViewTranscriptEntry } from '../../../../protocol/app-server/v109';
 import { useTranslation } from '../../locale/react';
 import { DisclosureRow } from '../../presentation/primitives/DisclosureRow';
 import { IconQuestionOutline14 } from '../../presentation/primitives/icons';
@@ -14,7 +14,7 @@ import { toolCss } from '../../presentation/agent/toolCss';
 import { UserMessage } from '../../presentation/agent/Message';
 import { CopyMessage, MessageTime } from './TurnTail';
 
-type Item = RuntimeClientTranscriptEntry['item'];
+type Item = ViewTranscriptEntry['item'];
 type Requested = Extract<Item, { type: 'interaction_requested' }>;
 type Settled = Extract<Item, { type: 'interaction_settled' }>;
 export function RecordedQuestionReply({ questions, answers, time }: { questions: QuestionSpecification[]; answers: QuestionnaireAnswerEntry[]; time: string }) {

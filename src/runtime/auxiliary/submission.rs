@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::model::AuxiliaryFingerprint;
 use crate::runtime::identity::{ConversationId, MessageId};
+use rustx_model::auxiliary::AuxiliaryFingerprint;
 
 /// Finite admission/read failures, independent of model and consumer outcomes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -165,7 +165,7 @@ const SCOPE_LIMIT: usize = 128;
 const RETIRED_SCOPE_LIMIT: usize = 128;
 #[derive(Clone)]
 struct ScopeBinding {
-    id: crate::model::AuxiliaryAttribution,
+    id: rustx_model::auxiliary::AuxiliaryAttribution,
     conversation: ConversationId,
     correlation: CorrelationId,
 }
@@ -179,14 +179,14 @@ fn registry() -> &'static Mutex<ScopeRegistry> {
     SCOPES.get_or_init(Mutex::default)
 }
 pub(crate) enum ScopeEvidence {
-    Pending(crate::model::AuxiliaryAttribution),
+    Pending(rustx_model::auxiliary::AuxiliaryAttribution),
     Closed,
     Unknown,
 }
 pub(crate) fn scope_evidence(
     conversation: &ConversationId,
     correlation: &CorrelationId,
-    scope: Option<&crate::model::AuxiliaryAttribution>,
+    scope: Option<&rustx_model::auxiliary::AuxiliaryAttribution>,
 ) -> ScopeEvidence {
     let registry = registry().lock().expect("submission scope evidence");
     let matches = |binding: &&ScopeBinding| {
@@ -230,8 +230,11 @@ impl SubmissionPermit {
         correlation: CorrelationId,
     ) -> Result<Self, String> {
         let binding = ScopeBinding {
-            id: crate::model::AuxiliaryAttribution::new(format!("scope_{}", uuid::Uuid::now_v7()))
-                .expect("bounded native scope"),
+            id: rustx_model::auxiliary::AuxiliaryAttribution::new(format!(
+                "scope_{}",
+                uuid::Uuid::now_v7()
+            ))
+            .expect("bounded native scope"),
             conversation,
             correlation,
         };
@@ -256,7 +259,7 @@ impl SubmissionPermit {
         )
         .unwrap()
     }
-    pub(crate) fn id(&self) -> crate::model::AuxiliaryAttribution {
+    pub(crate) fn id(&self) -> rustx_model::auxiliary::AuxiliaryAttribution {
         self.0.binding.id.clone()
     }
     pub(crate) fn bind_authority(&self, authority: Arc<Mutex<bool>>) {

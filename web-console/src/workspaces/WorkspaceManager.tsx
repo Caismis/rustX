@@ -1,3 +1,4 @@
+import { randomUuid } from '../../../protocol/app-server/random';
 import { createContext, useRef, useState } from 'react';
 import { CatalogHeader } from '../presentation/catalog/CatalogHeader';
 import { Button } from '@/components/ui/button';
@@ -224,7 +225,7 @@ export function WorkspaceManager({
     });
   const create = () =>
     submit({
-      operationId: crypto.randomUUID(),
+      operationId: randomUuid(),
       displayName: name.trim(),
       ...(parent && { parent }),
       ...(!blank && row && inspection ? { sourceId: row.id, revision: inspection.revision } : {}),

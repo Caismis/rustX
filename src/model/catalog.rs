@@ -50,13 +50,17 @@ use std::sync::Arc;
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::model::invocation::{
-    ModelSelection, RequestParams, RequestParamsLayer, analyze_selection,
-    validate_request_params_layer, validate_request_params_numbers,
-};
-use crate::model::types::ModelProtocol;
-pub use rustx_types::model::catalog::{
+use rustx_declarations::model::catalog::{
     ModelCatalogError, ModelId, ModelProfileId, ModelRef, ProviderId,
+};
+use rustx_declarations::model::protocol::ModelProtocol;
+use {
+    crate::model::invocation::analyze_selection,
+    rustx_declarations::model::request_params::{
+        RequestParams, RequestParamsLayer, validate_request_params_numbers,
+    },
+    rustx_declarations::model::session::ModelSelection,
+    rustx_host::request::validate_request_params_layer,
 };
 
 /// The declared source of one provider credential.
@@ -78,24 +82,28 @@ impl CredentialSource {
     ///
     /// # Errors
     ///
-    /// Returns [`ModelCatalogError::InvalidCredentialSource`] for an empty
+    /// Returns [`rustx_declarations::model::catalog::ModelCatalogError::InvalidCredentialSource`] for an empty
     /// value or a malformed environment-variable name.
     pub fn parse(value: &str, provider: &ProviderId) -> Result<Self, ModelCatalogError> {
         if value.is_empty() {
-            return Err(ModelCatalogError::InvalidCredentialSource {
-                provider: provider.clone(),
-                detail: "the api_key source must not be empty".to_owned(),
-            });
+            return Err(
+                rustx_declarations::model::catalog::ModelCatalogError::InvalidCredentialSource {
+                    provider: provider.clone(),
+                    detail: "the api_key source must not be empty".to_owned(),
+                },
+            );
         }
         let Some(name) = value.strip_prefix('$') else {
             return Ok(Self::Literal(value.to_owned()));
         };
         let valid = crate::credentials::valid_environment_name(name);
         if !valid {
-            return Err(ModelCatalogError::InvalidCredentialSource {
-                provider: provider.clone(),
-                detail: "expected a valid $ENV_VAR credential reference".into(),
-            });
+            return Err(
+                rustx_declarations::model::catalog::ModelCatalogError::InvalidCredentialSource {
+                    provider: provider.clone(),
+                    detail: "expected a valid $ENV_VAR credential reference".into(),
+                },
+            );
         }
         Ok(Self::Environment(name.to_owned()))
     }
@@ -135,13 +143,17 @@ impl Serialize for CredentialSource {
 impl<'de> Deserialize<'de> for CredentialSource {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = String::deserialize(deserializer)?;
-        Self::parse(&raw, &ProviderId::new("configured")).map_err(serde::de::Error::custom)
+        Self::parse(
+            &raw,
+            &rustx_declarations::model::catalog::ProviderId::new("configured"),
+        )
+        .map_err(serde::de::Error::custom)
     }
 }
 
 /// The redacted client-facing description of a credential source.
 ///
-/// This is safe to place in Runtime Client results: it carries the source
+/// This is safe to place in session view results: it carries the source
 /// *kind* and, for an environment reference, the variable *name*. It never
 /// carries a credential value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -196,10 +208,7 @@ impl fmt::Display for ResolvedCredential {
     }
 }
 
-pub use rustx_types::model::capabilities::{
-    ChatMaxTokensField, ChatReasoningReplay, ChatStreamUsage, ChatToolProtocol, Modality,
-    ModelCapabilities, ModelCompat, ResponsesStorageMode,
-};
+use rustx_model::capabilities::{ModelCapabilities, ModelCompat};
 
 impl From<crate::model::authoring::Compat> for ModelCompat {
     fn from(document: crate::model::authoring::Compat) -> Self {
@@ -381,15 +390,17 @@ impl ModelCatalog {
     ///
     /// # Errors
     ///
-    /// Returns [`ModelCatalogError::Syntax`] for malformed TOML (including
+    /// Returns [`rustx_declarations::model::catalog::ModelCatalogError::Syntax`] for malformed TOML (including
     /// unknown fields and duplicate provider identities) and a specific
     /// validation error otherwise.
     pub fn from_toml_slice(bytes: &[u8]) -> Result<Self, ModelCatalogError> {
-        let document: super::authoring::Catalog = crate::toml_authoring::parse(bytes)
-            .map_err(|detail| ModelCatalogError::Syntax { detail })?;
+        let document: super::authoring::Catalog =
+            crate::toml_authoring::parse(bytes).map_err(|detail| {
+                rustx_declarations::model::catalog::ModelCatalogError::Syntax { detail }
+            })?;
         let catalog = Self::from_authoring(document)?;
         if catalog.models.is_empty() {
-            return Err(ModelCatalogError::EmptyCatalog);
+            return Err(rustx_declarations::model::catalog::ModelCatalogError::EmptyCatalog);
         }
         Ok(catalog)
     }
@@ -422,7 +433,7 @@ impl ModelCatalog {
     pub fn from_document(document: ModelCatalogDocument) -> Result<Self, ModelCatalogError> {
         let catalog = Self::from_document_with_choices(document, |_| true)?;
         if catalog.models.is_empty() {
-            return Err(ModelCatalogError::EmptyCatalog);
+            return Err(rustx_declarations::model::catalog::ModelCatalogError::EmptyCatalog);
         }
         Ok(catalog)
     }
@@ -462,13 +473,14 @@ impl ModelCatalog {
     pub fn validate_entries(document: ModelCatalogDocument) -> Result<(), ModelCatalogError> {
         let mut protocols = BTreeMap::new();
         for (raw_id, provider) in document.providers {
-            let id = ProviderId::parse(raw_id)?;
+            let id = rustx_declarations::model::catalog::ProviderId::parse(raw_id)?;
             let definition = validate_provider(&id, provider)?;
             protocols.insert(id, definition.protocol);
         }
         for (name, model) in document.models {
-            let reference = ModelRef::parse(&name)?;
-            let provider = ProviderId::parse(model.provider.clone())?;
+            let reference = rustx_declarations::model::catalog::ModelRef::parse(&name)?;
+            let provider =
+                rustx_declarations::model::catalog::ProviderId::parse(model.provider.clone())?;
             validate_model_fields(&reference, &model, protocols.get(&provider).copied())?;
         }
         Ok(())
@@ -479,17 +491,22 @@ impl ModelCatalog {
     ) -> Result<CatalogEntries, ModelCatalogError> {
         let mut providers = BTreeMap::new();
         for (raw_id, provider) in document.providers {
-            let id = ProviderId::parse(raw_id)?;
+            let id = rustx_declarations::model::catalog::ProviderId::parse(raw_id)?;
             let definition = validate_provider(&id, provider)?;
             providers.insert(id, definition);
         }
         let mut models = BTreeMap::new();
         for (name, document) in document.models {
-            let reference = ModelRef::parse(&name)?;
-            let provider = ProviderId::parse(document.provider.clone())?;
+            let reference = rustx_declarations::model::catalog::ModelRef::parse(&name)?;
+            let provider =
+                rustx_declarations::model::catalog::ProviderId::parse(document.provider.clone())?;
             let protocol = providers
                 .get(&provider)
-                .ok_or(ModelCatalogError::UnknownProvider { provider })?
+                .ok_or(
+                    rustx_declarations::model::catalog::ModelCatalogError::UnknownProvider {
+                        provider,
+                    },
+                )?
                 .protocol;
             models.insert(
                 reference.clone(),
@@ -508,14 +525,14 @@ impl ModelCatalog {
     ///
     /// # Errors
     ///
-    /// Returns [`ModelCatalogError::UnknownProvider`] or
-    /// [`ModelCatalogError::UnknownModel`].
+    /// Returns [`rustx_declarations::model::catalog::ModelCatalogError::UnknownProvider`] or
+    /// [`rustx_declarations::model::catalog::ModelCatalogError::UnknownModel`].
     pub fn model(&self, reference: &ModelRef) -> Result<&Arc<ModelDefinition>, ModelCatalogError> {
-        self.models
-            .get(reference)
-            .ok_or_else(|| ModelCatalogError::UnknownModel {
+        self.models.get(reference).ok_or_else(|| {
+            rustx_declarations::model::catalog::ModelCatalogError::UnknownModel {
                 model: reference.clone(),
-            })
+            }
+        })
     }
 
     pub(crate) fn same_invocation(
@@ -623,7 +640,7 @@ impl ResolvedProvider {
                     .var(name)
                     .filter(|value| !value.is_empty())
                     .map(ResolvedCredential::new)
-                    .ok_or_else(|| ModelCatalogError::MissingEnvironmentCredential {
+                    .ok_or_else(|| rustx_declarations::model::catalog::ModelCatalogError::MissingEnvironmentCredential {
                         provider: self.id.clone(),
                         variable: name.clone(),
                     }),
@@ -683,21 +700,21 @@ impl ResolvedModelCatalog {
     ///
     /// # Errors
     ///
-    /// Returns [`ModelCatalogError::UnknownProvider`].
+    /// Returns [`rustx_declarations::model::catalog::ModelCatalogError::UnknownProvider`].
     pub fn provider(&self, id: &ProviderId) -> Result<&ResolvedProvider, ModelCatalogError> {
-        self.providers
-            .get(id)
-            .ok_or_else(|| ModelCatalogError::UnknownProvider {
+        self.providers.get(id).ok_or_else(|| {
+            rustx_declarations::model::catalog::ModelCatalogError::UnknownProvider {
                 provider: id.clone(),
-            })
+            }
+        })
     }
 
     /// Resolves one model reference to its provider binding and definition.
     ///
     /// # Errors
     ///
-    /// Returns [`ModelCatalogError::UnknownProvider`] or
-    /// [`ModelCatalogError::UnknownModel`].
+    /// Returns [`rustx_declarations::model::catalog::ModelCatalogError::UnknownProvider`] or
+    /// [`rustx_declarations::model::catalog::ModelCatalogError::UnknownModel`].
     pub fn binding(
         &self,
         reference: &ModelRef,
@@ -889,10 +906,12 @@ fn validate_base_url(provider: &ProviderId, base_url: &str) -> Result<(), ModelC
             && !url.cannot_be_a_base()
     });
     if !valid {
-        return Err(ModelCatalogError::InvalidBaseUrl {
-            provider: provider.clone(),
-            base_url: base_url.to_owned(),
-        });
+        return Err(
+            rustx_declarations::model::catalog::ModelCatalogError::InvalidBaseUrl {
+                provider: provider.clone(),
+                base_url: base_url.to_owned(),
+            },
+        );
     }
     Ok(())
 }
@@ -902,39 +921,48 @@ fn validate_model_fields(
     document: &ModelDocument,
     protocol: Option<ModelProtocol>,
 ) -> Result<ValidatedProfiles, ModelCatalogError> {
-    ModelId::parse(document.id.clone())?;
+    rustx_declarations::model::catalog::ModelId::parse(document.id.clone())?;
     let reference = reference.clone();
 
     if document.context_window == 0 || document.max_output_tokens == 0 {
-        return Err(ModelCatalogError::InvalidLimits {
-            model: reference,
-            detail: "context_window and max_output_tokens must both be positive".to_owned(),
-        });
+        return Err(
+            rustx_declarations::model::catalog::ModelCatalogError::InvalidLimits {
+                model: reference,
+                detail: "context_window and max_output_tokens must both be positive".to_owned(),
+            },
+        );
     }
     if u64::from(document.max_output_tokens) >= document.context_window {
-        return Err(ModelCatalogError::InvalidLimits {
-            model: reference,
-            detail: format!(
-                "max_output_tokens {} must be smaller than context_window {}",
-                document.max_output_tokens, document.context_window
-            ),
-        });
+        return Err(
+            rustx_declarations::model::catalog::ModelCatalogError::InvalidLimits {
+                model: reference,
+                detail: format!(
+                    "max_output_tokens {} must be smaller than context_window {}",
+                    document.max_output_tokens, document.context_window
+                ),
+            },
+        );
     }
     if document.capabilities.input_modalities.is_empty()
         || document.capabilities.output_modalities.is_empty()
     {
-        return Err(ModelCatalogError::InvalidCapabilities {
-            model: reference,
-            detail:
-                "input_modalities and output_modalities must each declare at least one modality"
-                    .to_owned(),
-        });
+        return Err(
+            rustx_declarations::model::catalog::ModelCatalogError::InvalidCapabilities {
+                model: reference,
+                detail:
+                    "input_modalities and output_modalities must each declare at least one modality"
+                        .to_owned(),
+            },
+        );
     }
     if !document.capabilities.supports_text_conversation() {
-        return Err(ModelCatalogError::InvalidCapabilities {
-            model: reference,
-            detail: "a rustX conversation model must declare text input and text output".to_owned(),
-        });
+        return Err(
+            rustx_declarations::model::catalog::ModelCatalogError::InvalidCapabilities {
+                model: reference,
+                detail: "a rustX conversation model must declare text input and text output"
+                    .to_owned(),
+            },
+        );
     }
 
     if let Some(protocol) = protocol {
@@ -947,14 +975,16 @@ fn validate_model_fields(
     let request_params = document.request_params.as_ref().unwrap_or(&empty_params);
     if let Some(protocol) = protocol {
         validate_request_params_layer(request_params, protocol, RequestParamsLayer::ModelParams)
-            .map_err(|collision| ModelCatalogError::ProtectedKey {
-                model: reference.clone(),
-                key: collision.key,
-                layer: collision.layer,
+            .map_err(|collision| {
+                rustx_declarations::model::catalog::ModelCatalogError::ProtectedKey {
+                    model: reference.clone(),
+                    key: collision.key,
+                    layer: collision.layer,
+                }
             })?;
     }
     validate_request_params_numbers(request_params, RequestParamsLayer::ModelParams).map_err(
-        |inexact| ModelCatalogError::InexactNumber {
+        |inexact| rustx_declarations::model::catalog::ModelCatalogError::InexactNumber {
             model: reference.clone(),
             layer: inexact.layer,
         },
@@ -969,9 +999,9 @@ fn resolve_model(
     protocol: ModelProtocol,
 ) -> Result<ModelDefinition, ModelCatalogError> {
     let (default_profile, profiles) = validate_model_fields(reference, &document, Some(protocol))?;
-    let id = ModelId::parse(document.id)?;
+    let id = rustx_declarations::model::catalog::ModelId::parse(document.id)?;
     Ok(ModelDefinition {
-        provider: ProviderId::parse(document.provider)?,
+        provider: rustx_declarations::model::catalog::ProviderId::parse(document.provider)?,
         id,
         protocol,
         context_window: document.context_window,
@@ -995,10 +1025,11 @@ fn validate_profiles(
     document: &ModelDocument,
     protocol: Option<ModelProtocol>,
 ) -> Result<ValidatedProfiles, ModelCatalogError> {
-    let invalid = |detail: String| ModelCatalogError::InvalidProfiles {
-        model: reference.clone(),
-        detail,
-    };
+    let invalid =
+        |detail: String| rustx_declarations::model::catalog::ModelCatalogError::InvalidProfiles {
+            model: reference.clone(),
+            detail,
+        };
     let Some(declared) = &document.profiles else {
         return match &document.default_profile {
             Some(default) => Err(invalid(format!(
@@ -1047,16 +1078,20 @@ fn validate_profiles(
                 protocol,
                 RequestParamsLayer::ModelProfile,
             )
-            .map_err(|collision| ModelCatalogError::ProtectedKey {
-                model: reference.clone(),
-                key: collision.key,
-                layer: collision.layer,
+            .map_err(|collision| {
+                rustx_declarations::model::catalog::ModelCatalogError::ProtectedKey {
+                    model: reference.clone(),
+                    key: collision.key,
+                    layer: collision.layer,
+                }
             })?;
         }
         validate_request_params_numbers(&profile.request_params, RequestParamsLayer::ModelProfile)
-            .map_err(|inexact| ModelCatalogError::InexactNumber {
-                model: reference.clone(),
-                layer: inexact.layer,
+            .map_err(|inexact| {
+                rustx_declarations::model::catalog::ModelCatalogError::InexactNumber {
+                    model: reference.clone(),
+                    layer: inexact.layer,
+                }
             })?;
         profiles.insert(
             id.clone(),
@@ -1077,9 +1112,11 @@ fn validate_reasoning_profile_order(
     let Some(order) = &document.reasoning_profile_order else {
         return Ok(());
     };
-    let invalid = |detail| ModelCatalogError::InvalidReasoningProfileOrder {
-        model: reference.clone(),
-        detail,
+    let invalid = |detail| {
+        rustx_declarations::model::catalog::ModelCatalogError::InvalidReasoningProfileOrder {
+            model: reference.clone(),
+            detail,
+        }
     };
     if order.is_empty() || profiles.is_empty() {
         return Err(invalid(
@@ -1088,7 +1125,7 @@ fn validate_reasoning_profile_order(
     }
     let mut seen = BTreeSet::new();
     for id in order {
-        ModelProfileId::parse(id.as_str())?;
+        rustx_declarations::model::catalog::ModelProfileId::parse(id.as_str())?;
         if !profiles.contains_key(id) {
             return Err(invalid(format!(
                 "reasoning_profile_order names unknown Profile {:?}; use only this Model's Profiles",
@@ -1105,7 +1142,7 @@ fn validate_reasoning_profile_order(
     let missing: Vec<_> = profiles
         .keys()
         .filter(|id| !seen.contains(id))
-        .map(ModelProfileId::as_str)
+        .map(rustx_declarations::model::catalog::ModelProfileId::as_str)
         .collect();
     if !missing.is_empty() {
         return Err(invalid(format!(
@@ -1150,10 +1187,12 @@ fn validate_compat(
         | ModelProtocol::AnthropicMessages => None,
     };
     if let Some(detail) = invalid_detail {
-        return Err(ModelCatalogError::InvalidCompat {
-            model: reference.clone(),
-            detail,
-        });
+        return Err(
+            rustx_declarations::model::catalog::ModelCatalogError::InvalidCompat {
+                model: reference.clone(),
+                detail,
+            },
+        );
     }
     Ok(())
 }
@@ -1339,7 +1378,7 @@ impl Serialize for ModelCatalogReadView<'_> {
     }
 }
 
-/// The safe public catalog view served to Runtime Clients.
+/// The safe public catalog view served to session views.
 ///
 /// A client selects a model and a Model Profile from this view; it never
 /// reads `rustx.toml` itself and never sees a credential, an adapter, or a
@@ -1417,13 +1456,15 @@ mod tests {
         })
     }
     fn catalog(value: Value) -> Result<ModelCatalog, ModelCatalogError> {
-        let doc = serde_json::from_value(value).map_err(|e| ModelCatalogError::Syntax {
-            detail: e.to_string(),
+        let doc = serde_json::from_value(value).map_err(|e| {
+            rustx_declarations::model::catalog::ModelCatalogError::Syntax {
+                detail: e.to_string(),
+            }
         })?;
         ModelCatalog::from_document(doc)
     }
     fn selected() -> ModelRef {
-        ModelRef::parse("chosen").unwrap()
+        rustx_declarations::model::catalog::ModelRef::parse("chosen").unwrap()
     }
     fn registry(value: Value) -> crate::model::invocation::ModelBindingRegistry {
         crate::model::invocation::ModelBindingRegistry::new(
@@ -1497,11 +1538,13 @@ mod tests {
                     .unwrap(),
             )
             .unwrap(),
-            crate::model::session::SessionModelConfig::of(ModelRef::parse("model-001").unwrap()),
+            crate::model::session::SessionModelConfig::of(
+                rustx_declarations::model::catalog::ModelRef::parse("model-001").unwrap(),
+            ),
         )
         .unwrap();
-        let source = crate::runtime_client::domain::DomainSource::Catalog(Arc::new(
-            crate::runtime_client::domain::SourceValue::new(Arc::new(
+        let source = crate::session_view::domain::DomainSource::Catalog(Arc::new(
+            crate::session_view::domain::SourceValue::new(Arc::new(
                 state.read_source().catalog_source(),
             )),
         ));
@@ -1532,7 +1575,7 @@ mod tests {
             assert_eq!(page.total, 73);
             assert_eq!(page.next_offset, next);
             assert_eq!(page.items.first().unwrap().offset, offset);
-            assert!(rustx_types::observation::bounded::bounded_bytes(&page, 786_432).is_some());
+            assert!(rustx_observation::bounded::bounded_bytes(&page, 786_432).is_some());
             if offset == 0 {
                 assert!(page.items[0].deferred);
                 assert!(page.items[1].value.is_some());
@@ -1574,8 +1617,10 @@ mod tests {
             "wire/model"
         );
         assert!(matches!(
-            catalog.model(&ModelRef::parse("openai/wire/model").unwrap()),
-            Err(ModelCatalogError::UnknownModel { .. })
+            catalog.model(
+                &rustx_declarations::model::catalog::ModelRef::parse("openai/wire/model").unwrap()
+            ),
+            Err(rustx_declarations::model::catalog::ModelCatalogError::UnknownModel { .. })
         ));
     }
     #[test]
@@ -1588,14 +1633,14 @@ mod tests {
                 .remove(field);
             assert!(matches!(
                 catalog(value),
-                Err(ModelCatalogError::Syntax { .. })
+                Err(rustx_declarations::model::catalog::ModelCatalogError::Syntax { .. })
             ));
         }
         let mut value = document();
         value["models"]["chosen"]["protocol"] = "openai_responses".into();
         assert!(matches!(
             catalog(value),
-            Err(ModelCatalogError::Syntax { .. })
+            Err(rustx_declarations::model::catalog::ModelCatalogError::Syntax { .. })
         ));
         for pointer in [
             "/providers/p",
@@ -1610,7 +1655,10 @@ mod tests {
         let mut value = document();
         value["providers"]["p"]["models"] = json!([]);
         assert!(
-            matches!(catalog(value), Err(ModelCatalogError::Syntax { .. })),
+            matches!(
+                catalog(value),
+                Err(rustx_declarations::model::catalog::ModelCatalogError::Syntax { .. })
+            ),
             "Providers cannot contain Models"
         );
     }
@@ -1651,7 +1699,9 @@ mod tests {
             assert!(
                 matches!(
                     catalog(value),
-                    Err(ModelCatalogError::InvalidBaseUrl { .. })
+                    Err(
+                        rustx_declarations::model::catalog::ModelCatalogError::InvalidBaseUrl { .. }
+                    )
                 ),
                 "{url}"
             );
@@ -1669,7 +1719,7 @@ mod tests {
             .remove("provider");
         assert!(matches!(
             catalog(value),
-            Err(ModelCatalogError::Syntax { .. })
+            Err(rustx_declarations::model::catalog::ModelCatalogError::Syntax { .. })
         ));
     }
     #[test]
@@ -1679,13 +1729,13 @@ mod tests {
             .resolve(&MapCredentialEnvironment::default())
             .unwrap();
         let error = empty
-            .provider(&ProviderId::new("p"))
+            .provider(&rustx_declarations::model::catalog::ProviderId::new("p"))
             .unwrap()
             .credential()
             .unwrap_err();
         assert!(matches!(
             error,
-            ModelCatalogError::MissingEnvironmentCredential { .. }
+            rustx_declarations::model::catalog::ModelCatalogError::MissingEnvironmentCredential { .. }
         ));
         assert!(error.to_string().contains("RUSTX_KEY"));
         let resolved = catalog
@@ -1694,7 +1744,9 @@ mod tests {
                 "sk-do-not-print".into(),
             )]))
             .unwrap();
-        let provider = resolved.provider(&ProviderId::new("p")).unwrap();
+        let provider = resolved
+            .provider(&rustx_declarations::model::catalog::ProviderId::new("p"))
+            .unwrap();
         assert_eq!(provider.credential().unwrap().expose(), "sk-do-not-print");
         assert_eq!(
             provider.credential_source(),
@@ -1717,7 +1769,7 @@ mod tests {
         value["providers"]["p"]["protocol"] = "guessed".into();
         assert!(matches!(
             catalog(value),
-            Err(ModelCatalogError::Syntax { .. })
+            Err(rustx_declarations::model::catalog::ModelCatalogError::Syntax { .. })
         ));
         for (window, output) in [(0, 100), (100, 0), (100, 101)] {
             let mut value = document();
@@ -1736,24 +1788,26 @@ mod tests {
             value["models"]["chosen"]["capabilities"] = capabilities;
             assert!(matches!(
                 catalog(value),
-                Err(ModelCatalogError::InvalidCapabilities { .. })
+                Err(
+                    rustx_declarations::model::catalog::ModelCatalogError::InvalidCapabilities { .. }
+                )
             ));
         }
     }
     #[test]
     fn model_references_are_independent_names_with_nonempty_segments() {
         for name in ["chosen", "a/b", "a/b/c"] {
-            assert!(ModelRef::parse(name).is_ok());
+            assert!(rustx_declarations::model::catalog::ModelRef::parse(name).is_ok());
         }
         for name in ["", "a/", "/b", "a//b", "a/b/", "white space"] {
-            assert!(ModelRef::parse(name).is_err());
+            assert!(rustx_declarations::model::catalog::ModelRef::parse(name).is_err());
         }
         assert!(catalog(document()).unwrap().model(&selected()).is_ok());
         assert!(matches!(
             catalog(document())
                 .unwrap()
-                .model(&ModelRef::parse("missing").unwrap()),
-            Err(ModelCatalogError::UnknownModel { .. })
+                .model(&rustx_declarations::model::catalog::ModelRef::parse("missing").unwrap()),
+            Err(rustx_declarations::model::catalog::ModelCatalogError::UnknownModel { .. })
         ));
     }
     #[test]
@@ -1772,7 +1826,7 @@ mod tests {
     #[test]
     #[allow(clippy::too_many_lines)]
     fn built_in_chat_policy_is_frozen_and_explicit_overrides_win() {
-        use crate::model::invocation::ModelSelection;
+        use rustx_declarations::model::session::ModelSelection;
         let cases = [
             ("https://api.deepseek.com", "deepseek-flash", "max_tokens"),
             (
@@ -1872,10 +1926,16 @@ mod tests {
             );
             assert_eq!(
                 frozen.compat.chat_reasoning_replay,
-                Some(ChatReasoningReplay::ReasoningContent)
+                Some(rustx_model::capabilities::ChatReasoningReplay::ReasoningContent)
             );
-            assert_eq!(frozen.compat.chat_stream_usage, ChatStreamUsage::Supported);
-            assert_eq!(frozen.compat.chat_tool_protocol, ChatToolProtocol::Native);
+            assert_eq!(
+                frozen.compat.chat_stream_usage,
+                rustx_model::capabilities::ChatStreamUsage::Supported
+            );
+            assert_eq!(
+                frozen.compat.chat_tool_protocol,
+                rustx_model::capabilities::ChatToolProtocol::Native
+            );
             let restored: crate::model::frozen::FrozenModelInvocation =
                 serde_json::from_value(serde_json::to_value(&frozen).unwrap()).unwrap();
             assert_eq!(restored.compat, frozen.compat);
@@ -1891,37 +1951,46 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 explicit.compat.chat_max_tokens_field,
-                ChatMaxTokensField::MaxCompletionTokens
+                rustx_model::capabilities::ChatMaxTokensField::MaxCompletionTokens
             );
             assert_eq!(
                 explicit.compat.chat_reasoning_replay,
-                Some(ChatReasoningReplay::Omit)
+                Some(rustx_model::capabilities::ChatReasoningReplay::Omit)
             );
             assert_eq!(
                 explicit.compat.chat_stream_usage,
-                ChatStreamUsage::Unsupported
+                rustx_model::capabilities::ChatStreamUsage::Unsupported
             );
             assert_eq!(
                 explicit.compat.chat_tool_protocol,
-                ChatToolProtocol::QwenXml
+                rustx_model::capabilities::ChatToolProtocol::QwenXml
             );
         }
     }
 
     #[test]
     fn responses_storage_defaults_follow_endpoint_and_preserve_overrides() {
-        use crate::model::invocation::ModelSelection;
+        use rustx_declarations::model::session::ModelSelection;
         for (endpoint, expected) in [
-            ("https://api.deepseek.com", ResponsesStorageMode::Stateless),
+            (
+                "https://api.deepseek.com",
+                rustx_model::capabilities::ResponsesStorageMode::Stateless,
+            ),
             (
                 "https://api.deepseek.com/v1/",
-                ResponsesStorageMode::Stateless,
+                rustx_model::capabilities::ResponsesStorageMode::Stateless,
             ),
-            ("https://api.x.ai/v1", ResponsesStorageMode::Stored),
-            ("http://localhost:8000/v1", ResponsesStorageMode::Stored),
+            (
+                "https://api.x.ai/v1",
+                rustx_model::capabilities::ResponsesStorageMode::Stored,
+            ),
+            (
+                "http://localhost:8000/v1",
+                rustx_model::capabilities::ResponsesStorageMode::Stored,
+            ),
             (
                 "https://api.deepseek.com.evil.example",
-                ResponsesStorageMode::Stored,
+                rustx_model::capabilities::ResponsesStorageMode::Stored,
             ),
         ] {
             let mut value = document();
@@ -1939,8 +2008,14 @@ mod tests {
                 serde_json::from_value(serde_json::to_value(&frozen).unwrap()).unwrap();
             assert_eq!(restored.compat, frozen.compat);
             for (mode, expected) in [
-                ("stored", ResponsesStorageMode::Stored),
-                ("stateless", ResponsesStorageMode::Stateless),
+                (
+                    "stored",
+                    rustx_model::capabilities::ResponsesStorageMode::Stored,
+                ),
+                (
+                    "stateless",
+                    rustx_model::capabilities::ResponsesStorageMode::Stateless,
+                ),
             ] {
                 value["models"]["chosen"]["compat"] = json!({"responsesStorage": mode});
                 let frozen = registry(value.clone())
@@ -1985,7 +2060,12 @@ mod tests {
                 value["providers"]["p"]["protocol"] = protocol.into();
                 value["models"]["chosen"]["compat"] = json!({field:setting});
                 assert!(
-                    matches!(catalog(value), Err(ModelCatalogError::InvalidCompat { .. })),
+                    matches!(
+                        catalog(value),
+                        Err(
+                            rustx_declarations::model::catalog::ModelCatalogError::InvalidCompat { .. }
+                        )
+                    ),
                     "{protocol} {field}"
                 );
             }
@@ -1994,7 +2074,7 @@ mod tests {
         value["models"]["chosen"]["compat"]["responsesStorage"] = "stored".into();
         assert!(matches!(
             catalog(value),
-            Err(ModelCatalogError::InvalidCompat { .. })
+            Err(rustx_declarations::model::catalog::ModelCatalogError::InvalidCompat { .. })
         ));
     }
     #[test]
@@ -2016,11 +2096,17 @@ mod tests {
                 .unwrap()
                 .compat
                 .chat_tool_protocol,
-            ChatToolProtocol::Native
+            rustx_model::capabilities::ChatToolProtocol::Native
         );
         for (name, expected) in [
-            ("native", ChatToolProtocol::Native),
-            ("qwen_xml", ChatToolProtocol::QwenXml),
+            (
+                "native",
+                rustx_model::capabilities::ChatToolProtocol::Native,
+            ),
+            (
+                "qwen_xml",
+                rustx_model::capabilities::ChatToolProtocol::QwenXml,
+            ),
         ] {
             let mut value = document();
             value["models"]["chosen"]["compat"]["chatToolProtocol"] = name.into();
@@ -2056,7 +2142,10 @@ mod tests {
     }
     fn invalid_profiles(value: Value) -> String {
         match catalog(value) {
-            Err(ModelCatalogError::InvalidProfiles { detail, .. }) => detail,
+            Err(rustx_declarations::model::catalog::ModelCatalogError::InvalidProfiles {
+                detail,
+                ..
+            }) => detail,
             other => panic!("expected InvalidProfiles, got {other:?}"),
         }
     }
@@ -2136,7 +2225,7 @@ mod tests {
             let error = catalog(value).unwrap_err();
             assert!(matches!(
                 error,
-                ModelCatalogError::InvalidReasoningProfileOrder { .. }
+                rustx_declarations::model::catalog::ModelCatalogError::InvalidReasoningProfileOrder { .. }
             ));
             assert!(error.to_string().contains(expected), "{error}");
             assert_eq!(
@@ -2152,17 +2241,19 @@ mod tests {
             value["models"]["chosen"]["reasoningProfileOrder"] = order;
             assert!(matches!(
                 catalog(value),
-                Err(ModelCatalogError::InvalidReasoningProfileOrder { .. })
+                Err(rustx_declarations::model::catalog::ModelCatalogError::InvalidReasoningProfileOrder { .. })
             ));
         }
         let mut doc: ModelCatalogDocument = serde_json::from_value(profiled(true)).unwrap();
         doc.models
             .get_mut("chosen")
             .unwrap()
-            .reasoning_profile_order = Some(vec![ModelProfileId::new("bad/id")]);
+            .reasoning_profile_order = Some(vec![
+            rustx_declarations::model::catalog::ModelProfileId::new("bad/id"),
+        ]);
         assert!(matches!(
             ModelCatalog::from_document(doc),
-            Err(ModelCatalogError::InvalidIdentity { .. })
+            Err(rustx_declarations::model::catalog::ModelCatalogError::InvalidIdentity { .. })
         ));
     }
     #[test]
@@ -2192,7 +2283,9 @@ mod tests {
         assert_eq!(
             Value::Object(
                 model
-                    .profile(&ModelProfileId::new("creative"))
+                    .profile(&rustx_declarations::model::catalog::ModelProfileId::new(
+                        "creative"
+                    ))
                     .unwrap()
                     .request_params
                     .clone()
@@ -2201,7 +2294,9 @@ mod tests {
         );
         assert_eq!(
             model
-                .profile(&ModelProfileId::new("precise"))
+                .profile(&rustx_declarations::model::catalog::ModelProfileId::new(
+                    "precise"
+                ))
                 .unwrap()
                 .max_output_tokens,
             Some(40)
@@ -2247,7 +2342,10 @@ mod tests {
             let mut value = profiled(false);
             value["models"]["chosen"]["profiles"][name] = json!({});
             assert!(
-                matches!(catalog(value), Err(ModelCatalogError::Syntax { .. })),
+                matches!(
+                    catalog(value),
+                    Err(rustx_declarations::model::catalog::ModelCatalogError::Syntax { .. })
+                ),
                 "{name:?}"
             );
         }
@@ -2256,7 +2354,7 @@ mod tests {
             json!({"defaultProfile":"off","profiles":{"off":{"enabled":false}}});
         assert!(matches!(
             catalog(value),
-            Err(ModelCatalogError::Syntax { .. })
+            Err(rustx_declarations::model::catalog::ModelCatalogError::Syntax { .. })
         ));
     }
     #[test]
@@ -2265,10 +2363,12 @@ mod tests {
         value["models"]["chosen"]["requestParams"] = json!({"messages":[]});
         assert!(matches!(
             catalog(value),
-            Err(ModelCatalogError::ProtectedKey {
-                layer: RequestParamsLayer::ModelParams,
-                ..
-            })
+            Err(
+                rustx_declarations::model::catalog::ModelCatalogError::ProtectedKey {
+                    layer: RequestParamsLayer::ModelParams,
+                    ..
+                }
+            )
         ));
         for key in [
             "messages",
@@ -2282,10 +2382,12 @@ mod tests {
             assert!(
                 matches!(
                     catalog(value),
-                    Err(ModelCatalogError::ProtectedKey {
-                        layer: RequestParamsLayer::ModelProfile,
-                        ..
-                    })
+                    Err(
+                        rustx_declarations::model::catalog::ModelCatalogError::ProtectedKey {
+                            layer: RequestParamsLayer::ModelProfile,
+                            ..
+                        }
+                    )
                 ),
                 "{key}"
             );
@@ -2298,7 +2400,9 @@ mod tests {
             json!({"provider_reasoning":{"mode":"default"}, "opaque":[null, true, {"future":42}]});
         let bindings = registry(value);
         let invocation = bindings
-            .resolve(&crate::model::invocation::ModelSelection::of(selected()))
+            .resolve(&rustx_declarations::model::session::ModelSelection::of(
+                selected(),
+            ))
             .unwrap();
         assert_eq!(invocation.profile(), None);
         assert_eq!(invocation.request_params()["opaque"][2]["future"], 42);
@@ -2314,10 +2418,12 @@ mod tests {
         value["models"]["chosen"]["requestParams"] = json!({"seed": 9_007_199_254_740_993_u64});
         assert!(matches!(
             catalog(value),
-            Err(ModelCatalogError::InexactNumber {
-                layer: RequestParamsLayer::ModelParams,
-                ..
-            })
+            Err(
+                rustx_declarations::model::catalog::ModelCatalogError::InexactNumber {
+                    layer: RequestParamsLayer::ModelParams,
+                    ..
+                }
+            )
         ));
         let mut value = profiled(false);
         value["models"]["chosen"]["profiles"]["creative"]["requestParams"] =
@@ -2325,7 +2431,7 @@ mod tests {
         let error = catalog(value).unwrap_err();
         assert!(matches!(
             error,
-            ModelCatalogError::InexactNumber {
+            rustx_declarations::model::catalog::ModelCatalogError::InexactNumber {
                 layer: RequestParamsLayer::ModelProfile,
                 ..
             }
@@ -2338,12 +2444,14 @@ mod tests {
     }
     #[test]
     fn same_invocation_compares_effective_semantics_not_authoring() {
-        use crate::model::invocation::ModelSelection;
+        use rustx_declarations::model::session::ModelSelection;
         type Mutation = fn(&mut Value);
         let layer = RequestParamsLayer::SessionOverrides;
         let implicit = ModelSelection::of(selected());
         let explicit = |profile: &str| ModelSelection {
-            profile: Some(ModelProfileId::new(profile)),
+            profile: Some(rustx_declarations::model::catalog::ModelProfileId::new(
+                profile,
+            )),
             ..ModelSelection::of(selected())
         };
         let same = |a: &Value, sa: &ModelSelection, b: &Value, sb: &ModelSelection| {

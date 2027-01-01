@@ -2,15 +2,15 @@
 mod artifacts;
 mod prepare_error;
 mod projection;
-use crate::durable::SqliteConversationStore;
-use crate::durable::sqlite::archive::{Authority, error};
 use crate::local_runtime::session::{SessionCatalog, SessionNode, SessionSnapshot};
-use crate::message::types::{AssistantContentBlock, MessageBlock, UserContentBlock};
 use crate::runtime::identity::{ArtifactId, ConversationId, SessionId};
 use crate::runtime::local_storage::{ConversationAccess, ProductRoot};
 use crate::tools::artifacts::ArtifactStore;
-use crate::tools::types::{ToolExecutionResult, ToolResultContent};
 pub use prepare_error::SessionArchivePrepareError;
+use rustx_session::Session;
+use rustx_session::sqlite::archive::{Authority, error};
+use rustx_transcript::message::types::{AssistantContentBlock, MessageBlock, UserContentBlock};
+use rustx_transcript::tools::types::{ToolExecutionResult, ToolResultContent};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-pub use crate::durable::sqlite::archive::ConversationArchiveFrontiers;
+pub use rustx_session::sqlite::archive::ConversationArchiveFrontiers;
 
 /// Logical archive version, independent of durable and transport schemas.
 pub const FORMAT: &str = "rustx-session-archive/v11";
@@ -35,7 +35,7 @@ struct ConversationManifest {
 }
 struct ConversationCut {
     manifest: ConversationManifest,
-    store: SqliteConversationStore,
+    store: Session,
     _access: ConversationAccess,
 }
 #[derive(Serialize)]
@@ -48,7 +48,7 @@ struct ArtifactManifest {
 }
 struct ArtifactCut {
     manifest: ArtifactManifest,
-    file: rustx_durable::artifacts::ArtifactReadHandle,
+    file: rustx_session::artifacts::ArtifactReadHandle,
     #[cfg(test)]
     read_hook: Option<ArtifactReadHook>,
 }
@@ -131,11 +131,8 @@ impl SessionArchiveProducer {
             };
             let access = ConversationAccess::existing(&root, &owned.private_root)
                 .map_err(|_| unavailable)?;
-            let store = SqliteConversationStore::open_for_archive(
-                owned.conversation_id.clone(),
-                &owned.database,
-            )
-            .map_err(|_| unavailable)?;
+            let store = Session::open_for_archive(owned.conversation_id.clone(), &owned.database)
+                .map_err(|_| unavailable)?;
             conversations.push(ConversationCut {
                 manifest: ConversationManifest {
                     conversation_id: owned.conversation_id,
@@ -233,7 +230,7 @@ impl SessionArchiveCut {
 }
 
 impl SessionArchiveStream {
-    pub(crate) fn artifact(file: rustx_durable::artifacts::ArtifactReadHandle) -> Self {
+    pub(crate) fn artifact(file: rustx_session::artifacts::ArtifactReadHandle) -> Self {
         Self::produce(move |mut writer, _| file.stream_verified(|chunk| writer.write_all(chunk)))
     }
 
@@ -417,9 +414,9 @@ impl ConversationCut {
 
 enum Record {
     Messages(MessageBlock),
-    Surface(crate::conversation::SurfaceOp),
+    Surface(rustx_session::working_set::SurfaceOp),
     Requests(Box<crate::model::snapshot::RequestSnapshot>),
-    Projection(Box<crate::durable::projection::ProjectionCheckpoint>),
+    Projection(Box<rustx_session::projection::ProjectionCheckpoint>),
 }
 impl Record {
     fn decode(authority: Authority, body: &str) -> io::Result<Self> {
@@ -468,10 +465,10 @@ fn collect_record_artifacts(
         Record::Projection(checkpoint) => {
             for item in checkpoint.candidate.items.iter() {
                 let item = item.map_err(error)?;
-                if let crate::context::checkpoint::CheckpointMessage::Derived(derived) =
+                if let rustx_model::context::checkpoint::CheckpointMessage::Derived(derived) =
                     &item.message
                 {
-                    use crate::model::projected::ProjectedMessage;
+                    use rustx_model::projected::ProjectedMessage;
                     match &derived.message {
                         ProjectedMessage::User { content, .. } => {
                             for block in content {
@@ -657,7 +654,7 @@ mod tests {
 
     #[test]
     fn archive_typed_safety_preserves_authored_text_and_removes_private_continuation() {
-        use crate::message::types::{AssistantMessageBlock, ReasoningBlock};
+        use rustx_transcript::message::types::{AssistantMessageBlock, ReasoningBlock};
         let message = MessageBlock::Assistant(AssistantMessageBlock {
             aborted: false,
             id: crate::runtime::identity::MessageId::new("safe"),
@@ -665,8 +662,8 @@ mod tests {
                 origin: None,
                 text: Some("authored Authorization: Bearer sk-literal".into()),
                 provider_state: Some(
-                    crate::runtime::continuation::ProviderContinuationState::Anthropic(
-                        crate::runtime::continuation::AnthropicContinuation {
+                    rustx_transcript::runtime::continuation::ProviderContinuationState::Anthropic(
+                        rustx_transcript::runtime::continuation::AnthropicContinuation {
                             opaque: json!({"private":"PROVIDER_PRIVATE_SECRET"}).into(),
                         },
                     ),

@@ -2,7 +2,7 @@
 import { readJob, regressesJob } from '../../client/job-observation';
 import { useReadSnapshot } from '../useReadSnapshot';
 import { useEffect, useId, useMemo, useState } from 'react';
-import type { RuntimeClientJob, TraceTiming } from '../../../../protocol/app-server/v108';
+import type { ViewJob, TraceTiming } from '../../../../protocol/app-server/v109';
 import type { AppServerClient } from '../../client/app-server';
 import { jobResultOutput, outputErrorText } from '../../bindings/jobs';
 import { jobStateLabel } from '../../bindings/status-labels';
@@ -24,7 +24,7 @@ const KILL_FAILED_MS = 4000;
 
 /** One task row and its selected output; observation never changes native lifecycle. */
 export function BackgroundJobItem({ job, timing, now, stale = false, expanded, onToggle, armed, onArm, stopping, onStopped, client, sessionId }: {
-  job: RuntimeClientJob; timing?: TraceTiming; now: number | undefined; stale?: boolean; expanded: boolean; onToggle: () => void;
+  job: ViewJob; timing?: TraceTiming; now: number | undefined; stale?: boolean; expanded: boolean; onToggle: () => void;
   armed: boolean; onArm: () => void; stopping: boolean; onStopped: (current: () => boolean) => void; client?: AppServerClient; sessionId?: string;
 }) {
   const tx = useTranslation();
@@ -44,7 +44,7 @@ export function BackgroundJobItem({ job, timing, now, stale = false, expanded, o
   const observed = tail?.settled && jobActive(job) ? tail.settled : job;
   const needsDetails = !!observed.deferred_fields?.length || !jobActive(observed) && !observed.result;
   const refresh = useMemo(() => ({ observed, retry }), [observed, retry]);
-  const loaded = useReadSnapshot<{ value?: RuntimeClientJob; error?: string; current: () => boolean }>((signal, publish, previous) => {
+  const loaded = useReadSnapshot<{ value?: ViewJob; error?: string; current: () => boolean }>((signal, publish, previous) => {
     if (!client || !sessionId) return;
     const proof = client.getSnapshot().views[sessionId]?.attachmentObservation;
     const current = () => client.isAttachmentObservationCurrent(sessionId, proof);

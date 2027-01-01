@@ -1,22 +1,23 @@
 //! Lifecycle coordination, batch writer, bounded catch-up, and deletion fencing
 //! for the shared conversation search index.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock, TryLockError, Weak};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock, TryLockError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use rustx_durable::history::{ConversationHistoryScope, PhysicalConversationLineage};
-use rustx_durable::{ConversationStoreError, SqliteConversationStore};
-use rustx_types::runtime::identity::{ConversationId, SessionId};
+use rustx_identity::{ConversationId, SessionId};
+use rustx_session::history::{
+    ConversationHistoryScope, MessageObserver, PhysicalConversationLineage, PhysicalMessageRecord,
+};
+use rustx_session::{Session, StoreError};
 use tokio_util::sync::CancellationToken;
 
 use crate::local_runtime::session::CatalogLiveIndex;
-use crate::runtime::conversation_runtime::ConversationRuntime;
 
 use super::extract::{excluded_recall_tool_occurrence, extract_documents};
 use super::store::{InterruptCondition, SearchIndexStore, rebuild_atomically, sleep_retry};
@@ -214,10 +215,10 @@ pub struct ConversationSearchIndex {
     reader: Mutex<Option<SearchIndexStore>>,
     fences: RwLock<DeleteFenceState>,
     backfill_complete: std::sync::atomic::AtomicBool,
-    dirty: Mutex<BTreeSet<(SessionId, ConversationId)>>,
+    dirty: Mutex<BTreeMap<(SessionId, ConversationId), PendingIndex>>,
     wake: Arc<WakeSignal>,
     #[cfg(test)]
-    before_apply_gate: Mutex<Option<Arc<crate::runtime::conversation_runtime::Gate>>>,
+    before_apply_gate: Mutex<Option<Arc<crate::runtime::driver::Gate>>>,
 }
 
 impl std::fmt::Debug for ConversationSearchIndex {
@@ -316,16 +317,6 @@ struct SyncCursor {
     stale_retries: usize,
 }
 
-struct BackfillContext<'a> {
-    cancel: &'a CancellationToken,
-    batch_max_entries: usize,
-    batch_max_bytes: usize,
-    visited_sessions: HashSet<SessionId>,
-    visited_convs: HashSet<(SessionId, ConversationId)>,
-    synced_lineages: HashMap<SessionId, Vec<PhysicalConversationLineage>>,
-    failed_sessions: HashSet<SessionId>,
-}
-
 struct BatchCommitResult {
     cursor_through: u64,
     expected_generation: u64,
@@ -349,7 +340,7 @@ impl ConversationSearchIndex {
             reader: Mutex::new(None),
             fences: RwLock::new(DeleteFenceState::default()),
             backfill_complete: std::sync::atomic::AtomicBool::new(false),
-            dirty: Mutex::new(BTreeSet::new()),
+            dirty: Mutex::default(),
             wake: Arc::new(WakeSignal::default()),
             #[cfg(test)]
             before_apply_gate: Mutex::new(None),
@@ -371,7 +362,7 @@ impl ConversationSearchIndex {
             let mut dirty = self.dirty.lock().unwrap_or_else(PoisonError::into_inner);
             self.backfill_complete
                 .store(false, std::sync::atomic::Ordering::Release);
-            dirty.insert((session_id, conversation_id));
+            dirty.insert((session_id, conversation_id), PendingIndex::Scan);
         }
         self.wake.notify_one();
     }
@@ -399,7 +390,7 @@ impl ConversationSearchIndex {
             }
         }
         let mut dirty = self.dirty.lock().unwrap_or_else(PoisonError::into_inner);
-        dirty.retain(|(sid, _)| sid != session_id);
+        dirty.retain(|(sid, _), _| sid != session_id);
     }
 
     /// Clears a deletion fence when a deletion attempt did not commit.
@@ -922,6 +913,15 @@ impl ConversationSearchIndex {
         cancel: &CancellationToken,
         config: BackfillBatchConfig,
     ) -> Result<BackfillPassReport, SearchError> {
+        self.run_pass(cancel, config, true)
+    }
+
+    pub(super) fn run_pass(
+        &self,
+        cancel: &CancellationToken,
+        config: BackfillBatchConfig,
+        full: bool,
+    ) -> Result<BackfillPassReport, SearchError> {
         let mut report = BackfillPassReport {
             sessions_visited: 0,
             conversations_scanned: 0,
@@ -932,21 +932,43 @@ impl ConversationSearchIndex {
             complete: true,
             revision: None,
         };
-        let mut ctx = BackfillContext {
-            cancel,
-            batch_max_entries: config.max_entries.max(1),
-            batch_max_bytes: config.max_bytes,
-            visited_sessions: HashSet::new(),
-            visited_convs: HashSet::new(),
-            synced_lineages: HashMap::new(),
-            failed_sessions: HashSet::new(),
+        let work = self.drain_dirty();
+        let sessions = if full {
+            self.live_catalog_snapshot()
+                .ordered_live_session_ids()
+                .to_vec()
+        } else {
+            let mut rescan = std::collections::BTreeSet::new();
+            for ((session, conversation), batch) in work {
+                if cancel.is_cancelled() {
+                    report.cancelled = true;
+                    report.complete = false;
+                    break;
+                }
+                if rescan.contains(&session) {
+                    continue;
+                }
+                if let PendingIndex::Committed {
+                    after,
+                    records,
+                    fresh_root,
+                } = batch
+                    && self.apply_committed(
+                        &session,
+                        &conversation,
+                        after,
+                        &records,
+                        fresh_root,
+                        &mut report,
+                    )?
+                {
+                    continue;
+                }
+                rescan.insert(session);
+            }
+            rescan.into_iter().collect()
         };
-        if self.backfill_dirty_items(&mut ctx, &mut report)? {
-            report.sessions_visited = ctx.visited_sessions.len();
-            return Ok(report);
-        }
-        self.backfill_live_sessions(&mut ctx, &mut report)?;
-        report.sessions_visited = ctx.visited_sessions.len();
+        self.backfill_sessions(sessions, cancel, config, &mut report)?;
         let dirty = self.dirty.lock().unwrap_or_else(PoisonError::into_inner);
         self.backfill_complete.store(
             report.complete && dirty.is_empty(),
@@ -966,119 +988,18 @@ impl ConversationSearchIndex {
                 .is_empty()
     }
 
-    fn backfill_dirty_items(
+    fn backfill_sessions(
         &self,
-        ctx: &mut BackfillContext<'_>,
-        report: &mut BackfillPassReport,
-    ) -> Result<bool, SearchError> {
-        let mut dirty_iter = self.drain_dirty().into_iter();
-        while let Some((session_id, conversation_id)) = dirty_iter.next() {
-            if ctx.cancel.is_cancelled() {
-                self.requeue_dirty(
-                    std::iter::once((session_id, conversation_id)).chain(dirty_iter),
-                );
-                report.cancelled = true;
-                report.complete = false;
-                return Ok(true);
-            }
-            if ctx.failed_sessions.contains(&session_id) {
-                continue;
-            }
-            let Some(db_path) = self.live_session_db_path(&session_id) else {
-                continue;
-            };
-            let cancel_guard = self.acquire_session_cancel(&session_id);
-            if cancel_guard.token().is_cancelled() {
-                continue;
-            }
-            if !ctx.synced_lineages.contains_key(&session_id) {
-                let lineages =
-                    match self.read_lineages_for_live_session(&session_id, &db_path, None) {
-                        Ok(Some(lineages)) => lineages,
-                        Ok(None) => continue,
-                        Err(error) => {
-                            tracing::warn!(
-                                %session_id,
-                                %error,
-                                "Skipping unreadable session store during search backfill"
-                            );
-                            report.complete = false;
-                            ctx.failed_sessions.insert(session_id);
-                            continue;
-                        }
-                    };
-                if !self.sync_lineages_if_live(&session_id, &lineages)? {
-                    continue;
-                }
-                ctx.synced_lineages.insert(session_id.clone(), lineages);
-            }
-            ctx.visited_sessions.insert(session_id.clone());
-            ctx.visited_convs
-                .insert((session_id.clone(), conversation_id.clone()));
-            let lineages = ctx
-                .synced_lineages
-                .get(&session_id)
-                .map_or(&[][..], Vec::as_slice);
-            let res = match self.sync_conversation_batches(&ConversationSyncParams {
-                session_id: &session_id,
-                conversation_id: &conversation_id,
-                db_path: &db_path,
-                lineages,
-                target_frontier: None,
-                max_entries: None,
-                max_bytes: None,
-                allow_oversize_first: true,
-                batch_max_entries: ctx.batch_max_entries,
-                batch_max_bytes: ctx.batch_max_bytes,
-                deadline: None,
-                yield_between_batches: true,
-                outer_cancel: Some(ctx.cancel),
-                session_cancel: cancel_guard.token(),
-            }) {
-                Ok(res) => res,
-                Err(SyncError::Source(error)) => {
-                    tracing::warn!(
-                        %session_id,
-                        %conversation_id,
-                        %error,
-                        "Skipping unreadable conversation during search backfill"
-                    );
-                    report.complete = false;
-                    ctx.failed_sessions.insert(session_id);
-                    continue;
-                }
-                Err(SyncError::Index(error)) => return Err(error),
-            };
-            record_backfill_result(report, &res);
-            if res.stop == SyncStop::Cancelled {
-                self.requeue_dirty(
-                    std::iter::once((session_id, conversation_id)).chain(dirty_iter),
-                );
-                report.cancelled = true;
-                report.complete = false;
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    fn backfill_live_sessions(
-        &self,
-        ctx: &mut BackfillContext<'_>,
+        live_session_ids: Vec<SessionId>,
+        cancel: &CancellationToken,
+        config: BackfillBatchConfig,
         report: &mut BackfillPassReport,
     ) -> Result<(), SearchError> {
-        let live_session_ids = self
-            .live_catalog_snapshot()
-            .ordered_live_session_ids()
-            .to_vec();
         for session_id in live_session_ids {
-            if ctx.cancel.is_cancelled() {
+            if cancel.is_cancelled() {
                 report.cancelled = true;
                 report.complete = false;
                 return Ok(());
-            }
-            if ctx.failed_sessions.contains(&session_id) {
-                continue;
             }
             let Some(db_path) = self.live_session_db_path(&session_id) else {
                 continue;
@@ -1097,30 +1018,21 @@ impl ConversationSearchIndex {
                         "Skipping unreadable session store during search backfill"
                     );
                     report.complete = false;
-                    ctx.failed_sessions.insert(session_id);
                     continue;
                 }
             };
-            if !ctx.synced_lineages.contains_key(&session_id) {
-                if !self.sync_lineages_if_live(&session_id, &lineages)? {
-                    continue;
-                }
-                ctx.synced_lineages
-                    .insert(session_id.clone(), lineages.clone());
+            if !self.sync_lineages_if_live(&session_id, &lineages)? {
+                continue;
             }
-            ctx.visited_sessions.insert(session_id.clone());
+            report.sessions_visited += 1;
             for lineage in &lineages {
-                if ctx.cancel.is_cancelled() {
+                if cancel.is_cancelled() {
                     report.cancelled = true;
                     report.complete = false;
                     return Ok(());
                 }
                 if cancel_guard.token().is_cancelled() || !self.is_session_live(&session_id) {
                     break;
-                }
-                let conv_key = (session_id.clone(), lineage.conversation_id.clone());
-                if !ctx.visited_convs.insert(conv_key) {
-                    continue;
                 }
                 let res = match self.sync_conversation_batches(&ConversationSyncParams {
                     session_id: &session_id,
@@ -1131,11 +1043,11 @@ impl ConversationSearchIndex {
                     max_entries: None,
                     max_bytes: None,
                     allow_oversize_first: true,
-                    batch_max_entries: ctx.batch_max_entries,
-                    batch_max_bytes: ctx.batch_max_bytes,
+                    batch_max_entries: config.max_entries.max(1),
+                    batch_max_bytes: config.max_bytes,
                     deadline: None,
                     yield_between_batches: true,
-                    outer_cancel: Some(ctx.cancel),
+                    outer_cancel: Some(cancel),
                     session_cancel: cancel_guard.token(),
                 }) {
                     Ok(res) => res,
@@ -1147,7 +1059,6 @@ impl ConversationSearchIndex {
                             "Skipping unreadable conversation during search backfill"
                         );
                         report.complete = false;
-                        ctx.failed_sessions.insert(session_id.clone());
                         break;
                     }
                     Err(SyncError::Index(error)) => return Err(error),
@@ -1192,6 +1103,7 @@ impl ConversationSearchIndex {
                     let Some(index) = weak.upgrade() else {
                         return;
                     };
+                    let full = pending_initial;
                     if pending_initial {
                         pending_initial = false;
                     } else {
@@ -1200,7 +1112,7 @@ impl ConversationSearchIndex {
                             return;
                         }
                     }
-                    match index.run_backfill_pass(&worker_cancel, config) {
+                    match index.run_pass(&worker_cancel, config, full) {
                         Ok(report) => {
                             if report.cancelled {
                                 return;
@@ -1210,6 +1122,7 @@ impl ConversationSearchIndex {
                             tracing::warn!(%error, "Conversation search backfill pass failed");
                             let _ = worker_wake
                                 .wait_after(observed_seq, Some(BACKFILL_ERROR_RETRY_DELAY));
+                            pending_initial = true;
                         }
                     }
                 }
@@ -1295,7 +1208,7 @@ impl ConversationSearchIndex {
                 if !self.is_session_fenced(sid)
                     && let Some((_, active_conv, _)) = catalog.session_active_lineage_info(sid)
                 {
-                    dirty.insert((sid.clone(), active_conv));
+                    dirty.insert((sid.clone(), active_conv), PendingIndex::Scan);
                 }
             }
         }
@@ -1306,7 +1219,7 @@ impl ConversationSearchIndex {
     #[cfg(test)]
     pub(crate) fn install_before_apply_gate(
         &self,
-        gate: Option<Arc<crate::runtime::conversation_runtime::Gate>>,
+        gate: Option<Arc<crate::runtime::driver::Gate>>,
     ) {
         *self
             .before_apply_gate
@@ -1483,18 +1396,9 @@ impl ConversationSearchIndex {
         }
     }
 
-    fn drain_dirty(&self) -> Vec<(SessionId, ConversationId)> {
+    fn drain_dirty(&self) -> BTreeMap<(SessionId, ConversationId), PendingIndex> {
         let mut dirty = self.dirty.lock().unwrap_or_else(PoisonError::into_inner);
-        std::mem::take(&mut *dirty).into_iter().collect()
-    }
-
-    fn requeue_dirty(&self, items: impl IntoIterator<Item = (SessionId, ConversationId)>) {
-        let mut dirty = self.dirty.lock().unwrap_or_else(PoisonError::into_inner);
-        for (sid, cid) in items {
-            if !self.is_session_fenced(&sid) {
-                dirty.insert((sid, cid));
-            }
-        }
+        std::mem::take(&mut *dirty)
     }
 
     fn read_lineages_for_live_session(
@@ -1509,7 +1413,7 @@ impl ConversationSearchIndex {
             }
             return Ok(Some(Vec::new()));
         }
-        match SqliteConversationStore::physical_conversation_lineages(db_path, deadline) {
+        match Session::physical_conversation_lineages(db_path, deadline) {
             Ok(lineages) => Ok(Some(lineages)),
             Err(error) => {
                 if self.is_session_live(session_id) {
@@ -1804,8 +1708,8 @@ impl ConversationSearchIndex {
         after_entry_id: u64,
         batch_limit: usize,
         batch_max_bytes: usize,
-    ) -> Result<Option<rustx_durable::history::PhysicalMessageScanPage>, SearchError> {
-        let reader = match SqliteConversationStore::open_physical_reader(
+    ) -> Result<Option<rustx_session::history::PhysicalMessageScanPage>, SearchError> {
+        let reader = match Session::open_physical_reader(
             params.conversation_id.clone(),
             params.db_path,
             params.deadline,
@@ -1923,20 +1827,13 @@ impl ConversationSearchIndex {
         &self,
         params: &ConversationSyncParams<'_>,
         cursor: &mut SyncCursor,
-        page: &rustx_durable::history::PhysicalMessageScanPage,
+        page: &rustx_session::history::PhysicalMessageScanPage,
         batch_limit: usize,
         effective_target: u64,
         result: &mut ConversationSyncResult,
     ) -> Result<Option<SyncStop>, SyncError> {
-        let mut documents = Vec::new();
-        let mut excluded_tool_occurrences = Vec::new();
-        for record in &page.records {
-            if let Some(occ) = excluded_recall_tool_occurrence(record) {
-                excluded_tool_occurrences.push(occ);
-            } else {
-                documents.extend(extract_documents(params.session_id, record));
-            }
-        }
+        let (documents, excluded_tool_occurrences) =
+            extract_batch(params.session_id, &page.records);
         let batch = IndexBatch {
             session_id: params.session_id.clone(),
             conversation_id: params.conversation_id.clone(),
@@ -2049,39 +1946,9 @@ impl ConversationSearchIndex {
     }
 }
 
-/// Arms asynchronous search-index notifications for one live `ConversationRuntime`.
-///
-/// Never performs SQLite I/O on the observation delivery path.
-pub fn arm_search_indexing(
-    index: Weak<ConversationSearchIndex>,
-    session_id: SessionId,
-    conversation_id: ConversationId,
-    runtime: &ConversationRuntime,
-) {
-    let mut observations = match runtime.session_observation_metadata() {
-        Ok(value) => value,
-        Err(error) => {
-            tracing::warn!(%session_id, %error, "Conversation search subscription failed");
-            return;
-        }
-    };
-    tokio::spawn(async move {
-        let mut last_seen = 0_u64;
-        loop {
-            let metadata = observations.borrow_and_update().clone();
-            if metadata.last_canonical_position > last_seen {
-                let Some(index) = index.upgrade() else {
-                    return;
-                };
-                index.notify_committed(session_id.clone(), conversation_id.clone());
-                last_seen = metadata.last_canonical_position;
-            }
-            if metadata.closed || observations.changed().await.is_err() {
-                return;
-            }
-        }
-    });
-}
+mod live;
+pub use live::arm_search_indexing;
+use live::{PendingIndex, extract_batch};
 
 /// Offline deletion cleanup helper that purges `session_id` only if
 /// `<runtime_root>/search/index.sqlite` already exists on disk.
@@ -2251,13 +2118,11 @@ fn interrupted(error: &SearchError, interrupt: Option<&InterruptCondition>) -> b
             && interrupt.is_some_and(|condition| condition.check().is_err())
 }
 
-fn map_store_error(error: &ConversationStoreError, context: &str) -> SearchError {
+fn map_store_error(error: &StoreError, context: &str) -> SearchError {
     match error {
-        ConversationStoreError::InvalidReference(_)
-        | ConversationStoreError::ConversationIdMismatch { .. }
-        | ConversationStoreError::RequestNotFound(_) => {
-            SearchError::Unavailable(format!("{context}: {error}"))
-        }
+        StoreError::InvalidReference(_)
+        | StoreError::ConversationIdMismatch { .. }
+        | StoreError::RequestNotFound(_) => SearchError::Unavailable(format!("{context}: {error}")),
         _ => SearchError::TransientStorage(format!("{context}: {error}")),
     }
 }
@@ -2267,7 +2132,7 @@ mod tests {
     use super::*;
     use crate::local_runtime::search::sync_tests::{append_to, settings, user_msg};
     use crate::local_runtime::session_controller::SessionController;
-    use rustx_durable::CanonicalStore;
+
     use tempfile::TempDir;
 
     #[test]
@@ -2402,7 +2267,7 @@ mod tests {
             .session;
         append_to(&controller, &session, user_msg("m1", "alpha")).await;
         let path = controller.catalog.lock().await.database_path(&session.id);
-        let scope = SqliteConversationStore::open(session.active_conversation_id, &path)
+        let scope = Session::open(session.active_conversation_id, &path)
             .unwrap()
             .capture_history_scope()
             .unwrap();

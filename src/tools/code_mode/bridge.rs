@@ -19,8 +19,8 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use super::process::{SpawnError, Worker};
-use crate::runtime::cancellation::ExecutionCancellation;
-use crate::tools::deadline::{ToolCancellationCause, ToolDeadlineKind};
+use rustx_transcript::runtime::cancellation::ExecutionCancellation;
+use rustx_transcript::tools::deadline::{ToolCancellationCause, ToolDeadlineKind};
 
 #[cfg(test)]
 mod tests;
@@ -569,7 +569,7 @@ impl<'a> Run<'a> {
         self,
         mut output: impl FnMut(Output) -> Result<(), String> + Send,
     ) -> Stop {
-        use crate::runtime::types::CancellationReason;
+        use rustx_transcript::runtime::types::CancellationReason;
         let (mut worker, deadline) = match start_worker(
             self.executable.clone(),
             &self.code,

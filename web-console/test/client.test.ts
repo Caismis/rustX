@@ -3,7 +3,7 @@ import {applicationReceipt} from './fixture';
 import {readCut} from './fixture';
 import { checkpoint } from "./fixture";
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { RuntimeClientSnapshot } from '../../protocol/app-server/v108';
+import type { ViewSnapshot } from '../../protocol/app-server/v109';
 import { interactionKey } from '../src/client/contracts';
 import { OutcomeUncertain, RequestNotDispatched, RpcFailure } from '../src/client/errors';
 import { conversation } from '../src/bindings/projection';
@@ -51,7 +51,7 @@ describe('native App Server connection', () => {
     const s = server(); await s.connect();
     expect(s.client.getSnapshot().connection).toBe('connected');
     expect(s.client.getSnapshot().capabilities).toEqual(s.capabilities);
-    expect(s.requests[0].request).toMatchObject({ method: 'initialize', params: { protocol_version: 108 } });
+    expect(s.requests[0].request).toMatchObject({ method: 'initialize', params: { protocol_version: 109 } });
     expect(JSON.stringify(s.client.getSnapshot())).not.toContain(TOKEN);
   });
   it.each([101, 102, 103])('rejects v%i before sending Fleet requests', async version => {
@@ -87,7 +87,7 @@ describe('native App Server connection', () => {
   it('routes A/B notifications independently and replaces streaming with canonical messages once', async () => {
     const s = server(); await s.attached('A', 'B');
     const originalB = s.client.getSnapshot().views.B.snapshot;
-    const streaming: RuntimeClientSnapshot = { ...snapshot(), attempt: { attempt_id: 'attempt-A', phase: { type: 'running' }, turn: 1,
+    const streaming: ViewSnapshot = { ...snapshot(), attempt: { attempt_id: 'attempt-A', phase: { type: 'running' }, turn: 1,
       in_flight: { message_id: 'answer', blocks: [{ type: 'text', block_index: 0, text: 'Hello' }] } } };
     await s.update('A', streaming);
     expect(s.client.getSnapshot().views.B.snapshot).toBe(originalB);
@@ -374,7 +374,7 @@ describe('native App Server connection', () => {
 
 describe('exact inbound mutation transport repair', () => {
   const expected = { sequence: '4', message_id: 'pending-4', revision: '0' };
-  const pending = (text: string, revision = '0'): RuntimeClientSnapshot => ({ ...snapshot('A'), inbound: { pending: [{ sequence: '4', revision, message: { id: 'pending-4', source: 'human', content: [{ type: 'text', text }] } }] } });
+  const pending = (text: string, revision = '0'): ViewSnapshot => ({ ...snapshot('A'), inbound: { pending: [{ sequence: '4', revision, message: { id: 'pending-4', source: 'human', content: [{ type: 'text', text }] } }] } });
   it('waits for a post-response snapshot rather than projecting success', async () => {
     const s = server(); s.snapshots.set('A', pending('old')); await s.attached('A');
     s.handlers.set('inbound/edit', () => { s.snapshots.set('A', pending('edited', '1')); return { type: 'inbound_mutation', outcome: { status: 'applied' ,read_cut:readCut()} }; });
@@ -485,7 +485,7 @@ it('first-submit authority retirement drops a capacity-queued admission before d
   const s = server(); await s.attached('A'); s.held.add('session/summary');
   const reads = Array.from({ length: 6 }, () => s.client.request({ method: 'session/summary', params: { session_id: 'A' } }, 'session_summary'));
   let current = true;
-  const admission = s.client.send('A', 'retained', [], 'send', undefined, () => current);
+  const admission = s.client.send('A', 'retained', [], 'send', { dispatchCurrent: () => current });
   const rejected = expect(admission).rejects.toThrow('before dispatch');
   expect(s.requests.filter(item => item.request.method === 'turn/start')).toEqual([]);
   current = false;
@@ -1025,4 +1025,28 @@ it('sendContent never retries uncertain outcomes or non-steer_unavailable refusa
   s.socket.close();
   await rejected;
   expect(s.requests.filter(row => row.request.method === 'turn/start')).toEqual([]);
+});
+
+it.each([
+  ['queue', 'inbound/queue', 'queued'],
+  ['steer', 'turn/steer', 'steering'],
+] as const)('keeps the accepted %s preview after receipt repair', async (delivery, method, placement) => {
+  const s = server(); await s.attached('A');
+  await s.update('A', { ...snapshot(), attempt: { attempt_id: 'attempt-A', turn: 1, phase: { type: 'running' } } });
+  s.held.add(method);
+  const content = [{ type: 'text' as const, text: 'accepted once' }];
+  const sending = s.client.sendContent('A', content, delivery);
+  const rejected = expect(sending).rejects.toBeInstanceOf(delivery === 'queue' ? RpcFailure : OutcomeUncertain);
+  const request = await s.waitFor(method, 1);
+  s.commit(request);
+  if (delivery === 'queue') {
+    s.socket.deliver({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: 'uncertain', data: { kind: 'outcome_unknown' } } });
+  } else {
+    s.socket.close();
+  }
+  await rejected;
+  if (delivery === 'steer') { await s.connect(); await s.client.waitForAttachment('A', () => true); }
+  await vi.waitFor(() => expect(s.client.getSnapshot().uncertain).toEqual([]));
+  expect(s.client.getSnapshot().views.A.submissions).toEqual([{ messageId: 'accepted-user', content, placement }]);
+  expect(s.requests.filter(row => row.request.method === method)).toHaveLength(1);
 });

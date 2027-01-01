@@ -1,8 +1,5 @@
 #![allow(clippy::large_futures)]
 use super::*;
-use crate::durable::CanonicalStore;
-use crate::durable::JournalStore;
-use crate::durable::ObservationStore;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn tool_provider_never_loads_or_keeps_an_incarnation_resident() {
@@ -236,11 +233,11 @@ async fn admitted_async_operation_drains_before_delete_releases_resources() {
                 &connection,
                 Method::TurnStart {
                     input_id: uuid::Uuid::new_v4().to_string(),
-                    target: target.clone(),
+                    target: target.input_target(),
                     content: (input("must not run"))
                         .into_iter()
                         .map(|block| match block {
-                            crate::message::types::UserContentBlock::Text(text) =>
+                            rustx_transcript::message::types::UserContentBlock::Text(text) =>
                                 crate::app_server::protocol::UserInputBlock::Text(text),
                             _ => panic!("client fixtures must use text or issued receipts"),
                         })
@@ -575,11 +572,11 @@ async fn one_connection_pipelines_sessions_without_cross_routing_and_detach_keep
                 20,
                 Method::TurnStart {
                     input_id: uuid::Uuid::new_v4().to_string(),
-                    target: a.clone(),
+                    target: a.input_target(),
                     content: (input("request-A"))
                         .into_iter()
                         .map(|block| match block {
-                            crate::message::types::UserContentBlock::Text(text) =>
+                            rustx_transcript::message::types::UserContentBlock::Text(text) =>
                                 crate::app_server::protocol::UserInputBlock::Text(text),
                             _ => panic!("client fixtures must use text or issued receipts"),
                         })
@@ -591,11 +588,11 @@ async fn one_connection_pipelines_sessions_without_cross_routing_and_detach_keep
                 21,
                 Method::TurnStart {
                     input_id: uuid::Uuid::new_v4().to_string(),
-                    target: b.clone(),
+                    target: b.input_target(),
                     content: (input("request-B"))
                         .into_iter()
                         .map(|block| match block {
-                            crate::message::types::UserContentBlock::Text(text) =>
+                            rustx_transcript::message::types::UserContentBlock::Text(text) =>
                                 crate::app_server::protocol::UserInputBlock::Text(text),
                             _ => panic!("client fixtures must use text or issued receipts"),
                         })
@@ -704,8 +701,8 @@ async fn one_connection_pipelines_sessions_without_cross_routing_and_detach_keep
             if checkpoint.snapshot.attempt.as_ref().is_some_and(|attempt| {
                 matches!(
                     attempt.phase,
-                    crate::runtime_client::RuntimeClientAttemptPhase::Admitted
-                        | crate::runtime_client::RuntimeClientAttemptPhase::Running
+                    crate::session_view::ViewAttemptPhase::Admitted
+                        | crate::session_view::ViewAttemptPhase::Running
                 )
             }) {
                 assert_eq!(checkpoint.read_cut.conversation_id, target.conversation_id);
@@ -778,7 +775,7 @@ async fn one_connection_pipelines_sessions_without_cross_routing_and_detach_keep
                 && view.snapshot.attempt.as_ref().is_some_and(|attempt| {
                     matches!(
                         attempt.phase,
-                        crate::runtime_client::snapshot::RuntimeClientAttemptPhase::Settled { .. }
+                        crate::session_view::snapshot::ViewAttemptPhase::Settled { .. }
                     )
                 })
             {
@@ -815,18 +812,9 @@ async fn stale_connection_cannot_retain_or_control_replacement() {
             .handle_request(Request {
                 jsonrpc: JsonRpcVersion::V2,
                 id: RequestId::Integer(50),
-                call: Method::TurnStart {
-                    input_id: uuid::Uuid::new_v4().to_string(),
+                call: Method::TurnCancel {
                     target: old,
-                    content: (input("must not execute"))
-                        .into_iter()
-                        .map(|block| match block {
-                            crate::message::types::UserContentBlock::Text(text) => {
-                                crate::app_server::protocol::UserInputBlock::Text(text)
-                            }
-                            _ => panic!("client fixtures must use text or issued receipts"),
-                        })
-                        .collect(),
+                    turn_id: crate::runtime::identity::AttemptId::new("obsolete-turn"),
                 },
             })
             .await;
@@ -886,7 +874,7 @@ async fn t13_attach_identity_checkpoint_and_subscribe_preserve_the_native_cut() 
         let cursor = checkpoint.cursor;
         assert_eq!(
             checkpoint.snapshot.inbound.pending,
-            [] as [crate::runtime_client::snapshot::InboundItemView; 0]
+            [] as [crate::session_view::snapshot::InboundItemView; 0]
         );
         let accepted = runtime.submit_inbound(input("request-A")).await.unwrap();
         f.gates[0].wait_entered().await;
@@ -927,10 +915,10 @@ async fn t13_attach_identity_checkpoint_and_subscribe_preserve_the_native_cut() 
             if view.snapshot.attempt.as_ref().is_some_and(|attempt| {
                 matches!(
                     attempt.phase,
-                    crate::runtime_client::snapshot::RuntimeClientAttemptPhase::Settled { .. }
+                    crate::session_view::snapshot::ViewAttemptPhase::Settled { .. }
                 )
             }) {
-                assert_eq!(view.snapshot.messages.iter().filter(|message|matches!(message,crate::message::types::MessageBlock::User(user) if user.id==accepted.message_id)).count(),1);
+                assert_eq!(view.snapshot.messages.iter().filter(|message|matches!(message,rustx_transcript::message::types::MessageBlock::User(user) if user.id==accepted.message_id)).count(),1);
                 break;
             }
         }
@@ -941,7 +929,7 @@ async fn t13_attach_identity_checkpoint_and_subscribe_preserve_the_native_cut() 
                 id: RequestId::Integer(81),
                 call: Method::SessionSubscribe {
                     target: target.clone(),
-                    after_cursor: crate::runtime_client::types::RuntimeClientCursor::new(u64::MAX),
+                    after_cursor: crate::session_view::types::ViewCursor::new(u64::MAX),
                 },
             })
             .await;
@@ -1112,11 +1100,11 @@ async fn another_connection_deletes_an_attached_idle_session_and_closes_its_rout
 }
 
 async fn retained_huge_root(fixture: &Fixture) -> Vec<(crate::runtime::identity::MessageId, u64)> {
-    use crate::durable::SqliteConversationStore;
-    use crate::message::types::{
+    use crate::runtime::identity::MessageId;
+    use rustx_session::Session;
+    use rustx_transcript::message::types::{
         InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
     };
-    use crate::runtime::identity::MessageId;
     let session = &fixture.sessions[0];
     let access = fixture
         .manager
@@ -1124,7 +1112,7 @@ async fn retained_huge_root(fixture: &Fixture) -> Vec<(crate::runtime::identity:
         .acquire_session(&session.id, None)
         .await
         .unwrap();
-    let store = SqliteConversationStore::open(
+    let store = Session::open(
         session.active_conversation_id.clone(),
         &access.database_path,
     )
@@ -1139,7 +1127,9 @@ async fn retained_huge_root(fixture: &Fixture) -> Vec<(crate::runtime::identity:
             source: UserSource::Human,
             kind: InboundKind::Message,
             timestamp: None,
-            content: vec![UserContentBlock::Text(crate::message::TextBlock { text })],
+            content: vec![UserContentBlock::Text(
+                rustx_transcript::message::content::TextBlock { text },
+            )],
         });
         assert!(
             serde_json::to_vec(&original).unwrap().len()
@@ -1258,7 +1248,7 @@ async fn t13_lost_huge_root_attach_receipt_is_reconciled_without_second_admissio
 async fn t07_t13_source_failure_fences_registration_without_replay_loss_or_cursor_consumption() {
     bounded(async {
         use futures_util::FutureExt;
-        use crate::durable::sqlite::test_support::OccupancySourceFault;
+        use rustx_session::sqlite::test_support::OccupancySourceFault;
         let fixture = Fixture::with_session_count(None, 1).await;
         let connection = AppServerConnection::new(fixture.host.clone());
         initialize(&connection).await;
@@ -1300,7 +1290,7 @@ async fn t07_t13_source_failure_fences_registration_without_replay_loss_or_curso
         assert_eq!(slot.accepted_cursor(), Some(checkpoint.cursor));
         let access=fixture.manager.session_controller().acquire_read(&target.session_id,Some(&fixture.sessions[0].active_node)).await.unwrap();
         let fault = OccupancySourceFault::new(&access.database_path);
-        let store=crate::durable::SqliteConversationStore::open_existing(target.conversation_id.clone(),&access.database_path).unwrap();
+        let store=rustx_session::Session::open_existing(target.conversation_id.clone(),&access.database_path).unwrap();
         drop(access);
         let original_cut=store.observation_read_cut().unwrap();
         let original_journal=store.read_events(None,32).unwrap().events;
@@ -1414,8 +1404,7 @@ async fn t07_t13_source_failure_fences_registration_without_replay_loss_or_curso
 }
 
 #[tokio::test]
-async fn accepted_view_defers_only_display_and_delivers_the_quiet_newest_state_after_cancellation()
-{
+async fn accepted_view_releases_a_settled_turn_without_a_display_frame_delay() {
     use crate::app_server::registration::Acceptance;
     use std::task::Poll;
 
@@ -1477,12 +1466,9 @@ async fn accepted_view_defers_only_display_and_delivers_the_quiet_newest_state_a
                 }
             }
         };
-        assert!(futures_util::poll!(Box::pin(next())).is_pending());
-        let interval = std::time::Duration::from_millis(33);
-        tokio::time::advance(interval / 2).await;
-        assert!(futures_util::poll!(Box::pin(next())).is_pending());
-        tokio::time::advance(interval).await;
-        let latest = tokio::time::timeout(interval, next()).await.unwrap();
+        let Poll::Ready(latest) = futures_util::poll!(Box::pin(next())) else {
+            panic!("a terminal view must bypass the display frame interval");
+        };
         tokio::time::resume();
         assert_eq!(latest.cursor, quiet.cursor);
         assert_eq!(latest.snapshot.transcript, quiet.snapshot.transcript);

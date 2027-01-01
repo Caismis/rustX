@@ -2,52 +2,50 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use chrono::Utc;
-use rustx_durable::{CanonicalStore, ProjectionStore, SqliteConversationStore};
-use rustx_types::context::checkpoint::{CheckpointCandidate, CheckpointItem, CheckpointMessage};
-use rustx_types::message::content::{FileReference, TextBlock, UploadedFileRef};
-use rustx_types::message::types::{
+use rustx_identity::{ArtifactId, CheckpointId, ConversationId, MessageId, ToolCallId, ToolId};
+use rustx_model::context::checkpoint::{CheckpointCandidate, CheckpointItem, CheckpointMessage};
+use rustx_model::projected::{
+    CanonicalMessageRef, DerivedModelMessage, ProjectedMessage, ProjectedUserKind,
+    SemanticTransformation,
+};
+use rustx_session::Session;
+use rustx_transcript::message::content::{FileReference, TextBlock, UploadedFileRef};
+use rustx_transcript::message::types::{
     AgentStatusGenerationMetadata, AgentStatusModuleId, AssistantContentBlock,
     AssistantMessageBlock, ContentBlockIndex, ContextKind, InboundKind, MessageBlock,
     ReasoningBlock, RefusalBlock, ToolCallOccurrenceRef, ToolMessageBlock, UserContentBlock,
     UserMessageBlock, UserSource,
 };
-use rustx_types::model::projected::{
-    CanonicalMessageRef, DerivedModelMessage, ProjectedMessage, ProjectedUserKind,
-    SemanticTransformation,
-};
-use rustx_types::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
-use rustx_types::runtime::identity::{
-    ArtifactId, CheckpointId, ConversationId, MessageId, ToolCallId, ToolId,
-};
-use rustx_types::runtime::types::CancellationReason;
-use rustx_types::tools::types::{
+use rustx_transcript::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
+use rustx_transcript::runtime::types::CancellationReason;
+use rustx_transcript::tools::types::{
     ToolCall, ToolExecutionResult, ToolExecutionStatus, ToolInvocation, ToolInvocationId,
     ToolInvocationMode, ToolInvocationPolicy, ToolResultContent,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::capabilities::selection::SourceExposure;
-use crate::context::tokens::bytes_to_tokens;
 use crate::runtime::recall::{ConversationRecallExecutionContext, TurnHistoryExclusion};
 use crate::tools::artifacts::ArtifactStore;
 use crate::tools::environment::ToolEnvironment;
-use crate::tools::executor::{ProgressReporter, ToolExecutionContext};
 use crate::tools::managed_output::ManagedToolOutput;
 use crate::tools::workspace::Workspace;
+use rustx_declarations::capabilities::selection::SourceExposure;
+use rustx_session::context_resources::bytes_to_tokens;
+use {crate::tools::executor::ToolExecutionContext, rustx_host::tools::ProgressReporter};
 
 use super::{READ_OUTPUT_TOKEN_BUDGET, READ_TOOL_ID, READ_TOOL_NAME, registration};
 
 struct NoopProgress;
 
 impl ProgressReporter for NoopProgress {
-    fn report(&self, _: crate::tools::types::ToolProgress) {}
+    fn report(&self, _: rustx_transcript::tools::types::ToolProgress) {}
 }
 
 struct TestHarness {
     _dir: TempDir,
     conv_id: ConversationId,
-    store: Arc<SqliteConversationStore>,
+    store: Arc<Session>,
     workspace: Workspace,
     artifacts: ArtifactStore,
     tool_output: ManagedToolOutput,
@@ -59,8 +57,7 @@ impl TestHarness {
         let dir = TempDir::new().expect("tempdir");
         let conv_id = ConversationId::new("conv_2c49c242-81c9-7e3b-99d7-9b81e0623f11");
         let db_path = dir.path().join("conversation.sqlite");
-        let store =
-            Arc::new(SqliteConversationStore::open(conv_id.clone(), &db_path).expect("open"));
+        let store = Arc::new(Session::open(conv_id.clone(), &db_path).expect("open"));
         let workspace = Workspace::new(dir.path()).expect("workspace");
         let artifacts =
             ArtifactStore::new(conv_id.clone(), dir.path().join("artifacts")).expect("artifacts");

@@ -1,7 +1,9 @@
 use super::*;
-use crate::message::content::TextBlock;
-use crate::message::types::{InboundKind, UserContentBlock, UserMessageBlock, UserSource};
 use crate::runtime::identity::MessageId;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
+    InboundKind, UserContentBlock, UserMessageBlock, UserSource,
+};
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -176,9 +178,9 @@ async fn attempt_budget_outcomes_survive_terminal_publication_and_reopen() {
 }
 
 fn native_wait(plane: &TestPlane, sequence: u32) -> crate::runtime::wait::NativeWait {
-    use crate::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
     use crate::runtime::identity::AttemptId;
-    use crate::tools::types::ToolInvocationId;
+    use rustx_transcript::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
+    use rustx_transcript::tools::types::ToolInvocationId;
     let attempt = AttemptId::new("agent-wait");
     crate::runtime::wait::NativeWait::new(
         plane.store.clone(),
@@ -200,9 +202,9 @@ pub(super) async fn observe(
     registry: &SubagentRegistry,
     target: Option<&AgentId>,
     sequence: u32,
-) -> crate::tools::types::ToolExecutionResult {
+) -> rustx_transcript::tools::types::ToolExecutionResult {
     let cancellation =
-        crate::agent::cancellation::AgentCancellation::new(CancellationReason::UserRequested);
+        rustx_host::cancellation::AgentCancellation::new(CancellationReason::UserRequested);
     let bound = target.map(|id| {
         registry
             .bind_agent(
@@ -224,8 +226,7 @@ pub(super) async fn observe(
 
 #[tokio::test]
 async fn concurrent_waits_claim_human_input_once_without_adopting_messages_on_replay() {
-    use crate::durable::wait::NativeWaitStore;
-    use crate::tools::types::ToolResultContent;
+    use rustx_transcript::tools::types::ToolResultContent;
     let plane = plane(4);
     let child = stage_exit0(&plane);
     let admitted = start(&plane, &spec("wait")).await;
@@ -274,7 +275,7 @@ async fn concurrent_waits_claim_human_input_once_without_adopting_messages_on_re
 
 #[tokio::test]
 async fn competing_waits_collect_one_report_and_replay_only_the_winning_receipt() {
-    use crate::tools::types::ToolResultContent;
+    use rustx_transcript::tools::types::ToolResultContent;
     let plane = plane(4);
     let registry = &plane.registry;
     let child = stage_exit0(&plane);
@@ -318,13 +319,13 @@ async fn competing_waits_collect_one_report_and_replay_only_the_winning_receipt(
 
 #[tokio::test]
 async fn timed_out_wait_does_not_collect_a_later_terminal_report() {
-    use crate::tools::types::ToolResultContent;
+    use rustx_transcript::tools::types::ToolResultContent;
     let plane = plane(4);
     let registry = &plane.registry;
     let child = stage_exit0(&plane);
     let admitted = start(&plane, &spec("timeout")).await;
     let cancellation =
-        crate::agent::cancellation::AgentCancellation::new(CancellationReason::UserRequested);
+        rustx_host::cancellation::AgentCancellation::new(CancellationReason::UserRequested);
     let timeout = registry
         .observe_agent(
             None,
@@ -358,7 +359,7 @@ async fn timed_out_wait_does_not_collect_a_later_terminal_report() {
 
 #[tokio::test]
 async fn untargeted_wait_stays_parked_after_a_targeted_wait_collects_the_result() {
-    use crate::tools::types::ToolResultContent;
+    use rustx_transcript::tools::types::ToolResultContent;
     let plane = plane(4);
     let registry = &plane.registry;
     let child = stage_exit0(&plane);
@@ -448,7 +449,7 @@ async fn oversized_wait_json_leaves_the_complete_child_report_in_the_inbox() {
     let admitted = start(&plane, &spec("long")).await;
     let report = format!(
         "{}end",
-        "\n".repeat(crate::runtime::subagent::REPORT_INLINE_BYTES / 2)
+        "\n".repeat(rustx_events::runtime::subagent::REPORT_INLINE_BYTES / 2)
     );
     child
         .complete(ChildResultStatus::Succeeded, Some(&report))
@@ -480,9 +481,9 @@ async fn oversized_wait_json_leaves_the_complete_child_report_in_the_inbox() {
 
 #[allow(clippy::too_many_lines)]
 async fn delivery_race(detach: bool, late: bool) {
-    use crate::durable::wait::{DeliveryState, NativeWaitStore, Observation};
-    use crate::tools::types::ToolResultContent;
-    use rustx_types::runtime::subagent::{AgentActivationOrigin, ReportMode};
+    use rustx_events::runtime::subagent::{AgentActivationOrigin, ReportMode};
+    use rustx_session::wait::{DeliveryState, Observation};
+    use rustx_transcript::tools::types::ToolResultContent;
     let plane = plane_with_storage(4, true);
     let child = stage_exit0(&plane);
     let mut request = spec("immediate completion");
@@ -490,9 +491,9 @@ async fn delivery_race(detach: bool, late: bool) {
         plane.store.clone(),
         crate::runtime::identity::AttemptId::new("agent-wait"),
         request.admission.origin.invocation_id().unwrap().clone(),
-        &crate::message::types::ToolCallOccurrenceRef::new(
+        &rustx_transcript::message::types::ToolCallOccurrenceRef::new(
             MessageId::new("owner"),
-            crate::message::types::ContentBlockIndex::new(0),
+            rustx_transcript::message::types::ContentBlockIndex::new(0),
         ),
     );
     request.admission.origin = AgentActivationOrigin::CreationTool {
@@ -546,14 +547,14 @@ async fn delivery_race(detach: bool, late: bool) {
     let settled = plane.registry.wait_until_settled(id).await.unwrap();
     assert!(settled.is_settled());
     let reopened = Arc::new(
-        crate::durable::SqliteConversationStore::open(
+        rustx_session::Session::open(
             plane.conversation_id.clone(),
             &plane.dir.path().join("parent.sqlite"),
         )
         .unwrap(),
     );
     let mut config = plane.registry.config.clone();
-    config.mailbox = ConversationInboundMailbox::over_store(reopened.clone());
+    config.mailbox = ConversationInboundMailbox::for_session(reopened.clone());
     let registry = SubagentRegistry::new(config);
     registry.restore_agents(reopened.as_ref()).unwrap();
     let state = if detach {
@@ -569,7 +570,7 @@ async fn delivery_race(detach: bool, late: bool) {
         Observation::Delegation {activation, delivery} if activation == *id && delivery == state)
     );
     let cancellation =
-        crate::agent::cancellation::AgentCancellation::new(CancellationReason::UserRequested);
+        rustx_host::cancellation::AgentCancellation::new(CancellationReason::UserRequested);
     let mut replay = wait.clone();
     replay.store = reopened.clone();
     let result = crate::tools::native::agents::replay(
@@ -614,7 +615,7 @@ async fn delivery_race(detach: bool, late: bool) {
             .iter()
             .filter(|event| matches!(
                 event,
-                crate::events::types::RuntimeEvent::SubagentOwnershipCommitted { .. }
+                rustx_events::types::RuntimeEvent::SubagentOwnershipCommitted { .. }
             ))
             .count(),
         1
@@ -624,7 +625,7 @@ async fn delivery_race(detach: bool, late: bool) {
             .iter()
             .filter(|event| matches!(
                 event,
-                crate::events::types::RuntimeEvent::SubagentTerminalPublished { .. }
+                rustx_events::types::RuntimeEvent::SubagentTerminalPublished { .. }
             ))
             .count(),
         1

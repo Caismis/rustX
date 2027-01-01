@@ -1,13 +1,12 @@
 use super::*;
-use crate::durable::JournalStore;
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn agent_duration_follows_driver_evidence_through_stopping_and_durable_terminal() {
     use super::super::super::ipc::{read_parent_frame, write_child_frame};
-    use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
     use crate::observation::statistics::StatisticsFold;
     use crate::runtime::identity::{AttemptId, EventId};
+    use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
     for status in [
         ChildResultStatus::Succeeded,
         ChildResultStatus::Cancelled,
@@ -21,14 +20,12 @@ async fn agent_duration_follows_driver_evidence_through_stopping_and_durable_ter
             .agent_snapshot_with_activation(&accepted.child_agent_id)
             .unwrap();
         let base = activation.started_at;
-        let store = crate::durable::SqliteConversationStore::in_memory(
-            accepted.child_conversation_id.clone(),
-        )
-        .unwrap();
+        let store =
+            rustx_session::Session::in_memory(accepted.child_conversation_id.clone()).unwrap();
         let attempt = AttemptId::new("duration-attempt");
         let append = |seconds, event| {
             store
-                .append_event(RuntimeEventEnvelope {
+                .append_fixture_event(RuntimeEventEnvelope {
                     tool_occurrence: None,
                     observation: None,
                     event_id: EventId::new(uuid::Uuid::now_v7().to_string()),
@@ -119,7 +116,7 @@ async fn agent_duration_follows_driver_evidence_through_stopping_and_durable_ter
         let terminal = match status {
             ChildResultStatus::Succeeded => RuntimeEvent::AttemptCompleted {
                 attempt_id: attempt.clone(),
-                finish_reason: crate::model::finish::ModelFinishReason::Stop,
+                finish_reason: rustx_transcript::model::finish::ModelFinishReason::Stop,
             },
             ChildResultStatus::Cancelled => RuntimeEvent::AttemptCancelled {
                 attempt_id: attempt.clone(),
@@ -129,8 +126,8 @@ async fn agent_duration_follows_driver_evidence_through_stopping_and_durable_ter
             | ChildResultStatus::TimedOut
             | ChildResultStatus::LimitExceeded => RuntimeEvent::AttemptFailed {
                 attempt_id: attempt.clone(),
-                error: crate::events::types::AttemptFailure::Runtime {
-                    error: crate::runtime::types::RuntimeError::Internal {
+                error: rustx_events::types::AttemptFailure::Runtime {
+                    error: rustx_transcript::runtime::types::RuntimeError::Internal {
                         message: "native failure".into(),
                     },
                 },
@@ -180,9 +177,9 @@ async fn agent_duration_follows_driver_evidence_through_stopping_and_durable_ter
 #[tokio::test]
 async fn agent_duration_freezes_at_durable_evidence_after_control_loss() {
     use super::super::super::ipc::{read_parent_frame, write_child_frame};
-    use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
     use crate::observation::statistics::StatisticsFold;
     use crate::runtime::identity::{AttemptId, EventId, TurnId};
+    use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
     use tokio::io::AsyncWriteExt;
     let plane = plane(4);
     let mut child = stage_stubborn(&plane);
@@ -192,9 +189,7 @@ async fn agent_duration_freezes_at_durable_evidence_after_control_loss() {
         .agent_snapshot_with_activation(&accepted.child_agent_id)
         .unwrap();
     let base = activation.started_at;
-    let store =
-        crate::durable::SqliteConversationStore::in_memory(accepted.child_conversation_id.clone())
-            .unwrap();
+    let store = rustx_session::Session::in_memory(accepted.child_conversation_id.clone()).unwrap();
     let attempt = AttemptId::new("abandoned");
     for (seconds, event) in [
         (
@@ -206,7 +201,7 @@ async fn agent_duration_freezes_at_durable_evidence_after_control_loss() {
         (3, RuntimeEvent::TurnStarted),
     ] {
         store
-            .append_event(RuntimeEventEnvelope {
+            .append_fixture_event(RuntimeEventEnvelope {
                 tool_occurrence: None,
                 observation: None,
                 event_id: EventId::new(format!("event-{seconds}")),

@@ -20,32 +20,27 @@ pub(super) fn bind(
 }
 
 pub(super) async fn body(
-    attachment: &crate::runtime_client::RuntimeAttachment,
-    header: &crate::observation::interaction::RuntimeClientInteractionHeader,
-) -> Arc<crate::runtime::InteractionRequest> {
-    use crate::runtime_client::{RequestId, RuntimeClientRequest, RuntimeClientResult};
+    attachment: &crate::session_view::RuntimeAttachment,
+    header: &crate::observation::interaction::ViewInteractionHeader,
+) -> Arc<rustx_events::runtime::interaction::InteractionRequest> {
     assert_eq!(header.body.is_some(), header.body_complete);
     let mut bytes = Vec::new();
     let mut offset = 0;
     let mut frontier = None;
     loop {
         let response = attachment
-            .handle_request_async(RuntimeClientRequest::InteractionValueRead {
-                id: RequestId::new(467),
-                interaction: header.interaction.clone(),
-                path: Vec::new(),
-                offset,
-                max_bytes: 65_536,
-            })
+            .read_authority()
+            .unwrap()
+            .interaction_value_read_async(&header.interaction, &[], (offset, 65_536))
             .await;
-        let Some(RuntimeClientResult::InteractionValueChunk {
+        let Ok(rustx::session_view::types::InteractionValueChunk {
             interaction,
             path,
             offset: actual,
             bytes_base64,
             readable_end,
             next_offset,
-        }) = response.result
+        }) = response
         else {
             panic!("original routed interaction read failed: {response:?}");
         };
@@ -72,8 +67,8 @@ pub(super) async fn body(
             break;
         }
     }
-    let request: crate::runtime::InteractionRequest =
-        crate::observation::structural_json::decode(serde_json::from_slice(&bytes).unwrap())
+    let request: rustx_events::runtime::interaction::InteractionRequest =
+        rustx_observation::structural_json::decode(serde_json::from_slice(&bytes).unwrap())
             .unwrap();
     assert_eq!(request.interaction_ref(), header.interaction);
     if let Some(inline) = &header.body {
@@ -83,14 +78,14 @@ pub(super) async fn body(
     assert_eq!(request.conversation_id, header.conversation_id);
     assert_eq!(request.execution, header.execution);
     let kind = match &request.kind {
-        crate::runtime::interaction::InteractionKind::Approval { .. } => {
-            crate::observation::interaction::RuntimeClientInteractionKind::Approval
+        rustx_events::runtime::interaction::InteractionKind::Approval { .. } => {
+            crate::observation::interaction::ViewInteractionKind::Approval
         }
-        crate::runtime::interaction::InteractionKind::Questionnaire { .. } => {
-            crate::observation::interaction::RuntimeClientInteractionKind::Questionnaire
+        rustx_events::runtime::interaction::InteractionKind::Questionnaire { .. } => {
+            crate::observation::interaction::ViewInteractionKind::Questionnaire
         }
-        crate::runtime::interaction::InteractionKind::Review { .. } => {
-            crate::observation::interaction::RuntimeClientInteractionKind::Review
+        rustx_events::runtime::interaction::InteractionKind::Review { .. } => {
+            crate::observation::interaction::ViewInteractionKind::Review
         }
     };
     assert_eq!(kind, header.kind);

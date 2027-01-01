@@ -1,10 +1,5 @@
 use super::super::{LineageSide, lineage_cut};
 use super::*;
-use crate::durable::CanonicalStore;
-use crate::durable::JournalStore;
-use crate::durable::ObservationStore;
-use crate::durable::ProjectionStore;
-use crate::durable::RequestStore;
 
 #[test]
 fn preparing_tree_node_inserts_one_row_regardless_of_history_length() {
@@ -16,14 +11,21 @@ fn preparing_tree_node_inserts_one_row_regardless_of_history_length() {
             .collect::<Vec<_>>();
         let (conversation, session, _) = append_history(&catalog, &history);
         let store = store_for(&catalog, &session, &conversation);
-        let cut = lineage_at(&store, &conversation, store.load_head().unwrap().revision);
+        let anchor = store
+            .read_branch_anchor(
+                store.load_head().unwrap().revision,
+                history.last().unwrap().id(),
+                false,
+            )
+            .unwrap();
         let sqlite = rusqlite::Connection::open(catalog.database_path(&session)).unwrap();
         let rows = || {
             sqlite
                 .query_row(
                     "SELECT (SELECT count(*) FROM conversations) + (SELECT count(*) FROM entries)
                          + (SELECT count(*) FROM submissions) + (SELECT count(*) FROM tasks)
-                         + (SELECT count(*) FROM documents) + (SELECT count(*) FROM document_revisions)",
+                         + (SELECT count(*) FROM session_records)
+                         + (SELECT count(*) FROM documents) + (SELECT count(*) FROM documents)",
                     [],
                     |row| row.get::<_, usize>(0),
                 )
@@ -31,20 +33,21 @@ fn preparing_tree_node_inserts_one_row_regardless_of_history_length() {
         };
         let before = rows();
         let (node, _) = catalog
-            .prepare_tree_node(
-                &session,
-                &state(),
-                &cut,
-                history.last().unwrap().id(),
-                LineageSide::Before,
-            )
+            .prepare_branch(&session, &state(), &anchor, LineageSide::Before)
             .unwrap();
+        assert_eq!(rows(), before);
+        let receipt = Session::commit_branch(
+            &node.database_path,
+            &node.conversation_id,
+            &anchor,
+            rustx_session::sqlite::tree::BranchCommit::Fixture(None),
+        )
+        .unwrap();
+        assert!(receipt.is_none());
         let inserted = rows() - before;
         eprintln!("tree node at {length} history entries: {inserted} rows inserted");
         writes.push(inserted);
-        let child =
-            SqliteConversationStore::open_existing(node.conversation_id, &node.database_path)
-                .unwrap();
+        let child = Session::open_existing(node.conversation_id, &node.database_path).unwrap();
         assert_eq!(child.load_canonical().unwrap().len(), length - 1);
     }
     assert_eq!(writes, [1, 1]);
@@ -82,7 +85,7 @@ fn tree_inherited_entry_cut_remains_readable() {
     assert!(inherited < current.read.through);
     child
         .observation_entry_cut(
-            &crate::durable::reading::EntryReadCut {
+            &rustx_session::reading::EntryReadCut {
                 conversation_id: node.conversation_id.clone(),
                 through: inherited,
             },
@@ -113,12 +116,12 @@ fn tree_transcript_reports_inherited_frontier() {
         .unwrap();
     let child = store_for(&catalog, &session, &node.conversation_id);
     let window = child
-        .conversation_window(&crate::durable::reading::ConversationWindowAt::Latest, 8)
+        .conversation_window(&rustx_session::reading::ConversationWindowAt::Latest, 8)
         .unwrap();
     assert_eq!(window.page.entries.len(), 2);
     assert_eq!(
         window.page.inherited_through,
-        crate::durable::TranscriptCursor::new(2)
+        rustx_transcript::durable::canonical::TranscriptCursor::new(2)
     );
 }
 
@@ -158,15 +161,8 @@ fn retiring_tree_parent_preserves_descendant_history() {
         )
         .unwrap();
     drop(store);
-    SqliteConversationStore::retire_unowned_conversation(
-        &parent.database_path,
-        &parent.conversation_id,
-    )
-    .unwrap();
-    assert!(
-        SqliteConversationStore::open_existing(parent.conversation_id, &parent.database_path)
-            .is_err()
-    );
+    Session::retire_unowned_conversation(&parent.database_path, &parent.conversation_id).unwrap();
+    assert!(Session::open_existing(parent.conversation_id, &parent.database_path).is_err());
     let child = store_for(&catalog, &session, &child.conversation_id);
     assert_eq!(child.load_canonical().unwrap(), history[..1]);
     assert_eq!(
@@ -181,18 +177,22 @@ fn retiring_tree_parent_preserves_descendant_history() {
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn native_coverage_becomes_opaque_on_fork() {
-    use crate::context::coverage::{CoverageRoot, PrefixCoverage, capture_digest};
-    use crate::context::{
-        CompactionBudgets, CompactionConstraints, ContextConfig, ContextEngine, ContextRuntime,
-        DefaultTokenEstimator,
-    };
-    use crate::model::projected::CheckpointSourceRef;
-    use crate::runtime::CancellationSignal;
     use crate::scripted_suites::support::context::{FakeContextSummarizer, FakeSummaryStep};
+    use rustx_model::projected::CheckpointSourceRef;
+    use rustx_transcript::runtime::cancellation::CancellationSignal;
     use std::sync::Arc;
+    use {
+        crate::context::coverage::capture_digest,
+        rustx_model::context::coverage::{CoverageRoot, PrefixCoverage},
+    };
+    use {
+        crate::context::{CompactionConstraints, ContextEngine, ContextRuntime},
+        rustx_host::tokens::DefaultTokenEstimator,
+        rustx_model::context::engine::{CompactionBudgets, ContextConfig},
+    };
 
     let source_id = ConversationId::generate();
-    let source = SqliteConversationStore::in_memory(source_id.clone()).unwrap();
+    let source = Session::in_memory(source_id.clone()).unwrap();
     let body = "old source text ".repeat(200);
     let history = vec![
         user("first", &body),
@@ -200,7 +200,7 @@ async fn native_coverage_becomes_opaque_on_fork() {
         user("third", &body),
     ];
     source.initialize(&history).unwrap();
-    let mut state = crate::conversation::ConversationState::from_messages(history).unwrap();
+    let mut state = rustx_session::working_set::WorkingSet::from_messages(history).unwrap();
     let context = ContextRuntime::with_scripted_summarizer(
         ContextEngine::new(
             ContextConfig {
@@ -259,7 +259,7 @@ async fn native_coverage_becomes_opaque_on_fork() {
                 .prefix_coverage
                 .is_none())
         );
-        let destination = SqliteConversationStore::in_memory(destination_id.clone()).unwrap();
+        let destination = Session::in_memory(destination_id.clone()).unwrap();
         destination.initialize_lineage(&seed).unwrap();
         let head = destination.projection_head().unwrap().unwrap();
         assert!(head.candidate.prefix_coverage.is_none());
@@ -299,10 +299,10 @@ async fn native_coverage_becomes_opaque_on_fork() {
             .clone()
             .with_projections(forged.try_into().unwrap())
             .unwrap();
-        let rejected = SqliteConversationStore::in_memory(destination_id).unwrap();
+        let rejected = Session::in_memory(destination_id).unwrap();
         assert!(matches!(
             rejected.initialize_lineage(&forged_seed),
-            Err(crate::durable::ConversationStoreError::InvalidReference(message))
+            Err(rustx_session::StoreError::InvalidReference(message))
                 if message.contains("cannot install source-native coverage")
         ));
     }
@@ -319,9 +319,9 @@ async fn native_coverage_becomes_opaque_on_fork() {
 
 #[test]
 fn historical_fork_excludes_checkpoint_activated_after_selected_ledger() {
-    use crate::context::resources::LedgerFrontier;
     use crate::scripted_suites::support::context::{checkpoint_commit_fixture, checkpoint_fixture};
-    let source = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+    use rustx_model::context::resources::LedgerFrontier;
+    let source = Session::in_memory(ConversationId::generate()).unwrap();
     source
         .initialize(
             &(1..=100)
@@ -366,7 +366,7 @@ fn historical_fork_excludes_checkpoint_activated_after_selected_ledger() {
             side,
         )
         .unwrap();
-        let destination = SqliteConversationStore::in_memory(id).unwrap();
+        let destination = Session::in_memory(id).unwrap();
         destination.initialize_lineage(&seed).unwrap();
         let head = destination.projection_head().unwrap().unwrap();
         assert_eq!(
@@ -380,14 +380,14 @@ fn historical_fork_excludes_checkpoint_activated_after_selected_ledger() {
 
 #[test]
 fn projection_activation_closure_survives_repeated_forks_and_source_deletion() {
-    use crate::context::checkpoint::{CheckpointMessage, ProjectionActivationId};
-    use crate::context::resources::LedgerFrontier;
-    use crate::model::projected::ProjectedMessage;
     use crate::scripted_suites::support::context::{checkpoint_commit_fixture, checkpoint_fixture};
+    use rustx_model::context::checkpoint::{CheckpointMessage, ProjectionActivationId};
+    use rustx_model::context::resources::LedgerFrontier;
+    use rustx_model::projected::ProjectedMessage;
     let directory = tempfile::tempdir().unwrap();
     let source_path = directory.path().join("source.sqlite");
     let source_id = ConversationId::generate();
-    let source = SqliteConversationStore::open(source_id.clone(), &source_path).unwrap();
+    let source = Session::open(source_id.clone(), &source_path).unwrap();
     source
         .initialize(
             &(1..=100)
@@ -416,7 +416,7 @@ fn projection_activation_closure_survives_repeated_forks_and_source_deletion() {
         .unwrap();
     let mut copied_id = ConversationId::generate();
     let first_seed = lineage_cut(&copied_id, &source_cut, None, LineageSide::After).unwrap();
-    let mut copied = SqliteConversationStore::in_memory(copied_id.clone()).unwrap();
+    let mut copied = Session::in_memory(copied_id.clone()).unwrap();
     copied.initialize_lineage(&first_seed).unwrap();
     drop(source);
     std::fs::remove_file(&source_path).unwrap();
@@ -446,7 +446,7 @@ fn projection_activation_closure_survives_repeated_forks_and_source_deletion() {
             assert_eq!(cut.projections.len(), usize::try_from(activation).unwrap());
             let child_id = ConversationId::generate();
             let seed = lineage_cut(&child_id, &cut, None, LineageSide::After).unwrap();
-            let fork = SqliteConversationStore::in_memory(child_id).unwrap();
+            let fork = Session::in_memory(child_id).unwrap();
             fork.initialize_lineage(&seed).unwrap();
             let head = fork.projection_head().unwrap().unwrap();
             let CheckpointMessage::Derived(summary) =
@@ -466,7 +466,7 @@ fn projection_activation_closure_survives_repeated_forks_and_source_deletion() {
             assert_eq!(fork.load_canonical().unwrap().len(), 100);
             assert_eq!(
                 fork.read_events(None, 64).unwrap().events,
-                [] as [crate::events::types::RuntimeEventEnvelope; 0]
+                [] as [rustx_events::types::RuntimeEventEnvelope; 0]
             );
             fork.projected_history().unwrap();
         }
@@ -475,7 +475,7 @@ fn projection_activation_closure_survives_repeated_forks_and_source_deletion() {
             .unwrap();
         copied_id = ConversationId::generate();
         let seed = lineage_cut(&copied_id, &cut, None, LineageSide::After).unwrap();
-        let next = SqliteConversationStore::in_memory(copied_id.clone()).unwrap();
+        let next = Session::in_memory(copied_id.clone()).unwrap();
         next.initialize_lineage(&seed).unwrap();
         copied = next;
     }
@@ -520,11 +520,11 @@ fn post_response_fork_and_branch_include_the_response_and_retry_excludes_input()
         .unwrap();
     assert_eq!(
         fork_editor,
-        [] as [crate::message::types::UserContentBlock; 0]
+        [] as [rustx_transcript::message::types::UserContentBlock; 0]
     );
     assert_eq!(
         branch_editor,
-        [] as [crate::message::types::UserContentBlock; 0]
+        [] as [rustx_transcript::message::types::UserContentBlock; 0]
     );
     assert_ne!(fork.session_id, session);
     assert_eq!(branch.session_id, session);
@@ -532,11 +532,9 @@ fn post_response_fork_and_branch_include_the_response_and_retry_excludes_input()
     assert_eq!(fork.database_path, catalog.database_path(&fork.session_id));
     assert_ne!(fork.database_path, branch.database_path);
     for prepared in [&fork, &branch] {
-        let copied = SqliteConversationStore::open_existing(
-            prepared.conversation_id.clone(),
-            &prepared.database_path,
-        )
-        .unwrap();
+        let copied =
+            Session::open_existing(prepared.conversation_id.clone(), &prepared.database_path)
+                .unwrap();
         let messages = copied.load_canonical().unwrap();
         assert_eq!(messages.len(), 4);
         let MessageBlock::Assistant(last) = &messages[3] else {
@@ -561,8 +559,7 @@ fn post_response_fork_and_branch_include_the_response_and_retry_excludes_input()
         .unwrap();
     assert_eq!(editor, vec![text("B")]);
     let retried =
-        SqliteConversationStore::open_existing(retry.conversation_id.clone(), &retry.database_path)
-            .unwrap();
+        Session::open_existing(retry.conversation_id.clone(), &retry.database_path).unwrap();
     assert_eq!(retried.load_canonical().unwrap().len(), 2);
     assert_eq!(store.load_canonical().unwrap(), history);
 }
@@ -589,9 +586,9 @@ fn same_surface_revision_newer_native_cut_changes_inherited_running_outcome() {
 
 #[allow(clippy::too_many_lines)]
 fn same_revision_different_temporal_cuts(member: bool) {
-    use crate::durable::reading::{ConversationTurnId, InheritedTurnOutcome, TurnProcessOutcome};
-    use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
     use crate::runtime::identity::{AttemptId, EventId};
+    use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
+    use rustx_session::reading::{ConversationTurnId, InheritedTurnOutcome, TurnProcessOutcome};
     let (_directory, catalog, _config) = open_catalog();
     let (conversation, session, _) = append_history(&catalog, &[]);
     let store = store_for(&catalog, &session, &conversation);
@@ -615,7 +612,7 @@ fn same_revision_different_temporal_cuts(member: bool) {
     };
     store.append_canonical(&user("input", "input")).unwrap();
     store
-        .append_event(event(RuntimeEvent::AttemptStarted {
+        .append_fixture_event(event(RuntimeEvent::AttemptStarted {
             attempt_id: origin.attempt_id.clone(),
         }))
         .unwrap();
@@ -652,23 +649,21 @@ fn same_revision_different_temporal_cuts(member: bool) {
         .unwrap()
         .0;
     let first_store =
-        SqliteConversationStore::open_existing(first.conversation_id.clone(), &first.database_path)
-            .unwrap();
+        Session::open_existing(first.conversation_id.clone(), &first.database_path).unwrap();
     let first_frozen = first_store
         .read_lineage_cut(first_store.load_head().unwrap().revision)
         .unwrap();
     drop(first_store);
     let terminal = store
-        .append_event(event(RuntimeEvent::AttemptCancelled {
+        .append_fixture_event(event(RuntimeEvent::AttemptCancelled {
             attempt_id: origin.attempt_id.clone(),
-            reason: crate::runtime::types::CancellationReason::UserRequested,
+            reason: rustx_transcript::runtime::types::CancellationReason::UserRequested,
         }))
         .unwrap();
     assert!(terminal.sequence > c1.read_cut.journal);
     assert_eq!(store.load_head().unwrap().revision, revision);
     let c2 = store.read_lineage_cut(revision).unwrap();
     assert_eq!(c2.surface_revision, c1.surface_revision, "same exact R");
-    assert_eq!(c2.surface_history, c1.surface_history);
     assert_eq!(c2.canonical, c1.canonical);
     assert_eq!(c2.read_cut.journal, terminal.sequence);
     assert!(c2.read_cut.journal > c1.read_cut.journal, "different C");
@@ -688,11 +683,9 @@ fn same_revision_different_temporal_cuts(member: bool) {
         [] as [crate::model::snapshot::RequestSnapshot; 0]
     );
     for (index, prepared) in [first, second].into_iter().enumerate() {
-        let destination = SqliteConversationStore::open_existing(
-            prepared.conversation_id.clone(),
-            &prepared.database_path,
-        )
-        .unwrap();
+        let destination =
+            Session::open_existing(prepared.conversation_id.clone(), &prepared.database_path)
+                .unwrap();
         let cut = destination
             .read_lineage_cut(destination.load_head().unwrap().revision)
             .unwrap();
@@ -719,7 +712,7 @@ fn same_revision_different_temporal_cuts(member: bool) {
             assert_eq!(
                 turn.process_message_ids,
                 if member {
-                    vec![crate::conversation::message_id_of(&cut.canonical[1])]
+                    vec![rustx_session::working_set::message_id_of(&cut.canonical[1])]
                 } else {
                     vec![]
                 }
@@ -731,7 +724,7 @@ fn same_revision_different_temporal_cuts(member: bool) {
             assert_eq!(copied_store.presentation_frontier().unwrap(), 0);
             assert_eq!(
                 copied_store.read_events(None, 64).unwrap().events,
-                [] as [crate::events::types::RuntimeEventEnvelope; 0]
+                [] as [rustx_events::types::RuntimeEventEnvelope; 0]
             );
             assert_eq!(
                 copied_store
@@ -757,9 +750,9 @@ fn same_revision_different_temporal_cuts(member: bool) {
             if retained {
                 let window = copied_store
                     .conversation_window(
-                        &crate::durable::reading::ConversationWindowAt::Older {
+                        &rustx_session::reading::ConversationWindowAt::Older {
                             cut: None,
-                            before: crate::durable::TranscriptCursor::new(3),
+                            before: rustx_transcript::durable::canonical::TranscriptCursor::new(3),
                         },
                         1,
                     )
@@ -767,7 +760,7 @@ fn same_revision_different_temporal_cuts(member: bool) {
                 assert_eq!(window.page.entries[0].cursor.get(), 2);
                 let mut page =
                     crate::observation::transcript::transcript_page_view(window.page).unwrap();
-                crate::runtime_client::response::native_oracle_decorate(copied_store, &mut page)
+                crate::session_view::response::native_oracle_decorate(copied_store, &mut page)
                     .unwrap();
                 let process = page.entries[0].turn_process.as_ref().unwrap();
                 assert_eq!(process.outcome, TurnProcessOutcome::from(expected.clone()));
@@ -790,9 +783,9 @@ fn same_revision_different_temporal_cuts(member: bool) {
 
 #[allow(clippy::too_many_lines)]
 fn lineage_copy_race(member: bool, terminal_wins: bool) {
-    use crate::durable::reading::{InheritedTurnOutcome, TurnProcessOutcome};
-    use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
     use crate::runtime::identity::{AttemptId, EventId};
+    use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
+    use rustx_session::reading::{InheritedTurnOutcome, TurnProcessOutcome};
     let (_directory, catalog, _config) = open_catalog();
     let (conversation, session, _) = append_history(&catalog, &[]);
     let store = store_for(&catalog, &session, &conversation);
@@ -813,12 +806,12 @@ fn lineage_copy_race(member: bool, terminal_wins: bool) {
     let terminal = || {
         append(RuntimeEvent::AttemptCancelled {
             attempt_id: AttemptId::new("source-attempt"),
-            reason: crate::runtime::types::CancellationReason::UserRequested,
+            reason: rustx_transcript::runtime::types::CancellationReason::UserRequested,
         })
     };
     store.append_canonical(&user("input", "input")).unwrap();
     store
-        .append_event(append(RuntimeEvent::AttemptStarted {
+        .append_fixture_event(append(RuntimeEvent::AttemptStarted {
             attempt_id: AttemptId::new("source-attempt"),
         }))
         .unwrap();
@@ -840,7 +833,7 @@ fn lineage_copy_race(member: bool, terminal_wins: bool) {
             .unwrap();
     }
     if terminal_wins {
-        store.append_event(terminal()).unwrap();
+        store.append_fixture_event(terminal()).unwrap();
     }
     store
         .append_canonical(&user("boundary", "next input"))
@@ -883,13 +876,13 @@ fn lineage_copy_race(member: bool, terminal_wins: bool) {
         if member || terminal_wins { 2 } else { 1 }
     );
     if !terminal_wins && !member {
-        let published = store.append_event(terminal()).unwrap();
+        let published = store.append_fixture_event(terminal()).unwrap();
         assert!(published.sequence > frozen.read_cut.journal);
     }
     release_tx.send(()).unwrap();
     let copies = worker.join().unwrap();
     if member {
-        let published = store.append_event(terminal()).unwrap();
+        let published = store.append_fixture_event(terminal()).unwrap();
         assert!(published.sequence > frozen.read_cut.journal);
     }
     let after_publication = store.conversation_read_cut().unwrap();
@@ -903,7 +896,7 @@ fn lineage_copy_race(member: bool, terminal_wins: bool) {
     if retained {
         assert_eq!(
             frozen.turns[0].id,
-            crate::durable::reading::ConversationTurnId {
+            rustx_session::reading::ConversationTurnId {
                 conversation_id: conversation.clone(),
                 attempt_id: AttemptId::new("source-attempt"),
             }
@@ -912,11 +905,9 @@ fn lineage_copy_race(member: bool, terminal_wins: bool) {
     }
     assert_eq!(frozen.completed_responses, []);
     for prepared in copies {
-        let destination = SqliteConversationStore::open_existing(
-            prepared.conversation_id.clone(),
-            &prepared.database_path,
-        )
-        .unwrap();
+        let destination =
+            Session::open_existing(prepared.conversation_id.clone(), &prepared.database_path)
+                .unwrap();
         let cut = destination
             .read_lineage_cut(destination.load_head().unwrap().revision)
             .unwrap();
@@ -938,9 +929,11 @@ fn lineage_copy_race(member: bool, terminal_wins: bool) {
             let cursor = outline.turns[0].cursor.unwrap();
             let window = destination
                 .conversation_window(
-                    &crate::durable::reading::ConversationWindowAt::Older {
+                    &rustx_session::reading::ConversationWindowAt::Older {
                         cut: None,
-                        before: crate::durable::TranscriptCursor::new(cursor.get() + 1),
+                        before: rustx_transcript::durable::canonical::TranscriptCursor::new(
+                            cursor.get() + 1,
+                        ),
                     },
                     1,
                 )
@@ -948,8 +941,7 @@ fn lineage_copy_race(member: bool, terminal_wins: bool) {
             assert_eq!(window.page.entries[0].cursor, cursor);
             let mut page =
                 crate::observation::transcript::transcript_page_view(window.page).unwrap();
-            crate::runtime_client::response::native_oracle_decorate(&destination, &mut page)
-                .unwrap();
+            crate::session_view::response::native_oracle_decorate(&destination, &mut page).unwrap();
             let process = page.entries[0].turn_process.as_ref().unwrap();
             assert_eq!(process.outcome, TurnProcessOutcome::from(expected.clone()));
             assert!(process.event_id.is_none());
@@ -959,11 +951,9 @@ fn lineage_copy_race(member: bool, terminal_wins: bool) {
             }
         }
         drop(destination);
-        let reopened = SqliteConversationStore::open_existing(
-            prepared.conversation_id.clone(),
-            &prepared.database_path,
-        )
-        .unwrap();
+        let reopened =
+            Session::open_existing(prepared.conversation_id.clone(), &prepared.database_path)
+                .unwrap();
         assert_eq!(
             reopened
                 .read_lineage_cut(reopened.load_head().unwrap().revision)
@@ -981,8 +971,8 @@ fn lineage_copy_race(member: bool, terminal_wins: bool) {
 #[test]
 #[allow(clippy::too_many_lines)]
 fn fork_and_branch_share_native_unsuccessful_turn_provenance() {
-    use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
     use crate::runtime::identity::{AttemptId, EventId};
+    use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
     let (_directory, catalog, _config) = open_catalog();
     let (conversation, session, _) = append_history(&catalog, &[]);
     let store = store_for(&catalog, &session, &conversation);
@@ -1002,7 +992,7 @@ fn fork_and_branch_share_native_unsuccessful_turn_provenance() {
     };
     store.append_canonical(&user("input", "input")).unwrap();
     store
-        .append_event(event(
+        .append_fixture_event(event(
             "interrupted",
             RuntimeEvent::AttemptStarted {
                 attempt_id: AttemptId::new("interrupted"),
@@ -1028,16 +1018,16 @@ fn fork_and_branch_share_native_unsuccessful_turn_provenance() {
         )
         .unwrap();
     store
-        .append_event(event(
+        .append_fixture_event(event(
             "interrupted",
             RuntimeEvent::AttemptCancelled {
                 attempt_id: AttemptId::new("interrupted"),
-                reason: crate::runtime::types::CancellationReason::UserRequested,
+                reason: rustx_transcript::runtime::types::CancellationReason::UserRequested,
             },
         ))
         .unwrap();
     store
-        .append_event(event(
+        .append_fixture_event(event(
             "empty",
             RuntimeEvent::AttemptStarted {
                 attempt_id: AttemptId::new("empty"),
@@ -1045,7 +1035,7 @@ fn fork_and_branch_share_native_unsuccessful_turn_provenance() {
         ))
         .unwrap();
     store
-        .append_event(event(
+        .append_fixture_event(event(
             "empty",
             RuntimeEvent::AttemptTimedOut {
                 attempt_id: AttemptId::new("empty"),
@@ -1074,11 +1064,9 @@ fn fork_and_branch_share_native_unsuccessful_turn_provenance() {
         )
         .unwrap();
     for prepared in [&fork, &branch] {
-        let copied = SqliteConversationStore::open_existing(
-            prepared.conversation_id.clone(),
-            &prepared.database_path,
-        )
-        .unwrap();
+        let copied =
+            Session::open_existing(prepared.conversation_id.clone(), &prepared.database_path)
+                .unwrap();
         let outline = copied.conversation_turns(0, 64).unwrap();
         assert_eq!(
             outline
@@ -1099,9 +1087,9 @@ fn fork_and_branch_share_native_unsuccessful_turn_provenance() {
         for turn in &outline.turns {
             let window = copied
                 .conversation_window(
-                    &crate::durable::reading::ConversationWindowAt::Older {
+                    &rustx_session::reading::ConversationWindowAt::Older {
                         cut: None,
-                        before: crate::durable::TranscriptCursor::new(
+                        before: rustx_transcript::durable::canonical::TranscriptCursor::new(
                             turn.cursor.unwrap().get() + 1,
                         ),
                     },
@@ -1120,7 +1108,6 @@ fn fork_and_branch_share_native_unsuccessful_turn_provenance() {
             LineageSide::Before,
         )
         .unwrap();
-    let empty = SqliteConversationStore::open_existing(empty.conversation_id, &empty.database_path)
-        .unwrap();
+    let empty = Session::open_existing(empty.conversation_id, &empty.database_path).unwrap();
     assert_eq!(empty.conversation_turns(0, 64).unwrap().turns, []);
 }

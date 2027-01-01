@@ -1,9 +1,9 @@
-import type { ContentRef, MessageBlock, RuntimeClientSnapshot, TurnProcessView } from '../../../protocol/app-server/v108';
+import type { ContentRef, MessageBlock, ViewSnapshot, TurnProcessView } from '../../../protocol/app-server/v109';
 import type { Server } from '../fixture';
 import { conversationPreferences } from '../../src/app/conversation-preferences';
 
 /** Native call identity survives reply arrival and settlement in one Turn. */
-export function chatFlowFixture(server: Server, current: RuntimeClientSnapshot) {
+export function chatFlowFixture(server: Server, current: ViewSnapshot) {
   const owner: TurnProcessView = { conversation_id: current.conversation_id, attempt_id: 'flow-attempt', attempt_id_source: null,
     final_message_id: null, final_message_locator: null, final_message_id_deferred: false,
     final_message_id_source: null, outcome: 'running', control_cursor: '2', message_count: 2, tool_call_count: 2,

@@ -1,4 +1,4 @@
-import type { AttachmentTarget, RuntimeClientToolOccurrence } from '../../../protocol/app-server/v108';
+import type { AttachmentTarget, ViewToolOccurrence } from '../../../protocol/app-server/v109';
 import { FILE_PREVIEW_LIMITS, type FileBytes, type FileReadOptions } from '../../shared/file-preview';
 import { WorkspaceHostError } from '../../shared/workspaces/host';
 import type { ConnectionRequest } from './contracts';
@@ -7,7 +7,7 @@ import { RpcFailure } from './errors';
 const chunkBytes = 65_536;
 const officeChunkBytes = 704 * 1024;
 type ToolRead = FileReadOptions | { kind: 'office' };
-type ToolFile = { target: AttachmentTarget; occurrence: RuntimeClientToolOccurrence; child_sequence?: number; agent_id?: string; path: string };
+type ToolFile = { target: AttachmentTarget; occurrence: ViewToolOccurrence; child_sequence?: number; agent_id?: string; path: string };
 
 interface Cursor { line: number; offset: number; version: string; identity: string }
 

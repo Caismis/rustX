@@ -13,16 +13,16 @@ use tokio::net::UnixStream;
 use tokio::task::JoinSet;
 
 use super::{SubagentChildSpec, descriptor};
-use crate::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
 use crate::runtime::identity::{AgentId, ConversationId, ToolExecutionId};
 use crate::runtime::subagent::SubagentRegistry;
-use crate::runtime::types::CancellationReason;
 use crate::tools::background::ConversationBackgroundRegistry;
-use crate::tools::deadline::ToolCancellationCause;
 use crate::tools::environment::ToolEnvironment;
-use crate::tools::invocation::{ForegroundHandoff, terminal};
 use crate::tools::native::{BASH_TOOL_NAME, jobs, support};
-use crate::tools::types::{
+use rustx_host::tools::{ForegroundHandoff, terminal};
+use rustx_transcript::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
+use rustx_transcript::runtime::types::CancellationReason;
+use rustx_transcript::tools::deadline::ToolCancellationCause;
+use rustx_transcript::tools::types::{
     TerminalPolicy, ToolExecutionResult, ToolExecutionStatus, ToolInvocation, ToolInvocationMode,
 };
 
@@ -337,7 +337,7 @@ impl ShellAuthority {
         if policy == TerminalPolicy::Background {
             for name in jobs::NAMES {
                 if !routes.get(name).is_some_and(|route| {
-                    route.owner == crate::capabilities::selection::ToolOwner::Jobs
+                    route.owner == rustx_declarations::capabilities::selection::ToolOwner::Jobs
                         && route.reachable()
                 }) {
                     return Err(io::Error::other(format!(

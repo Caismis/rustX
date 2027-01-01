@@ -1,5 +1,4 @@
 use super::*;
-use crate::durable::{JournalStore, ObservationStore};
 
 #[test]
 fn t10_t14_failed_workflow_append_does_not_release_uncommitted_source_revisions() {
@@ -54,7 +53,7 @@ fn t10_t14_failed_workflow_append_does_not_release_uncommitted_source_revisions(
     assert_eq!(plane.store.observation_read_cut().unwrap(), original_cut);
     assert_eq!(
         plane.store.read_events(None, 2).unwrap().events,
-        [] as [crate::events::types::RuntimeEventEnvelope; 0]
+        [] as [rustx_events::types::RuntimeEventEnvelope; 0]
     );
     runtime.emit_workflow_start_observability(fact.clone(), program.run_snapshot());
     let delivered = publication.lock().unwrap();

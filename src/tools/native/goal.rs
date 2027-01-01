@@ -1,15 +1,20 @@
-use crate::goal::{DEFAULT_ROUND_BUDGET, GoalMutation, GoalOrigin, GoalRef, GoalWrite, goal_value};
-use crate::tools::executor::{
-    ToolExecutionContext, ToolExecutionHandle, ToolExecutor, ToolRegistration,
-};
-use crate::tools::invocation::ProgrammaticResultContent;
-use crate::tools::types::{
+use rustx_transcript::tools::invocation::ProgrammaticResultContent;
+use rustx_transcript::tools::types::{
     ToolDefinition, ToolExecutionPolicy, ToolExecutionResult, ToolExecutionStatus, ToolInvocation,
     ToolOrigin, ToolReplayPolicy, ToolResultContent,
 };
 use serde::Deserialize;
 use serde_json::Value;
 use std::sync::Arc;
+use {
+    crate::goal::goal_value,
+    rustx_events::goal_lifecycle::{DEFAULT_ROUND_BUDGET, GoalMutation, GoalWrite},
+    rustx_transcript::goal::{GoalOrigin, GoalRef},
+};
+use {
+    crate::tools::executor::{ToolExecutionContext, ToolExecutor, ToolRegistration},
+    rustx_host::tools::ToolExecutionHandle,
+};
 
 pub(crate) const NAMES: [&str; 3] = ["get_goal", "create_goal", "update_goal"];
 
@@ -86,10 +91,10 @@ pub(crate) fn registrations() -> Vec<ToolRegistration> {
         output_schema: Some(serde_json::json!({"type":"object","properties":{
             "goal":{"type":["object","null"],"properties":{
                 "id":{"type":"string"},"revision":{"type":"integer"},"objective":{"type":"string"},
-                "phase":super::registration::output_schema::<crate::goal::GoalPhase>(),"roundsStarted":{"type":"integer"},
+                "phase":super::registration::output_schema::<rustx_transcript::goal::GoalPhase>(),"roundsStarted":{"type":"integer"},
                 "maxGoalRounds":{"type":"integer"},"blockedReason":{"type":"string"}
             },"required":["id","revision","objective","phase","roundsStarted","maxGoalRounds"]},
-            "activation":super::registration::output_schema::<crate::goal::GoalActivation>()
+            "activation":super::registration::output_schema::<rustx_transcript::goal::GoalActivation>()
         },"required":["goal"]}).into()),
         id: crate::runtime::identity::ToolId::new(format!("native.{name}")),
         name: name.to_owned(), description: description.to_owned(), input_schema,
@@ -208,7 +213,7 @@ impl ToolExecutor for GoalExecutor {
             cancellation,
         )
     }
-    fn progress_capability(&self) -> crate::tools::deadline::ToolProgressCapability {
-        crate::tools::deadline::ToolProgressCapability::None
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::None
     }
 }

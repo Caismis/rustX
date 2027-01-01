@@ -2,9 +2,9 @@ import { isPlainMessageKind } from '../../../protocol/app-server/message-kind';
 import { attemptOwnerKey } from '../../../protocol/app-server/attempt-identity';
 import { sameCanonicalLocator, statusIdentity } from '../../../protocol/app-server/projection';
 import { statusesAt, type AgentStatusPlacement } from './agent-status';
-import type { TurnProcessView, RuntimeClientTranscriptEntry, RuntimeClientMessageDescriptor } from '../../../protocol/app-server/v108';
+import type { TurnProcessView, ViewTranscriptEntry, ViewMessageDescriptor } from '../../../protocol/app-server/v109';
 /** Native completion owns finality; a canonical locator only identifies its member. */
-export function isFinalTurnMessage(entry: RuntimeClientTranscriptEntry): boolean {
+export function isFinalTurnMessage(entry: ViewTranscriptEntry): boolean {
   const process=entry.turn_process;
   if(process?.outcome!=='completed' || entry.item.type!=='message' || entry.item.message.role!=='assistant')return false;
   if(process.final_message_id!=null)return entry.item.message.id===process.final_message_id;
@@ -13,14 +13,14 @@ export function isFinalTurnMessage(entry: RuntimeClientTranscriptEntry): boolean
   return locator.type==='by_message_id'&&locator.message_id===entry.item.message.id;
 }
 /** A typed deferred descriptor supplies the exact canonical locator that a loaded row omits. */
-export function isFinalTurnDescriptor(descriptor: RuntimeClientMessageDescriptor): boolean {
+export function isFinalTurnDescriptor(descriptor: ViewMessageDescriptor): boolean {
   const process=descriptor.turn_process;
   return descriptor.role==='assistant' && process?.outcome==='completed'
     && process.final_message_locator!=null && sameCanonicalLocator(descriptor.locator,process.final_message_locator);
 }
 /** Approval receipts can precede the first published message of their Attempt.
  * Use the original conversation and Attempt identity to place them in its process. */
-export function approvalProcessEntries(entries: RuntimeClientTranscriptEntry[], descriptors: readonly RuntimeClientMessageDescriptor[], conversationId: string) {
+export function approvalProcessEntries(entries: ViewTranscriptEntry[], descriptors: readonly ViewMessageDescriptor[], conversationId: string) {
   const owners = new Map<string, TurnProcessView>();
   for (const { turn_process: owner } of [...descriptors, ...entries]) {
     if (owner?.conversation_id === conversationId && owner.attempt_id && owner.outcome === 'completed') owners.set(owner.attempt_id, owner);
@@ -34,7 +34,7 @@ export function approvalProcessEntries(entries: RuntimeClientTranscriptEntry[], 
   });
 }
 
-export function steeringBoundaries(entries: readonly RuntimeClientTranscriptEntry[], liveOwner?: string) {
+export function steeringBoundaries(entries: readonly ViewTranscriptEntry[], liveOwner?: string) {
   const interrupted = new Set<string>();
   const rows = new Map<string, 'start' | 'member'>();
   let owner: string | undefined;
@@ -63,7 +63,7 @@ export function steeringBoundaries(entries: readonly RuntimeClientTranscriptEntr
 /** Only exact native identity is a grouping key. Canonical order is untouched;
  * pagination can add members without changing the disclosure's identity. */
 export type ProcessSeat = { cursor: string; kind: 'entry' } | { cursor: string; kind: 'status'; statusId: string };
-export function turnProcesses(entries: readonly RuntimeClientTranscriptEntry[], placement?: AgentStatusPlacement, conversationId?: string, descriptors: readonly RuntimeClientMessageDescriptor[] = []) {
+export function turnProcesses(entries: readonly ViewTranscriptEntry[], placement?: AgentStatusPlacement, conversationId?: string, descriptors: readonly ViewMessageDescriptor[] = []) {
   const groups = new Map<string, { seat?: ProcessSeat; tools: number; messages: number; owner: TurnProcessView }>();
   const membership = new Map<string, string>();
   const attempts = new Map<string, string>();

@@ -12,21 +12,21 @@ use rustx_execution_protocol::process::{
     ProcessReply, ProcessRequest, ProcessSpec, ProcessStdin, SettledDisposition, SettledSnapshot,
 };
 use rustx_process_supervisor::output_text::{IncrementalUtf8Decoder, TextPreviewCapture};
-use rustx_types::context::status::JobActivity;
+use rustx_transcript::context::status::JobActivity;
 use sha2::{Digest as _, Sha256};
 
 use super::BashInput;
 use crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint;
-use crate::runtime::cancellation::ExecutionCancellation;
 use crate::runtime::identity::ConversationId;
 use crate::tools::environment::ToolEnvironment;
-use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle};
 use crate::tools::native::support::failed_result;
-use crate::tools::types::{
+use crate::tools::workspace::Workspace;
+use rustx_transcript::runtime::cancellation::ExecutionCancellation;
+use rustx_transcript::tools::types::{
     ManagedOutputContinuation, ToolCancellationPhase, ToolExecutionResult, ToolExecutionStatus,
     ToolInvocation, ToolInvocationId, ToolResultContent, TruncationState,
 };
-use crate::tools::workspace::Workspace;
+use {crate::tools::executor::ToolExecutionContext, rustx_host::tools::ToolExecutionHandle};
 
 mod stdout;
 
@@ -216,7 +216,7 @@ impl BashCaptureOwner {
 pub(crate) struct PreparedBash {
     pub(crate) authority: Option<crate::tools::invocation::JobAuthority>,
     pub(crate) activity: Arc<std::sync::Mutex<JobActivity>>,
-    pub(crate) intent: rustx_types::tools::background::JobIntent,
+    pub(crate) intent: rustx_transcript::tools::background::JobIntent,
     operation: std::sync::Mutex<Option<RemoteBash>>,
     output: PathBuf,
     capture: Arc<BashCaptureOwner>,
@@ -339,7 +339,7 @@ type StartGate = Arc<dyn Fn() -> bool + Send + Sync>;
 
 struct RemoteBash {
     activity: Arc<std::sync::Mutex<JobActivity>>,
-    intent: rustx_types::tools::background::JobIntent,
+    intent: rustx_transcript::tools::background::JobIntent,
     capture: Arc<BashCaptureOwner>,
     live_output: bool,
     programmatic: bool,
@@ -379,7 +379,7 @@ fn process_timeout(
     if live_output {
         return Ok(Seconds::from_secs(0));
     }
-    let command = crate::tools::limits::bash_foreground_budget(input.explicit_timeout());
+    let command = rustx_transcript::tools::limits::bash_foreground_budget(input.explicit_timeout());
     let remaining = cancellation.hard_deadline().map_or(command, |deadline| {
         command.min(deadline.saturating_duration_since(tokio::time::Instant::now()))
     });
@@ -1108,7 +1108,7 @@ fn project(
             result.content.push(ToolResultContent::Json { value });
         } else if !capture.combined.is_empty() {
             result.content.push(ToolResultContent::Text(
-                crate::message::content::TextBlock {
+                rustx_transcript::message::content::TextBlock {
                     text: capture.combined,
                 },
             ));

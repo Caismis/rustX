@@ -35,7 +35,7 @@ it.each(['attachment', 'Settings', 'same Session', 'Workflows', 'discarded failu
   });
   const work = firstSubmissions(f.server.client).submit(String(binding), { workspaceId: 'workspace-a', text: 'One retained initialization', files: [] }, port);
   const create = await f.server.waitFor('thread/start', 1);
-  expect(create.params).toMatchObject({ submission: true });
+  expect(create.params).not.toHaveProperty('submission');
   f.server.reply(create);
   const attach = await f.server.waitFor('thread/resume', 1);
   expect(navigation.actor.getSnapshot().context.route).toEqual({ kind: 'session-draft', sessionId: session.id });
@@ -56,6 +56,7 @@ it.each(['attachment', 'Settings', 'same Session', 'Workflows', 'discarded failu
   }
   f.server.reply(attach);
   expect(await work).toBe(true);
+  await f.server.client.waitForAttachment(session.id, () => true);
   expect(navigation.actor.getSnapshot().context.route).toEqual(outcome === 'Workflows' ? { kind: 'workflows' } : outcome === 'Settings' ? { kind: 'settings' } : { kind: 'session', sessionId: session.id });
   expect(f.requests().filter(row => row.method === 'thread/start')).toHaveLength(1);
   expect(f.requests().filter(row => row.method === 'turn/start')).toHaveLength(1);
@@ -82,7 +83,7 @@ it.each([
   const submissions = firstSubmissions(f.server.client);
   const work = submissions.submit(String(binding), { workspaceId: 'workspace-a', text: 'One admitted message', files: [] }, port);
   const create = await f.server.waitFor('thread/start', 1);
-  expect(create.params).toMatchObject({ submission: true });
+  expect(create.params).not.toHaveProperty('submission');
   navigation.actor.send({ type: 'SETTINGS', destination: { type: 'OPEN', target: userSettingsTarget } });
   navigation.actor.send({ type: 'DRAFT', workspaceId: 'workspace-b' });
   expect(navigation.actor.getSnapshot().context).toMatchObject({ binding, route: { kind: 'settings' }, home: { kind: 'new-conversation', workspaceId: 'workspace-a' } });

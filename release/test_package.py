@@ -21,8 +21,8 @@ class PackagePaths(unittest.TestCase):
             package.build_client(target)
             dependencies = (target / "dependency-audit/rustx-execution-client.txt").read_text()
             self.assertIn("rustx-execution-client ", dependencies)
-            with patch.object(package, "graph", return_value={"rustx-durable v0.1.0"}):
-                with self.assertRaisesRegex(ValueError, "rustx-durable"):
+            with patch.object(package, "graph", return_value={"rustx-session v0.1.0"}):
+                with self.assertRaisesRegex(ValueError, "rustx-session"):
                     package.build_client(target)
 
     def test_native_server_targets_use_their_release_codegen(self):

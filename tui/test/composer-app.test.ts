@@ -1,3 +1,4 @@
+import {inputTarget} from '../../protocol/app-server/attachment-identity.ts';
 import { inputIdOf } from "./support/app-server-peer.ts";
 import { checkpoint } from "./support/fixtures.ts";
 import assert from "node:assert/strict";
@@ -12,13 +13,13 @@ import { TransientFeedbackSurface } from "../src/ui/components/transient-feedbac
 import { harness, nextRequest } from "./support/app-server-harness.ts";
 import { snapshot, sessionView, attemptView, subagent, userMessage, nativeInteraction, questionnaireInteraction, approvalInteraction, reviewInteraction, assistantBlocks, foreground, toolCallBlock } from "./support/fixtures.ts";
 import { CODE_MODE_PAGE_SIZE, CODE_MODE_TOOL_ID, codeModeDomain } from "../../protocol/app-server/code-mode.ts";
-import type { ViewSources, CodeModeChild, MethodResult } from "../../protocol/app-server/v108.ts";
+import type { ViewSources, CodeModeChild, MethodResult } from "../../protocol/app-server/v109.ts";
 import { ConversationView } from "../src/ui/conversation-view.ts";
 import { plainText } from "../src/ui/theme.ts";
 import { TempFixture } from "./support/temp-fixture.ts";
-import type { RuntimeClientSnapshot, UserInputBlock } from "../src/protocol/app-server.ts";
+import type { ViewSnapshot, UserInputBlock } from "../src/protocol/app-server.ts";
 
-function childObservation(child: ReturnType<typeof subagent>, text?: string): Extract<import('../../protocol/app-server/v108.ts').MethodResult,{type:'agent_observe'}> {
+function childObservation(child: ReturnType<typeof subagent>, text?: string): Extract<import('../../protocol/app-server/v109.ts').MethodResult,{type:'agent_observe'}> {
  const value=snapshot({conversation_id:child.child_conversation_id,transcript:{entries:text?[{cursor:'1',item:{type:'message',message:userMessage('child-message',text)}}]:[]}});
  const bounded=checkpoint(value);bounded.read_cut.activation_id=child.activation_id;
  return {type:'agent_observe',observation:{type:'checkpoint',agent_id:child.agent_id,conversation_id:child.child_conversation_id,activation_id:child.activation_id,source:'durable_only',cursor:null,checkpoint:bounded}};
@@ -27,7 +28,7 @@ const continuation = () => new Promise<void>(resolve => setImmediate(resolve));
 
 test("T11 a late bounded content read cannot replace its successor view or Applied cursor", async t => {
   const h = await appHarness(t);
-  const ref: import("../../protocol/app-server/v108.ts").ContentRef = {
+  const ref: import("../../protocol/app-server/v109.ts").ContentRef = {
     conversation_id: h.session.state.conversationId,
     source: { type: "canonical_message_block", component: "payload", locator:{type:"by_message_id",message_id:"range-source"}, block_index: 0 },
     representation: "utf8_text", content_revision: 1, readable_end: 5,
@@ -35,8 +36,8 @@ test("T11 a late bounded content read cannot replace its successor view or Appli
   Object.defineProperty(h.session, "deferredContent", { get: () => [{ path: ["range"], content_ref: ref, deferred: true }] });
   let entered!: () => void;
   const called = new Promise<void>(resolve => { entered = resolve; });
-  let release!: (value: import("../../protocol/app-server/v108.ts").ContentChunk) => void;
-  const pending = new Promise<import("../../protocol/app-server/v108.ts").ContentChunk>(resolve => { release = resolve; });
+  let release!: (value: import("../../protocol/app-server/v109.ts").ContentChunk) => void;
+  const pending = new Promise<import("../../protocol/app-server/v109.ts").ContentChunk>(resolve => { release = resolve; });
   t.mock.method(h.session, "readContent", () => { entered(); return pending; });
   const applied = h.session.state.cursor;
   h.editor.setText("/content 1"); h.input("\r");
@@ -51,7 +52,7 @@ test("T11 a late bounded content read cannot replace its successor view or Appli
   assert.doesNotMatch(h.focus.render(100).join("\n"), /Deferred content bytes/);
   assert.equal(h.session.state.cursor, applied);
 });
-async function appHarness(t: TestContext, initial: RuntimeClientSnapshot = snapshot(), holdInitialReceipt = false) {
+async function appHarness(t: TestContext, initial: ViewSnapshot = snapshot(), holdInitialReceipt = false) {
   const h = await harness(initial);
   let session = h.session;
   let completeInitialReceipt = async () => {};
@@ -102,7 +103,7 @@ function codeModeChildren(total: number, lastState: CodeModeChild["state"]): Cod
   }));
 }
 
-function codeModeSnapshot(children: CodeModeChild[]): RuntimeClientSnapshot {
+function codeModeSnapshot(children: CodeModeChild[]): ViewSnapshot {
   const tool = { ...codeModeCall, code_mode: { total: children.length, children: children.slice(0, CODE_MODE_PAGE_SIZE) } };
   const message = assistantBlocks('assistant-1', [toolCallBlock('code-mode-call', CODE_MODE_TOOL_ID, 'codemode', { code: 'return await tools.example.lookup({});' })]);
   return snapshot({ transcript: { entries: [{ cursor: '1', item: { type: 'message', message }, tool_calls: [tool] }] } });
@@ -243,7 +244,7 @@ for (const boundary of ['prepared subscription', 'repair checkpoint'] as const) 
   } else await h.completeInitialReceipt();
   assert.equal(h.session.controlReady, true); assert.equal(h.editor.getExpandedText(), draft);
   h.input('\r'); const start = await nextRequest(h, 'turn/start');
-  assert.deepEqual(start.params, {inputId: inputIdOf(start), target: h.session.target, content: [{ type: 'text', text: draft }] });
+  assert.deepEqual(start.params, {inputId: inputIdOf(start), target: inputTarget(h.session.target), content: [{ type: 'text', text: draft }] });
   h.transport.respond(start.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: 'original-admitted-message', inbound_sequence: '1' });
   await continuation(); assert.equal(h.editor.getExpandedText(), '');
   assert.equal(h.transport.log.count('turn/start'), 1);
@@ -367,7 +368,7 @@ test("actual app command overlay uploads selected bytes without losing text orde
   const subscribe = await nextRequest(h, "session/subscribe", 0);
   h.transport.respond(subscribe.id, { type: "subscribed", target:h.target,registration_id:"00000000-0000-4000-8000-000000000099", after_cursor: "2" }); await repair;
   h.input("\r"); const sent = await nextRequest(h, "turn/start", 0);
-  assert.deepEqual(sent.params, {inputId: inputIdOf(sent), target: h.target, content: [{ type: "text", text: "before\n" }, { type: "upload", ...receipt }, { type: "text", text: "after" }] });
+  assert.deepEqual(sent.params, {inputId: inputIdOf(sent), target: inputTarget(h.target), content: [{ type: "text", text: "before\n" }, { type: "upload", ...receipt }, { type: "text", text: "after" }] });
   assert.ok(!JSON.stringify(sent.params).includes(path)); assert.ok(!JSON.stringify(sent.params).includes("/server/native/path"));
   h.transport.respond(sent.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: "m", inbound_sequence: "3" }); await continuation();
 });
@@ -469,7 +470,7 @@ test("pasted leading command tokens dispatch as Agent input, including typed suf
     const count = h.transport.transportCount("turn/start");
     h.input("\r");
     const request = await nextRequest(h, "turn/start", count);
-    assert.deepEqual(request.params, {inputId: inputIdOf(request), target: h.target, content: [{ type: "text", text: pasted + typed }] });
+    assert.deepEqual(request.params, {inputId: inputIdOf(request), target: inputTarget(h.target), content: [{ type: "text", text: pasted + typed }] });
     h.transport.respond(request.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: `m-${count}`, inbound_sequence: String(count + 1) });
     await continuation();
   }
@@ -538,7 +539,7 @@ test("pasted token extensions and a pasted leading slash remain literal Agent in
     if (suffix) h.input(suffix);
     const count = h.transport.transportCount("turn/start"); h.input("\r");
     const request = await nextRequest(h, "turn/start", count);
-    assert.deepEqual(request.params, {inputId: inputIdOf(request), target: h.target, content: [{ type: "text", text: typed + pasted + suffix }] });
+    assert.deepEqual(request.params, {inputId: inputIdOf(request), target: inputTarget(h.target), content: [{ type: "text", text: typed + pasted + suffix }] });
     h.transport.respond(request.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: `m-${count}`, inbound_sequence: String(count + 1) });
     await continuation();
   }

@@ -1,8 +1,9 @@
+import { nativeHelper } from './native-binary';
+import { inputTarget } from '../../../protocol/app-server/attachment-identity';
 import { test, expect } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { startDogfood } from './dogfood-server';
 import { AppServerRequestError } from '../../../tui/src/app-server/client';
 import { AppServerHost } from '../../../tui/src/app-server/host';
@@ -20,7 +21,7 @@ test('real native ABA commits and delayed wire retirements preserve successor PT
   let settlement:Promise<void>|undefined;
   const original=WorkspaceTerminals.prototype.retireOwnership;
   WorkspaceTerminals.prototype.retireOwnership=function(...args){return settlement=original.apply(this,args);};
-  const host=new LocalWorkspaceHost({...JSON.parse(readFileSync(fixture.hostConfigFile,'utf8')),metadataFile:join(fixture.directory,'ownership-host.json'),nativeFilesystem:'shared',terminalSupervisor:fileURLToPath(new URL('../../../target/debug/interactive-supervisor',import.meta.url))},undefined,undefined,
+  const host=new LocalWorkspaceHost({...JSON.parse(readFileSync(fixture.hostConfigFile,'utf8')),metadataFile:join(fixture.directory,'ownership-host.json'),nativeFilesystem:'shared',terminalSupervisor:nativeHelper('interactive-supervisor')},undefined,undefined,
     (endpoint,token,retired,lost)=>observeTerminalOwnership(endpoint,token,(session,through)=>{
       held.push({session,through,deliver:()=>retired(session,through)});observed[held.length-1]?.resolve();
     },lost));
@@ -32,7 +33,7 @@ test('real native ABA commits and delayed wire retirements preserve successor PT
     const attached=await native.client.call('thread/resume', {threadId:(await native.readSession(session)).active_conversation_id},'attached');
     const following=await followRoot(native,attached.target);
     const finished=following.nextSettlement();
-    await native.client.call('inbound/queue',{ inputId:crypto.randomUUID(),target:attached.target,content:[{type:'text',text:'Ownership branch seed'}]},'inbound_accepted');
+    await native.client.call('inbound/queue',{ inputId:crypto.randomUUID(),target:inputTarget(attached.target),content:[{type:'text',text:'Ownership branch seed'}]},'inbound_accepted');
     await finished;following.stop();
     const boundaries=await native.client.call('session/boundaries',{target:attached.target,offset:0,limit:32},'boundaries');
     const scope=await host.listWorkspaces();

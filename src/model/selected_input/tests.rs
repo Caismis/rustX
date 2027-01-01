@@ -1,19 +1,19 @@
-use super::*;
-use crate::message::content::TextBlock;
-use crate::message::types::{
-    InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
-};
-use crate::model::input::ModelInputMessage;
-use crate::model::input::{
+use rustx_model::input::ModelInputMessage;
+use rustx_model::input::{
     CarryoverOmissionCounts, RenderedUnresolvedOutputCarryover, RequestOnlyModelContext,
     UnresolvedOutputSettlement,
 };
-use crate::model::projected::{CanonicalMessageRef, FrozenModelInput};
-use crate::model::projected::{
+use rustx_model::projected::{CanonicalMessageRef, FrozenModelInput};
+use rustx_model::projected::{
     CheckpointSourceRef, DerivedModelMessage, ModelMessageView, ProjectedMessage,
     SemanticTransformation,
 };
-use crate::model::selected_input::ACTUAL_VISITS;
+use rustx_model::selected_input::*;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
+    InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
+};
+
 use rustx_identity::{CheckpointId, ConversationId, MessageId, PublicationStreamId};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -107,10 +107,10 @@ fn flat_semantic(messages: &[ModelInputMessage]) -> String {
                 serde_json::json!({"role":"assistant","content":content})
             }
             ModelMessageView::Tool(call_id, result) => match result.model_visible_content() {
-                Ok(crate::tools::types::ModelToolResultContent::Parts(parts)) => {
+                Ok(rustx_transcript::tools::types::ModelToolResultContent::Parts(parts)) => {
                     serde_json::json!({"role":"tool","call_id":call_id,"parts":parts})
                 }
-                Ok(crate::tools::types::ModelToolResultContent::Text(text)) => {
+                Ok(rustx_transcript::tools::types::ModelToolResultContent::Text(text)) => {
                     serde_json::json!({"role":"tool","call_id":call_id,"text":text,"media":[]})
                 }
                 Err(_) => {
@@ -158,7 +158,7 @@ fn assert_flat(
         assert_eq!(digest, flat_semantic(flat));
     }
     let mut request = crate::scripted_suites::common::simple_request(
-        crate::model::ModelProtocol::OpenAiChatCompletions,
+        rustx_declarations::model::protocol::ModelProtocol::OpenAiChatCompletions,
         "test",
         "selected",
     );
@@ -348,15 +348,15 @@ fn direct_frozen_mutation_invalidates_producer_and_path_certificates_without_tou
     assert_eq!(serde_json::to_vec(&old).unwrap(), old_bytes);
 }
 
-fn empty_snapshot(request: &crate::model::ModelRequest) -> crate::model::RequestSnapshot {
+fn empty_snapshot(request: &rustx_model::types::ModelRequest) -> crate::model::RequestSnapshot {
     crate::model::RequestSnapshot::new(
-        crate::runtime::types::ApprovalMode::FullAccess,
-        crate::model::RequestIdentity {
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
+        rustx_model::snapshot::RequestIdentity {
             attempt_id: rustx_identity::AttemptId::new("selected-budget"),
             turn: rustx_identity::TurnId::new("1"),
             retry_number: 0,
         },
-        crate::context::resources::LedgerFrontier(1),
+        rustx_model::context::resources::LedgerFrontier(1),
         request.effective_system_prompt.clone(),
         Vec::new(),
         crate::runtime::RuntimeResourceRevision::new(1),
@@ -365,7 +365,7 @@ fn empty_snapshot(request: &crate::model::ModelRequest) -> crate::model::Request
         None,
         request.tools.clone(),
         rustx_identity::CapabilityRevision::new(1),
-        crate::context::assembly::ContextGeneration {
+        rustx_transcript::context::assembly::ContextGeneration {
             id: 1,
             contributors: Vec::new(),
         },
@@ -378,7 +378,7 @@ fn empty_snapshot(request: &crate::model::ModelRequest) -> crate::model::Request
 fn cold_freeze_preserves_selected_content_across_the_former_encoded_limit() {
     let scope = ConversationId::generate();
     let mut request = crate::scripted_suites::common::simple_request(
-        crate::model::ModelProtocol::OpenAiChatCompletions,
+        rustx_declarations::model::protocol::ModelProtocol::OpenAiChatCompletions,
         "test",
         "original",
     );
@@ -387,7 +387,7 @@ fn cold_freeze_preserves_selected_content_across_the_former_encoded_limit() {
     let derived = DerivedModelMessage {
         message: ProjectedMessage::User {
             source: UserSource::Human,
-            kind: crate::model::projected::ProjectedUserKind::Message,
+            kind: rustx_model::projected::ProjectedUserKind::Message,
             timestamp: None,
             content: vec![UserContentBlock::Text(TextBlock {
                 text: "x".repeat(8 * 1024 * 1024),
@@ -433,11 +433,11 @@ fn skew_append_allocates_at_most_four_nodes_with_all_old_cuts_retained() {
 
 #[test]
 fn hashing_work_is_attributed_to_native_work_under_an_active_profile() {
-    let guard = crate::agent::execution::attribution::start();
+    let guard = rustx_model::agent::execution::attribution::start();
     take_hash_work();
     let baseline = guard.snapshot().native_work.hash_bytes;
     let input = user(90_001);
-    let _ = crate::model::types::semantic_messages_fingerprint(std::slice::from_ref(&input));
+    let _ = rustx_model::types::semantic_messages_fingerprint(std::slice::from_ref(&input));
     let (original_bytes, semantic_bytes) = take_hash_work();
     assert!(original_bytes + semantic_bytes > 0);
     let attributed = guard.snapshot().native_work.hash_bytes - baseline;
@@ -446,11 +446,12 @@ fn hashing_work_is_attributed_to_native_work_under_an_active_profile() {
 
 #[test]
 fn manifest_ledger_and_surface_lease_the_same_body_at_8_64_512_4096() {
-    let bodies = std::sync::Arc::new(rustx_conversation::bodies::CanonicalBodies::default());
-    let mut state = rustx_conversation::ConversationState::new();
+    let bodies =
+        std::sync::Arc::new(rustx_session::working_set::bodies::CanonicalBodies::default());
+    let mut state = rustx_session::working_set::WorkingSet::new();
     state.bind_bodies(std::sync::Arc::clone(&bodies));
     let scope = ConversationId::generate();
-    let mut manifest = crate::model::selected_input::SelectedInputManifest::default();
+    let mut manifest = rustx_model::selected_input::SelectedInputManifest::default();
     let mut leases = Vec::new();
     for h in 1..=4096usize {
         let message = original(&format!("m{h}"));
@@ -466,22 +467,15 @@ fn manifest_ledger_and_surface_lease_the_same_body_at_8_64_512_4096() {
             let shared = selected.shared(i);
             assert!(std::sync::Arc::ptr_eq(&shared, lease));
             let actual = shared.as_canonical().unwrap();
+            assert!(std::ptr::eq(actual, state.get(actual.id()).unwrap()));
             assert!(std::ptr::eq(
                 actual,
-                state.ledger().get(actual.id()).unwrap()
-            ));
-            assert!(std::ptr::eq(
-                actual,
-                state
-                    .freeze_active_surface()
-                    .messages
-                    .get(actual.id())
-                    .unwrap()
+                state.snapshot().messages.get(actual.id()).unwrap()
             ));
         }
         assert!(std::ptr::eq(
             selected.shared(h - 1).as_canonical().unwrap(),
-            state.ledger().get(&id).unwrap()
+            state.get(&id).unwrap()
         ));
         state.bind_bodies(std::sync::Arc::clone(&bodies));
     }

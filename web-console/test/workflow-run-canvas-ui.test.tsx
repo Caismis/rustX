@@ -10,7 +10,7 @@ import type {
   ContentChunk,
   ContentRef,
   MethodResult,
-  RuntimeClientInteractionHeader,
+  ViewInteractionHeader,
   TraceRecord,
   WorkflowFileDocument,
   WorkflowInstanceView,
@@ -18,7 +18,7 @@ import type {
   WorkflowRunId,
   WorkflowRunView,
   WorkflowTraceNode,
-} from '../../protocol/app-server/v108';
+} from '../../protocol/app-server/v109';
 import { METHOD_POLICY } from '../../protocol/app-server/method-policy';
 import type { WorkflowSource } from '../../protocol/app-server/workflow-documents';
 import type { Observation } from '../src/client/session-lifecycle/port';
@@ -251,7 +251,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
       model_calls_consumed: 0,
     };
     const organizeFn = vi.fn(async (input: WorkflowFileDocument) => input);
-    const pendingInteractions: RuntimeClientInteractionHeader[] = [];
+    const pendingInteractions: ViewInteractionHeader[] = [];
 
     const ui = render(
       <WorkflowRunCanvas
@@ -443,7 +443,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
       );
     }
 
-    const obs1: Observation = { generation: 1, nodeId: 'node-1', intentRevision: 1, target: { session_id: 'sess-1', conversation_id: 'conv-1', runtime_incarnation: '1', attachment_id: 'att-1' } };
+    const obs1: Observation = { generation: 1, nodeId: 'node-1', intentRevision: 1, target: { node_id: 'node_00000000-0000-7000-8000-000000000001', session_id: 'sess-1', conversation_id: 'conv-1', runtime_incarnation: '1', attachment_id: 'att-1' } };
     const host = render(
       <ConversationRunCanvasHost sessionId="sess-1" conversationId="conv-1" attachmentObservation={obs1} ownerCurrent>
         <TriggerHarness captureOld />

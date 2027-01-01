@@ -1,7 +1,5 @@
 use super::super::{SESSION_LIST_PAGE_LIMIT, SESSION_TREE_PAGE_LIMIT};
 use super::*;
-use crate::durable::CanonicalStore;
-use crate::durable::ProjectionStore;
 
 /// An empty fork at the first user message remains visible in the resume list.
 /// The unused classification only applies to the untouched root-`New` shell.
@@ -71,7 +69,7 @@ fn fork_at_first_prompt_is_still_resume_visible() {
     let fork_store = store_for(&catalog, &fork_id, &fork_conversation);
     assert_eq!(
         fork_store.load_canonical().expect("fork canonical"),
-        [] as [crate::message::types::MessageBlock; 0]
+        [] as [rustx_transcript::message::types::MessageBlock; 0]
     );
     assert_eq!(
         fork_store.load_head().expect("fork head").revision,
@@ -95,7 +93,7 @@ fn fork_at_first_prompt_is_still_resume_visible() {
 #[test]
 #[allow(clippy::too_many_lines)]
 fn lineage_product_paths_preserve_reused_provider_ids_without_compaction() {
-    use crate::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
+    use rustx_transcript::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
     let (_directory, mut catalog, _config) = open_catalog();
     let assistant = |id: &str, index: usize| {
         let mut content = vec![
@@ -130,9 +128,9 @@ fn lineage_product_paths_preserve_reused_provider_ids_without_compaction() {
                 todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 status: ToolExecutionStatus::Success,
-                content: vec![crate::tools::types::ToolResultContent::Text(TextBlock {
-                    text: text.into(),
-                })],
+                content: vec![rustx_transcript::tools::types::ToolResultContent::Text(
+                    TextBlock { text: text.into() },
+                )],
                 duration_ms: 1,
                 exit_code: None,
                 artifacts: vec![],
@@ -157,12 +155,7 @@ fn lineage_product_paths_preserve_reused_provider_ids_without_compaction() {
     let revision = source_store.load_head().unwrap().revision;
     let source = lineage_at(&source_store, &source_conversation, revision);
     assert_eq!(source.canonical, history);
-    assert!(
-        source
-            .surface_history
-            .iter()
-            .all(|op| matches!(op, crate::conversation::SurfaceOp::Append { .. }))
-    );
+    assert_eq!(source.surface_revision.get(), history.len() as u64);
     source_store.projected_history().unwrap();
     let (early, _) = catalog
         .prepare_fork_session(
@@ -228,9 +221,11 @@ fn lineage_product_paths_preserve_reused_provider_ids_without_compaction() {
             assert_eq!(call.tool_id, tool.tool_id);
             assert_eq!(
                 tool.result.content,
-                vec![crate::tools::types::ToolResultContent::Text(TextBlock {
-                    text: ["old-result", "new-result"][index].into()
-                })]
+                vec![rustx_transcript::tools::types::ToolResultContent::Text(
+                    TextBlock {
+                        text: ["old-result", "new-result"][index].into()
+                    }
+                )]
             );
         }
         if expected == 1 {
@@ -430,7 +425,7 @@ fn fork_seeds_before_user_and_returns_uncommitted_prompt() {
     let source_after_prepare = source
         .canonical
         .iter()
-        .map(crate::conversation::message_id_of)
+        .map(rustx_session::working_set::message_id_of)
         .collect::<Vec<_>>();
     assert_eq!(source_after_prepare.len(), 4);
     assert_eq!(
@@ -707,13 +702,13 @@ fn tree_nodes_switch_between_independent_lineages_without_rewind() {
         .load_canonical()
         .expect("branch A history")
         .into_iter()
-        .map(|message| crate::conversation::message_id_of(&message))
+        .map(|message| rustx_session::working_set::message_id_of(&message))
         .collect::<BTreeSet<_>>();
     let ids_b = destination_store_b
         .load_canonical()
         .expect("branch B history")
         .into_iter()
-        .map(|message| crate::conversation::message_id_of(&message))
+        .map(|message| rustx_session::working_set::message_id_of(&message))
         .collect::<BTreeSet<_>>();
     assert!(ids_a.contains(&MessageId::new("branch-a-late")));
     assert!(!ids_a.contains(&MessageId::new("branch-b-late")));

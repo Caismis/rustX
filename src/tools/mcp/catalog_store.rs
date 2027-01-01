@@ -52,7 +52,9 @@ impl CatalogKey {
         binding: &McpServerBinding,
         workspace: &Workspace,
     ) -> Option<Self> {
-        if binding.policy.execution != crate::tools::types::ToolExecutionPolicy::ForegroundOnly {
+        if binding.policy.execution
+            != rustx_transcript::tools::types::ToolExecutionPolicy::ForegroundOnly
+        {
             return None;
         }
         let credentials = binding.credentials.resolve().ok()?;
@@ -530,7 +532,7 @@ mod tests {
         changed.input_schema = serde_json::json!({"type":"string"}).into();
         assert!(!catalog.validates(&changed).unwrap());
         let mut annotated = declaration(2);
-        annotated.annotations = Some(crate::tools::types::McpToolAnnotations {
+        annotated.annotations = Some(rustx_transcript::tools::types::McpToolAnnotations {
             read_only_hint: Some(true),
             ..Default::default()
         });
@@ -631,7 +633,7 @@ mod tests {
         let mut binding: McpServerBinding = serde_json::from_value(serde_json::json!({
             "credentials": { "headers": { "authorization": "$FIXTURE_TOKEN" } },
             "transport": { "transport": "streamable_http", "endpoint": "https://example.test/mcp", "headers": {} },
-            "policy": crate::tools::types::ToolInvocationPolicy::default(),
+            "policy": rustx_transcript::tools::types::ToolInvocationPolicy::default(),
         })).unwrap();
         assert!(CatalogKey::for_source(root, &id, &binding, &workspace).is_none());
         let credentials = |value: &str| {

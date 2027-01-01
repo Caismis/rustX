@@ -1,12 +1,12 @@
-import type { MessageBlock, RuntimeClientSnapshot, RuntimeClientTranscriptEntry, TurnProcessView } from '../../../protocol/app-server/v108';
+import type { MessageBlock, ViewSnapshot, ViewTranscriptEntry, TurnProcessView } from '../../../protocol/app-server/v109';
 import type { Server } from '../fixture';
 import { workflowRunsFixture } from './workflow-runs';
 
 /** Same Workflow in two Turns: one call follows reasoning, one owns the header. */
-export function workflowTurnsFixture(server: Server, current: RuntimeClientSnapshot, hiddenReply = false, withStatus = false) {
+export function workflowTurnsFixture(server: Server, current: ViewSnapshot, hiddenReply = false, withStatus = false) {
   workflowRunsFixture(server, current);
   const run = current.workflows!.runs[0], work = current.transcript.entries![1];
-  const entries: RuntimeClientTranscriptEntry[] = [], runs = [] as typeof current.workflows.runs, cursors: string[] = [];
+  const entries: ViewTranscriptEntry[] = [], runs = [] as typeof current.workflows.runs, cursors: string[] = [];
   for (const [index, reasoning] of [true, false].entries()) {
     const attempt_id = `workflow-turn-${index + 1}`, start = entries.length + 1;
     const user: MessageBlock = { role: 'user', source: 'human', id: `workflow-turn-user-${index}`, content: [{ type: 'text', text: '请再运行一次工作流。' }] };

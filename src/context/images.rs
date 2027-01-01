@@ -1,21 +1,22 @@
 #[cfg(test)]
 mod tests {
-    use crate::context::{
-        engine::{ContextConfig, ContextEngine},
-        tokens::{DefaultTokenEstimator, ObservedAnchor},
+    use {
+        crate::context::engine::ContextEngine,
+        rustx_host::tokens::{DefaultTokenEstimator, ObservedAnchor},
+        rustx_model::context::engine::ContextConfig,
     };
-    use crate::durable::CanonicalStore;
-    use crate::durable::SqliteConversationStore;
-    use crate::message::types::{MessageBlock, UserContentBlock};
-    use crate::message::{
-        content::ImageReference,
-        types::{InboundKind, UserMessageBlock, UserSource},
-    };
-    use crate::model::images::{ImageRequestBudget, image_count, resolve_and_project};
-    use crate::model::input::canonical_input;
+
     use crate::runtime::identity::{ConversationId, MessageId};
     use crate::tools::artifacts::ArtifactStore;
+    use rustx_model::images::{ImageRequestBudget, image_count, resolve_and_project};
+    use rustx_model::input::canonical_input;
+    use rustx_session::Session;
+    use rustx_transcript::message::types::{MessageBlock, UserContentBlock};
     use std::sync::Arc;
+    use {
+        rustx_transcript::message::content::ImageReference,
+        rustx_transcript::message::types::{InboundKind, UserMessageBlock, UserSource},
+    };
 
     fn image_engine(
         artifacts: crate::tools::artifacts::ArtifactStore,
@@ -79,10 +80,10 @@ mod tests {
                     + 1000
             );
             let database = root.path().join("conversation.sqlite");
-            let store = SqliteConversationStore::open(conversation.clone(), &database).unwrap();
+            let store = Session::open(conversation.clone(), &database).unwrap();
             store.append_canonical(&canonical[0]).unwrap();
             drop(store);
-            let reopened = SqliteConversationStore::open(conversation, &database).unwrap();
+            let reopened = Session::open(conversation, &database).unwrap();
             assert_eq!(
                 cost,
                 estimator.estimate_model_input(
@@ -106,7 +107,7 @@ mod tests {
                 cost
             );
             let projection = engine.build_projection_input(
-                crate::conversation::SurfaceRevision::new(canonical.len() as u64),
+                rustx_session::working_set::SurfaceRevision::new(canonical.len() as u64),
                 canonical_input(&canonical).into(),
                 &[],
                 None,
@@ -143,7 +144,7 @@ mod tests {
         let first_images = resolve_and_project(&mut first, budget, read).unwrap();
         assert_eq!(first_images.len(), 17);
         let anchor = ObservedAnchor::of_selected(
-            crate::conversation::SurfaceRevision::new(17),
+            rustx_session::working_set::SurfaceRevision::new(17),
             &first.clone().into(),
             "",
             &[],
@@ -173,12 +174,12 @@ mod tests {
         assert!(text_only.contains("route does not support image input"));
         assert!(!text_only.contains(oldest.as_str()));
         let database = root.path().join("conversation.sqlite");
-        let store = SqliteConversationStore::open(conversation.clone(), &database).unwrap();
+        let store = Session::open(conversation.clone(), &database).unwrap();
         for message in &canonical {
             store.append_canonical(message).unwrap();
         }
         drop(store);
-        let reopened = SqliteConversationStore::open(conversation, &database).unwrap();
+        let reopened = Session::open(conversation, &database).unwrap();
         let mut restored = canonical_input(&reopened.load_canonical().unwrap());
         assert_eq!(
             resolve_and_project(&mut restored, budget, read).unwrap(),
@@ -205,22 +206,22 @@ mod tests {
         );
         let id = crate::runtime::identity::ArtifactId::new("missing-live-artifact");
         let mut request = crate::scripted_suites::common::simple_request(
-            crate::model::ModelProtocol::OpenAiChatCompletions,
+            rustx_declarations::model::protocol::ModelProtocol::OpenAiChatCompletions,
             "test",
             "",
         );
         request.messages = canonical_input(&[image(id.clone(), 0)]).into();
         request.images.insert(
             id,
-            crate::model::images::FrozenImage::new(png(1, 1)).unwrap(),
+            rustx_model::images::FrozenImage::new(png(1, 1)).unwrap(),
         );
         assert_eq!(
             estimator.estimate_model_input(&request.messages, "", &[]),
             u64::MAX
         );
-        crate::model::images::take_decodes();
+        rustx_model::images::take_decodes();
         let frozen = estimator.estimate_frozen_request(&request);
-        assert_eq!(crate::model::images::take_decodes(), 0);
+        assert_eq!(rustx_model::images::take_decodes(), 0);
         assert!(frozen > 1_000 && frozen < u64::MAX);
     }
 }

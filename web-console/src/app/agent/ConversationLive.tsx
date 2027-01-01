@@ -26,7 +26,7 @@ import { Trajectory } from '../trajectory/Trajectory';
 import { TraceErrorNotice } from '../trajectory/TraceErrorNotice';
 import { SessionPanel } from './SessionPanel';
 import type { ResponseAction } from '../commands/native';
-import type { CanonicalContentLocator, CompletedResponseView, SessionMessageVersion } from '../../../../protocol/app-server/v108';
+import type { CanonicalContentLocator, CompletedResponseView, SessionMessageVersion } from '../../../../protocol/app-server/v109';
 import { sameTarget } from '../../../../protocol/app-server/attachment-identity';
 import { useMessageVersions } from './message-version-reading';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
@@ -149,7 +149,7 @@ export function ConversationLive({ client, sessionId, mode, disabled, historical
       if (!current() || eventInFlight.current === contentView) return;
       eventInFlight.current = contentView;
       setEventError(undefined);
-      void client.send(sessionId, message, [], 'send', undefined, current).catch(cause => {
+      void client.send(sessionId, message, [], 'send', { dispatchCurrent: current }).catch(cause => {
         if (current()) setEventError({ owner: contentView, message: cause instanceof Error ? cause.message : String(cause) });
       }).finally(() => {
         if (eventInFlight.current === contentView) eventInFlight.current = undefined;

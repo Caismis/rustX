@@ -5,8 +5,6 @@ use tokio::net::UnixStream;
 use tokio::time::timeout;
 
 use super::*;
-use crate::capabilities::selection::{RouteStatus, ToolOwner, ToolRoute};
-use crate::runtime::ExecutionCancellation;
 use crate::runtime::identity::ToolId;
 use crate::runtime::subagent::ipc::{
     SubagentChildSpec,
@@ -14,11 +12,16 @@ use crate::runtime::subagent::ipc::{
 };
 use crate::runtime::subagent::session_store_path;
 use crate::session_execution_support::ExecutionFixture;
-use crate::tools::background::{JobKillOutcome, JobStatus, live_job_output};
-use crate::tools::invocation::ForegroundHandoff;
 use crate::tools::runtime::ConversationToolRuntime;
-use crate::tools::types::{
+use rustx_declarations::capabilities::selection::{RouteStatus, ToolOwner, ToolRoute};
+use rustx_host::tools::ForegroundHandoff;
+use rustx_transcript::runtime::cancellation::ExecutionCancellation;
+use rustx_transcript::tools::types::{
     ToolExecutionStatus, ToolInvocation, ToolInvocationId, ToolInvocationMode, ToolResultContent,
+};
+use {
+    crate::tools::background::live_job_output,
+    rustx_transcript::tools::background::{JobKillOutcome, JobStatus},
 };
 
 const GUARD: Duration = Duration::from_secs(20);
@@ -40,13 +43,14 @@ async fn child_with_terminal(
         .await
         .unwrap();
     let database = session_store_path(plan.product_root.root(), &plan.session_id);
-    crate::durable::SqliteConversationStore::open(conversation.clone(), &database).unwrap();
+    rustx_session::Session::open(conversation.clone(), &database).unwrap();
     let mut frozen = resolved("builder");
     *plane.registry.terminal_grants.lock().unwrap() = Some(super::super::jobs::TerminalGrants {
         roles: [frozen.agent.clone()].into(),
-        approval: crate::runtime::types::ApprovalMode::FullAccess,
+        approval:
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
     });
-    frozen.selection.terminal = crate::tools::types::TerminalPolicy::Background;
+    frozen.selection.terminal = rustx_transcript::tools::types::TerminalPolicy::Background;
     frozen
         .environment
         .push(("CHILD_MARKER".into(), format!("agent-{ordinal}")));
@@ -71,8 +75,8 @@ async fn child_with_terminal(
         &AgentId::new(format!("agent-{ordinal}")),
         &config.agent_id,
         &frozen,
-        crate::runtime::types::ApprovalMode::FullAccess,
-        crate::runtime::subagent::InheritedExecutionPolicy::default(),
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
+        rustx_events::runtime::subagent::InheritedExecutionPolicy::default(),
         &root,
         &config.workspace,
         terminal,
@@ -304,8 +308,8 @@ async fn job_reply(client: &Client, call: &ToolInvocation) -> serde_json::Value 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn script_in_background_role_cannot_request_soft_handoff_or_outlive_parent_budget() {
-    use crate::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
     use crate::runtime::identity::{AttemptId, MessageId};
+    use rustx_transcript::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
     let mut plane = plane(2);
     let workspace = plane.registry.config.workspace.clone();
     let execution = ExecutionFixture::new(&workspace);
@@ -362,7 +366,7 @@ async fn foreground_child_rejects_job_ipc_and_settles_descendants_without_jobs()
         .registry
         .with_execution_scope(Some(execution.scope.clone()));
     let mut spec = child(&plane, 1).await;
-    spec.resolved.selection.terminal = crate::tools::types::TerminalPolicy::Foreground;
+    spec.resolved.selection.terminal = rustx_transcript::tools::types::TerminalPolicy::Foreground;
     spec.resolved
         .selection
         .routes
@@ -446,12 +450,7 @@ async fn missing_job_control_refuses_the_channel_before_dispatch() {
 
 fn assert_one_pending_item(mailbox: &ConversationInboundMailbox) {
     assert_eq!(
-        mailbox
-            .select_pending_batch()
-            .unwrap()
-            .unwrap()
-            .items()
-            .len(),
+        mailbox.select_pending_batch().unwrap().unwrap().items.len(),
         1
     );
 }
@@ -547,7 +546,7 @@ async fn inactive_job_survives_reactivation_and_only_its_owner_and_root_can_cont
         .unwrap()
         .unwrap();
     assert_one_pending_item(mailbox);
-    let child_inbox = ConversationInboundMailbox::over_store(Arc::new(store));
+    let child_inbox = ConversationInboundMailbox::for_session(Arc::new(store));
     assert_one_pending_item(&child_inbox);
     assert_eq!(
         std::fs::read_to_string(workspace.join("started"))
@@ -563,7 +562,9 @@ async fn inactive_job_survives_reactivation_and_only_its_owner_and_root_can_cont
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn activation_shutdown_stops_only_foreground_work_and_session_drain_stops_the_job() {
     struct FailOnPublicationError;
-    impl crate::tools::background::BackgroundDurabilityFailureSink for FailOnPublicationError {
+    impl rustx_transcript::tools::background::BackgroundDurabilityFailureSink
+        for FailOnPublicationError
+    {
         fn terminal_publication_failed(
             &self,
             _: &crate::runtime::identity::ToolExecutionId,
@@ -578,7 +579,7 @@ async fn activation_shutdown_stops_only_foreground_work_and_session_drain_stops_
     plane.registry = plane
         .registry
         .with_execution_scope(Some(execution.scope.clone()));
-    let lifecycle = crate::runtime::types::ConversationLifecycle::new();
+    let lifecycle = rustx_transcript::runtime::types::ConversationLifecycle::new();
     plane.registry.config.mailbox.bind_inactive(&lifecycle);
     plane
         .registry
@@ -707,20 +708,12 @@ fn recover_child_jobs(
     plane: &TestPlane,
     spec: &SubagentChildSpec,
     client: &Client,
-) -> crate::durable::SqliteConversationStore {
+) -> rustx_session::Session {
     let plan = &plane.registry.config.spawn;
     let database = session_store_path(plan.product_root.root(), &plan.session_id);
-    let store = crate::durable::SqliteConversationStore::open(
-        spec.child_conversation_id.clone(),
-        &database,
-    )
-    .unwrap();
-    crate::runtime::recovery::recover_with_supervised_jobs(
-        &store,
-        &SystemClock,
-        client.supervised(),
-    )
-    .unwrap();
+    let store =
+        rustx_session::Session::open(spec.child_conversation_id.clone(), &database).unwrap();
+    rustx_session::recovery::attach(&store, &SystemClock, client.supervised(), false).unwrap();
     store
 }
 
@@ -750,7 +743,7 @@ async fn hook_child() -> (TestPlane, ExecutionFixture, SubagentChildSpec) {
     plane.registry.hooks = Some(parent);
     let mut spec = child(&plane, 1).await;
     spec.resolved.selection.routes.native.clear();
-    spec.resolved.selection.terminal = crate::tools::types::TerminalPolicy::Off;
+    spec.resolved.selection.terminal = rustx_transcript::tools::types::TerminalPolicy::Off;
     let definition = crate::tools::native::todo_tool_definition();
     spec.resolved
         .tools
@@ -772,7 +765,7 @@ async fn hook_child() -> (TestPlane, ExecutionFixture, SubagentChildSpec) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn child_hooks_use_selected_parent_authority_without_granting_bash() {
     use crate::runtime::hooks::lifecycle::{LifecycleHooks, PhaseIdentity, PhaseInput};
-    use rustx_types::hooks::HookPhase;
+    use rustx_transcript::hooks::HookPhase;
     use serde_json::json;
     let (plane, _execution, spec) = hook_child().await;
     let parent = plane.registry.hooks.as_ref().unwrap();
@@ -896,7 +889,7 @@ async fn verify_rule_edit(
     plane: &TestPlane,
     spec: &SubagentChildSpec,
     client: &Client,
-    rule: &crate::durable::hooks::FrozenHook,
+    rule: &rustx_session::hooks::FrozenHook,
 ) {
     let parent = plane.registry.hooks.as_ref().unwrap();
     let mut replacement = parent.policy().as_ref().clone();
@@ -920,7 +913,7 @@ async fn verify_rule_edit(
 async fn verify_delayed_hook(
     plane: &TestPlane,
     spec: &SubagentChildSpec,
-    frozen: &crate::durable::hooks::FrozenHook,
+    frozen: &rustx_session::hooks::FrozenHook,
 ) {
     let (parent, child) = UnixStream::pair().unwrap();
     let (relay, client) = tokio::try_join!(

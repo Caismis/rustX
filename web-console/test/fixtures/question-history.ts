@@ -1,8 +1,8 @@
-import type { ForegroundToolExecution, RuntimeClientSnapshot } from '../../../protocol/app-server/v108';
+import type { ForegroundToolExecution, ViewSnapshot } from '../../../protocol/app-server/v109';
 import { interaction, type Server } from '../fixture';
 import { workflowReviewHistoryFixture } from './workflow-review-history';
 
-export function questionHistoryFixture(server: Server, current: RuntimeClientSnapshot) {
+export function questionHistoryFixture(server: Server, current: ViewSnapshot) {
   workflowReviewHistoryFixture(server, current);
   const entry = current.transcript.entries![1];
   if (entry.item.type !== 'message' || entry.item.message.role !== 'assistant') throw Error('Expected native Tool call entry');

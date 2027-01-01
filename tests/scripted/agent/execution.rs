@@ -15,29 +15,33 @@ use std::path::Path;
 use std::sync::Arc;
 
 use common::replay_execution_states;
-use rustx::agent::{AgentCancellation, AgentExecution, AgentExecutionRequest, ExecutionState};
-use rustx::durable::{CanonicalStore, ProjectionStore, SqliteConversationStore};
-use rustx::events::types::{AttemptFailure, AttemptOutcome, RuntimeEvent};
-use rustx::message::types::{
-    AssistantContentBlock, ContentBlockIndex, MessageBlock, UserContentBlock, UserMessageBlock,
-    UserSource,
-};
-use rustx::model::event::ModelEvent;
-use rustx::model::finish::ModelFinishReason;
-use rustx::model::types::ModelUsage;
-use rustx::runtime::continuation::{
-    AnthropicContinuation, OpenAiResponsesContinuation, ProviderContinuationState,
-};
 use rustx::runtime::identity::{
     AgentId, AttemptId, ConversationId, MessageId, RequestId, ToolCallId, ToolId,
 };
 use rustx::runtime::inbound::MailboxError;
-use rustx::runtime::types::{CancellationReason, RuntimeError};
 use rustx::tools::executor::ToolRegistry;
-use rustx::tools::types::{ToolCall, ToolCallStart, ToolExecutionStatus};
+use rustx_events::types::{AttemptFailure, AttemptOutcome, RuntimeEvent};
+use rustx_model::event::ModelEvent;
+use rustx_model::types::ModelUsage;
+use rustx_session::Session;
+use rustx_transcript::message::types::{
+    AssistantContentBlock, ContentBlockIndex, MessageBlock, UserContentBlock, UserMessageBlock,
+    UserSource,
+};
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::runtime::continuation::{
+    AnthropicContinuation, OpenAiResponsesContinuation, ProviderContinuationState,
+};
+use rustx_transcript::runtime::types::{CancellationReason, RuntimeError};
+use rustx_transcript::tools::types::{ToolCall, ToolCallStart, ToolExecutionStatus};
 use support::fake::{
     FakeModel, FakeStep, FakeTool, ScriptedCall, await_started, failed_result, model_release,
     success_result, tool_call_events,
+};
+use {
+    common::ExecutionState,
+    rustx::agent::{AgentExecution, AgentExecutionRequest},
+    rustx_host::cancellation::AgentCancellation,
 };
 
 fn fake(scripts: Vec<Vec<FakeStep>>) -> std::sync::Arc<FakeModel> {
@@ -49,14 +53,16 @@ fn request(attempt: &str, model: &std::sync::Arc<FakeModel>) -> AgentExecutionRe
         agent_id: AgentId::new("agent-a"),
         conversation_id: ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
         attempt_id: AttemptId::new(attempt),
-        conversation: rustx::conversation::ConversationState::from_messages(vec![
+        conversation: rustx_session::working_set::WorkingSet::from_messages(vec![
             MessageBlock::User(UserMessageBlock {
                 id: MessageId::new("msg-user-1"),
-                content: vec![UserContentBlock::Text(rustx::message::content::TextBlock {
-                    text: "What is 2+2?".to_owned(),
-                })],
+                content: vec![UserContentBlock::Text(
+                    rustx_transcript::message::content::TextBlock {
+                        text: "What is 2+2?".to_owned(),
+                    },
+                )],
                 source: UserSource::Human,
-                kind: rustx::message::types::InboundKind::Message,
+                kind: rustx_transcript::message::types::InboundKind::Message,
                 timestamp: None,
             }),
         ])
@@ -73,14 +79,14 @@ fn runtime(model: &std::sync::Arc<FakeModel>) -> rustx::context::ContextRuntime 
 fn runtime_for_snapshot(
     snapshot: &rustx::model::AttemptModelSnapshot,
 ) -> rustx::context::ContextRuntime {
-    use rustx::context::{ContextRuntime, DefaultTokenEstimator};
-    let estimator: std::sync::Arc<dyn rustx::context::TokenEstimator> =
+    use {rustx::context::ContextRuntime, rustx_host::tokens::DefaultTokenEstimator};
+    let estimator: std::sync::Arc<dyn rustx_host::tokens::TokenEstimator> =
         std::sync::Arc::new(DefaultTokenEstimator);
     ContextRuntime::for_attempt(
         estimator,
         None,
         snapshot,
-        rustx::model::ModelTimeoutPolicy::default(),
+        rustx_model::deadline::ModelTimeoutPolicy::default(),
         support::default_monotonic_clock(),
     )
     .expect("valid context runtime")
@@ -101,7 +107,7 @@ async fn run(
 
 fn native_request(
     model: &std::sync::Arc<FakeModel>,
-    protocol: rustx::model::ModelProtocol,
+    protocol: rustx_declarations::model::protocol::ModelProtocol,
     stateless: bool,
 ) -> AgentExecutionRequest {
     let mut input = request("attempt-1", model);
@@ -154,21 +160,21 @@ fn started() -> ModelEvent {
 
 fn text(index: u32, delta: &str) -> ModelEvent {
     ModelEvent::TextDelta {
-        block_index: rustx::message::types::ContentBlockIndex::new(index),
+        block_index: rustx_transcript::message::types::ContentBlockIndex::new(index),
         text: delta.to_owned(),
     }
 }
 
 fn reasoning(index: u32, delta: &str) -> ModelEvent {
     ModelEvent::ReasoningDelta {
-        block_index: rustx::message::types::ContentBlockIndex::new(index),
+        block_index: rustx_transcript::message::types::ContentBlockIndex::new(index),
         text: delta.to_owned(),
     }
 }
 
 fn refusal(index: u32, delta: &str) -> ModelEvent {
     ModelEvent::RefusalDelta {
-        block_index: rustx::message::types::ContentBlockIndex::new(index),
+        block_index: rustx_transcript::message::types::ContentBlockIndex::new(index),
         text: delta.to_owned(),
     }
 }
@@ -180,12 +186,12 @@ fn done(reason: ModelFinishReason) -> ModelEvent {
     }
 }
 
-fn fail(kind: rustx::model::ModelErrorKind, message: &str) -> ModelEvent {
+fn fail(kind: rustx_model::error::ModelErrorKind, message: &str) -> ModelEvent {
     ModelEvent::Failed {
-        error: rustx::model::ModelError {
+        error: rustx_model::error::ModelError {
             kind,
             message: message.to_owned(),
-            retry_disposition: rustx::model::error::ModelRetryDisposition::Never,
+            retry_disposition: rustx_model::error::ModelRetryDisposition::Never,
             retry_after_ms: None,
             provider_code: None,
             context_overflow: None,
@@ -218,8 +224,8 @@ async fn text_execution_completes_with_exact_trace() {
         },
         RuntimeEvent::TurnStarted,
         RuntimeEvent::ModelRequestStarted {
-            owner: rustx::model::ModelRequestOwner::Agent {
-                identity: rustx::model::RequestIdentity {
+            owner: rustx_model::snapshot::ModelRequestOwner::Agent {
+                identity: rustx_model::snapshot::RequestIdentity {
                     attempt_id: AttemptId::new("attempt-1"),
                     turn: rustx::runtime::identity::TurnId::new("1"),
                     retry_number: 0,
@@ -229,8 +235,8 @@ async fn text_execution_completes_with_exact_trace() {
             model: "fake-model".to_owned(),
         },
         RuntimeEvent::ModelRequestCompleted {
-            owner: rustx::model::ModelRequestOwner::Agent {
-                identity: rustx::model::RequestIdentity {
+            owner: rustx_model::snapshot::ModelRequestOwner::Agent {
+                identity: rustx_model::snapshot::RequestIdentity {
                     attempt_id: AttemptId::new("attempt-1"),
                     turn: rustx::runtime::identity::TurnId::new("1"),
                     retry_number: 0,
@@ -293,7 +299,7 @@ async fn several_deltas_assemble_in_stream_order() {
 
     assert_eq!(
         result.publication_frames,
-        [] as [crate::publication::frame::PublicationFrame; 0]
+        [] as [rustx_session::stream::PublicationFrame; 0]
     );
     assert_eq!(
         result.canonical_notifications,
@@ -318,17 +324,17 @@ async fn several_deltas_assemble_in_stream_order() {
 #[tokio::test]
 async fn model_failure_before_content_fails_attempt() {
     let model = fake(vec![vec![FakeStep::Emit(fail(
-        rustx::model::ModelErrorKind::Timeout,
+        rustx_model::error::ModelErrorKind::Timeout,
         "timed out",
     ))]]);
     let tools = ToolRegistry::new();
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let result = run(&model, tools, &cancellation).await;
 
-    let error = rustx::model::ModelError {
-        kind: rustx::model::ModelErrorKind::Timeout,
+    let error = rustx_model::error::ModelError {
+        kind: rustx_model::error::ModelErrorKind::Timeout,
         message: "timed out".to_owned(),
-        retry_disposition: rustx::model::error::ModelRetryDisposition::Never,
+        retry_disposition: rustx_model::error::ModelRetryDisposition::Never,
         retry_after_ms: None,
         provider_code: None,
         context_overflow: None,
@@ -342,8 +348,8 @@ async fn model_failure_before_content_fails_attempt() {
         },
         RuntimeEvent::TurnStarted,
         RuntimeEvent::ModelRequestStarted {
-            owner: rustx::model::ModelRequestOwner::Agent {
-                identity: rustx::model::RequestIdentity {
+            owner: rustx_model::snapshot::ModelRequestOwner::Agent {
+                identity: rustx_model::snapshot::RequestIdentity {
                     attempt_id: AttemptId::new("attempt-1"),
                     turn: rustx::runtime::identity::TurnId::new("1"),
                     retry_number: 0,
@@ -353,8 +359,8 @@ async fn model_failure_before_content_fails_attempt() {
             model: "fake-model".to_owned(),
         },
         RuntimeEvent::ModelRequestFailed {
-            owner: rustx::model::ModelRequestOwner::Agent {
-                identity: rustx::model::RequestIdentity {
+            owner: rustx_model::snapshot::ModelRequestOwner::Agent {
+                identity: rustx_model::snapshot::RequestIdentity {
                     attempt_id: AttemptId::new("attempt-1"),
                     turn: rustx::runtime::identity::TurnId::new("1"),
                     retry_number: 0,
@@ -376,10 +382,10 @@ async fn model_failure_before_content_fails_attempt() {
         &result,
         &AttemptOutcome::Failed {
             error: AttemptFailure::Model {
-                error: rustx::model::ModelError {
-                    kind: rustx::model::ModelErrorKind::Timeout,
+                error: rustx_model::error::ModelError {
+                    kind: rustx_model::error::ModelErrorKind::Timeout,
                     message: "timed out".to_owned(),
-                    retry_disposition: rustx::model::error::ModelRetryDisposition::Never,
+                    retry_disposition: rustx_model::error::ModelRetryDisposition::Never,
                     retry_after_ms: None,
                     provider_code: None,
                     context_overflow: None,
@@ -403,7 +409,7 @@ async fn model_failure_before_publication_checkpoint_retains_buffered_output() {
         FakeStep::Emit(started()),
         FakeStep::Emit(text(0, "partial")),
         FakeStep::Emit(fail(
-            rustx::model::ModelErrorKind::ProviderError,
+            rustx_model::error::ModelErrorKind::ProviderError,
             "stream broke",
         )),
     ]]);
@@ -441,13 +447,16 @@ async fn exactly_one_terminal_event_across_scenarios() {
             FakeStep::Emit(done(ModelFinishReason::Stop)),
         ]],
         vec![vec![FakeStep::Emit(fail(
-            rustx::model::ModelErrorKind::RateLimit,
+            rustx_model::error::ModelErrorKind::RateLimit,
             "nope",
         ))]],
         vec![vec![
             FakeStep::Emit(started()),
             FakeStep::Emit(text(0, "hi")),
-            FakeStep::Emit(fail(rustx::model::ModelErrorKind::Authentication, "nope")),
+            FakeStep::Emit(fail(
+                rustx_model::error::ModelErrorKind::Authentication,
+                "nope",
+            )),
         ]],
     ];
     for script in scenarios {
@@ -613,8 +622,8 @@ fn expected_single_tool_trace() -> Vec<RuntimeEvent> {
         },
         RuntimeEvent::TurnStarted,
         RuntimeEvent::ModelRequestStarted {
-            owner: rustx::model::ModelRequestOwner::Agent {
-                identity: rustx::model::RequestIdentity {
+            owner: rustx_model::snapshot::ModelRequestOwner::Agent {
+                identity: rustx_model::snapshot::RequestIdentity {
                     attempt_id: AttemptId::new("attempt-1"),
                     turn: rustx::runtime::identity::TurnId::new("1"),
                     retry_number: 0,
@@ -624,8 +633,8 @@ fn expected_single_tool_trace() -> Vec<RuntimeEvent> {
             model: "fake-model".to_owned(),
         },
         RuntimeEvent::ModelRequestCompleted {
-            owner: rustx::model::ModelRequestOwner::Agent {
-                identity: rustx::model::RequestIdentity {
+            owner: rustx_model::snapshot::ModelRequestOwner::Agent {
+                identity: rustx_model::snapshot::RequestIdentity {
                     attempt_id: AttemptId::new("attempt-1"),
                     turn: rustx::runtime::identity::TurnId::new("1"),
                     retry_number: 0,
@@ -660,8 +669,8 @@ fn expected_single_tool_trace() -> Vec<RuntimeEvent> {
         RuntimeEvent::TurnCompleted,
         RuntimeEvent::TurnStarted,
         RuntimeEvent::ModelRequestStarted {
-            owner: rustx::model::ModelRequestOwner::Agent {
-                identity: rustx::model::RequestIdentity {
+            owner: rustx_model::snapshot::ModelRequestOwner::Agent {
+                identity: rustx_model::snapshot::RequestIdentity {
                     attempt_id: AttemptId::new("attempt-1"),
                     turn: rustx::runtime::identity::TurnId::new("2"),
                     retry_number: 0,
@@ -671,8 +680,8 @@ fn expected_single_tool_trace() -> Vec<RuntimeEvent> {
             model: "fake-model".to_owned(),
         },
         RuntimeEvent::ModelRequestCompleted {
-            owner: rustx::model::ModelRequestOwner::Agent {
-                identity: rustx::model::RequestIdentity {
+            owner: rustx_model::snapshot::ModelRequestOwner::Agent {
+                identity: rustx_model::snapshot::RequestIdentity {
                     attempt_id: AttemptId::new("attempt-1"),
                     turn: rustx::runtime::identity::TurnId::new("2"),
                     retry_number: 0,
@@ -818,7 +827,7 @@ async fn tool_result_passed_back_verbatim() {
 
     let requests = model.requests();
     assert_eq!(requests.len(), 2);
-    let rustx::model::ModelInputMessage::Canonical(MessageBlock::Tool(tool_message)) =
+    let rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Tool(tool_message)) =
         &requests[1].messages[2]
     else {
         panic!("second request must contain the tool message");
@@ -876,7 +885,7 @@ async fn unknown_tool_settles_in_band_and_the_model_continues() {
         },
     );
     assert_eq!(
-        result.terminal_state,
+        ExecutionState::from_outcome(&result.outcome),
         ExecutionState::Completed,
         "the machine settles completed after the in-band correction"
     );
@@ -916,8 +925,7 @@ async fn unknown_tool_settles_in_band_and_the_model_continues() {
 async fn malformed_tool_arguments_survive_session_fork_with_valid_raw_text() {
     let conversation = "conv_36524fd8-f674-7fc2-8125-06d01fee0e18";
     let store = Arc::new(
-        SqliteConversationStore::in_memory(ConversationId::new(conversation))
-            .expect("in-memory source store"),
+        Session::in_memory(ConversationId::new(conversation)).expect("in-memory source store"),
     );
     let fixture = common::tool_runtime_with_store(conversation, Some(store.clone()));
     let tool_runtime: rustx::tools::runtime::ConversationToolRuntime = (*fixture).clone();
@@ -928,7 +936,7 @@ async fn malformed_tool_arguments_survive_session_fork_with_valid_raw_text() {
         tool_id: ToolId::new("tool-write"),
         name: "write_file".to_owned(),
     };
-    let bad = rustx::model::adapter::proposal::accept_tool_call_arguments(&bad_start, bad_raw);
+    let bad = rustx_host::adapter::proposal::accept_tool_call_arguments(&bad_start, bad_raw);
     assert!(bad.arguments_error.is_some());
 
     let valid_arguments = serde_json::json!({"path": "valid.txt"});
@@ -1074,10 +1082,9 @@ async fn malformed_tool_arguments_survive_session_fork_with_valid_raw_text() {
     );
 
     let destination_id = ConversationId::generate();
-    let seed = rustx::durable::lineage_remap::remap_seed(
+    let seed = rustx_session::lineage_remap::remap_seed(
         &destination_id,
         &frozen.canonical,
-        &frozen.surface_history,
         &frozen.completed_responses,
         &frozen.turns,
         &frozen.raw_tool_arguments,
@@ -1089,7 +1096,7 @@ async fn malformed_tool_arguments_survive_session_fork_with_valid_raw_text() {
         valid_raw.as_bytes()
     );
 
-    let destination = SqliteConversationStore::in_memory(destination_id).expect("fork store");
+    let destination = Session::in_memory(destination_id).expect("fork store");
     destination
         .initialize_lineage(&seed)
         .expect("fork accepts the lineage");
@@ -1177,7 +1184,7 @@ async fn tool_execution_failure_is_passed_back_and_continues() {
     );
     let requests = model.requests();
     assert_eq!(requests.len(), 2);
-    let rustx::model::ModelInputMessage::Canonical(MessageBlock::Tool(tool_message)) =
+    let rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Tool(tool_message)) =
         &requests[1].messages[2]
     else {
         panic!("continuation must carry the failed tool result");
@@ -1190,7 +1197,7 @@ async fn tool_execution_failure_is_passed_back_and_continues() {
     assert!(
         matches!(
             tool_message.result.status,
-            rustx::tools::types::ToolExecutionStatus::Failed { .. }
+            rustx_transcript::tools::types::ToolExecutionStatus::Failed { .. }
         ),
         "failure status preserved, never flattened into text"
     );
@@ -1239,7 +1246,7 @@ async fn multiple_ordered_tool_calls_continue_once() {
         .messages
         .iter()
         .filter_map(|block| match block {
-            rustx::model::ModelInputMessage::Canonical(message @ MessageBlock::Tool(_)) => {
+            rustx_model::input::ModelInputMessage::Canonical(message @ MessageBlock::Tool(_)) => {
                 Some(message)
             }
             _ => None,
@@ -1322,8 +1329,8 @@ async fn cancellation_during_generation_after_partial_text() {
         },
         RuntimeEvent::TurnStarted,
         RuntimeEvent::ModelRequestStarted {
-            owner: rustx::model::ModelRequestOwner::Agent {
-                identity: rustx::model::RequestIdentity {
+            owner: rustx_model::snapshot::ModelRequestOwner::Agent {
+                identity: rustx_model::snapshot::RequestIdentity {
                     attempt_id: AttemptId::new("attempt-1"),
                     turn: rustx::runtime::identity::TurnId::new("1"),
                     retry_number: 0,
@@ -1414,7 +1421,7 @@ async fn cancellation_interrupts_waiting_for_tool() {
         completed.status,
         ToolExecutionStatus::Cancelled {
             reason: CancellationReason::UserRequested,
-            phase: rustx::tools::types::ToolCancellationPhase::DuringExecution,
+            phase: rustx_transcript::tools::types::ToolCancellationPhase::DuringExecution,
         },
         "the committed result slot is a cancelled result"
     );
@@ -1452,7 +1459,7 @@ async fn cancellation_interrupts_waiting_for_tool() {
         },
     );
     assert_eq!(
-        result.terminal_state,
+        ExecutionState::from_outcome(&result.outcome),
         ExecutionState::Failed,
         "cancellation settles the machine through the failure path"
     );
@@ -1535,7 +1542,7 @@ async fn cancellation_interrupts_later_tool_call() {
         second_result.status,
         ToolExecutionStatus::Cancelled {
             reason: CancellationReason::UserRequested,
-            phase: rustx::tools::types::ToolCancellationPhase::DuringExecution,
+            phase: rustx_transcript::tools::types::ToolCancellationPhase::DuringExecution,
         },
         "the later call receives a cancelled result slot"
     );
@@ -1572,7 +1579,7 @@ async fn cancellation_interrupts_later_tool_call() {
         "no continuation after cancellation"
     );
     assert_eq!(
-        result.terminal_state,
+        ExecutionState::from_outcome(&result.outcome),
         ExecutionState::Failed,
         "the machine settles failed from WaitingForTool"
     );
@@ -1689,7 +1696,7 @@ async fn continuation_state_propagates_losslessly() {
             FakeStep::Emit(started()),
             FakeStep::Emit(reasoning(0, "Thinking.")),
             FakeStep::Emit(ModelEvent::ContinuationState {
-                block_index: rustx::message::types::ContentBlockIndex::new(0),
+                block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
                 state: state.clone(),
             }),
             FakeStep::Emit(tool_call_events(1, &call)[0].clone()),
@@ -1709,7 +1716,7 @@ async fn continuation_state_propagates_losslessly() {
     let result = Box::pin(run_request(
         native_request(
             &model,
-            rustx::model::ModelProtocol::AnthropicMessages,
+            rustx_declarations::model::protocol::ModelProtocol::AnthropicMessages,
             false,
         ),
         tools,
@@ -1762,7 +1769,7 @@ async fn opaque_continuation_is_never_inspected() {
         vec![
             FakeStep::Emit(started()),
             FakeStep::Emit(ModelEvent::ContinuationState {
-                block_index: rustx::message::types::ContentBlockIndex::new(0),
+                block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
                 state: state.clone(),
             }),
             FakeStep::Emit(tool_call_events(1, &call)[0].clone()),
@@ -1780,7 +1787,11 @@ async fn opaque_continuation_is_never_inspected() {
     tool.register(&mut tools);
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let result = Box::pin(run_request(
-        native_request(&model, rustx::model::ModelProtocol::OpenAiResponses, true),
+        native_request(
+            &model,
+            rustx_declarations::model::protocol::ModelProtocol::OpenAiResponses,
+            true,
+        ),
         tools,
         &cancellation,
     ))
@@ -1816,7 +1827,7 @@ async fn missing_required_continuation_fails_explicitly() {
             FakeStep::Emit(done(ModelFinishReason::ToolCalls)),
         ],
         vec![FakeStep::Emit(fail(
-            rustx::model::ModelErrorKind::Unsupported,
+            rustx_model::error::ModelErrorKind::Unsupported,
             "required provider continuation state is missing",
         ))],
     ]);
@@ -1836,10 +1847,10 @@ async fn missing_required_continuation_fails_explicitly() {
         &result,
         &AttemptOutcome::Failed {
             error: AttemptFailure::Model {
-                error: rustx::model::ModelError {
-                    kind: rustx::model::ModelErrorKind::Unsupported,
+                error: rustx_model::error::ModelError {
+                    kind: rustx_model::error::ModelErrorKind::Unsupported,
                     message: "required provider continuation state is missing".to_owned(),
-                    retry_disposition: rustx::model::error::ModelRetryDisposition::Never,
+                    retry_disposition: rustx_model::error::ModelRetryDisposition::Never,
                     retry_after_ms: None,
                     provider_code: None,
                     context_overflow: None,
@@ -1898,7 +1909,7 @@ async fn no_reasoning_state_is_fabricated() {
 #[tokio::test]
 async fn unsupported_capability_stays_terminal_failure() {
     let model = fake(vec![vec![FakeStep::Emit(fail(
-        rustx::model::ModelErrorKind::Unsupported,
+        rustx_model::error::ModelErrorKind::Unsupported,
         "server-side fallback blocks are not supported",
     ))]]);
     let tools = ToolRegistry::new();
@@ -1910,10 +1921,10 @@ async fn unsupported_capability_stays_terminal_failure() {
         &result,
         &AttemptOutcome::Failed {
             error: AttemptFailure::Model {
-                error: rustx::model::ModelError {
-                    kind: rustx::model::ModelErrorKind::Unsupported,
+                error: rustx_model::error::ModelError {
+                    kind: rustx_model::error::ModelErrorKind::Unsupported,
                     message: "server-side fallback blocks are not supported".to_owned(),
-                    retry_disposition: rustx::model::error::ModelRetryDisposition::Never,
+                    retry_disposition: rustx_model::error::ModelRetryDisposition::Never,
                     retry_after_ms: None,
                     provider_code: None,
                     context_overflow: None,
@@ -2102,7 +2113,7 @@ async fn replay_failed_execution() {
     let model = fake(vec![vec![
         FakeStep::Emit(started()),
         FakeStep::Emit(text(0, "partial")),
-        FakeStep::Emit(fail(rustx::model::ModelErrorKind::RateLimit, "nope")),
+        FakeStep::Emit(fail(rustx_model::error::ModelErrorKind::RateLimit, "nope")),
     ]]);
     let tools = ToolRegistry::new();
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
@@ -2167,7 +2178,7 @@ async fn identical_inputs_produce_identical_traces() {
     assert_eq!(result_first.event_history, result_second.event_history);
     assert_eq!(result_first.messages(), result_second.messages());
     assert_eq!(result_first.outcome, result_second.outcome);
-    assert_eq!(result_first.terminal_state, result_second.terminal_state);
+    assert_eq!(result_first.outcome, result_second.outcome);
 }
 
 #[tokio::test]
@@ -2181,29 +2192,29 @@ async fn successful_settlement_completes_the_machine() {
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let result = run(&model, tools, &cancellation).await;
     assert_eq!(
-        result.terminal_state,
+        ExecutionState::from_outcome(&result.outcome),
         ExecutionState::Completed,
         "success settles the machine to Completed"
     );
-    assert!(result.terminal_state.is_terminal());
+    assert!(ExecutionState::from_outcome(&result.outcome).is_terminal());
     assert_single_terminal(&result.event_history);
 }
 
 #[tokio::test]
 async fn model_failure_settles_the_machine_to_failed() {
     let model = fake(vec![vec![FakeStep::Emit(fail(
-        rustx::model::ModelErrorKind::Timeout,
+        rustx_model::error::ModelErrorKind::Timeout,
         "boom",
     ))]]);
     let tools = ToolRegistry::new();
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let result = run(&model, tools, &cancellation).await;
     assert_eq!(
-        result.terminal_state,
+        ExecutionState::from_outcome(&result.outcome),
         ExecutionState::Failed,
         "model failure settles the real machine to Failed"
     );
-    assert!(result.terminal_state.is_terminal());
+    assert!(ExecutionState::from_outcome(&result.outcome).is_terminal());
 }
 
 #[tokio::test]
@@ -2218,7 +2229,7 @@ async fn contract_failure_settles_the_machine_to_failed() {
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let result = run(&model, tools, &cancellation).await;
     assert_eq!(
-        result.terminal_state,
+        ExecutionState::from_outcome(&result.outcome),
         ExecutionState::Failed,
         "contract failure settles the real machine to Failed"
     );
@@ -2253,11 +2264,11 @@ async fn cancellation_from_running_model_settles_the_machine_to_failed() {
     let result = run(&model, tools, &cancellation).await;
     controller.await.expect("controller task");
     assert_eq!(
-        result.terminal_state,
+        ExecutionState::from_outcome(&result.outcome),
         ExecutionState::Failed,
         "cancellation from RunningModel settles the real machine to Failed"
     );
-    assert!(result.terminal_state.is_terminal());
+    assert!(ExecutionState::from_outcome(&result.outcome).is_terminal());
 }
 
 #[tokio::test]
@@ -2291,11 +2302,11 @@ async fn cancellation_from_waiting_for_tool_settles_the_machine_to_failed() {
     .expect("run must terminate without the tool returning");
     controller.await.expect("controller task");
     assert_eq!(
-        result.terminal_state,
+        ExecutionState::from_outcome(&result.outcome),
         ExecutionState::Failed,
         "cancellation from WaitingForTool settles the real machine to Failed"
     );
-    assert!(result.terminal_state.is_terminal());
+    assert!(ExecutionState::from_outcome(&result.outcome).is_terminal());
 }
 
 #[tokio::test]
@@ -2342,7 +2353,7 @@ async fn replay_settlement_cannot_diverge_from_machine() {
         ),
         (
             fake(vec![vec![FakeStep::Emit(fail(
-                rustx::model::ModelErrorKind::RateLimit,
+                rustx_model::error::ModelErrorKind::RateLimit,
                 "boom",
             ))]]),
             ToolRegistry::new(),
@@ -2351,7 +2362,7 @@ async fn replay_settlement_cannot_diverge_from_machine() {
             fake(vec![vec![
                 FakeStep::Emit(started()),
                 FakeStep::Emit(done(ModelFinishReason::Stop)),
-                FakeStep::Emit(fail(rustx::model::ModelErrorKind::Timeout, "late")),
+                FakeStep::Emit(fail(rustx_model::error::ModelErrorKind::Timeout, "late")),
             ]]),
             ToolRegistry::new(),
         ),
@@ -2362,11 +2373,11 @@ async fn replay_settlement_cannot_diverge_from_machine() {
         let replay = replay_execution_states(&result.event_history).expect("valid trace");
         assert_eq!(
             replay.last(),
-            Some(&result.terminal_state),
+            Some(&ExecutionState::from_outcome(&result.outcome)),
             "replay terminal phase must equal the machine settlement"
         );
         assert!(
-            result.terminal_state.is_terminal(),
+            ExecutionState::from_outcome(&result.outcome).is_terminal(),
             "the machine must settle terminally"
         );
     }
@@ -2448,7 +2459,7 @@ fn replay_rejects_invalid_sequences() {
 #[test]
 fn replay_ignores_auxiliary_request_facts() {
     let attempt_id = AttemptId::new("attempt-1");
-    let auxiliary_owner = rustx::model::ModelRequestOwner::Auxiliary {
+    let auxiliary_owner = rustx_model::snapshot::ModelRequestOwner::Auxiliary {
         call_id: rustx::runtime::identity::AuxiliaryCallId::new(
             "aux_36524fd8-f674-7fc2-8125-06d01fee0e18",
         ),
@@ -2478,9 +2489,9 @@ fn replay_ignores_auxiliary_request_facts() {
     assert_eq!(
         replay_execution_states(&events).expect("auxiliary facts are ignored"),
         vec![
-            rustx::agent::ExecutionState::Idle,
-            rustx::agent::ExecutionState::RunningModel,
-            rustx::agent::ExecutionState::Completed,
+            common::ExecutionState::Idle,
+            common::ExecutionState::RunningModel,
+            common::ExecutionState::Completed,
         ]
     );
 }
@@ -2560,7 +2571,7 @@ async fn malformed_streams_are_rejected() {
         vec![
             FakeStep::Emit(started()),
             FakeStep::Emit(done(ModelFinishReason::Stop)),
-            FakeStep::Emit(fail(rustx::model::ModelErrorKind::Timeout, "late")),
+            FakeStep::Emit(fail(rustx_model::error::ModelErrorKind::Timeout, "late")),
         ],
         vec![FakeStep::Emit(done(ModelFinishReason::Stop))],
         vec![
@@ -2570,7 +2581,7 @@ async fn malformed_streams_are_rejected() {
         vec![
             FakeStep::Emit(started()),
             FakeStep::Emit(ModelEvent::ToolCallArgumentsDelta {
-                block_index: rustx::message::types::ContentBlockIndex::new(0),
+                block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
                 call_id: ToolCallId::new("ghost"),
                 arguments_delta: "{}".to_owned(),
             }),
@@ -2657,11 +2668,13 @@ async fn unfinished_tool_call_at_terminal_is_rejected() {
 fn inbound_user(id: &str, text: &str, source: UserSource) -> UserMessageBlock {
     UserMessageBlock {
         id: MessageId::new(id),
-        content: vec![UserContentBlock::Text(rustx::message::content::TextBlock {
-            text: text.to_owned(),
-        })],
+        content: vec![UserContentBlock::Text(
+            rustx_transcript::message::content::TextBlock {
+                text: text.to_owned(),
+            },
+        )],
         source,
-        kind: rustx::message::types::InboundKind::Message,
+        kind: rustx_transcript::message::types::InboundKind::Message,
         timestamp: Some(
             chrono::DateTime::parse_from_rfc3339("2026-08-07T12:00:00Z")
                 .expect("parse fixed timestamp")
@@ -2684,7 +2697,7 @@ fn non_context_block_id(block: &MessageBlock) -> Option<String> {
         MessageBlock::User(user)
             if matches!(
                 user.kind,
-                rustx::message::types::InboundKind::Context(_)
+                rustx_transcript::message::types::InboundKind::Context(_)
             )
     ) {
         None
@@ -2808,7 +2821,7 @@ async fn foreground_tools_with_empty_mailbox_keep_exact_behavior() {
     let ids: Vec<String> = requests[1]
         .messages
         .iter()
-        .filter_map(rustx::model::ModelInputMessage::as_canonical)
+        .filter_map(rustx_model::input::ModelInputMessage::as_canonical)
         .map(block_id)
         .collect();
     assert_eq!(
@@ -2900,7 +2913,7 @@ async fn foreground_tools_with_inbound_batch_attach_one_ordered_batch() {
     );
     let requests = model.requests();
     assert_eq!(requests.len(), 2, "one continuation after the batch");
-    let rustx::model::ModelInputMessage::Canonical(MessageBlock::User(user_a)) =
+    let rustx_model::input::ModelInputMessage::Canonical(MessageBlock::User(user_a)) =
         &requests[1].messages[3]
     else {
         panic!("fourth message of the continuation must be user A");
@@ -2911,7 +2924,7 @@ async fn foreground_tools_with_inbound_batch_attach_one_ordered_batch() {
         user_a.timestamp.is_some(),
         "A keeps its persisted timestamp"
     );
-    let rustx::model::ModelInputMessage::Canonical(MessageBlock::User(user_b)) =
+    let rustx_model::input::ModelInputMessage::Canonical(MessageBlock::User(user_b)) =
         &requests[1].messages[4]
     else {
         panic!("fifth message of the continuation must be user B");
@@ -3014,10 +3027,10 @@ async fn later_correction_ships_one_batch_and_one_continuation() {
             .filter(|block| {
                 matches!(
                     block,
-                    rustx::model::ModelInputMessage::Canonical(MessageBlock::User(user))
+                    rustx_model::input::ModelInputMessage::Canonical(MessageBlock::User(user))
                         if !matches!(
                             user.kind,
-                            rustx::message::types::InboundKind::Context(_)
+                            rustx_transcript::message::types::InboundKind::Context(_)
                         )
                 )
             })
@@ -3094,7 +3107,7 @@ async fn stop_with_pending_inbound_does_not_settle_until_batch_consumed() {
         requests[1]
             .messages
             .iter()
-            .any(|block| matches!(block, rustx::model::ModelInputMessage::Canonical(MessageBlock::User(user)) if user.id == MessageId::new("msg-stop-a"))),
+            .any(|block| matches!(block, rustx_model::input::ModelInputMessage::Canonical(MessageBlock::User(user)) if user.id == MessageId::new("msg-stop-a"))),
         "model request 2 contains the drained inbound message"
     );
 }
@@ -3136,10 +3149,10 @@ async fn empty_snapshot_settlement_is_finite_and_never_reopens() {
         .select_pending_batch()
         .expect("select")
         .expect("the late message remains pending");
-    assert_eq!(batch.items().len(), 1);
-    assert_eq!(batch.items()[0].message().id, MessageId::new("msg-late-1"));
+    assert_eq!(batch.items.len(), 1);
+    assert_eq!(batch.items[0].message.id, MessageId::new("msg-late-1"));
     assert_eq!(
-        batch.watermark().get(),
+        batch.watermark.get(),
         1,
         "a fresh mailbox starts at sequence 1"
     );
@@ -3193,11 +3206,8 @@ async fn cancellation_before_safe_boundary_leaves_mailbox_untouched() {
         .select_pending_batch()
         .expect("select")
         .expect("the pending message remains");
-    assert_eq!(batch.items().len(), 1);
-    assert_eq!(
-        batch.items()[0].message().id,
-        MessageId::new("msg-cancel-a")
-    );
+    assert_eq!(batch.items.len(), 1);
+    assert_eq!(batch.items[0].message.id, MessageId::new("msg-cancel-a"));
 }
 
 #[tokio::test]
@@ -3292,7 +3302,7 @@ async fn terminal_model_failure_leaves_pending_inbound_untouched() {
         FakeStep::Emit(text(0, "partial")),
         FakeStep::ParkUntilReleased(parked.clone()),
         FakeStep::Emit(fail(
-            rustx::model::ModelErrorKind::ProviderError,
+            rustx_model::error::ModelErrorKind::ProviderError,
             "stream broke",
         )),
     ]]);
@@ -3334,8 +3344,8 @@ async fn terminal_model_failure_leaves_pending_inbound_untouched() {
             .select_pending_batch()
             .expect("select")
             .expect("pending")
-            .items()[0]
-            .message()
+            .items[0]
+            .message
             .id,
         MessageId::new("msg-fail-a")
     );
@@ -3432,7 +3442,7 @@ async fn continuation_retained_across_inbound_drain() {
             FakeStep::Emit(started()),
             FakeStep::Emit(reasoning(0, "Thinking.")),
             FakeStep::Emit(ModelEvent::ContinuationState {
-                block_index: rustx::message::types::ContentBlockIndex::new(0),
+                block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
                 state: state.clone(),
             }),
             FakeStep::Emit(text(1, "doing")),
@@ -3463,7 +3473,7 @@ async fn continuation_retained_across_inbound_drain() {
     let result = run_with_mailbox_request(
         native_request(
             &model,
-            rustx::model::ModelProtocol::AnthropicMessages,
+            rustx_declarations::model::protocol::ModelProtocol::AnthropicMessages,
             false,
         ),
         tools,

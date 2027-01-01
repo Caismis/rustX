@@ -16,7 +16,7 @@ pub struct WorkflowFileDocument {
     pub definition: WorkflowDefinition,
     /// How an Agent may call this workflow. Omission permits direct calls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub exposure: Option<rustx_types::capabilities::selection::ToolExposure>,
+    pub exposure: Option<rustx_declarations::capabilities::selection::ToolExposure>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editor: Option<WorkflowEditorMetadata>,
 }
@@ -30,16 +30,17 @@ impl<'de> Deserialize<'de> for WorkflowFileDocument {
         struct File {
             description: String,
             #[serde(default)]
-            exposure: Option<rustx_types::capabilities::selection::ToolExposure>,
+            exposure: Option<rustx_declarations::capabilities::selection::ToolExposure>,
             #[serde(default = "default_timeout")]
-            timeout_seconds: rustx_types::Seconds,
+            timeout_seconds: rustx_execution_protocol::Seconds,
             #[serde(default, skip_serializing_if = "Option::is_none")]
-            permissions: Option<rustx_types::runtime::permission::resource::ResourcePermissionSet>,
+            permissions:
+                Option<rustx_declarations::runtime::permission::resource::ResourcePermissionSet>,
             block: WorkflowBlock,
             #[serde(default)]
             editor: Option<WorkflowEditorMetadata>,
         }
-        fn default_timeout() -> rustx_types::Seconds {
+        fn default_timeout() -> rustx_execution_protocol::Seconds {
             crate::definition::default_workflow_timeout_seconds()
         }
         let file = File::deserialize(deserializer)?;

@@ -158,17 +158,17 @@ pub(super) fn open(path: &Path) -> Result<Connection, String> {
         0 => db
             .execute_batch(include_str!("fleet/schema.sql"))
             .map_err(database)?,
-        5 => (),
+        6 => (),
         version => {
             return Err(format!(
-                "Unsupported Fleet database version {version}, expected 5"
+                "Unsupported Fleet database version {version}, expected 6"
             ));
         }
     }
     Ok(db)
 }
 
-fn existing(root: &ProductRoot) -> Result<Option<Connection>, String> {
+pub(super) fn existing(root: &ProductRoot) -> Result<Option<Connection>, String> {
     let path = root.root().join("fleet.sqlite3");
     match path.symlink_metadata() {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -199,6 +199,13 @@ pub(crate) fn binding(
     let Some(db) = existing(root)? else {
         return Ok(None);
     };
+    bound_conversation(&db, id)
+}
+
+pub(super) fn bound_conversation(
+    db: &Connection,
+    id: &SessionId,
+) -> Result<Option<ConversationId>, String> {
     db.query_row(
         "SELECT conversation FROM memberships WHERE session=? AND departed=0",
         [id.as_str()],
@@ -212,7 +219,9 @@ pub(crate) fn binding(
 }
 
 pub(crate) fn list(root: &ProductRoot) -> Result<Vec<Fleet>, String> {
-    let mut db = open(&root.root().join("fleet.sqlite3"))?;
+    let Some(mut db) = existing(root)? else {
+        return Ok(Vec::new());
+    };
     let tx = db.transaction().map_err(database)?;
     fleets(&tx, None)
 }

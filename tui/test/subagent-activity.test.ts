@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type { RuntimeClientAgent } from "../src/protocol/app-server.ts";
+import type { ViewAgent } from "../src/protocol/app-server.ts";
 import { renderSubagentSection } from "../src/ui/components/activity.ts";
 import {
   prefs,
@@ -13,7 +13,7 @@ import { subagent, subagentObservation } from "./support/fixtures.ts";
 const NOW = new Date("2026-09-02T10:03:00Z");
 
 function render(
-  children: RuntimeClientAgent[],
+  children: ViewAgent[],
   selectedAgentId?: string,
 ): string {
   return plain(
@@ -27,9 +27,9 @@ function render(
 }
 
 function child(
-  activity: RuntimeClientAgent["observation"]["activity"],
-  overrides: Partial<RuntimeClientAgent> = {},
-): RuntimeClientAgent {
+  activity: ViewAgent["observation"]["activity"],
+  overrides: Partial<ViewAgent> = {},
+): ViewAgent {
   return subagent("explore", "sha256:d1", "active", {
     observation: subagentObservation(activity, {
       revision: "1",

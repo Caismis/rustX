@@ -3,13 +3,13 @@ import {it} from 'node:test';
 import {isDeliveryCancelled} from '../src/app-server/client.ts';
 import {harness} from './support/app-server-harness.ts';
 import {snapshot} from './support/fixtures.ts';
-import type {RuntimeClientDeliveryHead,RuntimeClientDeliveryItem,SessionFileReference} from '../../protocol/app-server/v108.ts';
+import type {ViewDeliveryHead,ViewDeliveryItem,SessionFileReference} from '../../protocol/app-server/v109.ts';
 
 it('finite delivery discovery preserves the source cut, ninth original index, selected metadata and protected RPC ownership',async(t)=>{
  const original:SessionFileReference={scope:{conversation_id:'conv_01900000-0000-7000-8000-000000000004',device:'1',inode:'2'},path:'out/报告.md',name:'报告.md',mime_type:'text/markdown'};
  const bytes=Buffer.from(JSON.stringify(original)),locator={type:'by_ledger_position' as const,position:2};
- const item=(index:number):RuntimeClientDeliveryItem=>({index,locator,file:null,metadata_deferred:true,encoded_bytes:String(bytes.length),metadata_domain:`messages.ledger:2.deliveries.${index}.metadata`});
- const head:RuntimeClientDeliveryHead={domain:'messages.ledger:2.deliveries',total:'9',items:Array.from({length:8},(_,index)=>({...item(index),file:original,metadata_deferred:false})) as RuntimeClientDeliveryHead["items"],next_offset:8};
+ const item=(index:number):ViewDeliveryItem=>({index,locator,file:null,metadata_deferred:true,encoded_bytes:String(bytes.length),metadata_domain:`messages.ledger:2.deliveries.${index}.metadata`});
+ const head:ViewDeliveryHead={domain:'messages.ledger:2.deliveries',total:'9',items:Array.from({length:8},(_,index)=>({...item(index),file:original,metadata_deferred:false})) as ViewDeliveryHead["items"],next_offset:8};
  const initial={...snapshot(),message_descriptors:[{locator,role:'tool' as const,kind:'message',block_count:'1',tool_call_count:'0',tool_calls:[],turn_process:null,completed_response:null,deliveries:head,content:[],collections:[]}]};
  const h=await harness(initial),cut=h.session.checkpoint!.read_cut;
  try {

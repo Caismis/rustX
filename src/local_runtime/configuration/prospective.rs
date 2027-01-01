@@ -6,7 +6,7 @@ use super::{
 impl ProspectiveSessionConfig {
     pub(in crate::local_runtime) fn admitted_agent_dependencies(
         &self,
-    ) -> std::collections::BTreeSet<crate::runtime::subagent::SubagentName> {
+    ) -> std::collections::BTreeSet<rustx_events::runtime::subagent::SubagentName> {
         let mut names: std::collections::BTreeSet<_> =
             self.config.agent.agents.iter().cloned().collect();
         for entry in self.workflows.entries().values() {
@@ -33,10 +33,11 @@ impl ProspectiveSessionConfig {
         &self,
     ) -> (
         CurrentRuntimeConfig,
-        std::collections::BTreeSet<crate::capabilities::ToolSourceId>,
+        std::collections::BTreeSet<rustx_declarations::capabilities::source::ToolSourceId>,
     ) {
         let mut config = self.config.as_ref().clone();
-        config.approval_mode = crate::runtime::ApprovalMode::default();
+        config.approval_mode =
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::default();
         config.model_timeout_policy = super::super::config::ModelTimeoutPolicyDocument::default();
         config.tool_deadline_policy = super::super::config::ToolDeadlinePolicyDocument::default();
         config.mcp_startup_policy = super::super::config::McpStartupPolicyDocument::default();
@@ -49,17 +50,19 @@ impl ProspectiveSessionConfig {
         config.hook_grants.clear();
         config.phase_budget_seconds.clear();
         let mut selected = std::collections::BTreeSet::new();
-        let mut include = |tools: &crate::capabilities::selection::ToolSelectionDocument| {
-            selected.extend(
-                tools
-                    .sources
-                    .keys()
-                    .filter(|id| {
-                        tools.demand(id) != crate::capabilities::selection::SourceDemand::None
-                    })
-                    .cloned(),
-            );
-        };
+        let mut include =
+            |tools: &rustx_declarations::capabilities::selection::ToolSelectionDocument| {
+                selected.extend(
+                    tools
+                        .sources
+                        .keys()
+                        .filter(|id| {
+                            tools.demand(id)
+                                != rustx_declarations::capabilities::selection::SourceDemand::None
+                        })
+                        .cloned(),
+                );
+            };
         include(&config.agent.tools);
         for name in &config.agent.agents {
             if let Some(agent) = self.subagents.get(name) {
@@ -70,7 +73,7 @@ impl ProspectiveSessionConfig {
             selected.extend(entry.source.required_sources().cloned());
         }
         config.mcp_servers.retain(|id, _| {
-            let id = crate::capabilities::ToolSourceId::Mcp(id.clone());
+            let id = rustx_declarations::capabilities::source::ToolSourceId::Mcp(id.clone());
             demand.sources.contains(&id) || selected.contains(&id)
         });
         (config, demand.sources)
@@ -169,11 +172,11 @@ impl ProspectiveSessionConfig {
             && left.iter().all(|(node, selection)| {
                 right.get(node).is_some_and(|other_selection| {
                     self.models.same_invocation(
-                        selection,
-                        &other.models,
-                        other_selection,
-                        crate::model::invocation::RequestParamsLayer::SessionOverrides,
-                    )
+                    selection,
+                    &other.models,
+                    other_selection,
+                    rustx_declarations::model::request_params::RequestParamsLayer::SessionOverrides,
+                )
                 })
             })
     }
@@ -185,7 +188,7 @@ impl ProspectiveSessionConfig {
     pub(crate) fn preserves_adopted_models(
         &self,
         adopted: &Self,
-        allows_unbound: impl Fn(&crate::model::catalog::ModelRef) -> bool,
+        allows_unbound: impl Fn(&rustx_declarations::model::catalog::ModelRef) -> bool,
     ) -> bool {
         adopted
             .workflow_model_selections()
@@ -196,7 +199,7 @@ impl ProspectiveSessionConfig {
                         selection,
                         &self.models,
                         selection,
-                        crate::model::invocation::RequestParamsLayer::SessionOverrides,
+                        rustx_declarations::model::request_params::RequestParamsLayer::SessionOverrides,
                     )
             })
     }
@@ -204,8 +207,8 @@ impl ProspectiveSessionConfig {
     fn workflow_model_selections(
         &self,
     ) -> std::collections::BTreeMap<
-        (crate::runtime::workflow::WorkflowId, String),
-        crate::model::ModelSelection,
+        (rustx_transcript::runtime::workflow::WorkflowId, String),
+        rustx_declarations::model::session::ModelSelection,
     > {
         self.workflows
             .entries()

@@ -4,12 +4,12 @@ use std::path::{Path, PathBuf};
 use base64::Engine as _;
 use tokio::sync::Semaphore;
 
-use crate::message::content::{FileReference, ImageReference};
-use crate::model::images::{PreparedImage, prepare_image};
 use crate::tools::artifacts::{ArtifactError, ArtifactStore};
 use crate::tools::executor::ToolExecutionContext;
 use crate::tools::native::support::{cancelled_result, failed_result, success_text};
-use crate::tools::types::{ToolExecutionResult, ToolResultContent};
+use rustx_model::images::{PreparedImage, prepare_image};
+use rustx_transcript::message::content::{FileReference, ImageReference};
+use rustx_transcript::tools::types::{ToolExecutionResult, ToolResultContent};
 
 static IMAGE_SLOTS: Semaphore = Semaphore::const_new(2);
 
@@ -32,7 +32,7 @@ pub(super) async fn read(
             model
                 .capabilities()
                 .input_modalities
-                .contains(&crate::model::catalog::Modality::Image)
+                .contains(&rustx_model::capabilities::Modality::Image)
         })
     {
         return failed_result("Reading an image requires an image-capable model");
@@ -198,14 +198,14 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::model::catalog::ModelRef;
-    use crate::model::invocation::ModelSelection;
-    use crate::model::types::ModelProtocol;
     use crate::runtime::identity::ToolId;
     use crate::scripted_suites::{common, support::model};
     use crate::tools::executor::PreflightOutcome;
     use crate::tools::native::read::{NAME, TOOL_ID};
-    use crate::tools::types::{ToolCall, ToolExecutionStatus};
+    use rustx_declarations::model::catalog::ModelRef;
+    use rustx_declarations::model::protocol::ModelProtocol;
+    use rustx_declarations::model::session::ModelSelection;
+    use rustx_transcript::tools::types::{ToolCall, ToolExecutionStatus};
 
     fn invocation(image: bool) -> crate::model::invocation::ResolvedModelInvocation {
         let mut definition =
@@ -228,7 +228,7 @@ mod tests {
         model: &crate::model::invocation::ResolvedModelInvocation,
         path: &str,
         cancelled: bool,
-    ) -> crate::tools::types::ToolExecutionResult {
+    ) -> rustx_transcript::tools::types::ToolExecutionResult {
         run_at_commit(fixture, model, path, cancelled, false, false).await
     }
 
@@ -239,7 +239,7 @@ mod tests {
         cancelled: bool,
         cancel_before_commit: bool,
         cancel_after_commit: bool,
-    ) -> crate::tools::types::ToolExecutionResult {
+    ) -> rustx_transcript::tools::types::ToolExecutionResult {
         let call = ToolCall {
             id: crate::runtime::identity::ToolCallId::new("image"),
             tool_id: ToolId::new(TOOL_ID),
@@ -250,7 +250,7 @@ mod tests {
         let PreflightOutcome::Ready(prepared) = fixture.registry.preflight(&call).unwrap() else {
             panic!("foreground")
         };
-        let signal = crate::runtime::CancellationSignal::new();
+        let signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
         if cancelled {
             signal.cancel();
         }
@@ -258,9 +258,9 @@ mod tests {
         let mut context = ToolExecutionContext::new(
             fixture.runtime.conversation_id(),
             None,
-            crate::runtime::ExecutionCancellation::detached(
+            rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
                 signal.clone(),
-                crate::runtime::types::CancellationReason::UserRequested,
+                rustx_transcript::runtime::types::CancellationReason::UserRequested,
             ),
             fixture.runtime.workspace(),
             &progress,
@@ -581,7 +581,7 @@ mod tests {
                 .artifacts()
                 .read_bounded(&view.artifact_id)
                 .unwrap();
-            let size = crate::model::images::measure_png(&png).unwrap();
+            let size = rustx_model::images::measure_png(&png).unwrap();
             assert_eq!((size.width, size.height), (2, 2));
             let [original] = result.artifacts.as_slice() else {
                 panic!("missing original for {name}");
@@ -599,13 +599,14 @@ mod tests {
 
     #[tokio::test]
     async fn twelve_megapixel_jpeg_preserves_source_and_freezes_only_the_model_view() {
-        use crate::message::types::{
+        use crate::runtime::identity::{MessageId, ToolCallId};
+        use rustx_transcript::message::types::{
             ContentBlockIndex, MessageBlock, ToolCallOccurrenceRef, ToolMessageBlock,
         };
-        use crate::model::{
-            images::ImageRequestBudget, input::ModelInputMessage, media::MediaSnapshot,
+        use {
+            crate::model::media::MediaSnapshot, rustx_model::images::ImageRequestBudget,
+            rustx_model::input::ModelInputMessage,
         };
-        use crate::runtime::identity::{MessageId, ToolCallId};
 
         let fixture = common::native_fixture_with_execution(Vec::new());
         let path = fixture.runtime.workspace().root().join("photo.JPG");
@@ -624,7 +625,7 @@ mod tests {
                 image::ExtendedColorType::Rgb8,
             )
             .unwrap();
-        assert!(bytes.len() > crate::model::images::MAX_REQUEST_PNG_BYTES);
+        assert!(bytes.len() > rustx_model::images::MAX_REQUEST_PNG_BYTES);
         std::fs::write(&path, &bytes).unwrap();
         let result = run(&fixture, &invocation(true), "photo.JPG", false).await;
         assert_eq!(result.status, ToolExecutionStatus::Success);
@@ -654,7 +655,7 @@ mod tests {
         let id = view.artifact_id.clone();
         assert_ne!(id, original.artifact_id);
         let png = artifacts.read_bounded(&id).unwrap();
-        let measured = crate::model::images::measure_png(&png).unwrap();
+        let measured = rustx_model::images::measure_png(&png).unwrap();
         assert!(measured.width <= 2000 && measured.height <= 1500);
         let mut messages = vec![ModelInputMessage::canonical(MessageBlock::Tool(
             ToolMessageBlock {
@@ -675,7 +676,7 @@ mod tests {
             Some(artifacts),
             Some(ImageRequestBudget::default()),
             None,
-            &crate::runtime::CancellationSignal::new(),
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
         )
         .unwrap();
         snapshot.materialize(&mut messages).unwrap();

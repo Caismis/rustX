@@ -1,15 +1,15 @@
 //! Seal a Summary only after its frozen chunk cursor has accepted complete coverage.
 
-use crate::context::checkpoint::SummaryGenerationRef;
 use crate::context::chunks::CompletedSourceCoverage;
-use crate::context::resources::ResourceReadCut;
-use crate::context::{ContextError, ContextErrorKind};
-use crate::model::SelectedModelInput;
-use crate::model::projected::{CheckpointSourceRef, DerivedModelMessage};
+use rustx_model::context::checkpoint::SummaryGenerationRef;
+use rustx_model::context::error::{ContextError, ContextErrorKind};
+use rustx_model::context::resources::ResourceReadCut;
+use rustx_model::projected::{CheckpointSourceRef, DerivedModelMessage};
+use rustx_model::selected_input::SelectedModelInput;
 
-pub use rustx_durable::compaction_coverage::VerifiedPrefixCoverage;
-pub(crate) use rustx_durable::compaction_coverage::capture_digest;
-pub use rustx_types::context::coverage::{CoverageRoot, PrefixCoverage};
+use rustx_model::context::coverage::PrefixCoverage;
+pub use rustx_session::compaction_coverage::VerifiedPrefixCoverage;
+pub(crate) use rustx_session::compaction_coverage::capture_digest;
 
 pub(super) fn seal(
     generated: &super::compaction::GeneratedCompaction,
@@ -48,7 +48,7 @@ fn seal_parts(
     generation: Option<&SummaryGenerationRef>,
     allow_current_reduction: bool,
 ) -> Result<VerifiedPrefixCoverage, ContextError> {
-    let record = PrefixCoverage::from_capture(
+    let record = rustx_model::context::coverage::PrefixCoverage::from_capture(
         cut,
         witness.source_count(),
         witness.capture_digest().to_owned(),
@@ -70,17 +70,17 @@ fn seal_parts(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::context::checkpoint::ProjectionActivationId;
-    use crate::context::resources::{JournalFrontier, LedgerFrontier};
-    use crate::durable::TranscriptCursor;
-    use crate::message::content::TextBlock;
-    use crate::message::types::{
-        InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
-    };
-    use crate::model::ModelInputMessage;
-    use crate::model::projected::{CanonicalMessageRef, ProjectedMessage, SemanticTransformation};
     use crate::runtime::identity::{AuxiliaryCallId, MessageId};
     use crate::runtime::identity::{CheckpointId, ConversationId};
+    use rustx_model::context::checkpoint::ProjectionActivationId;
+    use rustx_model::context::resources::{JournalFrontier, LedgerFrontier};
+    use rustx_model::input::ModelInputMessage;
+    use rustx_model::projected::{CanonicalMessageRef, ProjectedMessage, SemanticTransformation};
+    use rustx_transcript::durable::canonical::TranscriptCursor;
+    use rustx_transcript::message::content::TextBlock;
+    use rustx_transcript::message::types::{
+        InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
+    };
     use std::cmp::Ordering;
 
     const CONVERSATION_ONE: &str = "conv_019a0000-0000-7000-8000-000000000001";
@@ -89,7 +89,7 @@ mod tests {
     fn genesis(scope: &str, frontier: u64) -> PrefixCoverage {
         let conversation_id = ConversationId::new(scope);
         PrefixCoverage {
-            root: CoverageRoot::LedgerGenesis {
+            root: rustx_model::context::coverage::CoverageRoot::LedgerGenesis {
                 conversation_id: conversation_id.clone(),
             },
             retired_through: frontier,
@@ -125,7 +125,7 @@ mod tests {
     fn derives_checked_frontiers_from_genesis_native_and_opaque_predecessors() {
         let mut initial = genesis(CONVERSATION_ONE, 2);
         initial.captured_prefix_items = 2;
-        let root = PrefixCoverage::from_capture(
+        let root = rustx_model::context::coverage::PrefixCoverage::from_capture(
             initial.capture_cut.clone(),
             2,
             "a".repeat(64),
@@ -142,7 +142,7 @@ mod tests {
         };
         let mut cut = root.capture_cut.clone();
         cut.projection_activation = ProjectionActivationId(1);
-        let later = PrefixCoverage::from_capture(
+        let later = rustx_model::context::coverage::PrefixCoverage::from_capture(
             cut.clone(),
             4,
             "c".repeat(64),
@@ -161,7 +161,7 @@ mod tests {
         assert_eq!(root.compare_to_head(None), Some(Ordering::Greater));
         assert_eq!(root.retained_offset(None), Some(2));
         assert_eq!(root.retained_offset(Some((&source, Some(&later)))), None);
-        let opaque = PrefixCoverage::from_capture(
+        let opaque = rustx_model::context::coverage::PrefixCoverage::from_capture(
             cut,
             4,
             "c".repeat(64),
@@ -207,7 +207,7 @@ mod tests {
                     text: "generated".into(),
                 })],
                 source: UserSource::Runtime,
-                kind: crate::model::projected::ProjectedUserKind::CompactionContext,
+                kind: rustx_model::projected::ProjectedUserKind::CompactionContext,
                 timestamp: None,
             },
             sources: [CanonicalMessageRef::of(&cut.conversation_id, original)].into(),

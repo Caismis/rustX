@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import { deliveryIdentity, pageDeliveries } from "../src/presentation/deliveries.ts";
 import { mergeTranscriptPage, replaceFromSnapshot } from "../src/presentation/projection.ts";
-import type { RuntimeClientTranscriptEntry, SessionFileReference, ToolInvocationId } from "../src/protocol/app-server.ts";
+import type { ViewTranscriptEntry, SessionFileReference, ToolInvocationId } from "../src/protocol/app-server.ts";
 import { harness } from "./support/app-server-harness.ts";
 import { snapshot, userMessage } from "./support/fixtures.ts";
 import { transcriptString } from "./support/render.ts";
@@ -25,7 +25,7 @@ function delivery(sequence: number, visit: number, deferred = false) {
   };
   const domain = `workflow.journal:${sequence}.deliveries`;
   const locator = { type: "by_workflow_delivery" as const, sequence };
-  const entry: RuntimeClientTranscriptEntry = {
+  const entry: ViewTranscriptEntry = {
     cursor: String(visit * 2 + 1),
     item: { type: "workflow_delivery", sequence, invocation, after_nodes: visit + 1, head: {
       domain, total: "1", next_offset: null,
@@ -38,7 +38,7 @@ function delivery(sequence: number, visit: number, deferred = false) {
 
 it("shows each committed Workflow visit in transcript order on live refresh, replay and overlapping history", () => {
   const first = delivery(11, 0).entry, second = delivery(19, 1).entry;
-  const between: RuntimeClientTranscriptEntry = { cursor: "2", item: { type: "message", message: userMessage("m", "between visits") } };
+  const between: ViewTranscriptEntry = { cursor: "2", item: { type: "message", message: userMessage("m", "between visits") } };
   const transcript = { entries: [first, between, second] };
   const firstView = replaceFromSnapshot(snapshot({transcript:{entries:[first]}}),"0");
   const live = replaceFromSnapshot(snapshot({transcript}),"1",firstView);

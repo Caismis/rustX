@@ -43,8 +43,11 @@ use crate::local_runtime::session_runtime_manager::{
     ChildExecutionRelay, ChildExecutionSettlement,
 };
 use crate::runtime::identity::{ConversationId, SubagentId};
-use crate::runtime::interaction::{InteractionRef, RoutedInteractionError};
-use crate::runtime::types::CancellationReason;
+use rustx_transcript::runtime::types::CancellationReason;
+use {
+    crate::runtime::interaction::RoutedInteractionError,
+    rustx_events::runtime::interaction::InteractionRef,
+};
 
 use super::anchors::{NestedUnitSettlement, RetainedProcessUnits, contain_retained};
 use super::ipc::{
@@ -97,7 +100,7 @@ impl SubagentSpawnPlan {
     pub(crate) async fn allocate_child_runtime_root(
         &self,
         conversation_id: &ConversationId,
-        cancellation: &crate::runtime::cancellation::CancellationSignal,
+        cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
     ) -> Result<PhysicalChildRuntimeRoot, SpawnError> {
         let ownership = self
             .product_root
@@ -120,7 +123,7 @@ impl SubagentSpawnPlan {
     pub(crate) async fn allocate_activation_runtime_root(
         &self,
         conversation_id: &ConversationId,
-        cancellation: &crate::runtime::cancellation::CancellationSignal,
+        cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
     ) -> Result<PhysicalChildRuntimeRoot, SpawnError> {
         let ownership = self
             .product_root
@@ -150,8 +153,8 @@ impl SubagentSpawnPlan {
         child_agent_id: &crate::runtime::identity::AgentId,
         parent_agent_id: &crate::runtime::identity::AgentId,
         resolved: &ResolvedSubagentSpec,
-        approval_mode: crate::runtime::types::ApprovalMode,
-        execution_policy: super::InheritedExecutionPolicy,
+        approval_mode: rustx_declarations::runtime::permission::mode::ExecutionPermissionMode,
+        execution_policy: rustx_events::runtime::subagent::InheritedExecutionPolicy,
         runtime_root: &PhysicalChildRuntimeRoot,
         workspace: &Path,
         terminal: &SubagentTerminalMode,
@@ -253,13 +256,10 @@ impl PhysicalChildRuntimeRoot {
                 detail: error.to_string(),
             })?;
         if existing {
-            crate::durable::SqliteConversationStore::open_existing(
-                conversation_id.clone(),
-                &durable_store,
-            )
-            .map_err(|error| SpawnError::WorkspaceSetup {
-                detail: format!("open admitted Agent conversation: {error}"),
-            })?;
+            rustx_session::Session::open_existing(conversation_id.clone(), &durable_store)
+                .map_err(|error| SpawnError::WorkspaceSetup {
+                    detail: format!("open admitted Agent conversation: {error}"),
+                })?;
             match crate::local_runtime::session::SessionCatalog::create_conversation_allocation(
                 product,
                 &semantic_root,
@@ -287,11 +287,8 @@ impl PhysicalChildRuntimeRoot {
                         }
                     }
                 })?;
-            if crate::durable::SqliteConversationStore::open_existing(
-                conversation_id.clone(),
-                &durable_store,
-            )
-            .is_ok()
+            if rustx_session::Session::open_existing(conversation_id.clone(), &durable_store)
+                .is_ok()
             {
                 return Err(SpawnError::ConversationIdentityInUse {
                     conversation_id: conversation_id.clone(),
@@ -403,11 +400,8 @@ impl PhysicalChildRuntimeRoot {
         let Some((conversation_id, database, allocation, product)) = &self.durable_store else {
             return Ok(());
         };
-        crate::durable::SqliteConversationStore::retire_abandoned_child_conversation(
-            database,
-            conversation_id,
-        )
-        .map_err(std::io::Error::other)?;
+        rustx_session::Session::retire_abandoned_child_conversation(database, conversation_id)
+            .map_err(std::io::Error::other)?;
         crate::tools::managed_output::storage::rollback(product, allocation, conversation_id)
     }
 
@@ -585,7 +579,7 @@ pub(crate) async fn spawn_staged(
     plan: &SubagentSpawnPlan,
     spec: &SubagentChildSpec,
     mut runtime_root: PhysicalChildRuntimeRoot,
-    preparation_cancellation: &crate::runtime::cancellation::CancellationSignal,
+    preparation_cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
     agents: Option<&super::SubagentRegistry>,
 ) -> Result<StagedChild, SpawnError> {
     let execution_scope = agents.and_then(|registry| registry.execution_scope.clone());
@@ -648,7 +642,7 @@ pub(crate) async fn spawn_staged(
     let hydration_deadline = std::time::Instant::now()
         + crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint::MCP_ENVIRONMENT_BUDGET;
     for (source_id, binding) in &mut wire_spec.resolved.materialization.sources {
-        if let crate::capabilities::ToolSourceId::Mcp(server_id) = source_id
+        if let rustx_declarations::capabilities::source::ToolSourceId::Mcp(server_id) = source_id
             && let Some(scope) = execution_scope.as_ref()
             && !crate::tools::mcp::hydrate_client_credentials_with_scope_until(
                 server_id,
@@ -1147,7 +1141,7 @@ impl StagedChild {
     pub(crate) async fn handshake_for_test(
         &mut self,
         subagent_id: &str,
-        cancellation: &crate::runtime::cancellation::CancellationSignal,
+        cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
     ) -> Result<(), SpawnError> {
         let expected = crate::runtime::identity::SubagentId::new(subagent_id);
         self.bounded_handshake(&expected, cancellation).await
@@ -1156,7 +1150,7 @@ impl StagedChild {
     async fn handshake(
         &mut self,
         spec: &SubagentChildSpec,
-        cancellation: &crate::runtime::cancellation::CancellationSignal,
+        cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
     ) -> Result<(), SpawnError> {
         self.bounded_handshake(&spec.subagent_id, cancellation)
             .await
@@ -1165,7 +1159,7 @@ impl StagedChild {
     async fn bounded_handshake(
         &mut self,
         expected: &crate::runtime::identity::SubagentId,
-        cancellation: &crate::runtime::cancellation::CancellationSignal,
+        cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
     ) -> Result<(), SpawnError> {
         let handshake = handshake_core(
             &mut self.control,
@@ -1189,7 +1183,7 @@ async fn handshake_core(
     child: &mut tokio::process::Child,
     retained: &mut RetainedProcessUnits,
     expected: &crate::runtime::identity::SubagentId,
-    cancellation: &crate::runtime::cancellation::CancellationSignal,
+    cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
 ) -> Result<(), SpawnError> {
     loop {
         tokio::select! {
@@ -1343,13 +1337,13 @@ pub(crate) enum ChildBoundRoute {
     InteractionRespond {
         response_id: u64,
         interaction: InteractionRef,
-        response: crate::runtime::interaction::InteractionControl,
+        response: rustx_events::runtime::interaction::InteractionControl,
         result: tokio::sync::oneshot::Sender<Result<(), RoutedInteractionError>>,
     },
     Guidance {
         guidance_id: u64,
         message: String,
-        attachments: Vec<crate::message::content::UploadedFileRef>,
+        attachments: Vec<rustx_transcript::message::content::UploadedFileRef>,
         outcome: tokio::sync::oneshot::Sender<ChildGuidanceOutcome>,
         write_started: std::sync::Arc<std::sync::atomic::AtomicBool>,
     },
@@ -2057,7 +2051,6 @@ mod tests {
         spawn_staged,
     };
 
-    use crate::runtime::cancellation::CancellationSignal;
     use crate::runtime::identity::ConversationId;
     use crate::runtime::subagent::anchors::RetainedProcessUnits;
     use crate::runtime::subagent::ipc::{
@@ -2065,6 +2058,7 @@ mod tests {
         write_child_frame,
     };
     use rustx_process_supervisor::identity::ProcessUnitId;
+    use rustx_transcript::runtime::cancellation::CancellationSignal;
 
     const DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -2144,7 +2138,7 @@ mod tests {
             ChildGuidanceOutcome, ChildResultStatus, DelegationFrame, GuidanceResultFrame,
             ResultFrame,
         };
-        use crate::runtime::types::CancellationReason;
+        use rustx_transcript::runtime::types::CancellationReason;
 
         let mut harness = stage();
         let pid = harness.staged.child.id().expect("owned direct process");
@@ -2326,7 +2320,7 @@ mod tests {
             DEADLINE,
             harness.staged.handshake_for_test(
                 "conv_57d68983-5497-771e-8aaa-5f1356061697",
-                &crate::runtime::cancellation::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             ),
         )
         .await
@@ -2374,7 +2368,7 @@ mod tests {
             DEADLINE,
             harness.staged.handshake_for_test(
                 "conv_57d68983-5497-771e-8aaa-5f1356061697",
-                &crate::runtime::cancellation::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             ),
         )
         .await
@@ -2413,7 +2407,7 @@ mod tests {
             DEADLINE,
             harness.staged.handshake_for_test(
                 "conv_57d68983-5497-771e-8aaa-5f1356061697",
-                &crate::runtime::cancellation::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             ),
         )
         .await
@@ -2562,7 +2556,7 @@ mod tests {
         );
         commands
             .send(super::DriverCommand::Cancel {
-                reason: crate::runtime::types::CancellationReason::UserRequested,
+                reason: rustx_transcript::runtime::types::CancellationReason::UserRequested,
             })
             .unwrap();
         write_child_frame(
@@ -3136,7 +3130,8 @@ mod tests {
                 skill_roots: Vec::new(),
 
                 selection: crate::runtime::agent_profile::FrozenAgentSelection::default(),
-                agent: crate::runtime::subagent::SubagentName::parse("explore").expect("name"),
+                agent: rustx_events::runtime::subagent::SubagentName::parse("explore")
+                    .expect("name"),
                 definition_digest: serde_json::from_value(serde_json::json!("sha256:frozen"))
                     .expect("digest"),
                 instructions: String::new(),
@@ -3150,9 +3145,11 @@ mod tests {
                     crate::runtime::subagent::resolver::ResolvedSubagentMaterialization::default(),
                 extensions: crate::extensions::NativeAgentExtensions::none(),
             },
-            approval_mode: crate::runtime::ApprovalMode::FullAccess,
-            model_timeout_policy: crate::model::ModelTimeoutPolicy::default(),
-            tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
+            approval_mode:
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
+            model_timeout_policy: rustx_model::deadline::ModelTimeoutPolicy::default(),
+            tool_deadline_policy:
+                rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy::default(),
             execution: None,
             workspace: dir.path().join("workspace"),
             incarnation: "incarnation-test".to_owned(),
@@ -3161,7 +3158,7 @@ mod tests {
         let runtime_root = plan
             .allocate_child_runtime_root(
                 &spec.child_conversation_id,
-                &crate::runtime::cancellation::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
             .await
             .expect("a physical incarnation root");
@@ -3179,7 +3176,7 @@ mod tests {
                     &plan,
                     &spec,
                     runtime_root,
-                    &crate::runtime::cancellation::CancellationSignal::new(),
+                    &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
                     None,
                 )
                 .await,
@@ -3208,7 +3205,7 @@ mod tests {
         assert!(matches!(
             plan.allocate_child_runtime_root(
                 &semantic_id,
-                &crate::runtime::cancellation::CancellationSignal::new()
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new()
             )
             .await,
             Err(super::SpawnError::ConversationIdentityInUse { .. })
@@ -3216,7 +3213,7 @@ mod tests {
         let fresh_root = plan
             .allocate_child_runtime_root(
                 &ConversationId::generate(),
-                &crate::runtime::cancellation::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
             .await
             .expect("the fresh physical incarnation root");
@@ -3250,7 +3247,7 @@ mod tests {
         let first_root = plan
             .allocate_child_runtime_root(
                 &conversation_id,
-                &crate::runtime::cancellation::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
             .await
             .expect("first physical incarnation");
@@ -3263,7 +3260,7 @@ mod tests {
         let error = plan
             .allocate_child_runtime_root(
                 &conversation_id,
-                &crate::runtime::cancellation::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
             .await
             .expect_err("the semantic identity is already durable");
@@ -3282,7 +3279,7 @@ mod tests {
         let runtime_root = plan
             .allocate_child_runtime_root(
                 &conversation_id,
-                &crate::runtime::cancellation::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
             .await
             .expect("physical child incarnation");
@@ -3321,7 +3318,7 @@ mod tests {
         let runtime_root = plan
             .allocate_child_runtime_root(
                 &conversation_id,
-                &crate::runtime::cancellation::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
             .await
             .expect("physical child incarnation");
@@ -3330,10 +3327,9 @@ mod tests {
             plan.product_root.root(),
             &plan.session_id,
         );
-        let store =
-            crate::durable::SqliteConversationStore::open(conversation_id.clone(), &durable_path)
-                .expect("open child in the Session store");
-        crate::durable::CanonicalStore::initialize(&store, &[]).expect("initialize child");
+        let store = rustx_session::Session::open(conversation_id.clone(), &durable_path)
+            .expect("open child in the Session store");
+        rustx_session::Session::initialize(&store, &[]).expect("initialize child");
         drop(store);
 
         let mut retained = RetainedProcessUnits::default();
@@ -3352,7 +3348,7 @@ mod tests {
             !physical_path.exists(),
             "only the physical incarnation is removed"
         );
-        crate::durable::SqliteConversationStore::open_existing(conversation_id, &durable_path)
+        rustx_session::Session::open_existing(conversation_id, &durable_path)
             .expect("the settled child remains in the Session store");
     }
 
@@ -3369,7 +3365,7 @@ mod tests {
         let old_root = plan
             .allocate_child_runtime_root(
                 &semantic_id,
-                &crate::runtime::cancellation::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
             .await
             .expect("the old physical incarnation root");
@@ -3411,7 +3407,7 @@ mod tests {
         let new_root = restarted_plan
             .allocate_child_runtime_root(
                 &ConversationId::generate(),
-                &crate::runtime::cancellation::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
             .await
             .expect("the new physical incarnation root");

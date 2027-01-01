@@ -52,8 +52,12 @@ SETTLEMENT_MUTATIONS = [
     ("CommittedBoundaryPersists",
      'durableC, durableBoundary, durableTerminalCount,\n                   faultsLeft, retryRejected>>',
      'durableC, durableTerminalCount,\n                   faultsLeft, retryRejected>>\n    /\\ durableBoundary\' = IF durableBoundary = "steering_adopted" THEN "tools_requested" ELSE durableBoundary'),
-    ("StagedOrder", "stagedP, stagedC, stagedBoundary, faultsLeft, crashesLeft, retryRejected>>",
-     "stagedC, stagedBoundary, faultsLeft, crashesLeft, retryRejected>> /\\ stagedP' = FALSE"),
+    ("StagedOrder", "stagedP, stagedBoundary, faultsLeft, crashesLeft, retryRejected>>",
+     "stagedBoundary, faultsLeft, crashesLeft, retryRejected>> /\\ stagedP' = FALSE"),
+    ("AtomicVisibility", 'workflow /\\ tx = "idle"', 'TRUE /\\ tx = "idle"'),
+    ("WorkflowEvidence", 'workflow /\\ durableP /\\ ~durableC /\\ tx = "idle"', 'workflow /\\ ~durableC /\\ tx = "idle"'),
+    ("TimerOnly", 'tx = "idle" /\\ ~prefix', 'TRUE /\\ ~prefix'),
+    ("KnownPersists", "durableP' = stagedP", "durableP' = FALSE"),
     ("BranchAgreement", "stagedBoundary' = BoundaryForBranch(branch)",
      "stagedBoundary' = \"tools_requested\""),
     ("BranchAgreement", "durableBoundary' = stagedBoundary",
@@ -63,6 +67,9 @@ SETTLEMENT_MUTATIONS = [
 
 LEAN_MUTATIONS = {
     "FinalSettlement": [
+        ("normal_atomic", "if workflow then", "if !workflow then"),
+        ("workflow_requires_outcome", "workflow && !s.known", "false"),
+        ("known_survives", "if workflow then {s with known := true}", "if workflow then {s with known := false}"),
         ("committed_boundary_survives", "| _, _ => s", "| _, _ => ⟨none, 0⟩"),
         ("terminal_count_matches_boundary", "b = .terminal then", "b = .tools then"),
     ],

@@ -2,9 +2,12 @@
 use super::{
     PluginBoundary, PluginDiagnostic, PluginDiagnosticCode, PluginManifest, loader::PluginReader,
 };
-use crate::runtime::{hooks::HookFileDocument, subagent::SubagentName, workflow::WorkflowId};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, path::Path};
+use {
+    crate::runtime::hooks::HookFileDocument, rustx_events::runtime::subagent::SubagentName,
+    rustx_transcript::runtime::workflow::WorkflowId,
+};
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]

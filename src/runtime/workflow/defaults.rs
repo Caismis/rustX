@@ -1,6 +1,10 @@
 use std::io::{self, Write};
 
-use super::{MAX_VALUE_BYTES, MAX_VALUE_DEPTH, Value, WorkflowLimit, WorkflowRunError};
+use {
+    super::{Value, WorkflowRunError},
+    rustx_transcript::runtime::workflow::{MAX_VALUE_BYTES, WorkflowLimit},
+    rustx_workflow::syntax::MAX_VALUE_DEPTH,
+};
 
 const MAX_NORMALIZATION_WORK: usize = 65_536;
 

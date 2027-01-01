@@ -1,7 +1,7 @@
 #![allow(clippy::large_futures)]
 use super::*;
 
-fn system_prompt(runtime: &crate::runtime::ConversationRuntime) -> String {
+fn system_prompt(runtime: &crate::runtime::SessionDriver) -> String {
     let resources = runtime.runtime_resources();
     resources
         .context_assembly()
@@ -10,7 +10,7 @@ fn system_prompt(runtime: &crate::runtime::ConversationRuntime) -> String {
         .unwrap()
 }
 
-fn instructions(runtime: &crate::runtime::ConversationRuntime) -> String {
+fn instructions(runtime: &crate::runtime::SessionDriver) -> String {
     guidance(runtime.runtime_resources().project_context_files()).to_owned()
 }
 
@@ -72,7 +72,7 @@ async fn root_native_groups_are_callable_without_starting_autonomous_work() {
     }
     assert!(
         runtime
-            .control_goal(crate::goal::GoalControl::Show)
+            .control_goal(rustx_events::goal_lifecycle::GoalControl::Show)
             .unwrap()
             .current
             .is_none()
@@ -91,10 +91,12 @@ async fn issue383_time_change_keeps_admitted_configuration_until_settlement() {
             &fixture,
             0,
             ConfigMutation::Time {
-                authored: Some(crate::extensions::TimePreference {
-                    enabled: true,
-                    timezone: None,
-                }),
+                authored: Some(
+                    rustx_declarations::capabilities::selection::TimePreference {
+                        enabled: true,
+                        timezone: None,
+                    },
+                ),
             },
         )
         .await;
@@ -113,10 +115,12 @@ async fn issue383_time_change_keeps_admitted_configuration_until_settlement() {
             &fixture,
             0,
             ConfigMutation::Time {
-                authored: Some(crate::extensions::TimePreference {
-                    enabled: false,
-                    timezone: None,
-                }),
+                authored: Some(
+                    rustx_declarations::capabilities::selection::TimePreference {
+                        enabled: false,
+                        timezone: None,
+                    },
+                ),
             },
         )
         .await;
@@ -209,8 +213,8 @@ async fn t04_every_resident_session_commits_and_t09_policy_and_healthy_rescan_ar
         assert_eq!(
             changes[0].domains,
             [
-                crate::runtime::configuration_commit::ConfigurationDomain::Instructions,
-                crate::runtime::configuration_commit::ConfigurationDomain::Tools
+                rustx_transcript::runtime::configuration_commit::ConfigurationDomain::Instructions,
+                rustx_transcript::runtime::configuration_commit::ConfigurationDomain::Tools
             ]
         );
         assert_eq!(changes[0].tools.changed.names, ["agent__spawn"]);
@@ -218,7 +222,7 @@ async fn t04_every_resident_session_commits_and_t09_policy_and_healthy_rescan_ar
             crate::local_runtime::configuration::settings::EffectiveConfiguration::adopted(runtime)
                 .unwrap()
                 .approval_mode,
-            crate::runtime::ApprovalMode::Plan,
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::Plan,
             "configuration fixtures start on Plan so FullAccess is a real mode transition"
         );
     }
@@ -226,7 +230,9 @@ async fn t04_every_resident_session_commits_and_t09_policy_and_healthy_rescan_ar
         &fixture,
         0,
         ConfigMutation::Approval {
-            authored: Some(crate::runtime::ApprovalMode::FullAccess),
+            authored: Some(
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
+            ),
         },
     )
     .await;
@@ -238,13 +244,13 @@ async fn t04_every_resident_session_commits_and_t09_policy_and_healthy_rescan_ar
             crate::local_runtime::configuration::settings::EffectiveConfiguration::adopted(runtime)
                 .unwrap()
                 .approval_mode,
-            crate::runtime::ApprovalMode::FullAccess
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess
         );
         let changes = configuration_changes(runtime);
         assert_eq!(changes.len(), 2, "{changes:?}");
         assert_eq!(
             changes[1].domains,
-            [crate::runtime::configuration_commit::ConfigurationDomain::ExecutionPolicy]
+            [rustx_transcript::runtime::configuration_commit::ConfigurationDomain::ExecutionPolicy]
         );
         assert_eq!(
             changes[1].previous_binding_revision,
@@ -376,14 +382,14 @@ async fn t01_new_attempt_captures_automatic_policy_old_attempt_retains_capture()
             .unwrap();
         assert_eq!(
             captured.approval_mode,
-            crate::runtime::ApprovalMode::Plan,
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::Plan,
             "old attempt freezes Plan before the FullAccess transition"
         );
         write(
             &fixture,
             0,
             ConfigMutation::Approval {
-                authored: Some(crate::runtime::ApprovalMode::FullAccess),
+                authored: Some(rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess),
             },
         )
         .await;
@@ -413,7 +419,7 @@ async fn t01_new_attempt_captures_automatic_policy_old_attempt_retains_capture()
             )
             .unwrap()
             .approval_mode,
-            crate::runtime::ApprovalMode::FullAccess
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess
         );
         assert_eq!(
             crate::local_runtime::configuration::settings::EffectiveConfiguration::adopted(
@@ -437,7 +443,7 @@ async fn t01_new_attempt_captures_automatic_policy_old_attempt_retains_capture()
         .unwrap();
         assert_eq!(
             later.approval_mode,
-            crate::runtime::ApprovalMode::FullAccess,
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
             "new attempt captures FullAccess after the mode transition"
         );
         assert_ne!(later.approval_mode, captured.approval_mode);
@@ -454,12 +460,12 @@ async fn t01_new_attempt_captures_automatic_policy_old_attempt_retains_capture()
 async fn timeout_and_deadline_edits_alone_each_record_one_execution_policy_fact() {
     bounded(async {
         use crate::local_runtime::configuration::settings::EffectiveConfiguration;
-        use crate::runtime::configuration_commit::ConfigurationDomain;
+        use rustx_transcript::runtime::configuration_commit::ConfigurationDomain;
         let fixture = Fixture::with_session_count(None, 1).await;
         let id = &fixture.sessions[0].id;
         fixture.manager.load(id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(id).unwrap();
-        let admitted = |runtime: &crate::runtime::ConversationRuntime| {
+        let admitted = |runtime: &crate::runtime::SessionDriver| {
             EffectiveConfiguration::adopted(runtime)
                 .unwrap()
                 .admitted_attempt
@@ -617,7 +623,7 @@ async fn t11_ready_candidate_commits_before_racing_independent_admission() {
         let id = fixture.sessions[0].id.clone();
         fixture.manager.load(&id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
-        let gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
+        let gate = Arc::new(crate::runtime::driver::Gate::default());
         let release = gate.arm_scoped();
         runtime.install_configuration_admission_gate(gate.clone());
         runtime.submit_inbound(input("request-A")).await.unwrap();
@@ -661,15 +667,17 @@ async fn busy_capability_commit_defers_admission_until_the_boundary_releases() {
             &fixture,
             0,
             ConfigMutation::Time {
-                authored: Some(crate::extensions::TimePreference {
-                    enabled: true,
-                    timezone: None,
-                }),
+                authored: Some(
+                    rustx_declarations::capabilities::selection::TimePreference {
+                        enabled: true,
+                        timezone: None,
+                    },
+                ),
             },
         )
         .await;
         probe.before_configuration_publish.entered().await;
-        let gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
+        let gate = Arc::new(crate::runtime::driver::Gate::default());
         let admission = gate.arm_scoped();
         runtime.install_configuration_admission_gate(gate.clone());
         runtime.submit_inbound(input("request-A")).await.unwrap();
@@ -751,7 +759,7 @@ async fn a_runtime_closed_in_place_defers_its_application_and_others_still_commi
         closed.fail_residency_settlement();
         assert_ne!(
             closed.lifecycle_state(),
-            crate::runtime::ConversationLifecycleState::Running
+            rustx_transcript::runtime::types::ConversationLifecycleState::Running
         );
         write_guidance(&fixture, "after close".into()).await;
         applied(&fixture, 1).await;
@@ -789,7 +797,7 @@ async fn a_runtime_closed_in_place_defers_its_application_and_others_still_commi
         );
         assert_eq!(
             configuration_changes(&closed),
-            [] as [crate::runtime::configuration_commit::ConfigurationChange; 0]
+            [] as [rustx_transcript::runtime::configuration_commit::ConfigurationChange; 0]
         );
         let _ = fixture.manager.drain_all_runtimes().await;
     })
@@ -842,7 +850,7 @@ async fn reattaching_the_same_runtime_keeps_its_ready_candidate() {
         assert_eq!(changes.len(), 1, "{changes:?}");
         assert_eq!(
             changes[0].reason,
-            crate::runtime::configuration_commit::ConfigurationChangeReason::Source
+            rustx_transcript::runtime::configuration_commit::ConfigurationChangeReason::Source
         );
         fixture.close().await;
     })
@@ -936,22 +944,22 @@ impl GatedBackgroundExecutor {
 impl crate::tools::executor::ToolExecutor for GatedBackgroundExecutor {
     fn start<'a>(
         &'a self,
-        _invocation: crate::tools::types::ToolInvocation,
+        _invocation: rustx_transcript::tools::types::ToolInvocation,
         context: crate::tools::executor::ToolExecutionContext<'a>,
-    ) -> crate::tools::executor::ToolExecutionHandle<'a> {
+    ) -> rustx_host::tools::ToolExecutionHandle<'a> {
         let started = self.started.clone();
         let mut release = self.release.subscribe();
-        crate::tools::executor::ToolExecutionHandle::settled_by_operation(
+        rustx_host::tools::ToolExecutionHandle::settled_by_operation(
             Box::pin(async move {
                 started.send_replace(true);
                 release
                     .wait_for(|released| *released)
                     .await
                     .expect("release channel stays open");
-                crate::tools::types::ToolExecutionResult {
+                rustx_transcript::tools::types::ToolExecutionResult {
                     todo_effects: Vec::new(),
                     deliveries: Vec::new(),
-                    status: crate::tools::types::ToolExecutionStatus::Success,
+                    status: rustx_transcript::tools::types::ToolExecutionStatus::Success,
                     content: Vec::new(),
                     duration_ms: 0,
                     exit_code: None,
@@ -965,13 +973,13 @@ impl crate::tools::executor::ToolExecutor for GatedBackgroundExecutor {
         )
     }
 
-    fn progress_capability(&self) -> crate::tools::deadline::ToolProgressCapability {
-        crate::tools::deadline::ToolProgressCapability::None
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::None
     }
 }
 
 fn start_background(
-    runtime: &crate::runtime::ConversationRuntime,
+    runtime: &crate::runtime::SessionDriver,
     call: &str,
 ) -> (
     crate::runtime::identity::ToolExecutionId,
@@ -980,13 +988,13 @@ fn start_background(
 ) {
     let (executor, started, release) = GatedBackgroundExecutor::new();
     let executor: Arc<dyn crate::tools::executor::ToolExecutor> = Arc::new(executor);
-    let invocation = crate::tools::types::ToolInvocation {
-        id: crate::tools::types::ToolInvocationId::Agent {
+    let invocation = rustx_transcript::tools::types::ToolInvocation {
+        id: rustx_transcript::tools::types::ToolInvocationId::Agent {
             call_id: crate::runtime::identity::ToolCallId::new(call),
         },
         tool_id: crate::runtime::identity::ToolId::new("tool-bash"),
         tool_name: "bash".to_owned(),
-        mode: crate::tools::types::ToolInvocationMode::Background,
+        mode: rustx_transcript::tools::types::ToolInvocationMode::Background,
         arguments: serde_json::json!({}),
     };
     let background = runtime.tool_runtime().background();
@@ -999,7 +1007,10 @@ fn start_background(
         .unwrap();
     let crate::tools::background::BackgroundDispatchOutcome::Accepted { execution_id, .. } =
         background
-            .commit_dispatch(prepared, &crate::runtime::CancellationSignal::new())
+            .commit_dispatch(
+                prepared,
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+            )
             .unwrap()
     else {
         panic!("background dispatch accepted")
@@ -1026,7 +1037,7 @@ async fn live_model_selection_supersedes_a_candidate_blocked_by_background_owner
         );
 
         let selected = crate::model::session::SessionModelConfig::of(
-            crate::model::catalog::ModelRef::parse("local/b").unwrap(),
+            rustx_declarations::model::catalog::ModelRef::parse("local/b").unwrap(),
         );
         fixture
             .manager
@@ -1068,7 +1079,7 @@ async fn a_catalog_rebase_never_rewinds_a_binding_a_commit_retained() {
     bounded(async {
         let fixture = Fixture::with_session_count(None, 1).await;
         let id = fixture.sessions[0].id.clone();
-        let observer = Arc::new(crate::runtime::conversation_runtime::Gate::default());
+        let observer = Arc::new(crate::runtime::driver::Gate::default());
         let observer_release = observer.arm_scoped();
         *fixture
             .manager
@@ -1108,7 +1119,7 @@ async fn a_catalog_rebase_never_rewinds_a_binding_a_commit_retained() {
         let before = runtime.configuration_cut().binding_revision;
         assert!(runtime.has_staged_configuration());
         assert_eq!(retained(&fixture), before);
-        let hook = Arc::new(crate::runtime::conversation_runtime::Gate::default());
+        let hook = Arc::new(crate::runtime::driver::Gate::default());
         let rebase_release = hook.arm_scoped();
         fixture
             .manager
@@ -1157,7 +1168,7 @@ async fn a_catalog_rebase_never_rewinds_a_binding_a_commit_retained() {
         fixture.gates[0].release();
         applied(&fixture, 0).await;
         let selected = crate::model::session::SessionModelConfig::of(
-            crate::model::catalog::ModelRef::parse("local/b").unwrap(),
+            rustx_declarations::model::catalog::ModelRef::parse("local/b").unwrap(),
         );
         fixture
             .manager
@@ -1189,7 +1200,7 @@ async fn t11_background_ownership_defers_commit_until_it_settles() {
         assert!(runtime.tool_runtime().background().configuration_busy());
         assert_eq!(
             runtime.idle_epoch(),
-            Err(crate::runtime::conversation_runtime::IdleBusyReason::Background)
+            Err(crate::runtime::driver::IdleBusyReason::Background)
         );
         write_guidance(&fixture, "commit after background settles".into()).await;
         let staged = settled(&fixture, 0).await;
@@ -1211,7 +1222,7 @@ async fn t11_background_ownership_defers_commit_until_it_settles() {
             .unwrap();
         assert!(matches!(
             terminal.state,
-            crate::tools::background::BackgroundLifecycle::Succeeded
+            rustx_transcript::tools::background::BackgroundLifecycle::Succeeded
         ));
         fixture.gates[0].wait_entered().await;
         fixture.gates[0].release();
@@ -1264,11 +1275,9 @@ async fn external_workspace_edit_commits_through_the_bounded_source_watch() {
         watched.unwrap();
         let changes = configuration_changes(&runtime);
         assert_eq!(changes.len(), before + 1, "{changes:?}");
-        assert!(
-            changes[before]
-                .domains
-                .contains(&crate::runtime::configuration_commit::ConfigurationDomain::Instructions)
-        );
+        assert!(changes[before].domains.contains(
+            &rustx_transcript::runtime::configuration_commit::ConfigurationDomain::Instructions
+        ));
         fixture.close().await;
     })
     .await;
@@ -1419,7 +1428,7 @@ async fn workflow_program_only_change_records_one_changed_fact() {
         std::fs::write(workspace.join("rustx.toml"), "").unwrap();
         fixture.manager.load(&id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
-        let declaration = |runtime: &crate::runtime::ConversationRuntime| {
+        let declaration = |runtime: &crate::runtime::SessionDriver| {
             runtime
                 .runtime_resources()
                 .capability()
@@ -1429,9 +1438,9 @@ async fn workflow_program_only_change_records_one_changed_fact() {
                 .find(|definition| definition.name == "review")
                 .expect("review offered")
         };
-        let identity = |runtime: &crate::runtime::ConversationRuntime| {
+        let identity = |runtime: &crate::runtime::SessionDriver| {
             match &runtime.runtime_resources().workflows().entries()
-                [&crate::runtime::workflow::WorkflowId::parse("review").unwrap()]
+                [&rustx_transcript::runtime::workflow::WorkflowId::parse("review").unwrap()]
                 .admission
             {
                 crate::runtime::workflow::WorkflowAdmission::Enabled(program) => {
@@ -1512,7 +1521,7 @@ async fn named_agent_edits_change_exactly_the_tools_that_run_them() {
         .unwrap();
         fixture.manager.load(&id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
-        let declarations = |runtime: &crate::runtime::ConversationRuntime| {
+        let declarations = |runtime: &crate::runtime::SessionDriver| {
             runtime
                 .runtime_resources()
                 .capability()
@@ -1642,9 +1651,7 @@ async fn disabled_skills_are_excluded_from_inherited_extensions() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn unselected_skills_cannot_be_injected_into_a_role_after_catalog_refresh() {
     bounded(async {
-        use crate::runtime::subagent::{
-            SubagentName, SubagentResolution, SubagentResolver,
-        };
+        use {rustx_events::runtime::subagent::SubagentName, crate::runtime::subagent::{SubagentResolution, SubagentResolver}};
         let fixture = Fixture::with_session_count(None, 1).await;
         let id = fixture.sessions[0].id.clone();
         let workspace = fixture.workspaces[0].clone();
@@ -1756,7 +1763,7 @@ async fn unselected_skills_cannot_be_injected_into_a_role_after_catalog_refresh(
 async fn model_facts_follow_the_invocations_that_run() {
     bounded(async {
         use crate::local_runtime::configuration::settings::SourceTarget;
-        use crate::runtime::configuration_commit::ConfigurationDomain;
+        use rustx_transcript::runtime::configuration_commit::ConfigurationDomain;
         let fixture = Fixture::with_session_count(None, 1).await;
         let id = fixture.sessions[0].id.clone();
         let workspace = fixture.workspaces[0].clone();
@@ -1824,7 +1831,7 @@ async fn model_facts_follow_the_invocations_that_run() {
                         display_name: None,
                         hidden: false,
                         icon: None,
-                        protocol: crate::model::ModelProtocol::OpenAiChatCompletions,
+                        protocol: rustx_declarations::model::protocol::ModelProtocol::OpenAiChatCompletions,
                         base_url: fixture.provider.url("/v2"),
                         credential:
                             crate::local_runtime::configuration::settings::CredentialEdit::Retain,
@@ -1847,7 +1854,7 @@ async fn model_facts_follow_the_invocations_that_run() {
 async fn a_workflow_model_node_is_a_model_that_runs() {
     bounded(async {
         use crate::local_runtime::configuration::settings::SourceTarget;
-        use crate::runtime::configuration_commit::ConfigurationDomain;
+        use rustx_transcript::runtime::configuration_commit::ConfigurationDomain;
         let fixture = Fixture::with_session_count(None, 1).await;
         let id = fixture.sessions[0].id.clone();
         let workspace = fixture.workspaces[0].clone();
@@ -1995,7 +2002,7 @@ async fn a_failed_preparation_never_reports_an_uninstalled_workflow_model() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_environment_value_change_is_recorded_without_its_value() {
     bounded(async {
-        use crate::runtime::configuration_commit::ConfigurationDomain;
+        use rustx_transcript::runtime::configuration_commit::ConfigurationDomain;
         let fixture = Fixture::with_session_count(None, 1).await;
         let id = fixture.sessions[0].id.clone();
         let workspace = fixture.workspaces[0].clone();
@@ -2077,8 +2084,11 @@ async fn an_environment_value_change_is_recorded_without_its_value() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_authorized_environment_change_is_execution_policy() {
     bounded(async {
-        use crate::runtime::configuration_commit::{
-            ConfigurationChangeReason, ConfigurationDomain, configuration_change_between,
+        use {
+            crate::runtime::configuration_commit::configuration_change_between,
+            rustx_transcript::runtime::configuration_commit::{
+                ConfigurationChangeReason, ConfigurationDomain,
+            },
         };
         let fixture = Fixture::with_session_count(None, 1).await;
         let id = fixture.sessions[0].id.clone();
@@ -2311,7 +2321,7 @@ async fn a_replaced_skill_directory_keeps_feeding_the_source_watch() {
         skill(&agents.join("skills"), "first", "first body");
         fixture.manager.load(&id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
-        let skills = |runtime: &crate::runtime::ConversationRuntime| {
+        let skills = |runtime: &crate::runtime::SessionDriver| {
             runtime
                 .runtime_resources()
                 .capability()
@@ -2363,7 +2373,7 @@ async fn a_detached_bound_source_capture_cannot_publish_after_session_admission_
 
 async fn assert_bound_capture_respects_session_closure(detach: bool) {
     use crate::local_runtime::configuration::settings::SourceTarget;
-    use crate::runtime::conversation_runtime::Gate;
+    use crate::runtime::driver::Gate;
 
     bounded(async {
         let fixture = Fixture::with_session_count(None, 1).await;
@@ -2448,7 +2458,7 @@ async fn a_rescan_recaptures_sources_whose_notifications_were_lost() {
         skill("first");
         fixture.manager.load(&id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
-        let skills = |runtime: &crate::runtime::ConversationRuntime| {
+        let skills = |runtime: &crate::runtime::SessionDriver| {
             runtime
                 .runtime_resources()
                 .capability()
@@ -2529,7 +2539,7 @@ async fn a_workspace_skill_edit_commits_exactly_one_configuration_fact() {
         skill(&canonical, "Version A");
         fixture.manager.load(&id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
-        let description = |runtime: &crate::runtime::ConversationRuntime| {
+        let description = |runtime: &crate::runtime::SessionDriver| {
             runtime
                 .runtime_resources()
                 .capability()
@@ -2593,7 +2603,7 @@ async fn a_user_skill_inside_a_workspace_refreshes_every_consumer() {
         skill("Version A");
         fixture.manager.load(&id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
-        let description = |runtime: &crate::runtime::ConversationRuntime| {
+        let description = |runtime: &crate::runtime::SessionDriver| {
             runtime
                 .runtime_resources()
                 .capability()
@@ -2802,7 +2812,7 @@ async fn watch_settled(fixture: &Fixture) {
     }
 }
 
-fn project_text(runtime: &crate::runtime::ConversationRuntime) -> String {
+fn project_text(runtime: &crate::runtime::SessionDriver) -> String {
     runtime
         .runtime_resources()
         .project_instructions()
@@ -3620,7 +3630,7 @@ async fn a_late_unrecorded_settlement_is_never_reported_applied() {
         settlement.release();
         changed.changed().await.unwrap();
         assert!(uncertain(&fixture.manager.configuration_application(&id).unwrap()));
-        assert_eq!(configuration_changes(&runtime), [] as [crate::runtime::configuration_commit::ConfigurationChange; 0]);
+        assert_eq!(configuration_changes(&runtime), [] as [rustx_transcript::runtime::configuration_commit::ConfigurationChange; 0]);
         let _ = fixture.manager.drain_all_runtimes().await;
     })
     .await;
@@ -3635,7 +3645,7 @@ async fn an_unrecorded_commit_behind_an_earlier_durability_failure_stays_uncerta
         fixture.manager.load(&id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
         runtime.force_durability_failure_for_test(
-            crate::runtime::types::DurableOperation::EventJournal,
+            rustx_transcript::runtime::types::DurableOperation::EventJournal,
             "journal unavailable",
         );
         runtime.fail_next_configuration_record();
@@ -3712,7 +3722,7 @@ async fn an_unrecorded_live_commit_is_uncertain_and_fences_admission() {
         assert_eq!(instructions(&runtime), "published, not recorded");
         assert_eq!(
             configuration_changes(&runtime),
-            [] as [crate::runtime::configuration_commit::ConfigurationChange; 0]
+            [] as [rustx_transcript::runtime::configuration_commit::ConfigurationChange; 0]
         );
         assert!(runtime.durability_failure().is_some());
         let desired = view.desired.clone();
@@ -3765,7 +3775,7 @@ async fn an_unrecorded_live_commit_is_uncertain_and_fences_admission() {
         );
         assert_eq!(
             configuration_changes(&runtime),
-            [] as [crate::runtime::configuration_commit::ConfigurationChange; 0]
+            [] as [rustx_transcript::runtime::configuration_commit::ConfigurationChange; 0]
         );
         let _ = fixture.manager.drain_all_runtimes().await;
     })

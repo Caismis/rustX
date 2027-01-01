@@ -1,20 +1,20 @@
 use super::*;
-use crate::durable::model::snapshot::ModelRequestOwner;
-use crate::durable::observation::{
+use crate::session_view::trace::TraceProjection;
+use chrono::TimeZone;
+use rustx_model::snapshot::ModelRequestOwner;
+use rustx_session::observation::{
     ObservationReadCut, RequestOwnerKind, TraceFactHeader, TraceFactKind, TraceFactQuery,
     TraceFactScope,
 };
-use crate::runtime_client::trace::TraceProjection;
-use chrono::TimeZone;
 
-use rustx_types::model::auxiliary::{
+use rustx_identity::AuxiliaryCallId;
+use rustx_identity::RequestId;
+use rustx_model::auxiliary::{
     AuxiliaryAttribution, AuxiliaryBusinessSource, AuxiliaryCallOutcome, AuxiliaryCallStart,
     AuxiliaryFingerprint, AuxiliaryFinishReason, AuxiliaryInputEvidence,
     AuxiliaryObservedProviderTerminal, AuxiliaryRequestEvidence, AuxiliaryRequestStart,
     AuxiliaryUsageCompleteness,
 };
-use rustx_types::runtime::identity::AuxiliaryCallId;
-use rustx_types::runtime::identity::RequestId;
 use std::sync::Arc;
 
 fn trace_time() -> chrono::DateTime<Utc> {
@@ -23,10 +23,7 @@ fn trace_time() -> chrono::DateTime<Utc> {
         .unwrap()
 }
 
-fn primary_start(
-    store: &SqliteConversationStore,
-    ordinal: u32,
-) -> (RequestSnapshot, RuntimeEventEnvelope) {
+fn primary_start(store: &Session, ordinal: u32) -> (RequestSnapshot, RuntimeEventEnvelope) {
     let mut snapshot = progress_request_snapshot(
         &format!("aux-trace-primary-{ordinal}"),
         "1",
@@ -35,6 +32,7 @@ fn primary_start(
         Vec::new(),
     );
     freeze_test_input(store, &mut snapshot, &[]);
+    store.open_request_turn(&snapshot).unwrap();
     let start = store
         .commit_model_turn_start(&[], &snapshot, trace_time())
         .unwrap()
@@ -43,7 +41,7 @@ fn primary_start(
 }
 
 fn primary_terminal(
-    store: &SqliteConversationStore,
+    store: &Session,
     snapshot: &RequestSnapshot,
     completed: bool,
 ) -> RuntimeEventEnvelope {
@@ -62,8 +60,8 @@ fn primary_terminal(
         RuntimeEvent::ModelRequestFailed {
             owner,
             request_id: snapshot.request_id.clone(),
-            error: rustx_types::model::error::ModelError::timeout(
-                rustx_types::model::deadline::ModelTimeoutPhase::ResponseStart,
+            error: rustx_model::error::ModelError::timeout(
+                rustx_model::deadline::ModelTimeoutPhase::ResponseStart,
             ),
             usage: None,
             generation: None,
@@ -77,10 +75,10 @@ fn primary_terminal(
     );
     terminal.turn_id = Some(snapshot.identity.turn.clone());
     terminal.timestamp = trace_time() + chrono::Duration::seconds(1);
-    store.append_event(terminal).unwrap()
+    store.append_fixture_event(terminal).unwrap()
 }
 
-fn auxiliary_call(store: &SqliteConversationStore, ordinal: u32) -> AuxiliaryCallStart {
+fn auxiliary_call(store: &Session, ordinal: u32) -> AuxiliaryCallStart {
     let fingerprint = AuxiliaryFingerprint::new(format!("{ordinal:064x}")).unwrap();
     let call = AuxiliaryCallStart {
         call_id: AuxiliaryCallId::new(format!("aux_019a0000-0000-7000-8000-{ordinal:012x}")),
@@ -99,11 +97,11 @@ fn auxiliary_call(store: &SqliteConversationStore, ordinal: u32) -> AuxiliaryCal
 }
 
 fn auxiliary_start(
-    store: &SqliteConversationStore,
+    store: &Session,
     call: &AuxiliaryCallStart,
 ) -> (AuxiliaryRequestStart, RuntimeEventEnvelope) {
     let request = AuxiliaryRequestStart {
-        invocation: crate::model::auxiliary::fixture_invocation_identity(),
+        invocation: rustx_model::auxiliary::fixture_invocation_identity(),
         call_id: call.call_id.clone(),
         ordinal: 0,
         request_id: RequestId::new(format!("aux-trace-request:{}", call.call_id)),
@@ -116,11 +114,7 @@ fn auxiliary_start(
     (request, start)
 }
 
-fn auxiliary_settle(
-    store: &SqliteConversationStore,
-    request: &AuxiliaryRequestStart,
-    completed: bool,
-) {
+fn auxiliary_settle(store: &Session, request: &AuxiliaryRequestStart, completed: bool) {
     let owner = ModelRequestOwner::Auxiliary {
         call_id: request.call_id.clone(),
         ordinal: request.ordinal,
@@ -144,8 +138,8 @@ fn auxiliary_settle(
             RuntimeEvent::ModelRequestFailed {
                 owner,
                 request_id: request.request_id.clone(),
-                error: rustx_types::model::error::ModelError::timeout(
-                    rustx_types::model::deadline::ModelTimeoutPhase::ResponseStart,
+                error: rustx_model::error::ModelError::timeout(
+                    rustx_model::deadline::ModelTimeoutPhase::ResponseStart,
                 ),
                 usage: None,
                 generation: None,
@@ -154,13 +148,13 @@ fn auxiliary_settle(
             AuxiliaryCallOutcome::Failed,
         )
     };
-    let terminal = crate::durable::auxiliary::auxiliary_settlement_envelope(
+    let terminal = rustx_session::auxiliary::auxiliary_settlement_envelope(
         store.conversation_id().clone(),
         trace_time() + chrono::Duration::seconds(1),
         terminal,
     )
     .unwrap();
-    let settled = crate::durable::auxiliary::auxiliary_settlement_envelope(
+    let settled = rustx_session::auxiliary::auxiliary_settlement_envelope(
         store.conversation_id().clone(),
         trace_time() + chrono::Duration::seconds(1),
         RuntimeEvent::AuxiliaryCallSettled {
@@ -206,6 +200,7 @@ fn all_scope_and_public_timeline_survive_every_auxiliary_request_phase() {
     store.initialize(&[]).unwrap();
     let (first, _) = primary_start(&store, 0);
     primary_terminal(&store, &first, false);
+    super::super::super::finish_attempt(&store, &first);
     let (second, _) = primary_start(&store, 1);
     primary_terminal(&store, &second, true);
     let baseline = TraceProjection::new(&store)
@@ -263,6 +258,7 @@ fn mixed_request_scopes_apply_limits_and_cursors_to_primary_facts() {
         starts.push((primary.request_id.clone(), start.sequence));
         auxiliary_settle(&store, &auxiliary, ordinal % 2 == 0);
         expected.push(primary_terminal(&store, &primary, ordinal % 2 == 0).sequence);
+        super::super::super::finish_attempt(&store, &primary);
     }
     let cut = store.observation_read_cut().unwrap();
     for scope in [TraceFactScope::All, TraceFactScope::Agent] {
@@ -390,7 +386,7 @@ fn captured_primary_trace_survives_later_auxiliary_and_primary_terminals() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE entries SET event_json_digest=zeroblob(32) WHERE wire_sequence=?1",
+            "UPDATE entries SET event_json=json_set(event_json,'$.timestamp','not-a-time') WHERE wire_sequence=?1",
             [terminal.sequence],
         )
         .unwrap();
@@ -421,7 +417,7 @@ fn invalid_primary_journal_evidence_is_a_trace_read_failure() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE entries SET event_json_digest=zeroblob(32) WHERE wire_sequence=?1",
+            "UPDATE entries SET event_json=json_set(event_json,'$.timestamp','not-a-time') WHERE wire_sequence=?1",
             [terminal.sequence],
         )
         .unwrap();
@@ -445,12 +441,7 @@ fn invalid_primary_journal_evidence_is_a_trace_read_failure() {
             .page(None, 32)
             .is_err()
     );
-    assert!(
-        store
-            .load_request_owner(&primary.request_id)
-            .unwrap()
-            .is_some()
-    );
+    assert!(store.load_request_owner(&primary.request_id).is_err());
 }
 
 #[test]
@@ -465,7 +456,7 @@ fn corrupt_primary_owner_cannot_be_filtered_into_an_empty_successful_page() {
         let mutation = if remove_owner {
             "UPDATE entries SET event_json=json_remove(event_json,'$.event.owner.identity') WHERE wire_sequence=?1"
         } else {
-            "UPDATE entries SET event_json=json_set(event_json,'$.event.owner.identity.attempt_id','wrong-attempt') WHERE wire_sequence=?1"
+            "UPDATE entries SET event_json=json_remove(event_json,'$.event.owner.identity.attempt_id') WHERE wire_sequence=?1"
         };
         let changed = store
             .lock()
@@ -495,11 +486,11 @@ fn corrupt_primary_owner_cannot_be_filtered_into_an_empty_successful_page() {
     }
 }
 
-fn measured_sql<T>(store: &SqliteConversationStore, read: impl FnOnce() -> T) -> (T, usize) {
+fn measured_sql<T>(store: &Session, read: impl FnOnce() -> T) -> (T, usize) {
     let steps = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counter = steps.clone();
     store
-        .conn
+        .connection_owner()
         .lock()
         .unwrap()
         .progress_handler(
@@ -512,7 +503,7 @@ fn measured_sql<T>(store: &SqliteConversationStore, read: impl FnOnce() -> T) ->
         .unwrap();
     let result = read();
     store
-        .conn
+        .connection_owner()
         .lock()
         .unwrap()
         .progress_handler(0, None::<fn() -> bool>)
@@ -521,16 +512,16 @@ fn measured_sql<T>(store: &SqliteConversationStore, read: impl FnOnce() -> T) ->
 }
 
 fn measured_request_query(
-    store: &SqliteConversationStore,
+    store: &Session,
     cut: &ObservationReadCut,
     query: &TraceFactQuery,
 ) -> (Vec<TraceFactHeader>, usize) {
-    SqliteConversationStore::trace_read_work();
+    Session::trace_read_work();
     let (facts, steps) = measured_sql(store, || store.observation_trace_facts(cut, query));
     let facts = facts.unwrap();
-    let (rows, bytes) = SqliteConversationStore::trace_read_work();
+    let (rows, bytes) = Session::trace_read_work();
     assert_eq!(rows, facts.len());
-    assert!(bytes <= facts.len() * crate::durable::observation::HEADER_ENCODED_MAX);
+    assert!(bytes <= facts.len() * rustx_session::observation::HEADER_ENCODED_MAX);
     (facts, steps)
 }
 
@@ -586,8 +577,8 @@ fn primary_trace_query_work_stays_bounded_across_dense_auxiliary_intervals() {
                 .lock()
                 .unwrap()
                 .execute_batch(
-                    "CREATE INDEX test_unscoped_trace_kind_idx ON entries(observation_kind)
-                     WHERE observation_kind IS NOT NULL",
+                    "CREATE INDEX test_unscoped_trace_kind_idx ON entries(kind)
+                     WHERE wire_sequence IS NOT NULL",
                 )
                 .unwrap();
             let (unscoped_result, unscoped_steps) = measured_sql(&store, || {
@@ -596,8 +587,8 @@ fn primary_trace_query_work_stays_bounded_across_dense_auxiliary_intervals() {
                     .unwrap()
                     .query_row(
                         "SELECT wire_sequence FROM entries INDEXED BY test_unscoped_trace_kind_idx
-                     WHERE observation_kind='model_request_started' AND wire_sequence<=?1
-                       AND EXISTS(SELECT 1 FROM document_revisions d WHERE d.kind='request'
+                     WHERE kind='model_request_started' AND wire_sequence<=?1
+                       AND EXISTS(SELECT 1 FROM documents d WHERE d.kind='request'
                          AND d.scope=entries.conversation_id AND d.position=entries.position)
                      ORDER BY wire_sequence DESC LIMIT 1",
                         [cut.read.journal],

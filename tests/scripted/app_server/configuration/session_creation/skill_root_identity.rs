@@ -603,12 +603,12 @@ async fn symlinked_product_with_invalid_user_collection_still_binds() {
         let skills = resources.capability().skills();
         assert_eq!(
             skills.catalog_entries(),
-            [] as [crate::skills::SkillCatalogEntry; 0]
+            [] as [rustx_transcript::context::code_mode::SkillCatalogEntry; 0]
         );
         assert!(skills.diagnostics().iter().any(|diagnostic| matches!(
             diagnostic,
             crate::skills::SkillDiagnostic::SourceRootInvalid {
-                source: crate::skills::SkillSource::User,
+                source: rustx_packages::skills::source::SkillSource::User,
                 detail,
                 ..
             } if detail == "Skill collection is not a directory"
@@ -866,7 +866,7 @@ async fn held_host_attachment_timeout_releases_client_lock_and_allows_same_insta
         let copying = tokio::task::spawn_blocking(move || {
             copying_endpoint.sync_user_skills(
                 &copying_home,
-                &crate::runtime::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
                 cutoff,
             )
         });

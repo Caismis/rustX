@@ -16,7 +16,7 @@
 //! parent registry read model (SubagentSnapshot.observation)
 //!         |  existing push-only snapshot seam
 //!         v
-//! Runtime Client projection / TUI
+//! session view projection / TUI
 //! ```
 //!
 //! # Zero semantic authority
@@ -60,15 +60,15 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::events::types::RuntimeEvent;
-use crate::model::catalog::ModelProfileId;
 use crate::model::frozen::FrozenModelSpec;
 use crate::runtime::identity::{RequestId, ToolCallId, ToolId};
-#[cfg(test)]
-#[cfg(test)]
-use crate::runtime::interaction::InteractionKind;
 use crate::runtime::observation::ConversationObservation;
-use crate::tools::types::ToolProgress;
+use rustx_declarations::model::catalog::ModelProfileId;
+#[cfg(test)]
+#[cfg(test)]
+use rustx_events::runtime::interaction::InteractionKind;
+use rustx_events::types::RuntimeEvent;
+use rustx_transcript::tools::types::ToolProgress;
 
 /// The latest live-activity projection of one subagent child.
 ///
@@ -143,7 +143,7 @@ impl SubagentObservationProjector {
     ) -> bool {
         let applied = match observation {
             ConversationObservation::JournalFact(witness) => {
-                crate::observation::structural_json::decode::<RuntimeEvent>(witness.value.clone())
+                rustx_observation::structural_json::decode::<RuntimeEvent>(witness.value.clone())
                     .is_ok_and(|event| self.fold_event(&event))
             }
             #[cfg(test)]
@@ -155,11 +155,22 @@ impl SubagentObservationProjector {
             } => self.apply_tool_progress(tool_call_id, progress),
             ConversationObservation::InteractionPending { interaction, .. } => {
                 let on = match &interaction.kind {
-                    crate::observation::interaction::RuntimeClientInteractionKind::Approval => SubagentWaitReason::Approval {
-                        tool_id: interaction.approval.as_ref().expect("approval header metadata").tool_id.clone(),
-                    },
-                    crate::observation::interaction::RuntimeClientInteractionKind::Questionnaire => SubagentWaitReason::Questionnaire,
-                    crate::observation::interaction::RuntimeClientInteractionKind::Review => SubagentWaitReason::Review,
+                    crate::observation::interaction::ViewInteractionKind::Approval => {
+                        SubagentWaitReason::Approval {
+                            tool_id: interaction
+                                .approval
+                                .as_ref()
+                                .expect("approval header metadata")
+                                .tool_id
+                                .clone(),
+                        }
+                    }
+                    crate::observation::interaction::ViewInteractionKind::Questionnaire => {
+                        SubagentWaitReason::Questionnaire
+                    }
+                    crate::observation::interaction::ViewInteractionKind::Review => {
+                        SubagentWaitReason::Review
+                    }
                 };
                 self.visible_tool = None;
                 self.observation.activity = SubagentActivity::Waiting { on };
@@ -197,7 +208,7 @@ impl SubagentObservationProjector {
                 true
             }
             RuntimeEvent::ModelRequestStarted {
-                owner: crate::model::snapshot::ModelRequestOwner::Agent { .. },
+                owner: rustx_model::snapshot::ModelRequestOwner::Agent { .. },
                 request_id,
                 ..
             } => {
@@ -211,11 +222,11 @@ impl SubagentObservationProjector {
                 true
             }
             RuntimeEvent::ModelRequestCompleted {
-                owner: crate::model::snapshot::ModelRequestOwner::Agent { .. },
+                owner: rustx_model::snapshot::ModelRequestOwner::Agent { .. },
                 ..
             }
             | RuntimeEvent::ModelRequestFailed {
-                owner: crate::model::snapshot::ModelRequestOwner::Agent { .. },
+                owner: rustx_model::snapshot::ModelRequestOwner::Agent { .. },
                 ..
             }
             | RuntimeEvent::CompactionCompleted { .. }
@@ -253,9 +264,9 @@ impl SubagentObservationProjector {
             }
             RuntimeEvent::CompactionStarted {
                 mode:
-                    crate::context::operation::CompactionMode::Blocking
-                    | crate::context::operation::CompactionMode::Overflow
-                    | crate::context::operation::CompactionMode::Manual,
+                    rustx_events::context::operation::CompactionMode::Blocking
+                    | rustx_events::context::operation::CompactionMode::Overflow
+                    | rustx_events::context::operation::CompactionMode::Manual,
                 ..
             } => {
                 self.visible_tool = None;
@@ -421,7 +432,7 @@ fn bounded_representative(
         let message = progress.message.as_deref().map(|message| {
             let mut end = message
                 .len()
-                .min(crate::tools::limits::MAX_PROGRESS_MESSAGE_BYTES);
+                .min(rustx_transcript::tools::limits::MAX_PROGRESS_MESSAGE_BYTES);
             while !message.is_char_boundary(end) {
                 end -= 1;
             }
@@ -495,11 +506,11 @@ mod tests {
             .with_timezone(&Utc)
     }
 
-    fn model_error() -> crate::model::ModelError {
-        crate::model::ModelError {
-            kind: crate::model::error::ModelErrorKind::Timeout,
+    fn model_error() -> rustx_model::error::ModelError {
+        rustx_model::error::ModelError {
+            kind: rustx_model::error::ModelErrorKind::Timeout,
             message: "timed out".to_owned(),
-            retry_disposition: crate::model::error::ModelRetryDisposition::Transient,
+            retry_disposition: rustx_model::error::ModelRetryDisposition::Transient,
             retry_after_ms: None,
             provider_code: None,
             context_overflow: None,
@@ -509,11 +520,11 @@ mod tests {
         }
     }
 
-    fn tool_result() -> crate::tools::types::ToolExecutionResult {
-        crate::tools::types::ToolExecutionResult {
+    fn tool_result() -> rustx_transcript::tools::types::ToolExecutionResult {
+        rustx_transcript::tools::types::ToolExecutionResult {
             todo_effects: Vec::new(),
             deliveries: Vec::new(),
-            status: crate::tools::types::ToolExecutionStatus::Success,
+            status: rustx_transcript::tools::types::ToolExecutionStatus::Success,
             content: Vec::new(),
             duration_ms: 1,
             exit_code: None,
@@ -570,8 +581,8 @@ mod tests {
         assert_folded(
             &mut projector,
             &event(RuntimeEvent::ModelRequestStarted {
-                owner: crate::model::ModelRequestOwner::Agent {
-                    identity: crate::model::RequestIdentity {
+                owner: rustx_model::snapshot::ModelRequestOwner::Agent {
+                    identity: rustx_model::snapshot::RequestIdentity {
                         attempt_id: AttemptId::new("attempt-1"),
                         turn: crate::runtime::identity::TurnId::new("1"),
                         retry_number: 0,
@@ -593,15 +604,15 @@ mod tests {
         assert_folded(
             &mut projector,
             &event(RuntimeEvent::ModelRequestCompleted {
-                owner: crate::model::ModelRequestOwner::Agent {
-                    identity: crate::model::RequestIdentity {
+                owner: rustx_model::snapshot::ModelRequestOwner::Agent {
+                    identity: rustx_model::snapshot::RequestIdentity {
                         attempt_id: AttemptId::new("attempt-1"),
                         turn: crate::runtime::identity::TurnId::new("1"),
                         retry_number: 0,
                     },
                 },
                 request_id: RequestId::new("req-1"),
-                finish_reason: crate::model::ModelFinishReason::Stop,
+                finish_reason: rustx_transcript::model::finish::ModelFinishReason::Stop,
                 usage: None,
                 generation: None,
             }),
@@ -618,21 +629,22 @@ mod tests {
         let call_id = crate::runtime::identity::AuxiliaryCallId::new(
             "aux_36524fd8-f674-7fc2-8125-06d01fee0e18",
         );
-        let owner = crate::model::ModelRequestOwner::Auxiliary {
+        let owner = rustx_model::snapshot::ModelRequestOwner::Auxiliary {
             call_id: call_id.clone(),
             ordinal: 0,
         };
-        let fingerprint = crate::model::AuxiliaryFingerprint::new("b".repeat(64)).unwrap();
+        let fingerprint =
+            rustx_model::auxiliary::AuxiliaryFingerprint::new("b".repeat(64)).unwrap();
         assert_ignored(
             &mut projector,
             &event(RuntimeEvent::AuxiliaryCallStarted {
                 call_id,
-                purpose: crate::model::AuxiliaryAttribution::new("summary").unwrap(),
-                trigger: crate::model::AuxiliaryAttribution::new("automatic").unwrap(),
+                purpose: rustx_model::auxiliary::AuxiliaryAttribution::new("summary").unwrap(),
+                trigger: rustx_model::auxiliary::AuxiliaryAttribution::new("automatic").unwrap(),
                 semantic_input_fingerprint: fingerprint.clone(),
                 invocation_fingerprint: fingerprint,
-                business_source: crate::model::auxiliary::AuxiliaryBusinessSource::Independent,
-                input: crate::model::auxiliary::AuxiliaryInputEvidence::Temporary,
+                business_source: rustx_model::auxiliary::AuxiliaryBusinessSource::Independent,
+                input: rustx_model::auxiliary::AuxiliaryInputEvidence::Temporary,
                 selected_message_ids: Vec::new(),
             }),
         );
@@ -649,7 +661,7 @@ mod tests {
             &event(RuntimeEvent::ModelRequestCompleted {
                 owner,
                 request_id: RequestId::new("aux-request"),
-                finish_reason: crate::model::ModelFinishReason::Stop,
+                finish_reason: rustx_transcript::model::finish::ModelFinishReason::Stop,
                 usage: None,
                 generation: None,
             }),
@@ -667,8 +679,8 @@ mod tests {
         assert_folded(
             &mut projector,
             &event(RuntimeEvent::ModelRequestStarted {
-                owner: crate::model::ModelRequestOwner::Agent {
-                    identity: crate::model::RequestIdentity {
+                owner: rustx_model::snapshot::ModelRequestOwner::Agent {
+                    identity: rustx_model::snapshot::RequestIdentity {
                         attempt_id: AttemptId::new("attempt-1"),
                         turn: crate::runtime::identity::TurnId::new("1"),
                         retry_number: 0,
@@ -681,8 +693,8 @@ mod tests {
         assert_folded(
             &mut projector,
             &event(RuntimeEvent::ModelRequestFailed {
-                owner: crate::model::ModelRequestOwner::Agent {
-                    identity: crate::model::RequestIdentity {
+                owner: rustx_model::snapshot::ModelRequestOwner::Agent {
+                    identity: rustx_model::snapshot::RequestIdentity {
                         attempt_id: AttemptId::new("attempt-1"),
                         turn: crate::runtime::identity::TurnId::new("1"),
                         retry_number: 0,
@@ -705,7 +717,7 @@ mod tests {
                 failed_request_id: RequestId::new("req-1"),
                 retry_number: 1,
                 retry_delay_ms: Some(250),
-                recovery: crate::events::types::ModelRetryRecovery::TransientBackoff,
+                recovery: rustx_events::types::ModelRetryRecovery::TransientBackoff,
                 retry_index: 1,
                 retry_max: 3,
             }),
@@ -719,8 +731,8 @@ mod tests {
         assert_folded(
             &mut projector,
             &event(RuntimeEvent::ModelRequestStarted {
-                owner: crate::model::ModelRequestOwner::Agent {
-                    identity: crate::model::RequestIdentity {
+                owner: rustx_model::snapshot::ModelRequestOwner::Agent {
+                    identity: rustx_model::snapshot::RequestIdentity {
                         attempt_id: AttemptId::new("attempt-1"),
                         turn: crate::runtime::identity::TurnId::new("1"),
                         retry_number: 1,
@@ -748,8 +760,8 @@ mod tests {
         assert_folded(
             &mut projector,
             &event(RuntimeEvent::ModelRequestStarted {
-                owner: crate::model::ModelRequestOwner::Agent {
-                    identity: crate::model::RequestIdentity {
+                owner: rustx_model::snapshot::ModelRequestOwner::Agent {
+                    identity: rustx_model::snapshot::RequestIdentity {
                         attempt_id: AttemptId::new("attempt-1"),
                         turn: crate::runtime::identity::TurnId::new("1"),
                         retry_number: 0,
@@ -762,8 +774,8 @@ mod tests {
         assert_folded(
             &mut projector,
             &event(RuntimeEvent::ModelRequestFailed {
-                owner: crate::model::ModelRequestOwner::Agent {
-                    identity: crate::model::RequestIdentity {
+                owner: rustx_model::snapshot::ModelRequestOwner::Agent {
+                    identity: rustx_model::snapshot::RequestIdentity {
                         attempt_id: AttemptId::new("attempt-1"),
                         turn: crate::runtime::identity::TurnId::new("1"),
                         retry_number: 0,
@@ -781,7 +793,7 @@ mod tests {
                 failed_request_id: RequestId::new("req-1"),
                 retry_number: 1,
                 retry_delay_ms: Some(250),
-                recovery: crate::events::types::ModelRetryRecovery::TransientBackoff,
+                recovery: rustx_events::types::ModelRetryRecovery::TransientBackoff,
                 retry_index: 1,
                 retry_max: 3,
             }),
@@ -789,8 +801,8 @@ mod tests {
         assert_folded(
             &mut projector,
             &event(RuntimeEvent::ModelRequestStarted {
-                owner: crate::model::ModelRequestOwner::Agent {
-                    identity: crate::model::RequestIdentity {
+                owner: rustx_model::snapshot::ModelRequestOwner::Agent {
+                    identity: rustx_model::snapshot::RequestIdentity {
                         attempt_id: AttemptId::new("attempt-1"),
                         turn: crate::runtime::identity::TurnId::new("1"),
                         retry_number: 1,
@@ -811,15 +823,15 @@ mod tests {
         assert_folded(
             &mut projector,
             &event(RuntimeEvent::ModelRequestCompleted {
-                owner: crate::model::ModelRequestOwner::Agent {
-                    identity: crate::model::RequestIdentity {
+                owner: rustx_model::snapshot::ModelRequestOwner::Agent {
+                    identity: rustx_model::snapshot::RequestIdentity {
                         attempt_id: AttemptId::new("attempt-1"),
                         turn: crate::runtime::identity::TurnId::new("1"),
                         retry_number: 1,
                     },
                 },
                 request_id: RequestId::new("req-2"),
-                finish_reason: crate::model::ModelFinishReason::Stop,
+                finish_reason: rustx_transcript::model::finish::ModelFinishReason::Stop,
                 usage: None,
                 generation: None,
             }),
@@ -828,8 +840,8 @@ mod tests {
         assert_folded(
             &mut projector,
             &event(RuntimeEvent::ModelRequestStarted {
-                owner: crate::model::ModelRequestOwner::Agent {
-                    identity: crate::model::RequestIdentity {
+                owner: rustx_model::snapshot::ModelRequestOwner::Agent {
+                    identity: rustx_model::snapshot::RequestIdentity {
                         attempt_id: AttemptId::new("attempt-1"),
                         turn: crate::runtime::identity::TurnId::new("2"),
                         retry_number: 0,
@@ -1055,7 +1067,7 @@ mod tests {
                 operation_id: crate::runtime::identity::CompactionOperationId::new(
                     "fixture-compaction",
                 ),
-                mode: crate::context::operation::CompactionMode::Blocking,
+                mode: rustx_events::context::operation::CompactionMode::Blocking,
             }),
         );
         assert_eq!(projector.observation.activity, SubagentActivity::Compacting);
@@ -1085,7 +1097,7 @@ mod tests {
         assert!(!projector.fold(
             &event(RuntimeEvent::CompactionStarted {
                 operation_id: crate::runtime::identity::CompactionOperationId::new("background"),
-                mode: crate::context::operation::CompactionMode::Proactive,
+                mode: rustx_events::context::operation::CompactionMode::Proactive,
             }),
             now()
         ));
@@ -1095,25 +1107,26 @@ mod tests {
     #[test]
     fn interactions_project_the_wait_and_settle_to_neutral() {
         let mut projector = SubagentObservationProjector::default();
-        let request = crate::runtime::interaction::InteractionRequest {
+        let request = rustx_events::runtime::interaction::InteractionRequest {
             id: crate::runtime::identity::InteractionId::new("interaction-1"),
             conversation_id: crate::runtime::identity::ConversationId::new(
                 "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
             ),
-            execution: rustx::runtime::interaction::InteractionExecution::Attempt {
+            execution: rustx_events::runtime::interaction::InteractionExecution::Attempt {
                 attempt_id: AttemptId::new("attempt-1"),
                 turn: 1,
             },
             kind: InteractionKind::Approval {
-                approval_mode: crate::runtime::types::ApprovalMode::Plan,
+                approval_mode:
+                    rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::Plan,
                 cwd: None,
-                invocation_id: crate::tools::types::ToolInvocationId::Agent {
+                invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new("call-1"),
                 },
                 tool_id: ToolId::new("tool-bash"),
                 tool_name: "bash".to_owned(),
-                origin: crate::tools::types::ToolOrigin::Builtin,
-                mode: crate::tools::types::ToolInvocationMode::Foreground,
+                origin: rustx_transcript::tools::types::ToolOrigin::Builtin,
+                mode: rustx_transcript::tools::types::ToolInvocationMode::Foreground,
                 arguments: serde_json::json!({}),
                 reason: "policy".to_owned(),
             },
@@ -1123,11 +1136,11 @@ mod tests {
             &ConversationObservation::InteractionPending {
                 interaction: crate::observation::interaction::interaction_request_header(
                     &request,
-                    crate::runtime::interaction::InteractionSource::Primary,
+                    rustx_events::runtime::interaction::InteractionSource::Primary,
                 ),
                 audit: Some((
                     interaction_audit(),
-                    crate::durable::TranscriptCursor::new(1),
+                    rustx_transcript::durable::canonical::TranscriptCursor::new(1),
                 )),
             },
         );
@@ -1143,7 +1156,7 @@ mod tests {
         assert_folded(
             &mut projector,
             &ConversationObservation::InteractionSettled {
-                interaction: crate::runtime::interaction::InteractionRef::new(
+                interaction: rustx_events::runtime::interaction::InteractionRef::new(
                     crate::runtime::identity::ConversationId::new(
                         "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
                     ),
@@ -1158,8 +1171,8 @@ mod tests {
         );
     }
 
-    fn interaction_audit() -> crate::events::types::RuntimeEventEnvelope {
-        crate::events::types::RuntimeEventEnvelope {
+    fn interaction_audit() -> rustx_events::types::RuntimeEventEnvelope {
+        rustx_events::types::RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
             event_id: crate::runtime::identity::EventId::new("event-1"),
@@ -1177,33 +1190,33 @@ mod tests {
     #[test]
     fn questionnaire_waits_project_without_a_tool_identity() {
         let mut projector = SubagentObservationProjector::default();
-        let request = crate::runtime::interaction::InteractionRequest {
+        let request = rustx_events::runtime::interaction::InteractionRequest {
             id: crate::runtime::identity::InteractionId::new("interaction-2"),
             conversation_id: crate::runtime::identity::ConversationId::new(
                 "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
             ),
-            execution: rustx::runtime::interaction::InteractionExecution::Attempt {
+            execution: rustx_events::runtime::interaction::InteractionExecution::Attempt {
                 attempt_id: AttemptId::new("attempt-1"),
                 turn: 1,
             },
             kind: InteractionKind::Questionnaire {
-                invocation_id: crate::tools::types::ToolInvocationId::Agent {
+                invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                     call_id: crate::runtime::identity::ToolCallId::new("questionnaire-call"),
                 },
-                requester: crate::events::InteractionRequester {
+                requester: rustx_events::interaction::InteractionRequester {
                     tool_id: crate::runtime::identity::ToolId::new("tool-ask-user"),
                     tool_name: "ask_user_question".to_owned(),
-                    origin: crate::tools::types::ToolOrigin::Builtin,
+                    origin: rustx_transcript::tools::types::ToolOrigin::Builtin,
                 },
-                questionnaire: crate::events::interaction::QuestionnaireSpecification {
-                    questions: vec![crate::events::interaction::QuestionSpecification {
+                questionnaire: rustx_events::interaction::QuestionnaireSpecification {
+                    questions: vec![rustx_events::interaction::QuestionSpecification {
                         id: None,
                         question: "Which?".to_owned(),
                         header: "Pick".to_owned(),
-                        answer: crate::events::interaction::AnswerSpecification::SingleChoice(
-                            crate::events::interaction::SingleChoiceSpecification {
+                        answer: rustx_events::interaction::AnswerSpecification::SingleChoice(
+                            rustx_events::interaction::SingleChoiceSpecification {
                                 external_url: None,
-                                options: vec![crate::events::interaction::OptionSpecification {
+                                options: vec![rustx_events::interaction::OptionSpecification {
                                     label: "a".to_owned(),
                                     description: "first".to_owned(),
                                     preview: None,
@@ -1220,11 +1233,11 @@ mod tests {
             &ConversationObservation::InteractionPending {
                 interaction: crate::observation::interaction::interaction_request_header(
                     &request,
-                    crate::runtime::interaction::InteractionSource::Primary,
+                    rustx_events::runtime::interaction::InteractionSource::Primary,
                 ),
                 audit: Some((
                     interaction_audit(),
-                    crate::durable::TranscriptCursor::new(1),
+                    rustx_transcript::durable::canonical::TranscriptCursor::new(1),
                 )),
             },
         );
@@ -1492,35 +1505,32 @@ mod tests {
             &mut projector,
             &ConversationObservation::InteractionPending {
                 interaction: crate::observation::interaction::interaction_request_header(
-                    &crate::runtime::interaction::InteractionRequest {
+                    &rustx_events::runtime::interaction::InteractionRequest {
                         id: crate::runtime::identity::InteractionId::new("interaction-1"),
                         conversation_id: crate::runtime::identity::ConversationId::new(
                             "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
                         ),
-                        execution: rustx::runtime::interaction::InteractionExecution::Attempt {
+                        execution: rustx_events::runtime::interaction::InteractionExecution::Attempt {
                             attempt_id: AttemptId::new("attempt-1"),
                             turn: 1,
                         },
                         kind: InteractionKind::Approval {
-                            approval_mode: crate::runtime::types::ApprovalMode::Plan,
+                            approval_mode: rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::Plan,
                             cwd: None,
-                            invocation_id: crate::tools::types::ToolInvocationId::Agent {
+                            invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                                 call_id: ToolCallId::new("call-a"),
                             },
                             tool_id: ToolId::new("tool-bash"),
                             tool_name: "bash".to_owned(),
-                            origin: crate::tools::types::ToolOrigin::Builtin,
-                            mode: crate::tools::types::ToolInvocationMode::Foreground,
+                            origin: rustx_transcript::tools::types::ToolOrigin::Builtin,
+                            mode: rustx_transcript::tools::types::ToolInvocationMode::Foreground,
                             arguments: serde_json::json!({}),
                             reason: "policy".to_owned(),
                         },
                     },
-                    crate::runtime::interaction::InteractionSource::Primary,
+                    rustx_events::runtime::interaction::InteractionSource::Primary,
                 ),
-                audit: Some((
-                    interaction_audit(),
-                    crate::durable::TranscriptCursor::new(1),
-                )),
+                audit: Some((interaction_audit(), rustx_transcript::durable::canonical::TranscriptCursor::new(1))),
             },
         );
         assert!(matches!(
@@ -1531,7 +1541,7 @@ mod tests {
         assert_folded(
             &mut projector,
             &ConversationObservation::InteractionSettled {
-                interaction: crate::runtime::interaction::InteractionRef::new(
+                interaction: rustx_events::runtime::interaction::InteractionRef::new(
                     crate::runtime::identity::ConversationId::new(
                         "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
                     ),

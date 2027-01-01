@@ -4,10 +4,10 @@ use std::{
 };
 
 use super::*;
-use crate::capabilities::selection::SourcePolicyDocument;
 use crate::tools::mcp::fixture::{
     FIXTURE_MODE_ENV, FixtureServer, TOOL_PREFIX_ENV, fixture_spawn_args, serve_if_fixture_mode,
 };
+use rustx_declarations::capabilities::selection::SourcePolicyDocument;
 
 const CAPACITY: usize = rustx_execution_protocol::mcp::MAX_GENERATION_SESSIONS;
 const MARKER: &str = "RUSTX_MCP_GENERATION_MARKER";
@@ -42,7 +42,7 @@ fn configure(inputs: &mut CapabilityResourceInputs, phase: &str, count: usize) {
                     ]
                     .into(),
                 },
-                policy: crate::tools::types::ToolInvocationPolicy::default(),
+                policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
                 credentials: crate::credentials::SourceCredentials::default(),
                 permissions: None,
                 selection: None,

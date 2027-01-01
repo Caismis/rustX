@@ -1,6 +1,6 @@
 import { createContext, useContext, useRef, useState, type ReactNode } from 'react';
 import { randomUuid } from '../../../../protocol/app-server/random';
-import type { PeerStatus, RuntimeClientPeer } from '../../../../protocol/app-server/v108';
+import type { PeerStatus, ViewPeer } from '../../../../protocol/app-server/v109';
 import { actionError } from '../../bindings/action-error';
 import type { AppServerClient } from '../../client/app-server';
 import { isOutcomeUncertain } from '../../client/errors';
@@ -96,14 +96,14 @@ export function PeerDetails({ onClose, finalFocus, ...owner }: Owner & { onClose
   </Modal>;
 }
 
-export function PeerActions({ peer, messageId }: { peer: RuntimeClientPeer; messageId?: string | null }) {
+export function PeerActions({ peer, messageId }: { peer: ViewPeer; messageId?: string | null }) {
   const scope = useContext(PeerConversation);
   if (!scope || !messageId || scope.inherited.has(messageId)) return null;
   const key = JSON.stringify([scope.client.getSnapshot().authorityId, scope.sessionId, scope.conversationId, peer.session_id, messageId]);
   return <Contact key={key} identity={key} peer={peer} owner={scope}/>;
 }
 
-function Contact({ identity, peer, owner }: { identity: string; peer: RuntimeClientPeer; owner: TranscriptOwner & ReturnType<typeof usePeerStatus> }) {
+function Contact({ identity, peer, owner }: { identity: string; peer: ViewPeer; owner: TranscriptOwner & ReturnType<typeof usePeerStatus> }) {
   const tx = useTranslation();
   const navigate = useContext(PeerNavigation);
   const target = peer.session_id;

@@ -1,10 +1,10 @@
-import type { AbortedDraftProvenance, ModelStepKey, RuntimeClientTranscriptPage, TurnProcessView } from '../../../protocol/app-server/v108';
+import type { AbortedDraftProvenance, ModelStepKey, ViewTranscriptPage, TurnProcessView } from '../../../protocol/app-server/v109';
 
 export function modelStepKey(step: ModelStepKey) {
   return JSON.stringify([step.conversation_id, step.attempt_id, step.step_id]);
 }
 
-export function modelRecovery(page: RuntimeClientTranscriptPage, live: RuntimeClientTranscriptPage) {
+export function modelRecovery(page: ViewTranscriptPage, live: ViewTranscriptPage) {
   const drafts = new Map((page.model_recovery?.drafts ?? []).map(draft => [draft.cursor, draft]));
   const chains = new Map((page.model_recovery?.chains ?? []).map(chain => [modelStepKey(chain.step), chain]));
   if (live !== page) {

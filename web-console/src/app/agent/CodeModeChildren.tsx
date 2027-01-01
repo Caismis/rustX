@@ -13,7 +13,7 @@ import { Button } from '../../components/ui/button';
 import { blockCss } from '../../presentation/agent/blockCss';
 import { CodeModeStatus } from './CodeModeStatus';
 import { ToolPresentation } from './ToolPresentation';
-import type { CodeModeChild, CodeModeObservation, RuntimeClientToolOccurrence, CheckpointPage, ViewSources } from '../../../../protocol/app-server/v108';
+import type { CodeModeChild, CodeModeObservation, ViewToolOccurrence, CheckpointPage, ViewSources } from '../../../../protocol/app-server/v109';
 import { useTranslation } from '../../locale/react';
 import { ToolCard, type ToolCardView } from '../../presentation/agent/ToolCard';
 import { CatalogIcon } from '../../presentation/catalog/CatalogIcon';
@@ -111,7 +111,7 @@ export function useCodeModeRun({ identity, revision, read, cut, domain, reader, 
 }
 
 export function CodeModeChildren({ run, parent, messageId }: {
-  run: ReturnType<typeof useCodeModeRun>; parent?: RuntimeClientToolOccurrence; messageId?: string | null;
+  run: ReturnType<typeof useCodeModeRun>; parent?: ViewToolOccurrence; messageId?: string | null;
 }) {
   const message = messageId ?? (parent?.locator.type === 'by_message_id' ? parent.locator.message_id : run.identity);
   const tx = useTranslation();
@@ -126,7 +126,7 @@ export function CodeModeChildren({ run, parent, messageId }: {
   </>;
 }
 
-function CodeModeChildCard({ child, parent, panelId }: { parent?: RuntimeClientToolOccurrence; child: CodeModeChild; panelId: string }) {
+function CodeModeChildCard({ child, parent, panelId }: { parent?: ViewToolOccurrence; child: CodeModeChild; panelId: string }) {
   const tx = useTranslation();
   let state: ToolCardView['state'];
   let status: string;

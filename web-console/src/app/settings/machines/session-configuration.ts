@@ -1,5 +1,5 @@
 import { assign, fromPromise, setup, type SnapshotFrom } from 'xstate';
-import type { ConfigurationApplication } from '../../../../../protocol/app-server/v108';
+import type { ConfigurationApplication } from '../../../../../protocol/app-server/v109';
 import type { AppServerClient } from '../../../client/app-server';
 import type { ClientView, ConnectionState } from '../../../client/contracts';
 
@@ -21,7 +21,7 @@ export function createSessionConfigurationPort(client: AppServerClient, sessionI
  * native view `session/configuration` returns, so it is consumed as an
  * authoritative observation — never as a cue to read that application again.
  *
- * Nothing about the Session's Runtime Client snapshot is part of this
+ * Nothing about the Session's session view snapshot is part of this
  * transport. Snapshot identity changes with every streamed delta and is never a
  * configuration invalidation signal. */
 export interface SessionTransport {

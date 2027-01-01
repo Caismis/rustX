@@ -34,8 +34,8 @@ use super::rpc_error::{
 };
 use crate::local_runtime::session::SessionId;
 use crate::local_runtime::session_controller::SessionController;
-use crate::local_runtime::session_runtime_manager::ManagedRuntimeClient;
-use crate::runtime_client::attachment::RuntimeAttachment;
+use crate::local_runtime::session_runtime_manager::ManagedView;
+use crate::session_view::attachment::RuntimeAttachment;
 
 use super::host::{AppServerHost, AttachmentPermit};
 pub(super) const MAX_ATTACHMENTS: usize = 32;
@@ -143,7 +143,7 @@ fn release_route(host: &AppServerHost, table: &Mutex<RouteTable>, route: &Arc<Ro
 pub(super) struct Route {
     connection_id: String,
     pub(super) target: AttachmentTarget,
-    pub(super) client: ManagedRuntimeClient,
+    pub(super) client: ManagedView,
     pub(super) attachment: RuntimeAttachment,
     registration: Arc<super::registration::Slot>,
     external: crate::local_runtime::session_runtime_manager::RuntimeResidencyPin,
@@ -189,7 +189,7 @@ pub struct AppServerConnection {
     delivery_access: Option<tokio_util::sync::CancellationToken>,
     deliveries: Arc<super::delivery_access::Operations>,
     associations: Arc<super::admission::Associations>,
-    trace_reader: crate::durable::sqlite::TraceReader,
+    history_reader: rustx_session::sqlite::HistoryReader,
     resource_upload: Arc<Mutex<resource_upload::Slot>>,
     python_jobs: Arc<Mutex<BTreeMap<String, tokio_util::sync::CancellationToken>>>,
     oauth: Arc<crate::mcp_oauth::Login>,
@@ -354,7 +354,7 @@ impl AppServerConnection {
             schedule_changes,
             ownership_invalidations_delivered: Arc::new(Mutex::new(delivered)),
             sessions,
-            trace_reader: crate::durable::sqlite::TraceReader::default(),
+            history_reader: rustx_session::sqlite::HistoryReader::default(),
             resource_upload: Arc::default(),
             python_jobs: Arc::default(),
             oauth: Arc::default(),
@@ -429,7 +429,7 @@ impl AppServerConnection {
         &self,
         id: &RequestId,
         target: &AttachmentTarget,
-        locator: crate::observation::content::CanonicalContentLocator,
+        locator: rustx_observation::content::CanonicalContentLocator,
         delivery_index: usize,
         access: super::delivery_access::Access,
     ) -> (
@@ -756,54 +756,7 @@ impl AppServerConnection {
                 return Prepared::ready(Reply::plain(failure(Some(id.clone()), domain(error))));
             }
         };
-        if let Method::SessionSubmissionIntent {
-            session_id,
-            node_id,
-        } = &request.call
-        {
-            if let Err(error) = self.admitted() {
-                return Prepared::ready(Reply::plain(failure(Some(id.clone()), error)));
-            }
-            let receiver =
-                match self
-                    .host
-                    .enqueue_submission_intent(session_id, node_id, association.clone())
-                {
-                    Ok(receiver) => receiver,
-                    Err(error) => {
-                        return Prepared::ready(Reply::plain(failure(
-                            Some(id.clone()),
-                            host_error(error),
-                        )));
-                    }
-                };
-            let id = id.clone();
-            return Prepared::Pending(Box::pin(async move {
-                let result = receiver
-                    .await
-                    .map_err(|_| domain(ErrorData::OperationFailed))
-                    .and_then(|result| result.map_err(manager_error));
-                let response = match result {
-                    Ok(()) => Response::Success(Box::new(Success {
-                        jsonrpc: JsonRpcVersion::V2,
-                        id,
-                        result: MethodResult::SubmissionIntentAccepted {},
-                    })),
-                    Err(error) => failure(Some(id), error),
-                };
-                Some(Reply {
-                    response,
-                    publication: None,
-                    association: Some(association),
-                    may_have_committed: true,
-                    registration: None,
-                })
-            }));
-        }
         if let Some(prepared) = self.prepare_initialization_retry(&request, &association) {
-            return prepared;
-        }
-        if let Some(prepared) = self.prepare_submitted_creation(&request, &association) {
             return prepared;
         }
         let connection = self.clone();
@@ -892,7 +845,9 @@ impl AppServerConnection {
                 offset,
                 length,
             } => {
-                use crate::tools::session_files::preview::{ByteRange, FILE_BYTES, ReadOptions};
+                use rustx_transcript::tools::session_files::preview::{
+                    ByteRange, FILE_BYTES, ReadOptions,
+                };
                 self.delivery(
                     &id,
                     &target,
@@ -998,7 +953,6 @@ impl AppServerConnection {
             Method::SessionEditorRead { .. }
                 | Method::SessionHistory { .. }
                 | Method::ConversationTurns { .. }
-                | Method::SessionMessageBoundary { .. }
                 | Method::SessionMessageVersions { .. }
                 | Method::SessionStatistics { .. }
                 | Method::SessionTraceHistory { .. }
@@ -1025,6 +979,9 @@ impl AppServerConnection {
                 | Method::SessionDelete { .. }
                 | Method::SessionFork { .. }
                 | Method::SessionForkProjection { .. }
+                | Method::SessionSubmitBranch { .. }
+                | Method::SessionForkReceipt { .. }
+                | Method::SessionBranchReceipt { .. }
                 | Method::SessionBranch { .. }
                 | Method::SessionRecoverDeletion { .. }
                 | Method::SessionSwitchNode { .. }
@@ -1176,6 +1133,7 @@ impl AppServerConnection {
         request_lane: super::RequestLane,
         physical_association: Option<super::admission::Association>,
     ) -> Result<MethodResult, RpcError> {
+        use futures_util::{FutureExt, TryFutureExt};
         let client = route.client.clone();
         let receiver = {
             let routes = self.routes.lock().expect("routes mutex");
@@ -1193,20 +1151,41 @@ impl AppServerConnection {
                         let authority = route.attachment.operation_authority();
                         async move {
                             let authority = authority?;
-                            let tail = match method {
+                            let tail: futures_util::future::BoxFuture<
+                                'static,
+                                Result<MethodResult, crate::session_view::ViewError>,
+                            > = match method {
                                 Method::CompactContext {
                                     request_id,
                                     instructions,
                                     ..
                                 } => authority
-                                    .admit_compaction_transfer(Some(request_id), instructions),
-                                Method::JobWait { job_id, .. } => authority.admit_job_wait(&job_id),
+                                    .admit_compaction_transfer(Some(request_id), instructions)?
+                                    .map_ok(|compaction| match compaction {
+                                        Some(receipt) => MethodResult::ContextCompacted {
+                                            compaction: Some(receipt),
+                                        },
+                                        None => MethodResult::ContextCompactionSkipped,
+                                    })
+                                    .boxed(),
+                                Method::JobWait { job_id, .. } => authority
+                                    .admit_job_wait(&job_id)?
+                                    .map_ok(|job| MethodResult::JobOutcome {
+                                        job_id: job.job_id,
+                                        state: job.state,
+                                    })
+                                    .boxed(),
                                 Method::JobOutput {
                                     job_id,
                                     wait,
                                     timeout_seconds,
                                     ..
-                                } => authority.admit_job_output(job_id, wait, timeout_seconds),
+                                } => authority
+                                    .admit_job_output(job_id, wait, timeout_seconds)?
+                                    .map_ok(|result| MethodResult::JobOutput {
+                                        result: Box::new(result),
+                                    })
+                                    .boxed(),
                                 Method::JobKill { job_id, reason, .. } => {
                                     let mut kill = authority.admit_job_kill(job_id, reason)?;
                                     if let std::task::Poll::Ready(receipt) =
@@ -1214,32 +1193,37 @@ impl AppServerConnection {
                                     {
                                         kill = Box::pin(std::future::ready(receipt));
                                     }
-                                    Ok(kill)
+                                    kill.map_ok(|result| MethodResult::JobKill {
+                                        result: Box::new(result),
+                                    })
+                                    .boxed()
                                 }
-                                Method::AgentWait { agent_id, .. } => {
-                                    authority.admit_agent_wait(&agent_id)
-                                }
+                                Method::AgentWait { agent_id, .. } => authority
+                                    .admit_agent_wait(&agent_id)?
+                                    .map_ok(|agent| MethodResult::AgentWait {
+                                        agent_id: agent.agent_id,
+                                        activation_id: agent.activation_id,
+                                        outcome: agent.outcome,
+                                    })
+                                    .boxed(),
                                 _ => unreachable!("native tail admission"),
-                            }?;
+                            };
                             drop(authority);
-                            let completion: futures_util::future::BoxFuture<'static, _> =
-                                Box::pin(async move {
-                                    let _request = request_owner;
-                                    let _physical_association = physical_association;
-                                    tail.await
-                                });
-                            Ok(completion)
+                            Ok(async move {
+                                let _request = request_owner;
+                                let _physical_association = physical_association;
+                                tail.await
+                            })
                         }
                     })
                 })
                 .map_err(host_error)?
                 .map_err(manager_error)?
         };
-        runtime::native_result(
-            receiver
-                .await
-                .map_err(|_| domain(ErrorData::OperationFailed))?,
-        )
+        receiver
+            .await
+            .map_err(|_| domain(ErrorData::OperationFailed))?
+            .map_err(client_error)
     }
 
     async fn admit_runtime(
@@ -1272,7 +1256,6 @@ impl AppServerConnection {
         }
         let client = route.client.clone();
         let changed = self.changed.clone();
-        let sessions = self.sessions.clone();
         let manager = self.host.manager().clone();
         let upload_host = self.host.clone();
         let workflow_documents = self.workflow_documents.clone();
@@ -1305,7 +1288,6 @@ impl AppServerConnection {
                                 route,
                                 authority.map_err(client_error)?,
                                 changed,
-                                sessions,
                                 manager,
                                 configuration,
                                 upload_host,
@@ -1381,6 +1363,7 @@ impl AppServerConnection {
                     let client = runtime.client();
                     let (attachment, external) = client.attach().map_err(manager_error)?;
                     let target = AttachmentTarget {
+                        node_id,
                         session_id: session_id.clone(),
                         conversation_id: runtime.conversation_id().clone(),
                         runtime_incarnation: runtime.incarnation_id(),

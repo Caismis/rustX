@@ -8,8 +8,6 @@ use crate::local_runtime::{
     session_runtime_manager::LocalExecutionEndpoint,
     settings::SourceDirectory,
 };
-use crate::plugins::{MANIFEST_PATH, PluginBindingKey};
-use crate::runtime::CancellationSignal;
 use rustix::fs::{Mode, OFlags, RenameFlags, mkdirat, openat, renameat_with};
 use rustx_confined_fs::PackageDirectory;
 use rustx_execution_protocol::{
@@ -20,6 +18,7 @@ use rustx_execution_protocol::{
     },
 };
 use rustx_execution_server::{LocalConnection, WriteOutcomeUnknown};
+use rustx_transcript::runtime::cancellation::CancellationSignal;
 use sha2::{Digest, Sha256};
 use std::{
     ffi::OsStr,
@@ -29,6 +28,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+use {crate::plugins::MANIFEST_PATH, rustx_declarations::plugins::PluginBindingKey};
 
 pub(crate) enum ImportSource {
     Server {

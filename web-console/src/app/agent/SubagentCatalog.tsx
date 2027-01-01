@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Catalog tree and hover/focus behavior adapted from ui-subagent/SubagentHeaderLineage; see PROVENANCE.md. */
 import { useEffect, useRef, useState, type ReactNode, type KeyboardEvent } from 'react';
-import type { RuntimeClientAgent } from '../../../../protocol/app-server/v108';
+import type { ViewAgent } from '../../../../protocol/app-server/v109';
 import type { WorkflowChild } from '../../bindings/workflow-children';
 import { useTranslation } from '../../locale/react';
 import { StateDot } from '../../presentation/primitives/StateDot';
@@ -22,7 +22,7 @@ function SwitcherIcon() {
   </svg>;
 }
 /** Durable Agent roots and finite Workflow references share navigation, never controls. */
-export function SubagentMenu({ catalog, agents, workflowChildren = [], limited, selected, label, openChild, openTitle }: { catalog?: ReturnType<typeof useAgentCatalog>; agents: RuntimeClientAgent[]; workflowChildren?: readonly WorkflowChild[]; limited?: boolean; selected?: string; label: string; openChild: (id: string) => void; openTitle?: () => void }) {
+export function SubagentMenu({ catalog, agents, workflowChildren = [], limited, selected, label, openChild, openTitle }: { catalog?: ReturnType<typeof useAgentCatalog>; agents: ViewAgent[]; workflowChildren?: readonly WorkflowChild[]; limited?: boolean; selected?: string; label: string; openChild: (id: string) => void; openTitle?: () => void }) {
   const tx = useTranslation(), scope = useSubagents()!;
   const inventory = (catalog?.agents ?? scope.agents).filter(agent => !scope.oneShot?.has(agent.agent_id));
   const [open, setOpen] = useState(false), [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set()), [now, setNow] = useState(Date.now);
@@ -68,7 +68,7 @@ export function SubagentMenu({ catalog, agents, workflowChildren = [], limited, 
     }
     return next;
   });
-  const rows = (entries: RuntimeClientAgent[], level = 1, lineage: ReadonlySet<string> = new Set()): ReactNode => entries.map(agent => {
+  const rows = (entries: ViewAgent[], level = 1, lineage: ReadonlySet<string> = new Set()): ReactNode => entries.map(agent => {
     if (lineage.has(agent.agent_id)) return null;
     const children = inventory.filter(child => child.parent_agent_id === agent.agent_id && !lineage.has(child.agent_id));
     const branch = children.length > 0, isExpanded = expanded.has(agent.agent_id), current = agent.agent_id === selected;

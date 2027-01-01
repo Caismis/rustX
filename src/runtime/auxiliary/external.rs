@@ -13,39 +13,33 @@
 //! settlement), so a live auxiliary owner never outlives or bypasses the
 //! coordinator that owns cancellation and settlement.
 
-use crate::{
-    context::{ContextError, ContextErrorKind},
-    durable::store::ConversationStore,
-    model::{
-        AuxiliaryAttribution, AuxiliaryBusinessSource, AuxiliaryCallStart, AuxiliaryFingerprint,
-        AuxiliaryInputEvidence, ModelRequest, ModelTimeoutPolicy,
-    },
-    runtime::{
-        auxiliary::{
-            delivery::{
-                AuxiliaryResult, ConsumerFailure, ConsumerResult, DeliveryOwner,
-                ResultAvailability, ResultCopy,
-            },
-            executor::{
-                AuxiliaryConsumer, AuxiliaryExecutor, AuxiliaryScope, ConfirmedExecution,
-                FrozenCall,
-            },
-            output::AuxiliaryOutput,
-            submission::{
-                BtwSubmission, ClassificationInput, ClassificationSubmission, CorrelationId,
-                SubmissionPermit,
-            },
-        },
-        cancellation::CancellationSignal,
-        identity::{AuxiliaryCallId, ConversationId},
-        types::LifecycleAdmission,
-    },
-    tools::runtime::ConversationToolRuntime,
+use crate::runtime::auxiliary::delivery::{
+    AuxiliaryResult, ConsumerFailure, ConsumerResult, DeliveryOwner, ResultAvailability, ResultCopy,
 };
+use crate::runtime::auxiliary::executor::{
+    AuxiliaryConsumer, AuxiliaryExecutor, AuxiliaryScope, ConfirmedExecution, FrozenCall,
+};
+use crate::runtime::auxiliary::output::AuxiliaryOutput;
+use crate::runtime::auxiliary::submission::{
+    BtwSubmission, ClassificationInput, ClassificationSubmission, CorrelationId, SubmissionPermit,
+};
+use crate::runtime::identity::{AuxiliaryCallId, ConversationId};
+use crate::tools::runtime::ConversationToolRuntime;
+use rustx_model::context::error::{ContextError, ContextErrorKind};
+use rustx_transcript::runtime::cancellation::CancellationSignal;
+use rustx_transcript::runtime::types::LifecycleAdmission;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex, OnceLock, Weak},
+};
+use {
+    rustx_model::auxiliary::{
+        AuxiliaryAttribution, AuxiliaryBusinessSource, AuxiliaryCallStart, AuxiliaryFingerprint,
+        AuxiliaryInputEvidence,
+    },
+    rustx_model::deadline::ModelTimeoutPolicy,
+    rustx_model::types::ModelRequest,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -101,7 +95,7 @@ pub struct AuxiliaryStatus {
     pub call_id: AuxiliaryCallId,
     pub executing: bool,
     pub inference_stopped: bool,
-    pub outcome: Option<crate::model::AuxiliaryCallOutcome>,
+    pub outcome: Option<rustx_model::auxiliary::AuxiliaryCallOutcome>,
     pub settlement_confirmed: bool,
     pub result: ResultAvailability,
 }
@@ -119,20 +113,20 @@ struct Active {
 /// the service only executes the frozen work package it receives back.
 pub struct ExternalAuxiliary {
     conversation_id: ConversationId,
-    runtime: OnceLock<Weak<crate::runtime::conversation_runtime::RuntimeInner>>,
-    store: Arc<dyn ConversationStore>,
-    estimator: Arc<dyn crate::context::tokens::TokenEstimator>,
+    runtime: OnceLock<Weak<crate::runtime::driver::RuntimeInner>>,
+    store: Arc<rustx_session::Session>,
+    estimator: Arc<dyn rustx_host::tokens::TokenEstimator>,
     tool_runtime: ConversationToolRuntime,
     executor: AuxiliaryExecutor,
     active: Mutex<BTreeMap<CorrelationId, Active>>,
     generation: std::sync::atomic::AtomicU64,
     delivery: DeliveryOwner,
-    streams: crate::runtime::auxiliary::observer::StreamOwner,
+    streams: rustx_transcript::runtime::auxiliary::observer::StreamOwner,
 }
 pub(crate) struct ExternalAuxiliaryParts {
     pub(crate) conversation_id: ConversationId,
-    pub(crate) store: Arc<dyn ConversationStore>,
-    pub(crate) estimator: Arc<dyn crate::context::tokens::TokenEstimator>,
+    pub(crate) store: Arc<rustx_session::Session>,
+    pub(crate) estimator: Arc<dyn rustx_host::tokens::TokenEstimator>,
     pub(crate) tool_runtime: ConversationToolRuntime,
     pub(crate) executor: AuxiliaryExecutor,
 }
@@ -148,20 +142,15 @@ impl ExternalAuxiliary {
             active: Mutex::new(BTreeMap::new()),
             generation: std::sync::atomic::AtomicU64::new(0),
             delivery: DeliveryOwner::new(),
-            streams: crate::runtime::auxiliary::observer::StreamOwner::default(),
+            streams: rustx_transcript::runtime::auxiliary::observer::StreamOwner::default(),
         })
     }
 
-    pub(crate) fn bind_runtime(
-        &self,
-        inner: &Arc<crate::runtime::conversation_runtime::RuntimeInner>,
-    ) {
+    pub(crate) fn bind_runtime(&self, inner: &Arc<crate::runtime::driver::RuntimeInner>) {
         let _ = self.runtime.set(Weak::clone(&Arc::downgrade(inner)));
     }
 
-    fn runtime(
-        &self,
-    ) -> Result<Arc<crate::runtime::conversation_runtime::RuntimeInner>, ContextError> {
+    fn runtime(&self) -> Result<Arc<crate::runtime::driver::RuntimeInner>, ContextError> {
         self.runtime
             .get()
             .and_then(Weak::upgrade)
@@ -278,6 +267,40 @@ struct Consumer {
     inference_stopped: Arc<std::sync::atomic::AtomicBool>,
     stream: Mutex<Option<(crate::runtime::identity::RequestId, u32, u64)>>,
 }
+impl rustx_host::auxiliary::TextConsumer for Consumer {
+    fn text(&self, request: &crate::runtime::identity::RequestId, mut text: &str) {
+        let mut stream = self.stream.lock().expect("auxiliary attempt");
+        let Some((current, ordinal, frontier)) = stream.as_mut() else {
+            return;
+        };
+        if request != current {
+            return;
+        }
+        while !text.is_empty() {
+            let mut length = text
+                .len()
+                .min(rustx_transcript::runtime::auxiliary::observer::CHUNK_BYTES_MAX);
+            while !text.is_char_boundary(length) {
+                length -= 1;
+            }
+            let (chunk, rest) = text.split_at(length);
+            let start = *frontier;
+            *frontier += length as u64;
+            self.owner.streams.publish(
+                &rustx_transcript::runtime::auxiliary::observer::AuxiliarySegment::Text {
+                    call_id: self.receipt.call_id.clone(),
+                    request_id: request.clone(),
+                    attempt: *ordinal,
+                    start,
+                    end: *frontier,
+                    text: chunk.to_owned(),
+                },
+            );
+            text = rest;
+        }
+    }
+}
+
 impl AuxiliaryConsumer for Consumer {
     fn registered(&self) {
         self.confirmation.send_replace(Some(Ok(())));
@@ -301,43 +324,12 @@ impl AuxiliaryConsumer for Consumer {
         }
         *self.stream.lock().expect("auxiliary attempt") = Some((request.clone(), ordinal, 0));
         self.owner.streams.publish(
-            &crate::runtime::auxiliary::observer::AuxiliarySegment::Reset {
+            &rustx_transcript::runtime::auxiliary::observer::AuxiliarySegment::Reset {
                 call_id: self.receipt.call_id.clone(),
                 request_id: request.clone(),
                 attempt: ordinal,
             },
         );
-    }
-    fn text(&self, request: &crate::runtime::identity::RequestId, mut text: &str) {
-        let mut stream = self.stream.lock().expect("auxiliary attempt");
-        let Some((current, ordinal, frontier)) = stream.as_mut() else {
-            return;
-        };
-        if request != current {
-            return;
-        }
-        while !text.is_empty() {
-            let mut length = text
-                .len()
-                .min(crate::runtime::auxiliary::observer::CHUNK_BYTES_MAX);
-            while !text.is_char_boundary(length) {
-                length -= 1;
-            }
-            let (chunk, rest) = text.split_at(length);
-            let start = *frontier;
-            *frontier += length as u64;
-            self.owner.streams.publish(
-                &crate::runtime::auxiliary::observer::AuxiliarySegment::Text {
-                    call_id: self.receipt.call_id.clone(),
-                    request_id: request.clone(),
-                    attempt: *ordinal,
-                    start,
-                    end: *frontier,
-                    text: chunk.to_owned(),
-                },
-            );
-            text = rest;
-        }
     }
     fn settled(&self, completed: &Result<ConfirmedExecution, ContextError>) {
         let (execution, final_request_id, value) = match completed {
@@ -349,15 +341,13 @@ impl AuxiliaryConsumer for Consumer {
                         }
                     }
                     Ok(AuxiliaryOutput::Text(output)) => match &self.labels {
-                        Some(labels) => {
-                            crate::runtime::auxiliary::classification::accept(&output.text, labels)
-                                .map_or(
-                                    ConsumerResult::Rejected {
-                                        reason: ConsumerFailure::InvalidOutput,
-                                    },
-                                    |label| ConsumerResult::Classification { label },
-                                )
-                        }
+                        Some(labels) => rustx_host::classification::accept(&output.text, labels)
+                            .map_or(
+                                ConsumerResult::Rejected {
+                                    reason: ConsumerFailure::InvalidOutput,
+                                },
+                                |label| ConsumerResult::Classification { label },
+                            ),
                         None => ConsumerResult::Btw {
                             text: output.text.clone(),
                         },
@@ -366,10 +356,10 @@ impl AuxiliaryConsumer for Consumer {
                         reason: ConsumerFailure::InvalidOutput,
                     },
                     Err(error) => ConsumerResult::Rejected {
-                        reason: if error.kind == crate::model::ModelErrorKind::Cancelled {
+                        reason: if error.kind == rustx_model::error::ModelErrorKind::Cancelled {
                             ConsumerFailure::Cancelled
                         } else if error.kind
-                            == crate::model::ModelErrorKind::GenerationBudgetExceeded
+                            == rustx_model::error::ModelErrorKind::GenerationBudgetExceeded
                         {
                             ConsumerFailure::OutputTooLarge
                         } else {
@@ -437,7 +427,7 @@ fn failure(message: impl Into<String>) -> ContextError {
 impl ExternalAuxiliary {
     pub(crate) fn auxiliary_subscribe(
         &self,
-    ) -> Option<crate::runtime::auxiliary::observer::AuxiliarySubscription> {
+    ) -> Option<rustx_transcript::runtime::auxiliary::observer::AuxiliarySubscription> {
         self.streams.subscribe()
     }
     pub(crate) fn classify(
@@ -577,7 +567,7 @@ impl ExternalAuxiliary {
                 Input::Btw(_) => None,
             },
         });
-        let identity = crate::model::auxiliary::AuxiliarySubmissionIdentity {
+        let identity = rustx_model::auxiliary::AuxiliarySubmissionIdentity {
             encoding: 1,
             correlation: AuxiliaryAttribution::new(correlation.as_str())
                 .expect("validated correlation"),
@@ -602,12 +592,12 @@ impl ExternalAuxiliary {
                     );
                     match value.input {
                         ClassificationInput::Text { text } => (
-                            crate::model::SelectedModelInput::default(),
+                            rustx_model::selected_input::SelectedModelInput::default(),
                             AuxiliaryInputEvidence::Temporary,
                             Vec::new(),
                             instruction,
                             text,
-                            crate::model::SelectedInputManifest::default(),
+                            rustx_model::selected_input::SelectedInputManifest::default(),
                         ),
                         ClassificationInput::History { message_id } => {
                             let cut = store
@@ -616,7 +606,7 @@ impl ExternalAuxiliary {
                             let page = store
                                 .compaction_message_page(
                                     &cut,
-                                    crate::context::resources::LedgerFrontier(0),
+                                    rustx_model::context::resources::LedgerFrontier(0),
                                     Some(std::slice::from_ref(&message_id)),
                                     crate::context::resources::ResourceLimits::default(),
                                 )
@@ -627,16 +617,14 @@ impl ExternalAuxiliary {
                                 ));
                             }
                             let question =
-                                crate::runtime::auxiliary::classification::prepare_history(
-                                    &page.rows[0].1,
-                                )?;
+                                rustx_host::classification::prepare_history(&page.rows[0].1)?;
                             (
-                                crate::model::SelectedModelInput::default(),
+                                rustx_model::selected_input::SelectedModelInput::default(),
                                 AuxiliaryInputEvidence::Historical { cut },
                                 vec![message_id],
                                 instruction,
                                 question,
-                                crate::model::SelectedInputManifest::default(),
+                                rustx_model::selected_input::SelectedInputManifest::default(),
                             )
                         }
                     }
@@ -646,12 +634,12 @@ impl ExternalAuxiliary {
                 .prepare_media(&messages, &messages, prepared_scope.cancellation())
                 .await?;
             let (images, _) = engine.materialize_selected_media(&mut messages, &manifest)?;
-            messages.push(crate::model::ModelInputMessage::RequestOnly(
-                crate::model::RequestOnlyModelContext::AuxiliaryQuestion { text: question },
+            messages.push(rustx_model::input::ModelInputMessage::RequestOnly(
+                rustx_model::input::RequestOnlyModelContext::AuxiliaryQuestion { text: question },
             ));
             let request = ModelRequest {
                 prompt_fallback_authorization:
-                    crate::model::types::PromptFallbackAuthorization::default(),
+                    rustx_model::types::PromptFallbackAuthorization::default(),
                 response_schema: None,
                 response_byte_limit: None,
                 images,

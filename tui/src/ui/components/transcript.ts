@@ -1,5 +1,5 @@
 import { codeModeDomain } from '../../../../protocol/app-server/code-mode.ts';
-import type { CodeModeObservation, UserSource } from '../../../../protocol/app-server/v108.ts';
+import type { CodeModeObservation, UserSource } from '../../../../protocol/app-server/v109.ts';
 import { boundarySeats, type InputBoundary } from '../../presentation/input-boundaries.ts';
 import { attemptOwnerKey } from '../../../../protocol/app-server/attempt-identity.ts';
 import { deferredAttemptIdentities, messageDescriptors } from '../../presentation/message-descriptors.ts';
@@ -74,7 +74,7 @@ import type {
   AgentStatusView,
   AnswerSpecification,
   BoundedNames,
-  RuntimeClientOutcome,
+  ViewOutcome,
   RuntimeError,
   ForegroundToolExecution,
 } from "../../protocol/app-server.ts";
@@ -281,7 +281,7 @@ export function renderAttemptOutcome(
 }
 
 function describeOutcome(
-  outcome: Exclude<RuntimeClientOutcome, { type: "completed" }>,
+  outcome: Exclude<ViewOutcome, { type: "completed" }>,
 ): {
   heading: string;
   detail?: string;

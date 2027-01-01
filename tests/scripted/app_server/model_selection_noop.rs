@@ -2,9 +2,9 @@
 
 use super::*;
 use crate::local_runtime::configuration::settings::SourceTarget;
-use crate::model::catalog::ModelRef;
 use crate::model::session::{AuxiliaryModelPolicy, SessionModelConfig};
-use crate::runtime::conversation_runtime::Gate;
+use crate::runtime::driver::Gate;
+use rustx_declarations::model::catalog::ModelRef;
 
 struct NoopStage {
     label: std::cell::Cell<&'static str>,
@@ -66,7 +66,7 @@ async fn fixture() -> Fixture {
     f
 }
 
-async fn published_activation(host: &crate::runtime_client::RuntimeClientHost) {
+async fn published_activation(host: &crate::session_view::ViewHost) {
     host.projection_settled().await;
 }
 
@@ -113,9 +113,7 @@ async fn assert_noop(f: &Fixture, stage: Option<&NoopStage>) {
     let probe = f.manager.probe(&f.id(0).await);
     let preparations = probe.configuration_preparations.load(Ordering::SeqCst);
     let changes = f.manager.configuration_changes();
-    let (reader, _) = host
-        .attach_read_only(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-        .unwrap();
+    let reader = host.attach_read_only().unwrap();
     let subscription = reader.subscribe_view(cursor).unwrap();
 
     mark("no-op model selection");
@@ -125,7 +123,7 @@ async fn assert_noop(f: &Fixture, stage: Option<&NoopStage>) {
     );
     assert!(matches!(
         subscription.try_next(),
-        crate::runtime_client::ViewDelivery::Pending
+        crate::session_view::ViewDelivery::Pending
     ));
     drop(subscription);
     reader.detach();
@@ -213,9 +211,7 @@ async fn identical_explicit_selection_is_inert_during_an_attempt() {
         *work_host.lock().unwrap() = Some(host.clone());
         host.projection_settled().await;
         let baseline = host.checkpoint().unwrap();
-        let (reader, _) = host
-            .attach_read_only(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-            .unwrap();
+        let reader = host.attach_read_only().unwrap();
         let subscription = reader.subscribe_view(baseline.cursor).unwrap();
         let execution = Arc::new(Gate::default());
         let execution_release = execution.arm_scoped();
@@ -228,13 +224,13 @@ async fn identical_explicit_selection_is_inert_during_an_attempt() {
             .unwrap();
         assert!(runtime.has_current_attempt());
         stage.set("native admitted checkpoint");
-        let crate::runtime_client::ViewDelivery::View(event) = subscription.try_next() else {
+        let crate::session_view::ViewDelivery::View(event) = subscription.try_next() else {
             panic!("original admitted attempt publication");
         };
         assert!(event.cursor > baseline.cursor);
         assert_eq!(
             host.checkpoint().unwrap().snapshot.attempt.unwrap().phase,
-            crate::runtime_client::RuntimeClientAttemptPhase::Running
+            crate::session_view::ViewAttemptPhase::Running
         );
         drop(subscription);
         reader.detach();

@@ -769,7 +769,7 @@ opening a Session connection. A direct override requires preparation even in
 Code Mode lookups and All Resources helpers can prepare selected servers on demand.
 
 Without already accepted executable intent, preparation before submission consumes
-none of this budget. Native captures the first submission intent before any
+none of this budget. Native captures the first input command receipt before any
 MCP-dependent load, attach, claim or wait. The deadline is
 `submission_received_at + wait_timeout_seconds`. The whole selected batch shares
 it, including remaining queueing,
@@ -1289,7 +1289,7 @@ generation carries and its retained binding are committed together, all or
 nothing, and the configuration generation advances, while the current resolved
 invocations, their provider adapters and the capability snapshot are retained
 verbatim. From that commit, `session/models` advertises the published catalog
-and `session/setModel` (and Runtime Client `model_catalog`/`model_set`) resolve
+and `session/setModel` (and session view `model_catalog`/`model_set`) resolve
 against exactly that catalog, never unpublished sources. An admitted Attempt
 keeps the snapshot and registry it froze. A failed or overtaken generation never
 publishes, so the last good catalog remains the authority; a catalog the source
@@ -1404,7 +1404,7 @@ current model explicitly is a durable intent change, even if its invocation is
 identical. Clients submit the complete selection and let the native owner decide.
 
 Durable local Session runtimes reject runtime-only `model_set` calls, including
-Runtime Client host, attachment and request-dispatch controls. Only the native
+session view host, attachment and request-dispatch controls. Only the native
 Session owner may commit their settings, retained binding and runtime authority.
 Standalone Conversation runtimes retain their in-memory control operation.
 An invocation that happens to resolve alike still visits the durable owner: making
@@ -1696,8 +1696,7 @@ Providers or default selections supplied by another scope do not require repair.
 Session, Session Node, Conversation and Tool Execution identities are typed
 `ses_`, `node_`, `conv_`, and `exec_` prefixed UUIDv7 values. They are validated at
 public and durable boundaries. Publication and graph order use explicit ordinals
-and timestamps, never UUID lexical order. Attempt and interaction ordinals remain
-where they have actual ordinal semantics.
+and timestamps, never UUID lexical order. The attempt ordinal determines attempt order.
 
 Allocation checks native identity registries and filesystem absence and retains
 no-overwrite creation. Deterministically injected collisions retry within bounded
@@ -1757,7 +1756,7 @@ both clients require the current version.
 CFG3 intentionally replaces the previous development configuration and durable
 formats. There are no compatibility readers, aliases, trust commands, migration
 shims or persisted-effective-config fallbacks. Old split configuration files are
-not read. The durable store requires [Session format 4](durable-sessions.md). The catalog remains versionless. Author the
+not read. The durable store requires [Session format 5](durable-sessions.md). The catalog remains versionless. Author the
 current layout explicitly; retain old development data separately if needed.
 
 ## Child authority across activation boundaries

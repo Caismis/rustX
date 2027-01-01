@@ -17,7 +17,7 @@ pub(super) struct McpClientHandler {
     info: ClientConfig,
     pub(super) progress: Arc<McpProgressRouter>,
     tool_list_changed: Arc<std::sync::OnceLock<ToolListChangedSink>>,
-    pub(super) resource_list_changed: crate::runtime::CancellationSignal,
+    pub(super) resource_list_changed: rustx_transcript::runtime::cancellation::CancellationSignal,
 }
 
 impl McpClientHandler {
@@ -30,7 +30,8 @@ impl McpClientHandler {
             .with_protocol_version(legacy_handshake_version()),
             progress: Arc::new(McpProgressRouter::default()),
             tool_list_changed: Arc::new(std::sync::OnceLock::new()),
-            resource_list_changed: crate::runtime::CancellationSignal::new(),
+            resource_list_changed: rustx_transcript::runtime::cancellation::CancellationSignal::new(
+            ),
         }
     }
 

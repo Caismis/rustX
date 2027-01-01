@@ -1,6 +1,6 @@
 use super::*;
-use crate::message::content::UploadedFileRef;
 use crate::runtime::subagent::MAX_GUIDANCE_BYTES;
+use rustx_transcript::message::content::UploadedFileRef;
 
 const FILE_COUNT: usize = 32;
 
@@ -33,7 +33,7 @@ async fn reject_without_effects(plane: &TestPlane, agent: &AgentId) {
         &[],
         AgentActivationOrigin::ClientControl,
         crate::runtime::subagent::ActivationPermissions::new(
-            crate::runtime::types::ApprovalMode::FullAccess,
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
             &std::collections::BTreeMap::new(),
         ),
         CancellationSignal::new(),
@@ -67,7 +67,7 @@ async fn active_guidance_preserves_text_budget_and_accepts_many_files() {
         &files,
         AgentActivationOrigin::ClientControl,
         crate::runtime::subagent::ActivationPermissions::new(
-            crate::runtime::types::ApprovalMode::FullAccess,
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
             &std::collections::BTreeMap::new(),
         ),
         CancellationSignal::new(),
@@ -133,7 +133,7 @@ async fn inactive_activation_preserves_text_budget_and_accepts_many_files() {
         &files,
         AgentActivationOrigin::ClientControl,
         crate::runtime::subagent::ActivationPermissions::new(
-            crate::runtime::types::ApprovalMode::FullAccess,
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
             &std::collections::BTreeMap::new(),
         ),
         CancellationSignal::new(),

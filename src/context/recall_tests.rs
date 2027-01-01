@@ -2,24 +2,24 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use rustx_durable::history::{
+use rustx_declarations::capabilities::selection::SourceExposure;
+use rustx_identity::{CheckpointId, ConversationId, MessageId};
+use rustx_session::history::{
     CompactionRetirement, ConversationHistoryScope, LineageSegment, RetiredPartition,
 };
-use rustx_types::capabilities::selection::SourceExposure;
-use rustx_types::runtime::identity::{CheckpointId, ConversationId, MessageId};
 
 use super::{
     ExtractedTermKind, MAX_PRECHECK_POINTERS, MAX_PRECHECK_TERMS, POINTER_SNIPPET_CHARS,
     POINTER_TOKEN_BUDGET, PRECHECK_BUDGET_MS, PrecheckSkipReason, RARE_MAX_MESSAGES,
     evaluate_precheck, extract_precheck_query,
 };
-use crate::context::tokens::bytes_to_tokens;
-use crate::runtime::CancellationSignal;
 use crate::runtime::recall::{
     ConversationSearchBackend, ConversationSearchBackendError, IndexRevision, PrecheckCandidateRow,
     PrecheckTermLookup, PrecheckTermMatch, PrecheckTermsRequest, ScopedConversationSearchPage,
     ScopedConversationSearchRequest, SearchCatchUpBudget, SearchCatchUpReport, SearchMessageRole,
 };
+use rustx_session::context_resources::bytes_to_tokens;
+use rustx_transcript::runtime::cancellation::CancellationSignal;
 
 fn conv_id() -> ConversationId {
     ConversationId::new("conv_01950000-0000-7000-8000-000000000001")
@@ -874,29 +874,29 @@ mod replay_benchmark {
     use std::time::{Duration, Instant};
 
     use chrono::{TimeZone, Utc};
-    use rustx_durable::history::{
+    use rustx_declarations::capabilities::selection::SourceExposure;
+    use rustx_identity::{CheckpointId, MessageId};
+    use rustx_session::Session;
+    use rustx_session::history::{
         CompactionRetirement, ConversationHistoryScope, RetiredPartition,
     };
-    use rustx_durable::{CanonicalStore, SqliteConversationStore};
-    use rustx_types::capabilities::selection::SourceExposure;
-    use rustx_types::message::content::TextBlock;
-    use rustx_types::message::types::{
+    use rustx_transcript::message::content::TextBlock;
+    use rustx_transcript::message::types::{
         AssistantContentBlock, AssistantMessageBlock, InboundKind, MessageBlock, UserContentBlock,
         UserMessageBlock, UserSource,
     };
-    use rustx_types::runtime::identity::{CheckpointId, MessageId};
     use tempfile::TempDir;
 
     use crate::context::recall::{
         POINTER_TOKEN_BUDGET, PRECHECK_BUDGET_MS, PrecheckSkipReason, evaluate_precheck,
     };
-    use crate::context::tokens::bytes_to_tokens;
     use crate::local_runtime::configuration::SessionConfigInput;
     use crate::local_runtime::search::{CatchUpBudget, CatchUpStatus, SessionSearchBackend};
     use crate::local_runtime::session::{LineageSide, SessionPersistentState, SessionSnapshot};
     use crate::local_runtime::session_controller::SessionController;
-    use crate::observation::content::CanonicalContentLocator;
-    use crate::runtime::CancellationSignal;
+    use rustx_observation::content::CanonicalContentLocator;
+    use rustx_session::context_resources::bytes_to_tokens;
+    use rustx_transcript::runtime::cancellation::CancellationSignal;
 
     struct Corpus {
         root: TempDir,
@@ -991,8 +991,7 @@ mod replay_benchmark {
             .session;
         let main_conv_id = session.active_conversation_id.clone();
         let db_path = controller.catalog.lock().await.database_path(&session.id);
-        let main_store =
-            SqliteConversationStore::open(main_conv_id.clone(), &db_path).expect("open main store");
+        let main_store = Session::open(main_conv_id.clone(), &db_path).expect("open main store");
 
         let base_ts = 1_700_000_000_000_i64;
         let mut messages = Vec::with_capacity(200);
@@ -1118,29 +1117,19 @@ mod replay_benchmark {
             .await
             .expect("boundary result")
             .expect("boundary");
-        let boundary_msg = controller
-            .resolve_boundary(
+        let sibling_session = controller
+            .branch_at(
                 &session.id,
-                Some(&boundary.node_id),
+                &boundary.node_id,
                 boundary.surface_revision,
                 &boundary.boundary,
                 LineageSide::Before,
             )
             .await
-            .expect("resolve boundary");
-        let sibling_session = controller
-            .branch_session_node(
-                &session.id,
-                &boundary.node_id,
-                boundary.surface_revision,
-                &boundary_msg,
-            )
-            .await
             .expect("branch sibling")
             .session;
-        let sibling_store =
-            SqliteConversationStore::open(sibling_session.active_conversation_id.clone(), &db_path)
-                .expect("open sibling store");
+        let sibling_store = Session::open(sibling_session.active_conversation_id.clone(), &db_path)
+            .expect("open sibling store");
         sibling_store
             .append_canonical(&assistant(
                 "msg-sibling-only",
@@ -1595,8 +1584,7 @@ mod replay_benchmark {
             let conv_id = writer_sessions[idx].active_conversation_id.clone();
             let db_path = writer_paths[idx].clone();
             workers.push(thread::spawn(move || {
-                let store =
-                    SqliteConversationStore::open(conv_id.clone(), &db_path).expect("writer store");
+                let store = Session::open(conv_id.clone(), &db_path).expect("writer store");
                 let mut seq = 0_usize;
                 while !stop_flag.load(Ordering::Relaxed) {
                     let msg_id = format!("writer-{idx}-{seq}");

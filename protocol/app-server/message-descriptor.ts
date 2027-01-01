@@ -1,7 +1,7 @@
-import type { RuntimeClientMessageDescriptor } from './v108.ts';
+import type { ViewMessageDescriptor } from './v109.ts';
 
 /** A Source-created descriptor carries positive process facts independently of its deferred body. */
-export function messageDescriptor(value: unknown): RuntimeClientMessageDescriptor | undefined {
+export function messageDescriptor(value: unknown): ViewMessageDescriptor | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return;
   const item = value as Record<string,unknown>, locator = item.locator;
   if (!locator || typeof locator !== 'object' || Array.isArray(locator)) return;
@@ -12,5 +12,5 @@ export function messageDescriptor(value: unknown): RuntimeClientMessageDescripto
     || typeof item.block_count !== 'string' || typeof item.tool_call_count !== 'string'
     || !Array.isArray(item.tool_calls) || item.tool_calls.length > 32
     || !Array.isArray(item.content) || !Array.isArray(item.collections)) return;
-  return item as unknown as RuntimeClientMessageDescriptor;
+  return item as unknown as ViewMessageDescriptor;
 }

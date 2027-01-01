@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
-#[schemars(rename = "RuntimeClientSessionDeletePreview")]
+#[schemars(rename = "ViewSessionDeletePreview")]
 pub struct SessionDeletePreview {
     pub session_id: SessionId,
     /// Display name, truncated to at most 256 Unicode scalar values.
@@ -25,7 +25,7 @@ pub struct SessionDeletePreview {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
-#[schemars(rename = "RuntimeClientSessionDeletionBlocker")]
+#[schemars(rename = "ViewSessionDeletionBlocker")]
 pub enum SessionDeletionBlocker {
     ResourceConflict,
     InvalidOwnership,
@@ -35,7 +35,7 @@ pub enum SessionDeletionBlocker {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
-#[schemars(rename = "RuntimeClientSessionDeletionResult")]
+#[schemars(rename = "ViewSessionDeletionResult")]
 pub enum SessionDeletionResult {
     Preview {
         preview: SessionDeletePreview,

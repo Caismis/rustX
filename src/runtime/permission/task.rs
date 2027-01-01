@@ -5,7 +5,7 @@ use serde::Serialize;
 pub enum PermissionTaskEvidence {
     /// Canonical input retains its source. Delegation never grants Human authority.
     CanonicalInput {
-        message: crate::message::UserMessageBlock,
+        message: rustx_transcript::message::types::UserMessageBlock,
     },
     /// The admitted scheduler Claim is the execution authority of this task.
     ScheduledClaim { claim: serde_json::Value },
@@ -20,21 +20,23 @@ impl PermissionTaskEvidence {
     }
 
     pub(crate) fn select(
-        messages: &[crate::message::MessageBlock],
+        messages: &[rustx_transcript::message::types::MessageBlock],
         has_task: bool,
         verified_fleet: impl Fn(
             &crate::runtime::identity::MessageId,
-        ) -> Result<bool, crate::durable::ConversationStoreError>,
-    ) -> Result<Option<Self>, crate::durable::ConversationStoreError> {
+        ) -> Result<bool, rustx_session::StoreError>,
+    ) -> Result<Option<Self>, rustx_session::StoreError> {
         Ok(
-            crate::durable::recovery_frontier::batch_task(messages, has_task, verified_fleet)?
+            rustx_session::work::batch_task(messages, has_task, verified_fleet)?
                 .cloned()
                 .map(|message| Self::CanonicalInput { message }),
         )
     }
 
     #[cfg(test)]
-    pub(crate) fn canonical(message: &crate::message::MessageBlock) -> Option<Self> {
+    pub(crate) fn canonical(
+        message: &rustx_transcript::message::types::MessageBlock,
+    ) -> Option<Self> {
         Self::select(std::slice::from_ref(message), false, |_| Ok(false)).unwrap()
     }
 }
@@ -42,31 +44,46 @@ impl PermissionTaskEvidence {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::message::{InboundKind, MessageBlock, UserMessageBlock, UserSource};
     use crate::runtime::identity::{AgentId, MessageId};
+    use rustx_transcript::message::types::{
+        InboundKind, MessageBlock, UserMessageBlock, UserSource,
+    };
 
     #[test]
     fn fleet_task_skips_unverified_copies_and_keeps_an_existing_task() {
-        let post = |id: &str| {
+        let input = |id: &str, source| {
             MessageBlock::User(UserMessageBlock {
                 id: MessageId::new(id),
-                source: UserSource::Fleet,
+                source,
                 kind: InboundKind::Message,
                 timestamp: None,
                 content: Vec::new(),
             })
         };
-        let messages = [post("copy"), post("first"), post("last")];
+        let messages = ["copy", "first", "last"].map(|id| input(id, UserSource::Fleet));
         let verified = |id: &MessageId| Ok(id.as_str() != "copy");
         let winner = PermissionTaskEvidence::select(&messages, false, verified)
             .unwrap()
             .unwrap();
         assert_eq!(winner.message_id(), Some(&MessageId::new("first")));
+        let unexpected = |_: &MessageId| panic!("superseded Fleet post was queried");
         assert!(
-            PermissionTaskEvidence::select(&messages, true, verified)
+            PermissionTaskEvidence::select(&messages, true, unexpected)
                 .unwrap()
                 .is_none()
         );
+        let batch = [
+            input("delegation", UserSource::Fleet),
+            input("earlier", UserSource::Human),
+            input("latest", UserSource::Human),
+            input("copy", UserSource::Fleet),
+        ];
+        for held in [false, true] {
+            let winner = PermissionTaskEvidence::select(&batch, held, unexpected)
+                .unwrap()
+                .unwrap();
+            assert_eq!(winner.message_id(), Some(&MessageId::new("latest")));
+        }
     }
 
     #[test]

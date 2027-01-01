@@ -11,14 +11,14 @@ use super::artifacts;
 use super::catalog_commit::CatalogWriteFault;
 use super::observation;
 use super::uploads;
-use crate::durable::CanonicalStore;
-use crate::durable::LineageSeed;
-use crate::durable::SqliteConversationStore;
+
 use crate::runtime::identity::ConversationId;
 use crate::runtime::identity::SessionId;
 use crate::runtime::identity::SessionNodeId;
 use chrono::Utc;
-use std::collections::{BTreeMap, BTreeSet};
+use rustx_session::LineageSeed;
+use rustx_session::Session;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
@@ -71,8 +71,12 @@ impl SessionCatalog {
     ) -> Result<Self, SessionError> {
         #[cfg(test)]
         {
-            super::super::static_effects::observe(super::super::static_effects::Effect::Session);
-            super::super::static_effects::observe(super::super::static_effects::Effect::State);
+            rustx_transcript::static_effects::observe(
+                rustx_transcript::static_effects::Effect::Session,
+            );
+            rustx_transcript::static_effects::observe(
+                rustx_transcript::static_effects::Effect::State,
+            );
         }
         let product =
             crate::runtime::local_storage::ProductRoot::create(runtime_root).map_err(|error| {
@@ -124,8 +128,8 @@ impl SessionCatalog {
             &database_path,
             &allocation,
             &conversation_id,
-            &LineageSeed::history(Vec::new()),
-            None,
+            LineageSeed::history(Vec::new()),
+            super::lineage::LineageFiles::default(),
         )?;
         let now = Utc::now();
         let node = SessionNode {
@@ -139,8 +143,7 @@ impl SessionCatalog {
             conversation_id,
             origin: SessionNodeOrigin::New,
         };
-        let mut nodes = BTreeMap::new();
-        nodes.insert(node_id.clone(), node);
+
         let mut sessions = imbl::OrdMap::new();
         sessions.insert(
             session_id.clone(),
@@ -156,16 +159,15 @@ impl SessionCatalog {
                 created_at: now,
                 last_prompt_at: None,
                 updated_at: now,
-                active_node: node_id,
-                nodes,
+                tree: crate::local_runtime::session::tree::SessionTree::new(node),
                 state: state.clone(),
                 settings_revision: 0,
             },
         );
         let document = CatalogDocument {
             spawns: BTreeMap::new(),
+            forks: imbl::OrdMap::new(),
             retired: RetiredIdentities::default(),
-            private_sessions: BTreeSet::new(),
             deletions: BTreeMap::new(),
             generation: 0,
             next_session_ordinal: 2,
@@ -183,7 +185,7 @@ impl SessionCatalog {
             node_observation_index: Arc::new(observation::node_index(&document)),
             live_index,
             document,
-            published: None,
+            publication: Arc::default(),
             lifecycle: None,
             #[cfg(test)]
             write_fault: Arc::new(Mutex::new(None)),
@@ -196,10 +198,7 @@ impl SessionCatalog {
     }
 
     #[cfg(test)]
-    pub(crate) fn gate_catalog_file_sync(
-        &mut self,
-        gate: Arc<crate::runtime::conversation_runtime::Gate>,
-    ) {
+    pub(crate) fn gate_catalog_file_sync(&mut self, gate: Arc<crate::runtime::driver::Gate>) {
         self.write_gate = Some(gate);
     }
 
@@ -232,8 +231,9 @@ impl SessionCatalog {
         if self.document.retired.nodes.contains(node)
             || self.document.retired.conversations.contains(conversation)
             || self.document.sessions.values().any(|session| {
-                session.nodes.contains_key(node)
+                session.tree.nodes.contains_key(node)
                     || session
+                        .tree
                         .nodes
                         .values()
                         .any(|existing| &existing.conversation_id == conversation)
@@ -303,7 +303,15 @@ impl SessionCatalog {
         settings: &SessionPersistentState,
         id: &SessionId,
     ) -> Result<super::PreparedLineage, SessionError> {
-        if self.schedule_target_retired(id) || self.document.private_sessions.contains(id) {
+        if self.schedule_target_retired(id)
+            || self
+                .fork_marker(id)
+                .try_exists()
+                .map_err(|e| SessionError::Io {
+                    path: self.fork_marker(id),
+                    detail: e.to_string(),
+                })?
+        {
             return Err(SessionError::Catalog {
                 detail: format!("scheduled Session {id} is unavailable"),
             });
@@ -346,7 +354,6 @@ impl SessionCatalog {
                 && self
                     .validate_new_session_identity(&session_id, &node_id, &conversation_id)
                     .is_ok()
-                && !self.document.private_sessions.contains(&session_id)
                 && !self.root.join(session_id.as_str()).exists()
             {
                 let reservation = self.product.reserve_conversation(&conversation_id);
@@ -416,9 +423,6 @@ pub(super) fn create_fork_allocation(
     product: &crate::runtime::local_storage::ProductRoot,
     path: &Path,
     allocation: &Path,
-    conversation_id: &ConversationId,
-    parent: &crate::durable::reading::LineageReadCut,
-    retained: usize,
 ) -> Result<(), SessionError> {
     product.confined(path).map_err(|error| SessionError::Io {
         path: path.to_path_buf(),
@@ -443,8 +447,7 @@ pub(super) fn create_fork_allocation(
             detail: "deterministic Conversation initialization fault".to_owned(),
         });
     }
-    SqliteConversationStore::create_fork(path, conversation_id, parent, retained as u64)
-        .map_err(SessionError::Store)
+    Ok(())
 }
 
 pub(super) fn initialize_database(
@@ -452,8 +455,8 @@ pub(super) fn initialize_database(
     path: &Path,
     allocation: &Path,
     conversation_id: &ConversationId,
-    seed: &LineageSeed,
-    source_artifacts: Option<&crate::tools::artifacts::ArtifactStore>,
+    seed: LineageSeed,
+    files: super::lineage::LineageFiles<'_>,
 ) -> Result<(), SessionError> {
     product.confined(path).map_err(|error| SessionError::Io {
         path: path.to_path_buf(),
@@ -479,8 +482,11 @@ pub(super) fn initialize_database(
             detail: "deterministic Conversation initialization fault".to_owned(),
         });
     }
-    let access = crate::runtime::local_storage::ConversationAccess::existing(product, allocation)
-        .map_err(|error| SessionError::Io {
+    let access = crate::runtime::local_storage::ConversationAccess::lock_allocation(
+        product,
+        allocation.to_path_buf(),
+    )
+    .map_err(|error| SessionError::Io {
         path: allocation.to_path_buf(),
         detail: error.to_string(),
     })?;
@@ -493,18 +499,21 @@ pub(super) fn initialize_database(
             path: artifacts.clone(),
             detail: error.to_string(),
         })?;
-    let materialized = source_artifacts
-        .map(|source| {
-            artifacts::materialize(source, conversation_id, &artifacts, access.clone(), seed)
-        })
-        .transpose()?;
-    let seed = materialized.as_ref().unwrap_or(seed);
+    let seed = match files.artifacts {
+        Some(source) => {
+            artifacts::materialize(source, conversation_id, &artifacts, access.clone(), &seed)?
+        }
+        None => seed,
+    };
+    #[cfg(any(test, feature = "test-support"))]
+    if !seed.canonical().is_empty() {
+        crate::runtime::process_death::reach("after:materialize_session_files");
+    }
     crate::runtime::local_storage::logical_operations::record_sqlite_store_open_request();
-    let store = SqliteConversationStore::open(conversation_id.clone(), path)
-        .map_err(SessionError::Store)?;
+    let store = Session::open(conversation_id.clone(), path).map_err(SessionError::Store)?;
     store
         .with_lifecycle(access)
-        .initialize_lineage(seed)
+        .initialize_lineage_with_editor(seed, files.editor)
         .map_err(SessionError::Store)
 }
 
@@ -513,7 +522,8 @@ impl SessionCatalog {
         &self,
         prepared: &super::PreparedLineage,
     ) -> Result<(), SessionError> {
-        self.discard_private_session_id(&prepared.session_id)
+        self.discard_private_session_id(&prepared.session_id)?;
+        prepared.finish_copy()
     }
     pub(crate) fn discard_prepared_node(
         &self,
@@ -527,6 +537,7 @@ impl SessionCatalog {
                 session_id: prepared.session_id.clone(),
             })?;
         if session
+            .tree
             .nodes
             .values()
             .any(|n| n.conversation_id == prepared.conversation_id)
@@ -541,11 +552,8 @@ impl SessionCatalog {
             .map_err(|error| SessionError::Catalog {
                 detail: error.to_string(),
             })?;
-        crate::durable::SqliteConversationStore::retire_unowned_conversation(
-            &database,
-            &prepared.conversation_id,
-        )
-        .map_err(SessionError::Store)?;
+        rustx_session::Session::retire_unowned_conversation(&database, &prepared.conversation_id)
+            .map_err(SessionError::Store)?;
         let directory = self
             .product
             .confined(&prepared.allocation_path)
@@ -593,31 +601,5 @@ impl SessionCatalog {
             .map_err(|e| SessionError::Catalog {
                 detail: e.to_string(),
             })
-    }
-}
-
-impl SessionCatalog {
-    pub(crate) fn claim_private_session(&mut self, id: &SessionId) -> Result<(), SessionError> {
-        let mut next = self.document.clone();
-        if !next.private_sessions.insert(id.clone()) {
-            return Err(SessionError::Catalog {
-                detail: "private Session is already allocated".into(),
-            });
-        }
-        self.commit(next)
-    }
-
-    pub(crate) fn finish_private_session(&mut self, id: &SessionId) -> Result<(), SessionError> {
-        let mut next = self.document.clone();
-        next.private_sessions.remove(id);
-        self.commit(next)
-    }
-
-    pub(crate) fn recover_private_sessions(&mut self) -> Result<(), SessionError> {
-        for id in self.document.private_sessions.clone() {
-            self.discard_private_session_id(&id)?;
-            self.finish_private_session(&id)?;
-        }
-        Ok(())
     }
 }

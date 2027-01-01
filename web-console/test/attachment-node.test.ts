@@ -1,6 +1,6 @@
 import{traceReceipt}from'./fixture';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { MethodResult } from '../../protocol/app-server/v108';
+import type { MethodResult } from '../../protocol/app-server/v109';
 import { OutcomeUncertain, RpcFailure } from '../src/client/errors';
 import { checkpoint, Server, snapshot } from './fixture';
 import { traceRecord, requestDetail } from './trace-fixture';
@@ -41,8 +41,8 @@ it('a transmitted Attach establishes its exact bounded observation after Shell n
   expect(subscribe.params).toEqual({ target: s.target('A'), after_cursor: checkpoint.cursor });
   expect(checkpoint.snapshot.conversation_id).toBe('conversation-left');
   expect(s.client.isAttachmentControlCurrent('A', s.client.getSnapshot().views.A.attachmentObservation)).toBe(false);
-  await expect(s.client.send('A', 'held subscription cannot admit input')).rejects.toThrow('revoked');
-  expect(s.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(0);
+  await s.client.send('A', 'send independently of observation');
+  expect(s.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(1);
   s.reply(subscribe); await open;
   const view = s.client.getSnapshot().views.A;
   expect(view.observationState).toBe('following');
@@ -280,6 +280,22 @@ it('a transmitted control keeps its correlated acknowledgement after Release', a
   s.reply(request); await expect(sent).resolves.toMatchObject({ type: 'turn_input_accepted', turnId: 'attempt-A', disposition: 'started' });
   s.reply(await s.waitFor('session/detach', 1)); await release;
   expect(s.claims()).toHaveLength(0); expect(s.client.getSnapshot().uncertain).toHaveLength(0);
+});
+
+it('a busy switch keeps the live source and restores controls from a fresh subscription', async () => {
+  const s = await setup(); await s.client.attach('A', 'left');
+  const before = s.client.getSnapshot().views.A;
+  s.handlers.set('session/switchNode', () => {
+    throw new RpcFailure({ code: -32000, message: 'Thread is busy', data: { kind: 'invalid_state' } });
+  });
+  await expect(s.client.switchNode('A', 'right')).rejects.toThrow('Thread is busy');
+  const after = s.client.getSnapshot().views.A;
+  expect(after.nodeId).toBe('left');
+  expect(after.target).toEqual(before.target);
+  expect(s.client.isAttachmentObservationCurrent('A', before.attachmentObservation)).toBe(false);
+  expect(s.client.isAttachmentControlCurrent('A', after.attachmentObservation)).toBe(true);
+  expect(requests(s).map(row => row.method)).toEqual(['thread/resume', 'session/switchNode']);
+  expect(s.requests.filter(row => row.request.method === 'session/subscribe')).toHaveLength(2);
 });
 
 it.each(['before-transition', 'after-unload'] as const)('switch failure preserves cleanup evidence and requires explicit recovery: %s', async phase => {
@@ -543,18 +559,18 @@ it('equivalent Open joins observation resynchronization without reviving revoked
   expect(s.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(0);
 });
 
-it('a lost initial subscription receipt cannot enable input from its retained checkpoint', async () => {
+it('a lost subscription cannot cause a direct Send to replay', async () => {
   const s = await setup(); s.held.add('session/subscribe');
   const opening = s.client.attach('A', 'left');
   await s.waitFor('session/subscribe', 1);
   const proof = s.client.getSnapshot().views.A.attachmentObservation;
   expect(s.client.getSnapshot().views.A.checkpoint).toBeDefined();
   expect(s.client.isAttachmentControlCurrent('A', proof)).toBe(false);
-  await expect(s.client.send('A', 'unconfirmed subscription input')).rejects.toThrow('revoked');
+  await s.client.send('A', 'send before subscription receipt');
   s.socket.close(); await opening;
   expect(s.client.isAttachmentControlCurrent('A', proof)).toBe(false);
   await expect(s.client.send('A', 'disconnected input')).rejects.toThrow();
-  expect(s.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(0);
+  expect(s.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(1);
   expect(s.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(1);
   expect(s.requests.filter(row => row.request.method === 'session/subscribe')).toHaveLength(1);
 });

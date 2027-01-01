@@ -7,7 +7,7 @@ import { startDogfood } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
 import { connectRemote, connectionAction, returnHome } from './shell-actions';
 import { wireProbe } from './wire-probe';
-import { sameTarget } from '../../../protocol/app-server/attachment-identity';
+import { inputTarget, sameTarget } from '../../../protocol/app-server/attachment-identity';
 
 for (const width of [1440, 390]) for (const origin of ['session', 'workflows'] as const) test(`selecting cold MCP B from ${origin} at ${width}px admits only B's explicit first Send before Attach`, async ({ page }) => {
   const fixture = await startDogfood('mcp_startup');
@@ -38,6 +38,8 @@ for (const width of [1440, 390]) for (const origin of ['session', 'workflows'] a
     }, 'session_history')).window.page.entries;
     const sourceHistory = await readSourceHistory();
     const editor = page.getByRole('textbox', { name: 'Message', exact: true });
+    await expect.poll(() => wire.responses.some(row => row.method === 'session/subscribe' && sameTarget(row.result?.target, sourceTarget))).toBe(true);
+    await expect(page.locator('#session-view')).toHaveAttribute('data-shell-route', 'session');
     await expect(editor).toBeEnabled();
     await editor.fill('This unsent draft belongs to A');
     await page.getByLabel('Attach files').setInputFiles({ name: 'A-owned.txt', mimeType: 'text/plain', buffer: Buffer.from('A ownership') });
@@ -59,8 +61,8 @@ for (const width of [1440, 390]) for (const origin of ['session', 'workflows'] a
     await expect(page.locator('main')).not.toHaveAttribute('inert');
     await expect(editor).toBeEnabled(); await expect(editor).toHaveValue('');
     await expect(page.getByText('A-owned.txt', { exact: true })).toHaveCount(0);
-    expect(wire.requests.filter(row => row.method === 'session/submissionIntent')).toHaveLength(0);
     expect(wire.requests.filter(row => row.method === 'turn/start')).toHaveLength(0);
+
     expect((await fixture.control('requests')).requests).toHaveLength(0);
     expect(await readSourceHistory()).toEqual(sourceHistory);
     expect(wire.requests.filter(row => ['turn/interrupt', 'session/switchNode'].includes(row.method))).toEqual([]);
@@ -70,8 +72,8 @@ for (const width of [1440, 390]) for (const origin of ['session', 'workflows'] a
     await page.getByLabel('Attach files').setInputFiles({ name: 'B-owned.txt', mimeType: 'text/plain', buffer: Buffer.from('B ownership') });
     expect(wire.requests.filter(row => row.method === 'session/uploadPrepare')).toHaveLength(1);
     await page.getByRole('button', { name: 'Send', exact: true }).click();
-    await expect.poll(() => wire.responses.filter(row => row.method === 'session/submissionIntent').length).toBe(1);
-    expect(wire.requests.find(row => row.method === 'session/submissionIntent')!.params).toEqual({ session_id: target.id, node_id: target.active_node });
+    await expect(page.locator('[data-first-submission]')).toBeVisible();
+
     const resumed = wire.responses.filter(row => row.method === 'thread/resume').map(row => row.result.target);
     expect(resumed.map(owner => owner.conversation_id)).toEqual(origin === 'workflows'
       ? [source.active_conversation_id, source.active_conversation_id] : [source.active_conversation_id]);
@@ -102,7 +104,7 @@ for (const width of [1440, 390]) for (const origin of ['session', 'workflows'] a
     await expect(editor).toBeEditable();
     await editor.fill('B remains usable after its first native acceptance');
     expect((await fixture.control('requests')).requests).toHaveLength(1);
-    expect(wire.requests.filter(row => row.method === 'session/submissionIntent')).toHaveLength(1);
+    expect(wire.requests.filter(row => row.method === 'turn/start')).toHaveLength(1);
     passed = true;
   } finally {
     cancellation.abort(new Error('Browser test settled'));
@@ -164,7 +166,7 @@ for (const sendDuringRecovery of [false, true]) test(sendDuringRecovery
       wire.responses.find(row => row.method === 'initialize')!.result.authority_id,
       wire.responses.find(row => row.method === 'initialize')!.result.authority_id,
     ]);
-    expect(wire.requests.filter(row => row.method === 'session/submissionIntent' || row.method.startsWith('turn/'))).toEqual([]);
+    expect(wire.requests.filter(row => row.method === 'turn/start' || row.method.startsWith('turn/'))).toEqual([]);
     expect((await fixture.control('requests')).requests).toEqual([]);
     await expect(page.locator('#session-view')).toHaveAttribute('data-shell-route', 'session-draft');
     await expect(editor).toBeEditable();
@@ -172,8 +174,8 @@ for (const sendDuringRecovery of [false, true]) test(sendDuringRecovery
     await expect(page.getByText('B-local.txt', { exact: true })).toBeVisible();
     if (sendDuringRecovery) {
       await page.getByRole('button', { name: 'Send', exact: true }).click();
-      await expect.poll(() => wire.responses.filter(row => row.method === 'session/submissionIntent').length).toBe(1);
-      expect(wire.requests.find(row => row.method === 'session/submissionIntent')!.params).toEqual({ session_id: target.id, node_id: target.active_node });
+      await expect(page.locator('[data-first-submission]')).toBeVisible();
+
       expect(wire.requests.filter(row => row.method === 'turn/start' || row.method === 'session/uploadPrepare')).toEqual([]);
       expect((await fixture.control('requests')).requests).toEqual([]);
     }
@@ -189,7 +191,7 @@ for (const sendDuringRecovery of [false, true]) test(sendDuringRecovery
       expect(JSON.stringify(provider[0].body)).toContain(text);
       expect(provider[0].body.tools.map((tool: { function: { name: string } }) => tool.function.name).sort()).toEqual(rootToolNames);
       const inputs = wire.requests.filter(row => row.method === 'turn/start');
-      expect(inputs).toHaveLength(1); expect(inputs[0].params.target).toEqual(targetClaim);
+      expect(inputs).toHaveLength(1); expect(inputs[0].params.target).toEqual(inputTarget(targetClaim));
       const uploads = wire.requests.filter(row => row.method === 'session/uploadPrepare');
       expect(uploads).toHaveLength(1); expect(uploads[0].params).toMatchObject({ target: targetClaim, files: [{ name: 'B-local.txt' }] });
       await fixture.release('startup-request');
@@ -205,7 +207,7 @@ for (const sendDuringRecovery of [false, true]) test(sendDuringRecovery
     await expect(editor).toHaveValue(sendDuringRecovery ? '' : text);
     expect(wire.requests.slice(reconnectRequests).filter(row => row.method === 'thread/resume').map(row => row.params.threadId)).toEqual([target.active_conversation_id]);
     expect(wire.requests.filter(row => ['turn/steer', 'turn/interrupt'].includes(row.method))).toEqual([]);
-    for (const method of ['session/submissionIntent', 'turn/start']) expect(wire.requests.filter(row => row.method === method)).toHaveLength(sendDuringRecovery ? 1 : 0);
+    for (const method of ['turn/start']) expect(wire.requests.filter(row => row.method === method)).toHaveLength(sendDuringRecovery ? 1 : 0);
     expect((await fixture.control('requests')).requests).toHaveLength(sendDuringRecovery ? 1 : 0);
     expect(gate.calls).toBe(1);
     await expect(page.locator('vite-error-overlay')).toHaveCount(0);

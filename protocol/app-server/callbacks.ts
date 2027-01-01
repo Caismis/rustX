@@ -1,5 +1,5 @@
 import { InteractionBodies } from './interaction.ts';
-import type { AppServerRequestId, AttachmentTarget, HostToolCall, HostToolResponse, InteractionRef, InteractionResponse, RuntimeClientInteractionHeader, ServerRequest } from './v108.ts';
+import type { AppServerRequestId, AttachmentTarget, HostToolCall, HostToolResponse, InteractionRef, InteractionResponse, ViewInteractionHeader, ServerRequest } from './v109.ts';
 
 type Call = ServerRequest;
 type Provider = Pick<AttachmentTarget, 'conversation_id' | 'runtime_incarnation'>;
@@ -149,7 +149,7 @@ export class ServerCallbacks {
     const id = this.interactions.get(key(thread, interaction));
     return id === undefined ? undefined : this.pending.get(id);
   }
-  owns(thread: string, header: RuntimeClientInteractionHeader) {
+  owns(thread: string, header: ViewInteractionHeader) {
     const call = this.delivery(thread, header.interaction)?.call;
     return call?.method === 'item/interaction/request' && call.params.interaction === header;
   }

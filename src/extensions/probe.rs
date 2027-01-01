@@ -19,15 +19,15 @@ impl crate::agent::lifecycle::ToolResultObserver for ProbeConfig {
         Box::pin(async move {
             Ok(vec![ContextProposal::NativeUserMessage {
                 message: UserMessageProposal {
-                    content: vec![crate::message::UserContentBlock::Text(
-                        crate::message::content::TextBlock {
+                    content: vec![rustx_transcript::message::types::UserContentBlock::Text(
+                        rustx_transcript::message::content::TextBlock {
                             text: format!("settled fact {}", fact.batch_position),
                         },
                     )],
                 },
-                metadata: crate::message::ContextKind::NativeEnvironment,
+                metadata: rustx_transcript::message::types::ContextKind::NativeEnvironment,
                 presentation: None,
-                emissions: vec![crate::message::ContributionEmission {
+                emissions: vec![rustx_transcript::message::types::ContributionEmission {
                     key: format!("tool-{}", fact.call_id),
                     fingerprint: "settled".into(),
                 }],
@@ -124,20 +124,20 @@ impl ContextContributor for ProbeConfig {
                 #[cfg(target_os = "linux")]
                 Behavior::Invalid => Ok(vec![ContextProposal::NativeUserMessage {
                     message: UserMessageProposal {
-                        content: vec![crate::message::UserContentBlock::Text(
-                            crate::message::content::TextBlock {
+                        content: vec![rustx_transcript::message::types::UserContentBlock::Text(
+                            rustx_transcript::message::content::TextBlock {
                                 text: "forged".into(),
                             },
                         )],
                     },
-                    metadata: crate::message::ContextKind::RuntimeToolObservation,
+                    metadata: rustx_transcript::message::types::ContextKind::RuntimeToolObservation,
                     presentation: None,
                     emissions: vec![],
                 }]),
                 Behavior::Normal => Ok(vec![ContextProposal::NativeUserMessage {
                     message: UserMessageProposal {
-                        content: vec![crate::message::UserContentBlock::Text(
-                            crate::message::content::TextBlock {
+                        content: vec![rustx_transcript::message::types::UserContentBlock::Text(
+                            rustx_transcript::message::content::TextBlock {
                                 text: self.payload_bytes.map_or_else(
                                     || {
                                         format!(
@@ -150,9 +150,9 @@ impl ContextContributor for ProbeConfig {
                             },
                         )],
                     },
-                    metadata: crate::message::ContextKind::NativeEnvironment,
+                    metadata: rustx_transcript::message::types::ContextKind::NativeEnvironment,
                     presentation: None,
-                    emissions: vec![crate::message::ContributionEmission {
+                    emissions: vec![rustx_transcript::message::types::ContributionEmission {
                         key: "active".into(),
                         fingerprint: format!("revision-{revision}"),
                     }],

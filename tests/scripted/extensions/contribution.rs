@@ -1,7 +1,7 @@
 use super::*;
 use crate::extensions::probe::{Behavior, ProbeConfig};
 use crate::runtime::identity::{ContextContributorIdentity, NativeContextContributor};
-use rustx::tools::types::ToolExecutionPolicy;
+use rustx_transcript::tools::types::ToolExecutionPolicy;
 use std::sync::atomic::Ordering;
 
 fn composed(probes: Vec<ProbeConfig>) -> NativeAgentExtensions {
@@ -126,7 +126,7 @@ async fn issue383_native_deferred_and_request_time_share_registered_provenance()
 
 #[tokio::test]
 async fn issue383_retry_and_corrective_requests_freeze_goal_and_native_receipts() {
-    use crate::model::error::{
+    use rustx_model::error::{
         MalformedToolProposalSource, ModelError, ModelErrorKind, ModelRetryDisposition,
     };
     for corrective in [false, true] {
@@ -138,10 +138,10 @@ async fn issue383_retry_and_corrective_requests_freeze_goal_and_native_receipts(
             todo_tool_runtime("conv_e676044a-be02-7f84-92a4-1d66bc24ce9e", &composition);
         let goal = runtime.goal().unwrap().clone();
         let initial = goal
-            .write(crate::goal::GoalWrite::Create {
+            .write(rustx_events::goal_lifecycle::GoalWrite::Create {
                 objective: "original objective".into(),
                 budget: 2,
-                origin: crate::goal::GoalOrigin::RuntimeControl,
+                origin: rustx_transcript::goal::GoalOrigin::RuntimeControl,
             })
             .unwrap()
             .unwrap();
@@ -184,9 +184,9 @@ async fn issue383_retry_and_corrective_requests_freeze_goal_and_native_receipts(
         let controller = tokio::spawn(async move {
             parked.wait_for(|parked| *parked).await.unwrap();
             revision.store(2, Ordering::SeqCst);
-            goal.write(crate::goal::GoalWrite::Mutate {
+            goal.write(rustx_events::goal_lifecycle::GoalWrite::Mutate {
                 expected: initial.reference,
-                mutation: crate::goal::GoalMutation::Edit {
+                mutation: rustx_events::goal_lifecycle::GoalMutation::Edit {
                     objective: "revised objective".into(),
                 },
             })
@@ -218,7 +218,7 @@ async fn issue383_retry_and_corrective_requests_freeze_goal_and_native_receipts(
             assert!(
                 snapshots[1].input.iter().any(|item| matches!(
                     item,
-                    crate::model::projected::FrozenModelInput::Original(source)
+                    rustx_model::projected::FrozenModelInput::Original(source)
                         if source.message_id == contribution.message_id
                 )),
                 "corrective={corrective}: retained receipt must describe an actual frozen Original"
@@ -326,7 +326,7 @@ async fn issue383_common_budget_drops_content_and_receipt_together() {
         .collect();
     assert_eq!(
         producers,
-        vec![crate::context::ContributorGeneration {
+        vec![rustx_transcript::context::assembly::ContributorGeneration {
             identity: alpha,
             attestation: None,
         }],
@@ -399,7 +399,7 @@ async fn issue383_duplicate_native_registration_rejects_attempt_before_start() {
         agent_id: AgentId::new("probe-agent"),
         conversation_id: runtime.conversation_id().clone(),
         attempt_id: AttemptId::new("probe-attempt"),
-        conversation: rustx::conversation::ConversationState::from_messages(vec![
+        conversation: rustx_session::working_set::WorkingSet::from_messages(vec![
             MessageBlock::User(inbound("probe-inbound", "work")),
         ])
         .unwrap(),
@@ -423,7 +423,7 @@ async fn issue383_duplicate_native_registration_rejects_attempt_before_start() {
     );
     assert_eq!(
         model.requests(),
-        [] as [crate::model::types::ModelRequest; 0]
+        [] as [rustx_model::types::ModelRequest; 0]
     );
     assert_eq!(
         runtime
@@ -439,7 +439,7 @@ async fn issue383_duplicate_native_registration_rejects_attempt_before_start() {
             .read_events(None, 10)
             .unwrap()
             .events,
-        [] as [crate::events::types::RuntimeEventEnvelope; 0]
+        [] as [rustx_events::types::RuntimeEventEnvelope; 0]
     );
 }
 
@@ -471,7 +471,7 @@ async fn issue383_production_composed_noop_and_optional_failure_preserve_runtime
         );
         assert_eq!(
             snapshots[0].contributions,
-            [] as [crate::context::contribution::ContributionStart; 0]
+            [] as [rustx_model::context::contribution::ContributionStart; 0]
         );
         assert!(
             snapshots[0]
@@ -586,7 +586,7 @@ async fn issue383_mandatory_and_integrity_failure_prevent_startup() {
         );
         assert_eq!(
             model.requests(),
-            [] as [crate::model::types::ModelRequest; 0]
+            [] as [rustx_model::types::ModelRequest; 0]
         );
         assert_eq!(
             runtime

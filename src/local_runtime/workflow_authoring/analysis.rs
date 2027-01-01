@@ -1,11 +1,11 @@
 use super::{UserConfigManager, WorkflowDiagnostic, presentation_diagnostic};
 use crate::local_runtime::configuration::settings::{SettingsError, SourceTarget};
-use crate::runtime::workflow::{
-    WorkflowId,
-    authoring::{WorkflowAnalysisQuery, WorkflowCandidateAnalysis},
-};
 use crate::workflow_file::{WorkflowFileDocument, WorkflowPresentationDiagnostic};
 use serde::{Deserialize, Serialize};
+use {
+    crate::runtime::workflow::authoring::{WorkflowAnalysisQuery, WorkflowCandidateAnalysis},
+    rustx_transcript::runtime::workflow::WorkflowId,
+};
 
 /// Complete response, including correlation and presentation diagnostics.
 pub const MAX_WORKFLOW_ANALYSIS_RESPONSE_BYTES: usize = 512 * 1024;

@@ -5,16 +5,16 @@ use super::super::{
     SessionSearchBackend, sync_tests::settings,
 };
 use super::SearchIndexStore;
-use crate::capabilities::selection::SourceExposure;
 use crate::context::recall::{self, PRECHECK_BUDGET_MS, RARE_MAX_MESSAGES};
 use crate::local_runtime::session_controller::SessionController;
-use crate::runtime::CancellationSignal;
-use rustx_durable::sqlite::{
+use rustx_declarations::capabilities::selection::SourceExposure;
+use rustx_identity::{ConversationId, MessageId};
+use rustx_session::Session;
+use rustx_session::sqlite::{
     query_work::{self, MeasuredStatements},
     test_support::{append_completed_turns, commit_non_contiguous_checkpoint, user_message},
 };
-use rustx_durable::{CanonicalStore, ConversationStore, ProjectionStore, SqliteConversationStore};
-use rustx_types::runtime::identity::{ConversationId, MessageId};
+use rustx_transcript::runtime::cancellation::CancellationSignal;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
@@ -47,7 +47,7 @@ trait Measured: Sized {
     fn finish(&self) -> MeasuredStatements;
 }
 
-impl Measured for SqliteConversationStore {
+impl Measured for Session {
     fn reopen(&self, path: &Path) -> Self {
         Self::open_existing(self.conversation_id().clone(), path).unwrap()
     }
@@ -126,7 +126,7 @@ fn id(n: usize) -> String {
     format!("history-{n:06}")
 }
 
-fn corpus(store: &SqliteConversationStore, count: usize) {
+fn corpus(store: &Session, count: usize) {
     for start in (0..count).step_by(512) {
         let messages = (start..count.min(start + 512))
             .map(|n| {
@@ -144,7 +144,7 @@ fn corpus(store: &SqliteConversationStore, count: usize) {
     }
 }
 
-fn reads(case: &Case<'_, SqliteConversationStore>) {
+fn reads(case: &Case<'_, Session>) {
     let n = case.count;
     let scope = case.run("scope", |store| store.capture_history_scope().unwrap());
     let ids = [41, 42, n - 1].map(|i| MessageId::new(id(i)));
@@ -195,10 +195,7 @@ fn reads(case: &Case<'_, SqliteConversationStore>) {
     }
 }
 
-fn branch_fixture(
-    mut parent: SqliteConversationStore,
-    path: &Path,
-) -> (SqliteConversationStore, ConversationId) {
+fn branch_fixture(mut parent: Session, path: &Path) -> (Session, ConversationId) {
     let sibling_id = ConversationId::generate();
     for depth in 0..5 {
         let cut = parent
@@ -206,11 +203,11 @@ fn branch_fixture(
             .unwrap();
         let child_id = ConversationId::generate();
         let through = u64::try_from(cut.whole_prefix(cut.canonical.len())).unwrap();
-        SqliteConversationStore::create_fork(path, &child_id, &cut, through).unwrap();
+        Session::create_fork(path, &child_id, &cut, through).unwrap();
         if depth == 0 {
             let sibling = sibling_id.clone();
-            SqliteConversationStore::create_fork(path, &sibling, &cut, through).unwrap();
-            let sibling = SqliteConversationStore::open(sibling, path).unwrap();
+            Session::create_fork(path, &sibling, &cut, through).unwrap();
+            let sibling = Session::open(sibling, path).unwrap();
             sibling
                 .append_canonical(&user_message(
                     "sibling-only",
@@ -224,7 +221,7 @@ fn branch_fixture(
                 "outside the selected branch",
             ))
             .unwrap();
-        parent = SqliteConversationStore::open(child_id, path).unwrap();
+        parent = Session::open(child_id, path).unwrap();
         parent
             .append_canonical(&user_message(
                 &format!("local-{depth}"),
@@ -252,7 +249,7 @@ async fn measure_history_reads() {
             .unwrap()
             .session;
         let path = controller.catalog.lock().await.database_path(&session.id);
-        let root = SqliteConversationStore::open(session.active_conversation_id, &path).unwrap();
+        let root = Session::open(session.active_conversation_id, &path).unwrap();
         corpus(&root, n);
         reads(&Case {
             count: n,
@@ -575,7 +572,7 @@ fn timestamp() -> u128 {
 
 fn last_records(db: &rusqlite::Connection) -> (i64, i64) {
     db.query_row(
-        "SELECT coalesce(max(id), 0), (SELECT coalesce(max(id), 0) FROM documents) FROM entries",
+        "SELECT coalesce(max(id), 0), (SELECT coalesce(max(rowid), 0) FROM documents) FROM entries",
         [],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )
@@ -599,9 +596,9 @@ fn write_bytes(db: &rusqlite::Connection, start: (i64, i64), requests: usize) ->
     ).unwrap();
     assert!(messages > 0 && entries > messages);
     let mut sizes = [0_usize; 4];
-    let mut statement = db.prepare(
-        "SELECT content FROM document_revisions WHERE document_id > ?1 AND kind = 'request' AND seq = 1"
-    ).unwrap();
+    let mut statement = db
+        .prepare("SELECT content FROM documents WHERE rowid > ?1 AND kind = 'request' AND seq = 1")
+        .unwrap();
     let mut rows = statement.query([start.1]).unwrap();
     let mut seen = 0;
     while let Some(row) = rows.next().unwrap() {
@@ -625,7 +622,7 @@ fn write_bytes(db: &rusqlite::Connection, start: (i64, i64), requests: usize) ->
         "document_bytes":sizes[0],"input_bytes":sizes[1],"metadata_bytes":sizes[2],"digest_input_bytes":sizes[3]})
 }
 
-fn writes(store: &SqliteConversationStore, db: &rusqlite::Connection, count: usize) {
+fn writes(store: &Session, db: &rusqlite::Connection, count: usize) {
     for tool in [false, true] {
         let phase = if tool { "tool" } else { "text" };
         for sample in -1..=5_i32 {

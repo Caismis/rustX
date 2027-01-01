@@ -1,0 +1,35 @@
+[package]
+name = "rustx-model"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+futures-util = "0.3"
+image = { version = "0.25.10", default-features = false, features = ["webp", "gif", "bmp"] }
+imbl = { version = "7.0.0", features = ["serde"] }
+jpeg-decoder = { version = "0.3.2", default-features = false }
+jsonschema = { version = "0.60.2", default-features = false, features = ["macros"] }
+png = "0.18.1"
+rustx-declarations = { path = "../rustx-declarations" }
+rustx-identity = { path = "../rustx-identity" }
+rustx-transcript = { path = "../rustx-transcript" }
+schemars = { version = "1", features = ["chrono04"] }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"
+
+[dev-dependencies]
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+
+[features]
+issue-387-profile = []
+test-fixtures = ["rustx-transcript/test-fixtures"]
+
+[lints]
+workspace = true

@@ -5,67 +5,6 @@ use super::RuntimeManagerError;
 use super::SessionRuntimeManager;
 use super::error;
 
-struct CreationReservation(Option<std::sync::Arc<super::RuntimeRegistry>>);
-impl CreationReservation {
-    fn reserve(
-        registry: &std::sync::Arc<super::RuntimeRegistry>,
-    ) -> Result<Self, super::super::session::SessionError> {
-        let mut state = registry.0.lock().expect("registry mutex");
-        if state.draining {
-            return Err(super::super::session::SessionError::Catalog {
-                detail: "server is draining".into(),
-            });
-        }
-        state
-            .reserve()
-            .map_err(|error| super::super::session::SessionError::Catalog {
-                detail: error.to_string(),
-            })?;
-        state.pending_creations += 1;
-        Ok(Self(Some(registry.clone())))
-    }
-    fn publish(
-        &mut self,
-        result: &super::super::session_controller::SessionTransitionResult,
-        flight: &std::sync::Arc<super::Flight>,
-    ) -> bool {
-        let owner = self.0.take().expect("reserved creation");
-        let mut registry = owner.0.lock().expect("registry mutex");
-        registry.pending_creations -= 1;
-        if registry
-            .check_session(&result.session.id, &result.session.active_conversation_id)
-            .is_err()
-        {
-            return false;
-        }
-        registry
-            .initialize_loading(flight, &result.session.id, &result.session.active_node)
-            .expect("fresh created target is not retired");
-        registry.by_session.insert(
-            result.session.id.clone(),
-            result.session.active_conversation_id.clone(),
-        );
-        assert!(
-            registry
-                .entries
-                .insert(
-                    &result.session.active_conversation_id,
-                    super::Entry::Loading(flight.clone())
-                )
-                .is_none(),
-            "creation publishes one fresh residency owner"
-        );
-        true
-    }
-}
-impl Drop for CreationReservation {
-    fn drop(&mut self) {
-        if let Some(registry) = self.0.take() {
-            registry.0.lock().expect("registry mutex").pending_creations -= 1;
-        }
-    }
-}
-
 enum DeletionMode {
     RetireResidents,
     UnusedOnly,
@@ -203,7 +142,7 @@ impl SessionRuntimeManager {
         super::super::session_controller::SessionTransitionResult,
         super::super::session::SessionError,
     > {
-        self.create_session_inner(settings, Vec::new(), None, None, None)
+        self.create_session_inner(settings, Vec::new(), None, None)
             .await
     }
     pub(crate) async fn create_thread(
@@ -214,26 +153,12 @@ impl SessionRuntimeManager {
         super::super::session_controller::SessionTransitionResult,
         super::super::session::SessionError,
     > {
-        self.create_session_inner(settings, dynamic_tools, None, None, None)
-            .await
-    }
-    pub(crate) async fn create_session_submitted(
-        &self,
-        settings: super::super::session::SessionPersistentState,
-        dynamic_tools: Vec<crate::tools::host::HostToolDefinition>,
-        receipt: super::super::composition::SubmissionIntent,
-    ) -> Result<
-        super::super::session_controller::SessionTransitionResult,
-        super::super::session::SessionError,
-    > {
-        self.create_session_inner(settings, dynamic_tools, Some(receipt), None, None)
+        self.create_session_inner(settings, dynamic_tools, None, None)
             .await
     }
     #[cfg(test)]
     async fn after_create_visibility(&self) {
         let hooks = self.configuration.test_hooks.clone();
-        // A parked creator must not pin its newly spawned loading flight
-        // in Tokio's worker-local LIFO slot.
         tokio::task::spawn_blocking(move || hooks.reach("create_after_visibility"))
             .await
             .expect("creation visibility test hook");
@@ -243,7 +168,6 @@ impl SessionRuntimeManager {
         &self,
         mut settings: super::super::session::SessionPersistentState,
         dynamic_tools: Vec<crate::tools::host::HostToolDefinition>,
-        receipt: Option<super::super::composition::SubmissionIntent>,
         scheduled: Option<(&SessionId, Option<uuid::Uuid>)>,
         spawn: Option<super::fleet_spawn::Creation>,
     ) -> Result<
@@ -253,17 +177,6 @@ impl SessionRuntimeManager {
         use super::super::session::SessionError;
         crate::tools::host::validate_definitions(&dynamic_tools)
             .map_err(|detail| SessionError::Catalog { detail })?;
-        let mut loading = receipt
-            .map(|receipt| {
-                let reservation = CreationReservation::reserve(&self.registry)?;
-                let flight = super::Flight::new();
-                flight
-                    .startup
-                    .record(receipt)
-                    .map_err(|detail| SessionError::Catalog { detail })?;
-                Ok::<_, SessionError>((reservation, flight))
-            })
-            .transpose()?;
         let input = settings.input();
         let (local, capture) = self.prepare_local_session(&input, scheduled).await?;
         let identity = if let Some(spawn) = spawn {
@@ -280,31 +193,17 @@ impl SessionRuntimeManager {
             SessionCreationId::Client(local.session.clone())
         };
         settings.model = capture.input.model.clone();
-        let mut start = false;
-        let creation = async {
-            if let Some((_, flight)) = &loading {
-                flight
-                    .startup
-                    .bind_policy(capture.config.mcp_startup_policy)
-                    .map_err(|detail| SessionError::Catalog { detail })?;
-            }
-            self.sessions
-                .create_session_for(
-                    settings,
-                    dynamic_tools,
-                    Some(capture.clone()),
-                    identity,
-                    Some(local.hook_scope()),
-                    || local.admit(),
-                    |result| {
-                        if let Some((reservation, flight)) = &mut loading {
-                            start = reservation.publish(result, flight);
-                        }
-                    },
-                )
-                .await
-        }
-        .await;
+        let creation = self
+            .sessions
+            .create_session_for(
+                settings,
+                dynamic_tools,
+                Some(capture.clone()),
+                identity,
+                Some(local.hook_scope()),
+                || local.admit(),
+            )
+            .await;
         let result = match creation {
             Ok(created) => created,
             Err(error) => {
@@ -312,16 +211,6 @@ impl SessionRuntimeManager {
                 return Err(error);
             }
         };
-        if start {
-            #[cfg(test)]
-            self.configuration.test_hooks.reach("create_before_load");
-            self.spawn_load(
-                result.session.active_conversation_id.clone(),
-                result.session.id.clone(),
-                result.session.active_node.clone(),
-                loading.expect("submitted creation").1,
-            );
-        }
         #[cfg(test)]
         self.after_create_visibility().await;
         let mut application = self.applications.lock();

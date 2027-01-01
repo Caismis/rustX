@@ -16,8 +16,8 @@ fn profile_ids(catalog: &ModelCatalogObservation) -> Vec<String> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue459_published_profile_reaches_attached_session_without_adoption() {
     use crate::local_runtime::configuration::application::UnitApplication;
-    use crate::model::catalog::{ModelProfileId, ModelRef};
     use crate::model::session::SessionModelConfig;
+    use rustx_declarations::model::catalog::{ModelProfileId, ModelRef};
     use serde_json::json;
     use std::sync::atomic::Ordering;
     bounded(Box::pin(async {
@@ -102,10 +102,12 @@ async fn issue459_published_profile_reaches_attached_session_without_adoption() 
             104,
             Method::TurnStart {
                 input_id: uuid::Uuid::new_v4().to_string(),
-                target: target.clone(),
-                content: vec![UserInputBlock::Text(crate::message::content::TextBlock {
-                    text: "request-A".into(),
-                })],
+                target: target.input_target(),
+                content: vec![UserInputBlock::Text(
+                    rustx_transcript::message::content::TextBlock {
+                        text: "request-A".into(),
+                    },
+                )],
             },
         )
         .await;
@@ -234,10 +236,12 @@ async fn issue459_published_profile_reaches_attached_session_without_adoption() 
             109,
             Method::TurnStart {
                 input_id: uuid::Uuid::new_v4().to_string(),
-                target: target.clone(),
-                content: vec![UserInputBlock::Text(crate::message::content::TextBlock {
-                    text: "request-A deep".into(),
-                })],
+                target: target.input_target(),
+                content: vec![UserInputBlock::Text(
+                    rustx_transcript::message::content::TextBlock {
+                        text: "request-A deep".into(),
+                    },
+                )],
             },
         )
         .await;
@@ -257,8 +261,8 @@ async fn issue459_published_profile_reaches_attached_session_without_adoption() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue459_removed_selected_profile_is_reported_until_explicit_recovery() {
     use crate::local_runtime::configuration::application::UnitApplication;
-    use crate::model::catalog::{ModelProfileId, ModelRef};
     use crate::model::session::SessionModelConfig;
+    use rustx_declarations::model::catalog::{ModelProfileId, ModelRef};
     use serde_json::json;
     use std::sync::atomic::Ordering;
     bounded(Box::pin(async {
@@ -308,8 +312,8 @@ async fn issue459_removed_selected_profile_is_reported_until_explicit_recovery()
             &connection,
             103,
             Method::TurnStart { input_id: uuid::Uuid::new_v4().to_string(),
-                target: target.clone(),
-                content: vec![UserInputBlock::Text(crate::message::content::TextBlock {
+                target: target.input_target(),
+                content: vec![UserInputBlock::Text(rustx_transcript::message::content::TextBlock {
                     text: "request-A".into(),
                 })],
             },
@@ -388,8 +392,8 @@ async fn issue459_removed_selected_profile_is_reported_until_explicit_recovery()
             &connection,
             108,
             Method::TurnStart { input_id: uuid::Uuid::new_v4().to_string(),
-                target: target.clone(),
-                content: vec![UserInputBlock::Text(crate::message::content::TextBlock {
+                target: target.input_target(),
+                content: vec![UserInputBlock::Text(rustx_transcript::message::content::TextBlock {
                     text: "request-B".into(),
                 })],
             },
@@ -412,7 +416,7 @@ async fn issue459_removed_selected_profile_is_reported_until_explicit_recovery()
             .await,
             ErrorData::ModelUnavailable { .. }
         ));
-        assert_eq!(managed.client().checkpoint().unwrap().snapshot.inbound.pending, [] as [crate::runtime_client::snapshot::InboundItemView; 0]);
+        assert_eq!(managed.client().checkpoint().unwrap().snapshot.inbound.pending, [] as [crate::session_view::snapshot::InboundItemView; 0]);
         assert_eq!(f.provider.request_bodies().len(), 2);
         assert!(matches!(
             refusal(&connection, 110, set("fast")).await,
@@ -435,8 +439,8 @@ async fn issue459_removed_selected_profile_is_reported_until_explicit_recovery()
             &connection,
             112,
             Method::TurnStart { input_id: uuid::Uuid::new_v4().to_string(),
-                target: target.clone(),
-                content: vec![UserInputBlock::Text(crate::message::content::TextBlock {
+                target: target.input_target(),
+                content: vec![UserInputBlock::Text(rustx_transcript::message::content::TextBlock {
                     text: "request-C".into(),
                 })],
             },
@@ -468,8 +472,8 @@ async fn issue459_removed_selected_profile_is_reported_until_explicit_recovery()
 async fn issue459_removed_selected_model_is_replaced_explicitly_in_place() {
     use crate::local_runtime::configuration::application::UnitApplication;
     use crate::local_runtime::configuration::settings::SourceTarget;
-    use crate::model::catalog::ModelRef;
     use crate::model::session::SessionModelConfig;
+    use rustx_declarations::model::catalog::ModelRef;
     use serde_json::json;
     use std::sync::atomic::Ordering;
     bounded(Box::pin(async {
@@ -602,10 +606,12 @@ async fn issue459_removed_selected_model_is_replaced_explicitly_in_place() {
                 105,
                 Method::TurnStart {
                     input_id: uuid::Uuid::new_v4().to_string(),
-                    target: target.clone(),
-                    content: vec![UserInputBlock::Text(crate::message::content::TextBlock {
-                        text: "on a".into(),
-                    })],
+                    target: target.input_target(),
+                    content: vec![UserInputBlock::Text(
+                        rustx_transcript::message::content::TextBlock {
+                            text: "on a".into(),
+                        }
+                    )],
                 },
             )
             .await,
@@ -641,10 +647,12 @@ async fn issue459_removed_selected_model_is_replaced_explicitly_in_place() {
             107,
             Method::TurnStart {
                 input_id: uuid::Uuid::new_v4().to_string(),
-                target: target.clone(),
-                content: vec![UserInputBlock::Text(crate::message::content::TextBlock {
-                    text: "on c".into(),
-                })],
+                target: target.input_target(),
+                content: vec![UserInputBlock::Text(
+                    rustx_transcript::message::content::TextBlock {
+                        text: "on c".into(),
+                    },
+                )],
             },
         )
         .await;

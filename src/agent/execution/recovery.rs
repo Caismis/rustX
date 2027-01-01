@@ -1,29 +1,15 @@
 use super::compaction::{CompactionInput, CompactionNeed, CompactionOutcome};
-use super::request::PreparedModelTurn;
-use super::stream::ModelInvocation;
+use super::request::{FrozenLogicalInput, PreparedModelTurn};
+use super::start::StartedModelTurn;
 use super::terminal::Terminal;
-use super::{
-    AgentExecution, MAX_MODEL_RETRY_DELAY_MS, MAX_SEMANTIC_CORRECTIVE_GENERATIONS_PER_LOGICAL_STEP,
-};
+use super::{AgentExecution, MAX_SEMANTIC_CORRECTIVE_GENERATIONS_PER_LOGICAL_STEP};
 use crate::context::engine::EstimateCorrection;
-use crate::context::error::{ContextError, ContextErrorKind};
-use crate::events::types::{AttemptFailure, ModelRetryRecovery, RuntimeEvent};
-use crate::model::assembly::ModelEventAssembler;
-use crate::model::error::{ModelError, ModelErrorKind};
-use crate::model::generation::GenerationFailure;
-use crate::runtime::identity::RequestId;
-
-#[must_use]
-pub(super) fn transient_retry_delay_ms(retry_count: u32, retry_after_ms: Option<u64>) -> u64 {
-    retry_after_ms.map_or_else(
-        || {
-            2_000_u64
-                .saturating_mul(1_u64 << retry_count.saturating_sub(1).min(2))
-                .min(MAX_MODEL_RETRY_DELAY_MS)
-        },
-        |hint| hint.min(MAX_MODEL_RETRY_DELAY_MS),
-    )
-}
+use rustx_events::types::{AttemptFailure, ModelRetryRecovery};
+use rustx_host::assembly::ModelEventAssembler;
+use rustx_model::context::error::{ContextError, ContextErrorKind};
+use rustx_model::error::{ModelError, ModelErrorKind};
+use rustx_model::generation::GenerationFailure;
+use rustx_session::work::Rebuild;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SemanticGenerationAnomaly {
@@ -66,7 +52,7 @@ impl SemanticGenerationAnomaly {
 
 #[derive(Debug, Default)]
 pub(super) struct SemanticGenerationRecovery {
-    corrective_generations: u32,
+    pub(super) corrective_generations: u32,
     pub(super) pending_hint: Option<CorrectiveHint>,
 }
 
@@ -82,7 +68,7 @@ impl SemanticGenerationRecovery {
     ///
     /// The reason is already bounded at its construction boundary: a
     /// malformed-proposal diagnostic is bounded by the model layer (see
-    /// [`crate::model::MAX_MALFORMED_TOOL_PROPOSAL_MESSAGE_BYTES`]) and a
+    /// [`rustx_model::error::MAX_MALFORMED_TOOL_PROPOSAL_MESSAGE_BYTES`]) and a
     /// generation-safety diagnostic is rendered from a typed all-numeric
     /// fact and can never carry provider output at all. There is one owner
     /// of each bound, and it is not this loop.
@@ -104,24 +90,126 @@ impl SemanticGenerationRecovery {
     }
 }
 
+impl FrozenLogicalInput {
+    pub(super) fn next_retry_number(&self) -> u32 {
+        self.snapshot
+            .identity
+            .retry_number
+            .checked_add(1)
+            .expect("actual request ordinal cannot overflow")
+    }
+}
+
 impl AgentExecution<'_> {
-    pub(super) async fn retry_frozen_model_turn(
+    pub(super) async fn resume_request(
+        &mut self,
+        retry: rustx_session::claim::GenerationResume,
+    ) -> Result<StartedModelTurn, Terminal> {
+        use rustx_session::claim::GenerationAction;
+        use rustx_session::work::DeferredPoll;
+
+        if let GenerationAction::Stop(handle) = retry.action {
+            if self.validate_recovered_binding(&retry.snapshot).is_ok() {
+                self.logical_step.deferred = Some(DeferredPoll::Fetching(handle));
+            }
+            return Err(Terminal::Cancelled {
+                reason: rustx_transcript::runtime::types::CancellationReason::UserRequested,
+            });
+        }
+        self.validate_recovered_binding(&retry.snapshot)?;
+        self.logical_step.max_retries = retry.snapshot.max_retries.unwrap_or(0);
+        self.logical_step.transient_retries = retry.snapshot.transient_retries;
+        self.logical_step.overflow_retries = retry.snapshot.overflow_retries;
+        self.logical_step
+            .frozen_workflow_feedback
+            .clone_from(&retry.snapshot.workflow_feedback);
+        self.logical_step.context_ids = retry
+            .snapshot
+            .contributions
+            .iter()
+            .map(|entry| entry.message_id.clone())
+            .collect();
+        self.logical_step.accepted_context = Some(crate::context::AcceptedContext::from_request(
+            &retry.snapshot,
+        ));
+        if let Some(error) = retry.correction {
+            let Some(anomaly) = SemanticGenerationAnomaly::classify(&error) else {
+                return Err(self.durable_failure_terminal(
+                    "restore corrective instruction",
+                    &"invalid correction source",
+                ));
+            };
+            self.logical_step
+                .semantic_recovery
+                .authorize(anomaly, error.message);
+        }
+        match retry.action {
+            GenerationAction::Rebuild { stage, poll } => {
+                self.logical_step.deferred = poll.map(DeferredPoll::Fetching);
+                let input = self.restore_frozen_input(*retry.snapshot)?;
+                self.measurements.last_request_estimated_input = Some(input.estimated_input);
+                self.logical_step.current_input = Some(Box::new(input));
+                self.rebuild_request(stage).await
+            }
+            GenerationAction::Stop(_) => unreachable!("user stop already settled"),
+            GenerationAction::Cancel(handle) => {
+                self.logical_step.deferred = Some(DeferredPoll::Fetching(handle));
+                Err(Terminal::Failed {
+                    failure: AttemptFailure::Runtime {
+                        error: rustx_transcript::runtime::types::RuntimeError::RestartInterrupted {
+                            message:
+                                "Interrupted while fetching a deferred answer. No retries remain."
+                                    .into(),
+                        },
+                    },
+                })
+            }
+            GenerationAction::Poll { handle, due_ms } => {
+                self.logical_step.deferred = Some(DeferredPoll::Waiting { handle, due_ms });
+                let input = self.restore_frozen_input(*retry.snapshot)?;
+                let started = self.install_input(input, None);
+                Ok(started)
+            }
+            GenerationAction::Retry { wait, poll } => {
+                self.logical_step.deferred = poll.map(DeferredPoll::Fetching);
+                self.wait_for_provider(wait.due_ms).await?;
+                let input = self.restore_frozen_input(*retry.snapshot)?;
+                self.logical_step.transient_retries += 1;
+                let retry_number = input.next_retry_number();
+                self.logical_step.current_input = Some(Box::new(input));
+                self.retry_frozen_model_turn(retry_number, wait.delay_ms)
+            }
+        }
+    }
+
+    pub(super) async fn wait_for_provider(&self, due_ms: i64) -> Result<(), Terminal> {
+        wait_for_due(
+            due_ms,
+            || chrono::Utc::now().timestamp_millis(),
+            |remaining| {
+                self.wait_for_retry_backoff(
+                    self.monotonic_clock.now_millis().saturating_add(remaining),
+                )
+            },
+        )
+        .await?;
+        if self.cancellation.is_cancelled() {
+            return Err(self.cancelled_terminal());
+        }
+        Ok(())
+    }
+
+    pub(super) fn retry_frozen_model_turn(
         &mut self,
         request_ordinal: u32,
         retry_delay_ms: u64,
-        next_request_ordinal: &mut u32,
-    ) -> Result<ModelInvocation, Terminal> {
-        let input = *self
-            .logical_step
-            .current_input
-            .as_ref()
-            .ok_or_else(|| {
-                Self::context_failure_terminal(&ContextError::new(
-                    ContextErrorKind::Internal,
-                    "retry has no current frozen input",
-                ))
-            })?
-            .clone();
+    ) -> Result<StartedModelTurn, Terminal> {
+        let input = *self.logical_step.current_input.take().ok_or_else(|| {
+            Self::context_failure_terminal(&ContextError::new(
+                ContextErrorKind::Internal,
+                "retry has no current frozen input",
+            ))
+        })?;
         let mut snapshot = input.snapshot;
         snapshot.identity.retry_number = request_ordinal;
         snapshot.retry_delay_ms = Some(retry_delay_ms);
@@ -134,7 +222,7 @@ impl AgentExecution<'_> {
         let prepared = PreparedModelTurn {
             #[cfg(feature = "issue-387-profile")]
             adapter_input_profile: input.adapter_input_profile,
-            context: Vec::new(),
+            context: rustx_session::working_set::PreparedCanonicalBatch::default(),
             snapshot,
             request: input.request,
             anchor: input.anchor,
@@ -142,24 +230,22 @@ impl AgentExecution<'_> {
             estimated_input: input.estimated_input,
         };
         let started = self
-            .start_actual_model_request(prepared, next_request_ordinal)?
+            .start_model_turn(prepared)?
             .expect("a retry has no staged inbound admission");
-        self.consume_invocation(started).await
+        Ok(started)
     }
 
     async fn start_recovered_model_turn(
         &mut self,
         request_ordinal: u32,
-        next_request_ordinal: &mut u32,
-    ) -> Result<ModelInvocation, Terminal> {
+    ) -> Result<StartedModelTurn, Terminal> {
         loop {
             let context = self.pending_context()?;
-            let staged = self.stage_model_turn(request_ordinal, &context).await?;
-            let prepared = self.finalize_model_turn(&context, staged)?;
-            if let Some(started) =
-                self.start_actual_model_request(prepared, next_request_ordinal)?
-            {
-                return self.consume_invocation(started).await;
+            let selected = self.select_turn_input(&context)?;
+            let staged = self.stage_model_turn(request_ordinal, selected).await?;
+            let prepared = self.finalize_model_turn(context, staged)?;
+            if let Some(started) = self.start_model_turn(prepared)? {
+                return Ok(started);
             }
             let mut accepted = self
                 .logical_step
@@ -168,98 +254,65 @@ impl AgentExecution<'_> {
                 .expect("staged recovery context");
             self.context_runtime
                 .assembly
-                .restore_status(&mut accepted, self.conversation.freeze_active_surface())
+                .restore_status(&mut accepted, self.conversation.snapshot())
                 .map_err(|error| {
                     Self::context_failure_terminal(&ContextError::new(
                         ContextErrorKind::CannotFit,
                         error.to_string(),
                     ))
                 })?;
-            self.stage_accepted_context(&mut accepted)
-                .map_err(|error| {
-                    Self::context_failure_terminal(&ContextError::new(
-                        ContextErrorKind::Internal,
-                        error.to_string(),
-                    ))
-                })?;
+            self.stage_accepted_context(&mut accepted);
             self.install_compaction_context(accepted);
         }
     }
 
-    /// The first actual request of the corrective generation authorized by
-    /// one semantic generation anomaly.
-    ///
-    /// The failed physical generation is noncanonical and is discarded
-    /// whole: its assembler, its provisional Assistant identity, its
-    /// provisional content, and any provider continuation state it carried
-    /// are dropped with the failed [`ModelInvocation`], so no rejected
-    /// Assistant message, orphan canonical `ToolCall`, `ToolResult`, or
-    /// provider continuation fragment can survive into the next request. The
-    /// only thing that crosses into the corrective generation is one bounded
-    /// provider-independent corrective hint, already installed on the
-    /// step-owned [`SemanticGenerationRecovery`] by the caller.
-    ///
-    /// This is one actual request of the *same* logical step, not a new
-    /// semantic decision: it reuses the frozen accepted context, freezes its
-    /// own Request Snapshot, and passes through the same
-    /// cancellation-vs-start arbitration as every other model request.
-    /// Cancellation observable before it begins wins, so a remaining budget
-    /// never authorizes another provider request after cancellation.
-    ///
-    /// If this request fails transiently, or overflows the context window,
-    /// the ordinary recovery paths produce further actual requests of this
-    /// same corrective generation. They do not re-enter this function and
-    /// they do not touch the recovery state, so each of them carries the
-    /// identical corrective hint.
-    pub(super) async fn regenerate_after_semantic_anomaly(
+    pub(super) async fn rebuild_request(
         &mut self,
-        failed_request_id: &RequestId,
-        retry_number: u32,
-        next_request_ordinal: &mut u32,
-    ) -> Result<ModelInvocation, Terminal> {
+        stage: Rebuild<Box<ModelError>>,
+    ) -> Result<StartedModelTurn, Terminal> {
+        self.cancel_deferred().await;
         if self.cancellation.is_cancelled() {
             return Err(self.cancelled_terminal());
         }
-        if let Err(error) = self.abort_publication() {
-            return Err(Terminal::Failed {
-                failure: AttemptFailure::Runtime { error },
-            });
+        let input = self
+            .logical_step
+            .current_input
+            .as_ref()
+            .expect("retry owns a frozen request");
+        let retry_number = input.next_retry_number();
+        let failed_request_id = input.snapshot.request_id.clone();
+        if !matches!(stage, Rebuild::Corrective) {
+            self.logical_step.overflow_retries += 1;
+            let scheduled = matches!(stage, Rebuild::Prepared);
+            if let Rebuild::Compact(error) = stage {
+                self.compact_overflow(&error).await?;
+            } else {
+                let (context, _) = self
+                    .prepare_compacted_context(true)
+                    .map_err(|error| Self::context_failure_terminal(&error))?;
+                self.install_compaction_context(context);
+            }
+            if self.cancellation.is_cancelled() {
+                return Err(self.cancelled_terminal());
+            }
+            if !scheduled {
+                self.advance_turn(rustx_session::TurnStep::Retry {
+                    failed_request_id,
+                    retry_number,
+                    retry_delay_ms: None,
+                    recovery: ModelRetryRecovery::ContextOverflowCompact,
+                    retry_index: self.logical_step.overflow_retries,
+                    retry_max: super::MAX_CONTEXT_OVERFLOW_RETRIES_PER_MODEL_TURN,
+                });
+                if let Some(terminal) = self.durable_failure_terminal_from_state() {
+                    return Err(terminal);
+                }
+            }
         }
-        if self.cancellation.is_cancelled() {
-            return Err(self.cancelled_terminal());
-        }
-        self.emit(RuntimeEvent::ModelRetryScheduled {
-            failed_request_id: failed_request_id.clone(),
-            retry_number,
-            retry_delay_ms: None,
-            recovery: ModelRetryRecovery::CorrectiveGeneration,
-            retry_index: self.logical_step.semantic_recovery.corrective_generations,
-            retry_max: MAX_SEMANTIC_CORRECTIVE_GENERATIONS_PER_LOGICAL_STEP,
-        });
-        if let Some(terminal) = self.durable_failure_terminal_from_state() {
-            return Err(terminal);
-        }
-        self.start_recovered_model_turn(retry_number, next_request_ordinal)
-            .await
+        self.start_recovered_model_turn(retry_number).await
     }
 
-    pub(super) async fn retry_after_overflow(
-        &mut self,
-        overflow_error: &ModelError,
-        failed_request_id: &RequestId,
-        retry_number: u32,
-        next_request_ordinal: &mut u32,
-    ) -> Result<ModelInvocation, Terminal> {
-        if self.cancellation.is_cancelled() {
-            return Err(Terminal::Cancelled {
-                reason: self.cancellation.reason(),
-            });
-        }
-        if let Err(error) = self.abort_publication() {
-            return Err(Terminal::Failed {
-                failure: AttemptFailure::Runtime { error },
-            });
-        }
+    async fn compact_overflow(&mut self, overflow_error: &ModelError) -> Result<(), Terminal> {
         let (estimated_input, request) = self
             .logical_step
             .current_input
@@ -314,33 +367,16 @@ impl AgentExecution<'_> {
                 Err(terminal) => return Err(terminal),
             }
         }
-        if self.cancellation.is_cancelled() {
-            return Err(Terminal::Cancelled {
-                reason: self.cancellation.reason(),
-            });
-        }
-        self.emit(RuntimeEvent::ModelRetryScheduled {
-            failed_request_id: failed_request_id.clone(),
-            retry_number,
-            retry_delay_ms: None,
-            recovery: ModelRetryRecovery::ContextOverflowCompact,
-            retry_index: 1,
-            retry_max: super::MAX_CONTEXT_OVERFLOW_RETRIES_PER_MODEL_TURN,
-        });
-        if let Some(terminal) = self.durable_failure_terminal_from_state() {
-            return Err(terminal);
-        }
-        self.start_recovered_model_turn(retry_number, next_request_ordinal)
-            .await
+        Ok(())
     }
 
     pub(super) fn settle_generation_anomaly(
         &mut self,
         assembler: &ModelEventAssembler,
         failure: GenerationFailure,
-    ) -> Result<ModelError, Terminal> {
-        let error = ModelError::generation_failure(failure);
-        self.settle_model_request_failure(assembler, &error)?;
+    ) -> Result<super::stream::StreamTerminal, Terminal> {
+        let result =
+            self.settle_model_request_failure(assembler, ModelError::generation_failure(failure))?;
         #[cfg(test)]
         if let Some(pause) = self
             .pauses
@@ -351,36 +387,7 @@ impl AgentExecution<'_> {
         {
             pause.park();
         }
-        Ok(error)
-    }
-
-    pub(super) fn schedule_transient_retry(
-        &mut self,
-        failed_request_id: RequestId,
-        retry_number: u32,
-        retry_delay_ms: u64,
-        retry_index: u32,
-    ) -> Result<(), Terminal> {
-        if let Err(error) = self.abort_publication() {
-            return Err(Terminal::Failed {
-                failure: AttemptFailure::Runtime { error },
-            });
-        }
-        if self.cancellation.is_cancelled() {
-            return Err(self.cancelled_terminal());
-        }
-        self.emit(RuntimeEvent::ModelRetryScheduled {
-            failed_request_id,
-            retry_number,
-            retry_delay_ms: Some(retry_delay_ms),
-            recovery: ModelRetryRecovery::TransientBackoff,
-            retry_index,
-            retry_max: super::MAX_TRANSIENT_MODEL_RETRIES_PER_LOGICAL_STEP,
-        });
-        if let Some(terminal) = self.durable_failure_terminal_from_state() {
-            return Err(terminal);
-        }
-        Ok(())
+        Ok(result)
     }
 
     /// Waits for a retry deadline in the runtime-owned monotonic clock. The
@@ -390,16 +397,6 @@ impl AgentExecution<'_> {
     /// observable cancellation wins before the clock can authorize another
     /// request.
     pub(super) async fn wait_for_retry_backoff(&self, deadline_ms: u64) -> Result<(), Terminal> {
-        #[cfg(test)]
-        if let Some(pause) = self
-            .pauses
-            .retry_backoff_pause
-            .lock()
-            .expect("retry backoff pause lock")
-            .as_ref()
-        {
-            pause.park();
-        }
         let expiry = self.logical_step.activation.as_ref().map(|budget| {
             let remaining = (budget.expires_at - chrono::Utc::now())
                 .to_std()
@@ -414,12 +411,28 @@ impl AgentExecution<'_> {
             () = self.cancellation.cancelled() => Err(self.cancelled_terminal()),
             () = self.monotonic_clock.wait_until_millis(wake) => {
                 if Some(wake) == expiry {
-                    Err(Terminal::Cancelled {reason: crate::runtime::types::CancellationReason::SubagentExecutionDeadlineExceeded})
+                    Err(Terminal::Cancelled {reason: rustx_transcript::runtime::types::CancellationReason::SubagentExecutionDeadlineExceeded})
                 } else {
                     Ok(())
                 }
             },
         }
+    }
+}
+
+async fn wait_for_due<E, F: Future<Output = Result<(), E>>>(
+    due_ms: i64,
+    mut now: impl FnMut() -> i64,
+    mut sleep: impl FnMut(u64) -> F,
+) -> Result<(), E> {
+    loop {
+        let sample = now();
+        let rustx_kernel::Wake::SleepUntil(at) =
+            rustx_kernel::wake(false, false, Some(due_ms), sample)
+        else {
+            return Ok(());
+        };
+        sleep(at.abs_diff(sample)).await?;
     }
 }
 

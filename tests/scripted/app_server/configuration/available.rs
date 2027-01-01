@@ -268,12 +268,12 @@ async fn t06_t15_configuration_save_keeps_cold_sessions_outside_residency_budget
     };
     assert_eq!(
         change.reason,
-        crate::runtime::configuration_commit::ConfigurationChangeReason::Reallocation
+        rustx_transcript::runtime::configuration_commit::ConfigurationChangeReason::Reallocation
     );
     assert!(
-        change
-            .domains
-            .contains(&crate::runtime::configuration_commit::ConfigurationDomain::Instructions),
+        change.domains.contains(
+            &rustx_transcript::runtime::configuration_commit::ConfigurationDomain::Instructions
+        ),
         "{change:?}"
     );
     fixture.close().await;
@@ -406,7 +406,7 @@ async fn t09_available_default_preparation_is_independent_of_retained_session_se
     let view = runtime.model_view();
     assert_eq!(view.configured.model.to_string(), "local/a");
     assert!(view.unavailable.unwrap().contains("local/a"));
-    let references = |runtime: &crate::runtime::conversation_runtime::ConversationRuntime| {
+    let references = |runtime: &crate::runtime::driver::SessionDriver| {
         runtime
             .model_catalog()
             .models
@@ -445,7 +445,7 @@ async fn t09_available_default_preparation_is_independent_of_retained_session_se
             .find(|tool| tool.name == "read")
             .unwrap()
             .execution_policy,
-        crate::tools::types::ToolExecutionPolicy::ForegroundOnly
+        rustx_transcript::tools::types::ToolExecutionPolicy::ForegroundOnly
     );
     let view = runtime.model_view();
     assert_eq!(view.configured.model.to_string(), "local/a");
@@ -495,7 +495,7 @@ async fn workflow_only_agent_change(capability_change: bool) {
         let source = fixture.manager.source_settings(&crate::local_runtime::configuration::settings::SourceTarget::Workspace { directory: workspace.clone() }).await.unwrap();
         let authored = if capability_change { profile("reviewer A", "b") } else { profile("reviewer B", "a") };
         fixture.manager.write_source_settings(&crate::local_runtime::configuration::settings::SourceTarget::Workspace { directory: workspace.clone() }, source.agents.iter().find(|entry| entry.source.path == agent).unwrap().source.revision.clone(), SourceMutation::Agent {
-                name: crate::runtime::subagent::SubagentName::parse("reviewer").unwrap(),
+                name: rustx_events::runtime::subagent::SubagentName::parse("reviewer").unwrap(),
                 authored: Some(crate::local_runtime::agent_resources::parse(&authored).unwrap()),
             }).await.unwrap();
         assert_eq!(settled(&fixture, 0).await.units[&ApplyUnit::Capabilities], UnitApplication::Ready);
@@ -571,7 +571,9 @@ async fn t03_t06_t09_t15_t16_healthy_registration_preserves_complete_policy_auth
         &fixture,
         0,
         ConfigMutation::Approval {
-            authored: Some(crate::runtime::ApprovalMode::FullAccess),
+            authored: Some(
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
+            ),
         },
     )
     .await;
@@ -584,7 +586,7 @@ async fn t03_t06_t09_t15_t16_healthy_registration_preserves_complete_policy_auth
             .unwrap();
     assert_eq!(
         independent.approval_mode,
-        crate::runtime::ApprovalMode::FullAccess
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess
     );
     assert_eq!(
         independent.document.approval_mode,
@@ -666,7 +668,10 @@ async fn t03_t06_t09_t15_t16_healthy_registration_preserves_complete_policy_auth
         &second_runtime,
     )
     .unwrap();
-    assert_eq!(view.approval_mode, crate::runtime::ApprovalMode::FullAccess);
+    assert_eq!(
+        view.approval_mode,
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess
+    );
     assert_eq!(adopted.config.approval_mode, view.approval_mode);
     assert_eq!(view.document.approval_mode, Some(view.approval_mode));
     assert_eq!(

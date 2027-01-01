@@ -1,0 +1,34 @@
+[package]
+name = "rustx-transcript"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = { version = "0.10", features = ["serde"] }
+futures-util = "0.3"
+libc = "0.2"
+nix = { version = "0.31.3", features = ["signal", "process", "fs"] }
+rustx-bounded-file = { path = "../rustx-bounded-file" }
+rustx-declarations = { path = "../rustx-declarations" }
+rustx-execution-protocol = { path = "../execution-protocol" }
+rustx-identity = { path = "../rustx-identity" }
+rustx-process-supervisor = { path = "../process-supervisor" }
+schemars = { version = "1", features = ["chrono04"] }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
+sha2 = "0.10"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "sync"] }
+
+[dev-dependencies]
+rustx-process-supervisor = { path = "../process-supervisor", features = ["test-support"] }
+
+[features]
+test-fixtures = ["rustx-process-supervisor/test-support"]
+
+[lints]
+workspace = true

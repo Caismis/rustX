@@ -360,7 +360,7 @@ async fn fleet_spawn_reopens_after_each_commit() {
         fleet,
         session_runtime_manager::{SpawnRequest, SpawnReview},
     };
-    use crate::runtime::ApprovalMode::FullAccess;
+    use rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess;
     let dir = tempfile::tempdir().unwrap();
     let child = std::env::var_os("RUSTX_TEST_SPAWN_ROOT");
     let root = child.as_deref().map_or(dir.path(), Path::new);
@@ -451,7 +451,9 @@ async fn recruit_reader(
         fleet::{self, FleetAction, FleetCommand, FleetCreation},
         session_runtime_manager::{SpawnRequest, SpawnReview},
     };
-    use crate::runtime::ApprovalMode::{FullAccess, Plan};
+    use rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::{
+        FullAccess, Plan,
+    };
     use serde_json::json;
     std::fs::create_dir(&base).unwrap();
     std::fs::write(base.join("rustx.toml"), "approval_mode = 'plan'\n").unwrap();
@@ -638,7 +640,7 @@ async fn recruit_writer(
         fleet::{self, FleetManagement},
         session_runtime_manager::{SpawnRequest, SpawnReview},
     };
-    use crate::runtime::ApprovalMode::{Automatic, Plan};
+    use rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::{Automatic, Plan};
     use serde_json::json;
     let agent = manager.fleet_manager();
     let root = manager.sessions.catalog.lock().await.product.clone();

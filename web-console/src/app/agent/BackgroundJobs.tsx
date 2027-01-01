@@ -4,7 +4,7 @@ import type { ReactNode } from 'react';
 import { useReadSnapshot } from '../useReadSnapshot';
 import { readJobPage, retainJobProgress } from '../../client/job-observation';
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
-import type { RuntimeClientJob, RuntimeClientJobPage, TraceRecord, TraceTiming } from '../../../../protocol/app-server/v108';
+import type { ViewJob, ViewJobPage, TraceRecord, TraceTiming } from '../../../../protocol/app-server/v109';
 import type { AppServerClient } from '../../client/app-server';
 import { useClientSelector } from '../../client/selectors';
 import { useTranslation } from '../../locale/react';
@@ -17,7 +17,7 @@ import { jobActive } from './job-state';
 import { toggleElementId } from './session-panel-state';
 import { backgroundJobsCss } from './backgroundJobsCss';
 
-const NO_JOBS: RuntimeClientJob[] = [];
+const NO_JOBS: ViewJob[] = [];
 
 const FOLD_LIMIT = 4;
 const KILL_ARM_MS = 4000;
@@ -68,10 +68,10 @@ export function BackgroundJobs({ client, sessionId, fold }: { fold?: boolean; cl
 
 function JobBrowser({ fold, client, sessionId, storeKey, preview, total, records }: {
   client: AppServerClient; sessionId: string; storeKey: string;
-  fold?: boolean; preview: readonly RuntimeClientJob[]; total?: number; records?: readonly TraceRecord[];
+  fold?: boolean; preview: readonly ViewJob[]; total?: number; records?: readonly TraceRecord[];
 }) {
   const tx = useTranslation();
-  const [listing, setListing] = useState<{ page: RuntimeClientJobPage; activeOnly: boolean }>();
+  const [listing, setListing] = useState<{ page: ViewJobPage; activeOnly: boolean }>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
   const proof = useClientSelector(client, state => state.views[sessionId]?.attachmentObservation);
@@ -124,7 +124,7 @@ export function BackgroundJobsSection({ fold, jobs, following = true, paged = fa
   actions?: ReactNode;
   total?: number;
   children?: ReactNode;
-  jobs: readonly RuntimeClientJob[];
+  jobs: readonly ViewJob[];
   following?: boolean;
   paged?: boolean;
   records?: readonly TraceRecord[];
@@ -179,7 +179,7 @@ export function BackgroundJobsSection({ fold, jobs, following = true, paged = fa
     }
     void read(client, sessionId).catch(() => {});
   }, [client, sessionId, storeKey], following && !collapsed && !!missing.length, JSON.stringify(missing));
-  const timing = (job: RuntimeClientJob) => {
+  const timing = (job: ViewJob) => {
     const trace = timings.get(job.job_id);
     return trace?.ended_at || jobActive(job) ? trace : supervised?.get(job.handle) ?? trace;
   };
@@ -222,7 +222,7 @@ export function BackgroundJobsSection({ fold, jobs, following = true, paged = fa
 
   if (!actions && !visible.length) return null;
 
-  const item = (job: RuntimeClientJob) => (
+  const item = (job: ViewJob) => (
     <BackgroundJobItem
       key={job.job_id}
       job={job}

@@ -4,10 +4,10 @@ use std::time::Duration;
 use serde::Serialize;
 
 use super::configuration::ProspectiveSessionConfig;
-use crate::runtime::CancellationSignal;
 use crate::runtime::identity::McpServerId;
 use crate::tools::mcp::{McpInvalidationState, McpServerRuntime, OwnedConnect};
 use crate::tools::workspace::Workspace;
+use rustx_transcript::runtime::cancellation::CancellationSignal;
 
 pub(super) const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -121,7 +121,7 @@ pub(super) fn plan(launch: &ProspectiveSessionConfig, prepare: bool) -> ProbePla
         deadline_seconds: 0,
     }];
     for (id, source) in &launch.config.mcp_servers {
-        let key = crate::capabilities::ToolSourceId::Mcp(id.clone());
+        let key = rustx_declarations::capabilities::source::ToolSourceId::Mcp(id.clone());
         let admitted = !source.paused
             && (demand.sources.contains(&key)
                 || source.resources
@@ -253,10 +253,12 @@ pub(super) async fn execute(
                 results.push(result);
                 continue;
             }
-            let package = crate::capabilities::ToolSourceId::try_from(target.target.clone())
-                .ok()
-                .and_then(|source| python.as_ref()?.packages().get(&source))
-                .and_then(|package| package.as_ref().ok());
+            let package = rustx_declarations::capabilities::source::ToolSourceId::try_from(
+                target.target.clone(),
+            )
+            .ok()
+            .and_then(|source| python.as_ref()?.packages().get(&source))
+            .and_then(|package| package.as_ref().ok());
             let Some(package) = package else {
                 result.state = ProbeState::Unavailable;
                 result.reason = "the Client could not capture the selected managed package";

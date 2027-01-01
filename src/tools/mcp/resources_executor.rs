@@ -7,17 +7,18 @@ use futures_util::future::BoxFuture;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::capabilities::ToolSourceId;
-use crate::capabilities::selection::{RouteStatus, ToolRoute};
-use crate::message::content::FileReference;
 use crate::runtime::identity::ToolId;
-use crate::tools::deadline::ToolProgressCapability;
-use crate::tools::executor::{
-    ToolExecutionContext, ToolExecutionHandle, ToolExecutor, ToolRegistration,
-};
-use crate::tools::types::{
+use rustx_declarations::capabilities::selection::{RouteStatus, ToolRoute};
+use rustx_declarations::capabilities::source::ToolSourceId;
+use rustx_transcript::message::content::FileReference;
+use rustx_transcript::tools::deadline::ToolProgressCapability;
+use rustx_transcript::tools::types::{
     ManagedOutputContinuation, ToolCancellationPhase, ToolDefinition, ToolExecutionPolicy,
     ToolExecutionResult, ToolExecutionStatus, ToolInvocation, ToolOrigin, ToolReplayPolicy,
+};
+use {
+    crate::tools::executor::{ToolExecutionContext, ToolExecutor, ToolRegistration},
+    rustx_host::tools::ToolExecutionHandle,
 };
 
 use super::generation::McpRuntimeBinding;
@@ -97,8 +98,9 @@ pub(crate) struct McpResourceBinding {
     runtime: McpRuntimeBinding,
     script_only: bool,
     publish: Option<FilePublisher>,
-    permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
-    tool_permissions: BTreeMap<String, crate::runtime::permission::ResourcePermissionSet>,
+    permissions: Option<rustx_declarations::runtime::permission::resource::ResourcePermissionSet>,
+    tool_permissions:
+        BTreeMap<String, rustx_declarations::runtime::permission::resource::ResourcePermissionSet>,
 }
 
 impl McpResourceBinding {
@@ -130,8 +132,13 @@ impl McpResourceBinding {
     #[must_use]
     pub(crate) fn with_permissions(
         mut self,
-        permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
-        tool_permissions: BTreeMap<String, crate::runtime::permission::ResourcePermissionSet>,
+        permissions: Option<
+            rustx_declarations::runtime::permission::resource::ResourcePermissionSet,
+        >,
+        tool_permissions: BTreeMap<
+            String,
+            rustx_declarations::runtime::permission::resource::ResourcePermissionSet,
+        >,
     ) -> Self {
         self.permissions = permissions;
         self.tool_permissions = tool_permissions;

@@ -15,7 +15,7 @@ it.each(['cancel', 'timeout', 'failure'] as const)('parser %s retains settlement
   const worker = Object.assign(new EventEmitter(), { terminate: vi.fn(() => { stopping.resolve(); return terminated.promise; }) });
   boundary.create.mockImplementation(() => { entered.resolve(); return worker; });
   const bytes = Buffer.from('bounded source'), signal = new AbortController();
-  const request: DocumentRequest = { extension: 'docx', target: { session_id: 's', conversation_id: 'c', attachment_id: 'a', runtime_incarnation: '1' }, source: { kind: 'artifact', artifact_id: 'id' } };
+  const request: DocumentRequest = { extension: 'docx', target: { node_id: 'node_00000000-0000-7000-8000-000000000001', session_id: 's', conversation_id: 'c', attachment_id: 'a', runtime_incarnation: '1' }, source: { kind: 'artifact', artifact_id: 'id' } };
   let settled = false;
   const result = documents.deriveDocument(request, async () => ({ data: Uint8Array.from(bytes) }), signal.signal).finally(() => { settled = true; });
   const rejected = expect(result).rejects.toThrow(mode === 'timeout' ? 'parser_timeout' : mode === 'failure' ? 'parser_failure' : 'obsolete');
@@ -30,7 +30,7 @@ it.each(['cancel', 'timeout', 'failure'] as const)('parser %s retains settlement
   expect(settled).toBe(true); expect(worker.eventNames()).toEqual([]);
 });
 it('authorization and source budget are checked before any parser worker exists', async () => {
-  const request: DocumentRequest = { extension: 'docx', target: { session_id: 's', conversation_id: 'c', attachment_id: 'a', runtime_incarnation: '1' }, source: { kind: 'artifact', artifact_id: 'id' } };
+  const request: DocumentRequest = { extension: 'docx', target: { node_id: 'node_00000000-0000-7000-8000-000000000001', session_id: 's', conversation_id: 'c', attachment_id: 'a', runtime_incarnation: '1' }, source: { kind: 'artifact', artifact_id: 'id' } };
   await expect(documents.deriveDocument(request, async () => { throw new Error('revoked'); }, new AbortController().signal)).rejects.toThrow('revoked');
   await expect(documents.deriveDocument(request, async () => ({ data: new Uint8Array(FILE_PREVIEW_LIMITS.officeBytes + 1) }), new AbortController().signal)).rejects.toThrow('too_large');
   expect(boundary.create).not.toHaveBeenCalled();

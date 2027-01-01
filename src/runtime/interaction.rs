@@ -9,7 +9,7 @@
 //! ```text
 //! pre-tool policy/tool -> typed interaction facts -> InteractionCoordinator
 //!                                      |
-//!                               Runtime Client projection
+//!                               session view projection
 //!                                      |
 //!                                typed response
 //!                                      |
@@ -37,10 +37,9 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 pub(crate) mod source;
-pub use rustx_types::runtime::interaction::{
-    ApprovalDecision, InteractionAdmissionError, InteractionControl, InteractionExecution,
-    InteractionFailure, InteractionKind, InteractionOutcome, InteractionRef, InteractionRequest,
-    InteractionResponse, InteractionRouteError, InteractionSource, RoutedInteraction,
+use rustx_events::runtime::interaction::{
+    InteractionAdmissionError, InteractionExecution, InteractionFailure, InteractionOutcome,
+    InteractionRef, InteractionRequest, InteractionResponse, InteractionRouteError,
     interaction_requested_event_id, interaction_settled_event_id,
 };
 pub(crate) use source::PendingInteractionSource;
@@ -50,37 +49,44 @@ use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
-use crate::durable::{ConversationInteractionAudit, TranscriptCursor};
-use crate::events::interaction::{
+#[cfg(test)]
+use crate::runtime::identity::ToolCallId;
+use crate::runtime::identity::{AttemptId, ConversationId, InteractionId, ToolId, TurnId};
+use rustx_events::interaction::{
     InteractionSettlement, InteractionSubject, interaction_arguments_digest,
     normalize_questionnaire_response, validate_interaction_settlement,
     validate_interaction_subject,
 };
-use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
-use crate::runtime::cancellation::ExecutionCancellation;
-#[cfg(test)]
-use crate::runtime::identity::ToolCallId;
-use crate::runtime::identity::{AttemptId, ConversationId, InteractionId, ToolId, TurnId};
-use crate::runtime::types::{CancellationReason, ConversationLifecycle, LifecycleAdmission};
-use crate::tools::types::{ToolInvocationMode, ToolOrigin};
+use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
+use rustx_transcript::runtime::cancellation::ExecutionCancellation;
+use rustx_transcript::runtime::types::{
+    CancellationReason, ConversationLifecycle, LifecycleAdmission,
+};
+use rustx_transcript::tools::types::{ToolInvocationMode, ToolOrigin};
+use {
+    rustx_session::ConversationInteractionAudit,
+    rustx_transcript::durable::canonical::TranscriptCursor,
+};
 
-pub use crate::events::interaction::{
-    AnswerSpecification, BooleanAnswer, CustomAnswer, ExactInteger, FiniteNumber, IntegerAnswer,
-    IntegerAnswerSpecification, InteractionRequester, MultiChoiceSpecification, NumberAnswer,
-    NumberAnswerSpecification, OptionAnswer, OptionSpecification, OptionsAnswer,
-    QuestionSpecification, QuestionnaireAnswer, QuestionnaireAnswerEntry, QuestionnaireDeclined,
-    QuestionnaireResponse, QuestionnaireSpecification, QuestionnaireSubmission,
-    SingleChoiceSpecification, TextAnswer, TextAnswerSpecification, TextFormat,
+use rustx_events::interaction::{
+    AnswerSpecification, InteractionRequester, QuestionnaireResponse, QuestionnaireSpecification,
+};
+#[cfg(test)]
+use rustx_events::interaction::{
+    MultiChoiceSpecification, OptionAnswer, OptionSpecification, OptionsAnswer,
+    QuestionSpecification, QuestionnaireAnswer, QuestionnaireAnswerEntry, QuestionnaireSubmission,
+    SingleChoiceSpecification,
 };
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ApprovalFacts {
-    pub(crate) invocation_id: crate::tools::types::ToolInvocationId,
+    pub(crate) invocation_id: rustx_transcript::tools::types::ToolInvocationId,
     pub(crate) tool_id: ToolId,
     pub(crate) tool_name: String,
     pub(crate) origin: ToolOrigin,
     pub(crate) mode: ToolInvocationMode,
-    pub(crate) approval_mode: crate::runtime::types::ApprovalMode,
+    pub(crate) approval_mode:
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode,
     pub(crate) cwd: Option<String>,
     pub(crate) arguments: serde_json::Value,
     pub(crate) audit_arguments: serde_json::Value,
@@ -105,7 +111,7 @@ impl ApprovalFacts {
             id,
             conversation_id,
             execution,
-            kind: InteractionKind::Approval {
+            kind: rustx_events::runtime::interaction::InteractionKind::Approval {
                 invocation_id: self.invocation_id,
                 tool_id: self.tool_id,
                 tool_name: self.tool_name,
@@ -123,7 +129,7 @@ impl ApprovalFacts {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct QuestionnaireFacts {
-    pub(crate) invocation_id: crate::tools::types::ToolInvocationId,
+    pub(crate) invocation_id: rustx_transcript::tools::types::ToolInvocationId,
     pub(crate) requester: InteractionRequester,
     pub(crate) questionnaire: QuestionnaireSpecification,
 }
@@ -162,7 +168,7 @@ impl QuestionnaireFacts {
             id,
             conversation_id,
             execution,
-            kind: InteractionKind::Questionnaire {
+            kind: rustx_events::runtime::interaction::InteractionKind::Questionnaire {
                 invocation_id: self.invocation_id.clone(),
                 requester: self.requester,
                 questionnaire: self.questionnaire,
@@ -174,29 +180,41 @@ impl QuestionnaireFacts {
 
 fn audit_settlement(outcome: &InteractionOutcome) -> InteractionSettlement {
     match outcome {
-        InteractionOutcome::Responded { response } => match response {
-            InteractionResponse::Review { response } => InteractionSettlement::Reviewed {
-                response: response.clone(),
-            },
-            InteractionResponse::Approval { decision } => match decision {
-                ApprovalDecision::Allow => InteractionSettlement::Approved,
-                ApprovalDecision::Deny { reason } => InteractionSettlement::Denied {
-                    reason: reason.clone(),
-                },
-            },
-            InteractionResponse::Questionnaire { response } => match response {
-                QuestionnaireResponse::Submitted(submission) => {
-                    InteractionSettlement::QuestionnaireSubmitted {
-                        submission: submission.clone(),
+        rustx_events::runtime::interaction::InteractionOutcome::Responded { response } => {
+            match response {
+                rustx_events::runtime::interaction::InteractionResponse::Review { response } => {
+                    InteractionSettlement::Reviewed {
+                        response: response.clone(),
                     }
                 }
-                QuestionnaireResponse::Declined => InteractionSettlement::QuestionnaireDeclined,
-            },
-        },
-        InteractionOutcome::Cancelled { reason } => {
+                rustx_events::runtime::interaction::InteractionResponse::Approval { decision } => {
+                    match decision {
+                        rustx_events::runtime::interaction::ApprovalDecision::Allow => {
+                            InteractionSettlement::Approved
+                        }
+                        rustx_events::runtime::interaction::ApprovalDecision::Deny { reason } => {
+                            InteractionSettlement::Denied {
+                                reason: reason.clone(),
+                            }
+                        }
+                    }
+                }
+                rustx_events::runtime::interaction::InteractionResponse::Questionnaire {
+                    response,
+                } => match response {
+                    QuestionnaireResponse::Submitted(submission) => {
+                        InteractionSettlement::QuestionnaireSubmitted {
+                            submission: submission.clone(),
+                        }
+                    }
+                    QuestionnaireResponse::Declined => InteractionSettlement::QuestionnaireDeclined,
+                },
+            }
+        }
+        rustx_events::runtime::interaction::InteractionOutcome::Cancelled { reason } => {
             InteractionSettlement::Cancelled { reason: *reason }
         }
-        InteractionOutcome::DeadlineExpired { kind } => {
+        rustx_events::runtime::interaction::InteractionOutcome::DeadlineExpired { kind } => {
             InteractionSettlement::DeadlineExpired { kind: *kind }
         }
     }
@@ -207,20 +225,48 @@ fn questionnaire_outcome(
 ) -> Result<InteractionOutcome, InteractionFailure> {
     let response = match settlement {
         InteractionSettlement::Cancelled { reason } => {
-            return Ok(InteractionOutcome::Cancelled { reason });
+            return Ok(
+                rustx_events::runtime::interaction::InteractionOutcome::Cancelled { reason },
+            );
         }
         InteractionSettlement::DeadlineExpired { kind } => {
-            return Ok(InteractionOutcome::DeadlineExpired { kind });
+            return Ok(
+                rustx_events::runtime::interaction::InteractionOutcome::DeadlineExpired { kind },
+            );
         }
         InteractionSettlement::QuestionnaireSubmitted { submission } => {
             QuestionnaireResponse::Submitted(submission)
         }
         InteractionSettlement::QuestionnaireDeclined => QuestionnaireResponse::Declined,
-        _ => return Err(InteractionFailure::Invalid),
+        _ => return Err(rustx_events::runtime::interaction::InteractionFailure::Invalid),
     };
-    Ok(InteractionOutcome::Responded {
-        response: InteractionResponse::Questionnaire { response },
-    })
+    Ok(
+        rustx_events::runtime::interaction::InteractionOutcome::Responded {
+            response: rustx_events::runtime::interaction::InteractionResponse::Questionnaire {
+                response,
+            },
+        },
+    )
+}
+
+fn new_interaction_id(
+    execution: &InteractionExecution,
+) -> Result<InteractionId, InteractionFailure> {
+    match execution {
+        InteractionExecution::Attempt { .. } => Ok(InteractionId::generate()),
+        InteractionExecution::Scheduled { run } => {
+            let rustx_transcript::runtime::workflow::WorkflowRunOrigin::Scheduled { start_id } =
+                &run.origin
+            else {
+                return Err(InteractionFailure::Invalid);
+            };
+            // The journal uses this prefix to find open interactions for the claimed start.
+            Ok(InteractionId::new(format!(
+                "scheduled:{start_id}:{}",
+                InteractionId::generate()
+            )))
+        }
+    }
 }
 
 fn requested_envelope(
@@ -331,11 +377,10 @@ impl RecordingInteractionAudit {
         &self,
         event: RuntimeEventEnvelope,
         fail: bool,
-    ) -> Result<(RuntimeEventEnvelope, TranscriptCursor), crate::durable::ConversationStoreError>
-    {
+    ) -> Result<(RuntimeEventEnvelope, TranscriptCursor), rustx_session::StoreError> {
         let mut state = self.state.lock().expect("recording interaction audit lock");
         if fail {
-            return Err(crate::durable::ConversationStoreError::Storage(
+            return Err(rustx_session::StoreError::Storage(
                 "fault injected: interaction audit commit".to_owned(),
             ));
         }
@@ -353,8 +398,7 @@ impl ConversationInteractionAudit for RecordingInteractionAudit {
     fn commit_interaction_requested(
         &self,
         event: RuntimeEventEnvelope,
-    ) -> Result<(RuntimeEventEnvelope, TranscriptCursor), crate::durable::ConversationStoreError>
-    {
+    ) -> Result<(RuntimeEventEnvelope, TranscriptCursor), rustx_session::StoreError> {
         let fail = std::mem::take(
             &mut self
                 .state
@@ -368,8 +412,7 @@ impl ConversationInteractionAudit for RecordingInteractionAudit {
     fn commit_interaction_settled(
         &self,
         event: RuntimeEventEnvelope,
-    ) -> Result<(RuntimeEventEnvelope, TranscriptCursor), crate::durable::ConversationStoreError>
-    {
+    ) -> Result<(RuntimeEventEnvelope, TranscriptCursor), rustx_session::StoreError> {
         let fail = std::mem::take(
             &mut self
                 .state
@@ -406,7 +449,7 @@ pub(crate) trait InteractionObserver: Send + Sync {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum InteractionRouteEvent {
-    Requested(Box<crate::observation::interaction::RuntimeClientInteractionHeader>),
+    Requested(Box<crate::observation::interaction::ViewInteractionHeader>),
     Removed {
         interaction: InteractionRef,
     },
@@ -527,7 +570,7 @@ impl Drop for WaiterPayload {
 }
 
 struct PendingInteraction {
-    wait: Option<NativeWait>,
+    wait: Option<(NativeWait, Option<rustx_session::wait::ApprovalWait>)>,
     sequence: Option<u64>,
     source: Arc<PendingInteractionSource>,
     subject: InteractionSubject,
@@ -650,7 +693,6 @@ impl InteractionWaitCancellationGate {
 
 #[derive(Default)]
 struct CoordinatorState {
-    next_ordinal_by_execution: BTreeMap<String, Option<u64>>,
     pending: BTreeMap<InteractionId, PendingInteraction>,
     pending_order: BTreeMap<u64, InteractionId>,
     next_pending_sequence: u64,
@@ -774,7 +816,10 @@ impl QuestionnaireRequester {
     ) -> Self {
         Self {
             coordinator,
-            execution: InteractionExecution::Attempt { attempt_id, turn },
+            execution: rustx_events::runtime::interaction::InteractionExecution::Attempt {
+                attempt_id,
+                turn,
+            },
             cancellation,
         }
     }
@@ -784,7 +829,7 @@ impl QuestionnaireRequester {
         facts: QuestionnaireFacts,
     ) -> Result<InteractionOutcome, InteractionFailure> {
         if facts.validate().is_err() {
-            return Err(InteractionFailure::Invalid);
+            return Err(rustx_events::runtime::interaction::InteractionFailure::Invalid);
         }
         let result = self
             .coordinator
@@ -820,8 +865,13 @@ impl InteractionCoordinator {
             .values()
             .fold((false, false), |(approval, user), pending| {
                 match pending.source.request().kind {
-                    InteractionKind::Approval { .. } => (true, user),
-                    InteractionKind::Questionnaire { .. } | InteractionKind::Review { .. } => {
+                    rustx_events::runtime::interaction::InteractionKind::Approval { .. } => {
+                        (true, user)
+                    }
+                    rustx_events::runtime::interaction::InteractionKind::Questionnaire {
+                        ..
+                    }
+                    | rustx_events::runtime::interaction::InteractionKind::Review { .. } => {
                         (approval, true)
                     }
                 }
@@ -833,9 +883,9 @@ impl InteractionCoordinator {
 
     pub(crate) fn scheduled_scope_is_pending(
         &self,
-        id: &crate::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowStartId,
+        id: &rustx_transcript::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowStartId,
     ) -> bool {
-        self.state.lock().expect("interaction state").pending.values().any(|pending|matches!(&pending.source.request().execution,InteractionExecution::Scheduled{run} if matches!(&run.origin,crate::runtime::workflow::WorkflowRunOrigin::Scheduled{start_id} if start_id==id)))
+        self.state.lock().expect("interaction state").pending.values().any(|pending|matches!(&pending.source.request().execution,rustx_events::runtime::interaction::InteractionExecution::Scheduled{run} if matches!(&run.origin,rustx_transcript::runtime::workflow::WorkflowRunOrigin::Scheduled{start_id} if start_id==id)))
     }
 
     #[must_use]
@@ -955,11 +1005,11 @@ impl InteractionCoordinator {
         facts: ApprovalFacts,
         cancellation: &ExecutionCancellation,
     ) -> Result<InteractionTicket, InteractionFailure> {
-        let execution = InteractionExecution::Attempt {
+        let execution = rustx_events::runtime::interaction::InteractionExecution::Attempt {
             attempt_id,
             turn: 3,
         };
-        let id = self.allocate_id(&execution)?;
+        let id = InteractionId::generate();
         let (request, subject) =
             facts.into_published(self.conversation_id.clone(), execution, id.clone());
         self.publish(request, subject, cancellation)
@@ -972,11 +1022,11 @@ impl InteractionCoordinator {
         facts: QuestionnaireFacts,
         cancellation: &ExecutionCancellation,
     ) -> Result<InteractionTicket, InteractionFailure> {
-        let execution = InteractionExecution::Attempt {
+        let execution = rustx_events::runtime::interaction::InteractionExecution::Attempt {
             attempt_id,
             turn: 4,
         };
-        let id = self.allocate_id(&execution)?;
+        let id = InteractionId::generate();
         let (request, subject) =
             facts.into_published(self.conversation_id.clone(), execution, id.clone());
         self.publish(request, subject, cancellation)
@@ -997,7 +1047,7 @@ impl InteractionCoordinator {
         cancellation: &ExecutionCancellation,
     ) -> Result<InteractionTicket, InteractionFailure> {
         if validate_interaction_subject(&subject).is_err() {
-            return Err(InteractionFailure::Invalid);
+            return Err(rustx_events::runtime::interaction::InteractionFailure::Invalid);
         }
         let route = self
             .route
@@ -1009,9 +1059,9 @@ impl InteractionCoordinator {
             let permit = route
                 .admit_publication(interaction.clone())
                 .await
-                .map_err(InteractionFailure::from)?;
+                .map_err(rustx_events::runtime::interaction::InteractionFailure::from)?;
             if !permit.matches(&interaction) {
-                return Err(InteractionFailure::ControlLost);
+                return Err(rustx_events::runtime::interaction::InteractionFailure::ControlLost);
             }
             true
         } else {
@@ -1045,7 +1095,7 @@ impl InteractionCoordinator {
         cancellation: &ExecutionCancellation,
     ) -> Result<InteractionTicket, InteractionFailure> {
         if validate_interaction_subject(&subject).is_err() {
-            return Err(InteractionFailure::Invalid);
+            return Err(rustx_events::runtime::interaction::InteractionFailure::Invalid);
         }
         let route = self
             .route
@@ -1056,9 +1106,9 @@ impl InteractionCoordinator {
         let publication_admitted = if let Some(route) = route.as_ref() {
             let permit = route
                 .try_admit_publication(interaction.clone())
-                .map_err(InteractionFailure::from)?;
+                .map_err(rustx_events::runtime::interaction::InteractionFailure::from)?;
             if !permit.matches(&interaction) {
-                return Err(InteractionFailure::ControlLost);
+                return Err(rustx_events::runtime::interaction::InteractionFailure::ControlLost);
             }
             true
         } else {
@@ -1086,8 +1136,8 @@ impl InteractionCoordinator {
         publication_admitted: bool,
     ) -> Result<PublishedInteraction, InteractionFailure> {
         #[cfg(test)]
-        crate::local_runtime::static_effects::observe(
-            crate::local_runtime::static_effects::Effect::Interaction,
+        rustx_transcript::static_effects::observe(
+            rustx_transcript::static_effects::Effect::Interaction,
         );
         let source = PendingInteractionSource::new(request);
         let id = source.request().id.clone();
@@ -1096,12 +1146,15 @@ impl InteractionCoordinator {
             .admit_running_commit(|admission| {
                 let mut state = self.state.lock().expect("interaction state poisoned");
                 if !publication_admitted && !state.provider_available && !restored {
-                    return Err(InteractionFailure::Unavailable);
+                    return Err(rustx_events::runtime::interaction::InteractionFailure::Unavailable);
                 }
                 if state.pending.contains_key(&id) {
-                    return Err(InteractionFailure::Invalid);
+                    return Err(rustx_events::runtime::interaction::InteractionFailure::Invalid);
                 }
                 let wait = match &subject {
+                    InteractionSubject::Approval { invocation_id, .. } => {
+                        NativeWait::current(invocation_id).filter(|wait| wait.approval.is_some())
+                    }
                     InteractionSubject::Questionnaire {
                         invocation_id,
                         requester,
@@ -1111,16 +1164,37 @@ impl InteractionCoordinator {
                     }
                     _ => None,
                 };
+                let wait = if let Some(wait) = wait {
+                    let approval = if let Some(intent) = &wait.approval {
+                        // The audit only fingerprints canonical arguments. Pin the
+                        // complete review, including cwd and permission mode.
+                        let digest = interaction_arguments_digest(&serde_json::json!((source.request(), &subject)));
+                        if wait.previous_approval.as_ref().is_some_and(|old| old.id != id || old.digest != digest) {
+                            return Err(InteractionFailure::Invalid);
+                        }
+                        let InteractionSubject::Approval { reason, .. } = &subject else {
+                            return Err(InteractionFailure::Invalid);
+                        };
+                        Some(rustx_session::wait::ApprovalWait {
+                            id: id.clone(), intent: (**intent).clone(), digest, reason: reason.clone(),
+                        })
+                    } else {
+                        None
+                    };
+                    Some((wait, approval))
+                } else {
+                    None
+                };
                 let audit = if restored {
                     None
                 } else {
                     let event = requested_envelope(source.request(), subject.clone(), Utc::now());
                     Some(
                         match &wait {
-                            Some(wait) => wait.store.commit_questionnaire(&wait.owner, event),
+                            Some((wait, approval)) => wait.store.commit_native_interaction(&wait.owner, approval.clone(), event),
                             None => self.audit.commit_interaction_requested(event),
                         }
-                        .map_err(|_| InteractionFailure::PublicationFailed)?,
+                        .map_err(|_| rustx_events::runtime::interaction::InteractionFailure::PublicationFailed)?,
                     )
                 };
                 let sequence = (state.next_pending_sequence < 4_503_599_627_370_495)
@@ -1158,9 +1232,9 @@ impl InteractionCoordinator {
             })
             .map_err(|_| {
                 if publication_admitted || self.provider_available() {
-                    InteractionFailure::PublicationFailed
+                    rustx_events::runtime::interaction::InteractionFailure::PublicationFailed
                 } else {
-                    InteractionFailure::Unavailable
+                    rustx_events::runtime::interaction::InteractionFailure::Unavailable
                 }
             })?
     }
@@ -1172,7 +1246,7 @@ impl InteractionCoordinator {
         facts: ApprovalFacts,
     ) -> Result<InteractionTicket, InteractionFailure> {
         let owner =
-            crate::agent::cancellation::AgentCancellation::new(CancellationReason::UserRequested);
+            rustx_host::cancellation::AgentCancellation::new(CancellationReason::UserRequested);
         let cancellation = owner.execution_cancellation();
         self.publish_approval_with_cancellation(attempt_id, facts, &cancellation)
     }
@@ -1183,28 +1257,36 @@ impl InteractionCoordinator {
         facts: ApprovalFacts,
         cancellation: &ExecutionCancellation,
     ) -> Result<InteractionTicket, InteractionFailure> {
-        let id = self.allocate_id(&execution)?;
+        let previous = NativeWait::pending_approval(&facts.invocation_id).map(|old| old.id.clone());
+        let restored = previous.is_some();
+        let id = match previous {
+            Some(id) => id,
+            None => new_interaction_id(&execution)?,
+        };
         let (request, subject) = facts.into_published(self.conversation_id.clone(), execution, id);
-        self.publish_async(false, request, subject, cancellation)
+        self.publish_async(restored, request, subject, cancellation)
             .await
     }
 
     pub(crate) async fn request_review(
         &self,
-        review: crate::events::review::ReviewSpecification,
+        review: rustx_events::review::ReviewSpecification,
         execution: InteractionExecution,
         cancellation: ExecutionCancellation,
     ) -> Result<InteractionOutcome, InteractionFailure> {
         let valid = match &execution {
-            InteractionExecution::Attempt { attempt_id, .. } => {
-                review.instance.block.run.origin.attempt_id() == Some(attempt_id)
+            rustx_events::runtime::interaction::InteractionExecution::Attempt {
+                attempt_id,
+                ..
+            } => review.instance.block.run.origin.attempt_id() == Some(attempt_id),
+            rustx_events::runtime::interaction::InteractionExecution::Scheduled { run } => {
+                run == &review.instance.block.run
             }
-            InteractionExecution::Scheduled { run } => run == &review.instance.block.run,
         };
         if !valid || review.instance.block.run.conversation_id != self.conversation_id {
-            return Err(InteractionFailure::Invalid);
+            return Err(rustx_events::runtime::interaction::InteractionFailure::Invalid);
         }
-        let id = self.allocate_id(&execution)?;
+        let id = new_interaction_id(&execution)?;
         let subject = InteractionSubject::Review {
             review: review.clone(),
         };
@@ -1212,7 +1294,7 @@ impl InteractionCoordinator {
             id,
             conversation_id: self.conversation_id.clone(),
             execution,
-            kind: InteractionKind::Review {
+            kind: rustx_events::runtime::interaction::InteractionKind::Review {
                 subject_digest: review.digest(),
                 review,
             },
@@ -1249,19 +1331,14 @@ impl InteractionCoordinator {
             .as_ref()
             .map(|wait| wait.store.questionnaire(&wait.owner))
             .transpose()
-            .map_err(|_| InteractionFailure::AuditFailed)?
+            .map_err(|_| rustx_events::runtime::interaction::InteractionFailure::AuditFailed)?
             .flatten();
         let id = match &previous {
             Some(receipt) => match &receipt.requested.0.event {
                 RuntimeEvent::InteractionRequested { interaction_id, .. } => interaction_id.clone(),
-                _ => return Err(InteractionFailure::Invalid),
+                _ => return Err(rustx_events::runtime::interaction::InteractionFailure::Invalid),
             },
-            None if wait.is_some() => InteractionId::new(format!(
-                "{}:question:{}",
-                execution.namespace(),
-                uuid::Uuid::new_v4()
-            )),
-            None => self.allocate_id(&execution)?,
+            None => new_interaction_id(&execution)?,
         };
         let (request, subject) = facts.into_published(self.conversation_id.clone(), execution, id);
         let restored = if let Some(receipt) = previous {
@@ -1272,7 +1349,7 @@ impl InteractionCoordinator {
                 || expected.attempt_id != event.attempt_id
                 || expected.turn_id != event.turn_id
             {
-                return Err(InteractionFailure::Invalid);
+                return Err(rustx_events::runtime::interaction::InteractionFailure::Invalid);
             }
             if let Some(settlement) = receipt.settlement {
                 return questionnaire_outcome(settlement);
@@ -1280,11 +1357,15 @@ impl InteractionCoordinator {
             if cancellation.is_cancelled()
                 && let Some(wait) = &wait
             {
-                let outcome = InteractionOutcome::interrupted(&cancellation);
+                let outcome = rustx_events::runtime::interaction::InteractionOutcome::interrupted(
+                    &cancellation,
+                );
                 let event = settled_envelope(&request, audit_settlement(&outcome), Utc::now());
                 wait.store
-                    .commit_questionnaire(&wait.owner, event)
-                    .map_err(|_| InteractionFailure::AuditFailed)?;
+                    .commit_native_interaction(&wait.owner, None, event)
+                    .map_err(|_| {
+                        rustx_events::runtime::interaction::InteractionFailure::AuditFailed
+                    })?;
                 return Ok(outcome);
             }
             true
@@ -1309,18 +1390,18 @@ impl InteractionCoordinator {
             payload = &mut receiver => match payload {
                 Ok(Ok(payload)) => Ok(payload),
                 Ok(Err(failure)) => Err(failure),
-                Err(_) => Err(InteractionFailure::ControlLost),
+                Err(_) => Err(rustx_events::runtime::interaction::InteractionFailure::ControlLost),
             },
             () = cancellation.cancelled() => {
                 #[cfg(test)]
                 self.park_before_waiter_cancellation();
-                if let Ok(delivery) = self.begin_settle(&id, InteractionOutcome::interrupted(&cancellation), false) {
+                if let Ok(delivery) = self.begin_settle(&id, rustx_events::runtime::interaction::InteractionOutcome::interrupted(&cancellation), false) {
                     let _ = self.deliver_async(delivery).await;
                 }
                 match receiver.await {
                     Ok(Ok(payload)) => Ok(payload),
                     Ok(Err(failure)) => Err(failure),
-                    Err(_) => Err(InteractionFailure::ControlLost),
+                    Err(_) => Err(rustx_events::runtime::interaction::InteractionFailure::ControlLost),
                 }
             }
         };
@@ -1351,7 +1432,8 @@ impl InteractionCoordinator {
         interaction_id: &InteractionId,
         response: InteractionResponse,
     ) -> Result<(), InteractionError> {
-        let outcome = InteractionOutcome::Responded { response };
+        let outcome =
+            rustx_events::runtime::interaction::InteractionOutcome::Responded { response };
         let delivery = self.begin_settle(interaction_id, outcome, true)?;
         let transition = delivery.transition;
         let delivery_result = self.deliver_sync(delivery);
@@ -1362,15 +1444,19 @@ impl InteractionCoordinator {
         }
         if let Err(failure) = delivery_result {
             return Err(match failure {
-                InteractionFailure::AuditFailed => InteractionError::AuditFailed {
-                    interaction_id: interaction_id.clone(),
-                },
-                InteractionFailure::ControlLost
-                | InteractionFailure::Unavailable
-                | InteractionFailure::Invalid
-                | InteractionFailure::PublicationFailed => InteractionError::ControlLost {
-                    interaction_id: interaction_id.clone(),
-                },
+                rustx_events::runtime::interaction::InteractionFailure::AuditFailed => {
+                    InteractionError::AuditFailed {
+                        interaction_id: interaction_id.clone(),
+                    }
+                }
+                rustx_events::runtime::interaction::InteractionFailure::ControlLost
+                | rustx_events::runtime::interaction::InteractionFailure::Unavailable
+                | rustx_events::runtime::interaction::InteractionFailure::Invalid
+                | rustx_events::runtime::interaction::InteractionFailure::PublicationFailed => {
+                    InteractionError::ControlLost {
+                        interaction_id: interaction_id.clone(),
+                    }
+                }
             });
         }
         if !transition.audit_committed {
@@ -1386,7 +1472,7 @@ impl InteractionCoordinator {
         interaction_id: &InteractionId,
         response: InteractionResponse,
     ) -> Result<(), InteractionError> {
-        let outcome = InteractionOutcome::Responded {
+        let outcome = rustx_events::runtime::interaction::InteractionOutcome::Responded {
             response: response.clone(),
         };
         {
@@ -1412,15 +1498,19 @@ impl InteractionCoordinator {
         }
         if let Err(failure) = delivery_result {
             return Err(match failure {
-                InteractionFailure::AuditFailed => InteractionError::AuditFailed {
-                    interaction_id: interaction_id.clone(),
-                },
-                InteractionFailure::ControlLost
-                | InteractionFailure::Unavailable
-                | InteractionFailure::Invalid
-                | InteractionFailure::PublicationFailed => InteractionError::ControlLost {
-                    interaction_id: interaction_id.clone(),
-                },
+                rustx_events::runtime::interaction::InteractionFailure::AuditFailed => {
+                    InteractionError::AuditFailed {
+                        interaction_id: interaction_id.clone(),
+                    }
+                }
+                rustx_events::runtime::interaction::InteractionFailure::ControlLost
+                | rustx_events::runtime::interaction::InteractionFailure::Unavailable
+                | rustx_events::runtime::interaction::InteractionFailure::Invalid
+                | rustx_events::runtime::interaction::InteractionFailure::PublicationFailed => {
+                    InteractionError::ControlLost {
+                        interaction_id: interaction_id.clone(),
+                    }
+                }
             });
         }
         if !transition.audit_committed {
@@ -1439,7 +1529,7 @@ impl InteractionCoordinator {
     ) -> Result<(), InteractionError> {
         self.settle(
             interaction_id,
-            InteractionOutcome::Cancelled { reason },
+            rustx_events::runtime::interaction::InteractionOutcome::Cancelled { reason },
             false,
         )
         .map(|_| ())
@@ -1452,21 +1542,25 @@ impl InteractionCoordinator {
     ) -> Result<(), InteractionError> {
         let delivery = self.begin_settle(
             interaction_id,
-            InteractionOutcome::Cancelled { reason },
+            rustx_events::runtime::interaction::InteractionOutcome::Cancelled { reason },
             false,
         )?;
         self.deliver_async(delivery)
             .await
             .map_err(|failure| match failure {
-                InteractionFailure::AuditFailed => InteractionError::AuditFailed {
-                    interaction_id: interaction_id.clone(),
-                },
-                InteractionFailure::ControlLost
-                | InteractionFailure::Unavailable
-                | InteractionFailure::Invalid
-                | InteractionFailure::PublicationFailed => InteractionError::ControlLost {
-                    interaction_id: interaction_id.clone(),
-                },
+                rustx_events::runtime::interaction::InteractionFailure::AuditFailed => {
+                    InteractionError::AuditFailed {
+                        interaction_id: interaction_id.clone(),
+                    }
+                }
+                rustx_events::runtime::interaction::InteractionFailure::ControlLost
+                | rustx_events::runtime::interaction::InteractionFailure::Unavailable
+                | rustx_events::runtime::interaction::InteractionFailure::Invalid
+                | rustx_events::runtime::interaction::InteractionFailure::PublicationFailed => {
+                    InteractionError::ControlLost {
+                        interaction_id: interaction_id.clone(),
+                    }
+                }
             })
     }
 
@@ -1499,7 +1593,9 @@ impl InteractionCoordinator {
             std::mem::take(&mut state.pending)
         };
         for (_, pending) in pending {
-            let _ = pending.sender.send(Err(InteractionFailure::ControlLost));
+            let _ = pending.sender.send(Err(
+                rustx_events::runtime::interaction::InteractionFailure::ControlLost,
+            ));
         }
     }
 
@@ -1531,7 +1627,7 @@ impl InteractionCoordinator {
     pub(crate) fn with_pending_header<T>(
         &self,
         interaction: &InteractionRef,
-        publish: impl FnOnce(&crate::observation::interaction::RuntimeClientInteractionHeader) -> T,
+        publish: impl FnOnce(&crate::observation::interaction::ViewInteractionHeader) -> T,
     ) -> Option<T> {
         if interaction.conversation_id != self.conversation_id {
             return None;
@@ -1545,7 +1641,7 @@ impl InteractionCoordinator {
     pub(crate) fn callback_headers(
         &self,
         limit: usize,
-    ) -> Vec<crate::observation::interaction::RuntimeClientInteractionHeader> {
+    ) -> Vec<crate::observation::interaction::ViewInteractionHeader> {
         let state = self.state.lock().expect("interaction state");
         state
             .pending_order
@@ -1607,20 +1703,6 @@ impl InteractionCoordinator {
             .len()
     }
 
-    fn allocate_id(
-        &self,
-        execution: &InteractionExecution,
-    ) -> Result<InteractionId, InteractionFailure> {
-        let mut state = self.state.lock().expect("interaction state poisoned");
-        let next = state
-            .next_ordinal_by_execution
-            .entry(execution.namespace())
-            .or_insert(Some(1));
-        let ordinal = next.ok_or(InteractionFailure::Invalid)?;
-        *next = ordinal.checked_add(1);
-        Ok(execution.interaction_id(ordinal))
-    }
-
     #[cfg(test)]
     fn settle(
         &self,
@@ -1632,15 +1714,19 @@ impl InteractionCoordinator {
         let transition = delivery.transition;
         self.deliver_sync(delivery)
             .map_err(|failure| match failure {
-                InteractionFailure::AuditFailed => InteractionError::AuditFailed {
-                    interaction_id: interaction_id.clone(),
-                },
-                InteractionFailure::ControlLost
-                | InteractionFailure::Unavailable
-                | InteractionFailure::Invalid
-                | InteractionFailure::PublicationFailed => InteractionError::ControlLost {
-                    interaction_id: interaction_id.clone(),
-                },
+                rustx_events::runtime::interaction::InteractionFailure::AuditFailed => {
+                    InteractionError::AuditFailed {
+                        interaction_id: interaction_id.clone(),
+                    }
+                }
+                rustx_events::runtime::interaction::InteractionFailure::ControlLost
+                | rustx_events::runtime::interaction::InteractionFailure::Unavailable
+                | rustx_events::runtime::interaction::InteractionFailure::Invalid
+                | rustx_events::runtime::interaction::InteractionFailure::PublicationFailed => {
+                    InteractionError::ControlLost {
+                        interaction_id: interaction_id.clone(),
+                    }
+                }
             })?;
         Ok(transition)
     }
@@ -1677,9 +1763,14 @@ impl InteractionCoordinator {
         };
         let cancellation_won = validate_response && pending.cancellation.is_cancelled();
         if cancellation_won {
-            outcome = InteractionOutcome::interrupted(&pending.cancellation);
+            outcome = rustx_events::runtime::interaction::InteractionOutcome::interrupted(
+                &pending.cancellation,
+            );
         }
-        if validate_response && let InteractionOutcome::Responded { response } = &mut outcome {
+        if validate_response
+            && let rustx_events::runtime::interaction::InteractionOutcome::Responded { response } =
+                &mut outcome
+        {
             *response = validate_response_for(&pending.subject, response)?;
         }
         let pending = state
@@ -1703,7 +1794,10 @@ impl InteractionCoordinator {
             Utc::now(),
         );
         let settled_audit = match &pending.wait {
-            Some(wait) => wait.store.commit_questionnaire(&wait.owner, event),
+            Some((wait, approval)) => {
+                wait.store
+                    .commit_native_interaction(&wait.owner, approval.clone(), event)
+            }
             None => self.audit.commit_interaction_settled(event),
         }
         .ok();
@@ -1766,15 +1860,17 @@ impl InteractionCoordinator {
         if !transition.audit_committed {
             cancellation.mark_interaction_failure();
             self.park_after_terminal_transition();
-            let _ = sender.send(Err(InteractionFailure::AuditFailed));
-            return Err(InteractionFailure::AuditFailed);
+            let _ = sender.send(Err(
+                rustx_events::runtime::interaction::InteractionFailure::AuditFailed,
+            ));
+            return Err(rustx_events::runtime::interaction::InteractionFailure::AuditFailed);
         }
         if let (Some(route), Some(event)) = (route, route_event)
             && let Err(error) = route.try_publish(event)
         {
             cancellation.mark_interaction_failure();
             self.park_after_terminal_transition();
-            let failure = InteractionFailure::from(error);
+            let failure = rustx_events::runtime::interaction::InteractionFailure::from(error);
             let _ = sender.send(Err(failure));
             return Err(failure);
         }
@@ -1796,8 +1892,10 @@ impl InteractionCoordinator {
             cancellation.mark_interaction_failure();
             #[cfg(test)]
             self.park_after_terminal_transition();
-            let _ = sender.send(Err(InteractionFailure::AuditFailed));
-            return Err(InteractionFailure::AuditFailed);
+            let _ = sender.send(Err(
+                rustx_events::runtime::interaction::InteractionFailure::AuditFailed,
+            ));
+            return Err(rustx_events::runtime::interaction::InteractionFailure::AuditFailed);
         }
         if let (Some(route), Some(event)) = (route, route_event)
             && let Err(error) = route.publish(event).await
@@ -1805,7 +1903,7 @@ impl InteractionCoordinator {
             cancellation.mark_interaction_failure();
             #[cfg(test)]
             self.park_after_terminal_transition();
-            let failure = InteractionFailure::from(error);
+            let failure = rustx_events::runtime::interaction::InteractionFailure::from(error);
             let _ = sender.send(Err(failure));
             return Err(failure);
         }
@@ -1829,7 +1927,9 @@ impl InteractionCoordinator {
         let Some(pending) = pending else {
             return;
         };
-        let _ = pending.sender.send(Err(InteractionFailure::ControlLost));
+        let _ = pending.sender.send(Err(
+            rustx_events::runtime::interaction::InteractionFailure::ControlLost,
+        ));
     }
 
     fn notify_pending(
@@ -1920,7 +2020,7 @@ fn validate_response_for(
     match (subject, response) {
         (
             InteractionSubject::Review { review },
-            InteractionResponse::Review { response: decision },
+            rustx_events::runtime::interaction::InteractionResponse::Review { response: decision },
         ) => {
             review
                 .validate_response(decision)
@@ -1929,7 +2029,7 @@ fn validate_response_for(
         }
         (
             InteractionSubject::Questionnaire { questionnaire, .. },
-            InteractionResponse::Questionnaire { response },
+            rustx_events::runtime::interaction::InteractionResponse::Questionnaire { response },
         ) => normalize_questionnaire_response(questionnaire, response)
             .and_then(|response| {
                 let settlement = match &response {
@@ -1941,18 +2041,31 @@ fn validate_response_for(
                     QuestionnaireResponse::Declined => InteractionSettlement::QuestionnaireDeclined,
                 };
                 validate_interaction_settlement(subject, &settlement)?;
-                Ok(InteractionResponse::Questionnaire { response })
+                Ok(
+                    rustx_events::runtime::interaction::InteractionResponse::Questionnaire {
+                        response,
+                    },
+                )
             })
             .map_err(|message| InteractionError::InvalidResponse { message }),
-        (InteractionSubject::Approval { .. }, InteractionResponse::Approval { .. }) => {
-            let InteractionResponse::Approval { decision } = response else {
+        (
+            InteractionSubject::Approval { .. },
+            rustx_events::runtime::interaction::InteractionResponse::Approval { .. },
+        ) => {
+            let rustx_events::runtime::interaction::InteractionResponse::Approval { decision } =
+                response
+            else {
                 unreachable!("the tuple pattern already matched Approval")
             };
             let settlement = match decision {
-                ApprovalDecision::Allow => InteractionSettlement::Approved,
-                ApprovalDecision::Deny { reason } => InteractionSettlement::Denied {
-                    reason: reason.clone(),
-                },
+                rustx_events::runtime::interaction::ApprovalDecision::Allow => {
+                    InteractionSettlement::Approved
+                }
+                rustx_events::runtime::interaction::ApprovalDecision::Deny { reason } => {
+                    InteractionSettlement::Denied {
+                        reason: reason.clone(),
+                    }
+                }
             };
             validate_interaction_settlement(subject, &settlement)
                 .map_err(|message| InteractionError::InvalidResponse { message })?;
@@ -1967,19 +2080,19 @@ fn validate_response_for(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::cancellation::AgentCancellation;
-    use crate::durable::{JournalStore, ObservationStore};
-    use crate::events::interaction::{MAX_APPROVAL_REQUEST_REASON_CHARS, MAX_QUESTION_TEXT_CHARS};
+    use rustx_host::cancellation::AgentCancellation;
+
     use crate::runtime::identity::ConversationId;
-    use crate::runtime::types::ConversationLifecycleState;
+    use rustx_events::interaction::{MAX_APPROVAL_REQUEST_REASON_CHARS, MAX_QUESTION_TEXT_CHARS};
+    use rustx_transcript::runtime::types::ConversationLifecycleState;
     use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::sync::oneshot;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[allow(clippy::too_many_lines)]
     async fn durable_interaction_request_is_readable_before_owner_publication() {
-        use crate::durable::{ConversationStore, SqliteConversationStore};
         use crate::runtime::observation::{ConversationObservation, PendingObservations};
+        use rustx_session::Session;
         struct ReleaseCommit(Arc<crate::tools::background::test_sync::CommitBoundaryHook>);
         impl Drop for ReleaseCommit {
             fn drop(&mut self) {
@@ -1987,20 +2100,18 @@ mod tests {
             }
         }
         struct Audit {
-            store: Arc<SqliteConversationStore>,
+            store: Arc<Session>,
             gate: Arc<crate::tools::background::test_sync::CommitBoundaryHook>,
         }
         impl ConversationInteractionAudit for Audit {
             fn conversation_id(&self) -> &ConversationId {
-                ConversationStore::conversation_id(self.store.as_ref())
+                rustx_session::SessionReader::conversation_id(self.store.as_ref())
             }
             fn commit_interaction_requested(
                 &self,
                 event: RuntimeEventEnvelope,
-            ) -> Result<
-                (RuntimeEventEnvelope, TranscriptCursor),
-                crate::durable::ConversationStoreError,
-            > {
+            ) -> Result<(RuntimeEventEnvelope, TranscriptCursor), rustx_session::StoreError>
+            {
                 let result = self.store.commit_interaction_requested(event)?;
                 self.gate.enter(); // Real SQLite commit, before pending-map installation.
                 Ok(result)
@@ -2008,10 +2119,8 @@ mod tests {
             fn commit_interaction_settled(
                 &self,
                 event: RuntimeEventEnvelope,
-            ) -> Result<
-                (RuntimeEventEnvelope, TranscriptCursor),
-                crate::durable::ConversationStoreError,
-            > {
+            ) -> Result<(RuntimeEventEnvelope, TranscriptCursor), rustx_session::StoreError>
+            {
                 self.store.commit_interaction_settled(event)
             }
         }
@@ -2054,7 +2163,7 @@ mod tests {
                 self.publish(
                     event.sequence,
                     ConversationObservation::InteractionSettled {
-                        interaction: InteractionRef::new(
+                        interaction: rustx_events::runtime::interaction::InteractionRef::new(
                             ConversationId::new("conv_d4414864-5f68-7e4e-8937-dfb61ccc4692"),
                             id.clone(),
                         ),
@@ -2064,9 +2173,9 @@ mod tests {
             }
         }
         let id = ConversationId::new("conv_d4414864-5f68-7e4e-8937-dfb61ccc4692");
-        let store = Arc::new(SqliteConversationStore::in_memory(id.clone()).unwrap());
+        let store = Arc::new(Session::in_memory(id.clone()).unwrap());
         let queue = Arc::new(PendingObservations::new());
-        let source: Arc<dyn ConversationStore> = store.clone();
+        let source: Arc<rustx_session::Session> = store.clone();
         let initial_journal = store.observe_journal(queue.clone()).unwrap();
         assert_eq!(initial_journal, 0);
         queue.bind_journal(&source, initial_journal);
@@ -2085,7 +2194,7 @@ mod tests {
             fanout: crate::runtime::observation::ObservationFanout::new(queue.clone()),
         }));
         coordinator.set_provider_available(true);
-        let mut projection = crate::runtime_client::projection::RuntimeClientProjection::new(
+        let mut projection = crate::session_view::projection::LiveProjection::new(
             id,
             vec![],
             crate::observation::capability_source::CapabilityView {
@@ -2119,17 +2228,14 @@ mod tests {
         assert_eq!(through, before_through);
         assert_eq!(
             before.pending_interactions,
-            [] as [crate::observation::interaction::RuntimeClientInteractionHeader; 0]
+            [] as [crate::observation::interaction::ViewInteractionHeader; 0]
         );
         assert_eq!(
-            crate::runtime_client::trace::TraceProjection::at_cut(
-                store.as_ref(),
-                &before_source_cut
-            )
-            .unwrap()
-            .page(None, 32)
-            .unwrap()
-            .records,
+            crate::session_view::trace::TraceProjection::at_cut(store.as_ref(), &before_source_cut)
+                .unwrap()
+                .page(None, 32)
+                .unwrap()
+                .records,
             [] as [crate::observation::trace::types::TraceRecord; 0]
         );
         gate.proceed();
@@ -2142,7 +2248,7 @@ mod tests {
         assert_eq!(after.pending_interactions[0].request_id, ticket.id);
         let published_source_cut = store.observation_read_cut().unwrap();
         assert_eq!(published_source_cut.read.journal, through);
-        let trace = crate::runtime_client::trace::TraceProjection::at_cut(
+        let trace = crate::session_view::trace::TraceProjection::at_cut(
             store.as_ref(),
             &published_source_cut,
         )
@@ -2157,7 +2263,7 @@ mod tests {
         coordinator
             .respond(
                 &ticket.id,
-                InteractionResponse::Questionnaire {
+                rustx_events::runtime::interaction::InteractionResponse::Questionnaire {
                     response: QuestionnaireResponse::Declined,
                 },
             )
@@ -2170,7 +2276,7 @@ mod tests {
         }
         assert_eq!(
             projection.snapshot().unwrap().0.pending_interactions,
-            [] as [crate::observation::interaction::RuntimeClientInteractionHeader; 0]
+            [] as [crate::observation::interaction::ViewInteractionHeader; 0]
         );
     }
 
@@ -2183,8 +2289,10 @@ mod tests {
             owner.observation_page(cut, None, 0),
             Err(ObservationCollectionReadError::InvalidRequest(_))
         ));
-        let absent =
-            InteractionRef::new(owner.conversation_id.clone(), InteractionId::new("absent"));
+        let absent = rustx_events::runtime::interaction::InteractionRef::new(
+            owner.conversation_id.clone(),
+            InteractionId::new("absent"),
+        );
         assert!(owner.observation_source(&absent).is_none());
         assert!(matches!(
             owner.observation_page(
@@ -2225,7 +2333,10 @@ mod tests {
             .unwrap();
         assert_eq!(third.head.len(), 9);
         assert_eq!(third.next_sequence, None);
-        let reference = InteractionRef::new(owner.conversation_id.clone(), tickets[70].id.clone());
+        let reference = rustx_events::runtime::interaction::InteractionRef::new(
+            owner.conversation_id.clone(),
+            tickets[70].id.clone(),
+        );
         let selected = owner.observation_source(&reference).unwrap();
         assert_eq!(selected.id(), &tickets[70].id);
         owner
@@ -2250,14 +2361,15 @@ mod tests {
 
     fn facts(call: &str) -> ApprovalFacts {
         ApprovalFacts {
-            invocation_id: crate::tools::types::ToolInvocationId::Agent {
+            invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new(call),
             },
             tool_id: ToolId::new("tool.read"),
             tool_name: "read".to_owned(),
             origin: ToolOrigin::Builtin,
             mode: ToolInvocationMode::Foreground,
-            approval_mode: crate::runtime::types::ApprovalMode::Plan,
+            approval_mode:
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::Plan,
             cwd: None,
             arguments: serde_json::json!({"path":"a"}),
             audit_arguments: serde_json::json!({"path":"a"}),
@@ -2309,7 +2421,7 @@ mod tests {
 
     fn questionnaire_facts() -> QuestionnaireFacts {
         QuestionnaireFacts {
-            invocation_id: crate::tools::types::ToolInvocationId::Agent {
+            invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                 call_id: crate::runtime::identity::ToolCallId::new("questionnaire-call"),
             },
             requester: ask_user_requester(),
@@ -2319,7 +2431,7 @@ mod tests {
 
     fn multi_questionnaire_facts() -> QuestionnaireFacts {
         QuestionnaireFacts {
-            invocation_id: crate::tools::types::ToolInvocationId::Agent {
+            invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                 call_id: crate::runtime::identity::ToolCallId::new("questionnaire-call"),
             },
             requester: ask_user_requester(),
@@ -2343,7 +2455,7 @@ mod tests {
     }
 
     fn single_response(option_index: usize) -> InteractionResponse {
-        InteractionResponse::Questionnaire {
+        rustx_events::runtime::interaction::InteractionResponse::Questionnaire {
             response: QuestionnaireResponse::Submitted(QuestionnaireSubmission {
                 answers: vec![QuestionnaireAnswerEntry {
                     question_index: 0,
@@ -2423,16 +2535,16 @@ mod tests {
         ) -> BoxFuture<'static, Result<(), InteractionRouteError>> {
             let events = self.events.clone();
             Box::pin(async move {
-                events
-                    .send(event)
-                    .map_err(|_| InteractionRouteError::ControlLost)
+                events.send(event).map_err(|_| {
+                    rustx_events::runtime::interaction::InteractionRouteError::ControlLost
+                })
             })
         }
 
         fn try_publish(&self, event: InteractionRouteEvent) -> Result<(), InteractionRouteError> {
             self.events
                 .send(event)
-                .map_err(|_| InteractionRouteError::ControlLost)
+                .map_err(|_| rustx_events::runtime::interaction::InteractionRouteError::ControlLost)
         }
 
         fn try_admit_publication(
@@ -2474,11 +2586,13 @@ mod tests {
             &self,
             _event: InteractionRouteEvent,
         ) -> BoxFuture<'static, Result<(), InteractionRouteError>> {
-            Box::pin(std::future::ready(Err(InteractionRouteError::ControlLost)))
+            Box::pin(std::future::ready(Err(
+                rustx_events::runtime::interaction::InteractionRouteError::ControlLost,
+            )))
         }
 
         fn try_publish(&self, _event: InteractionRouteEvent) -> Result<(), InteractionRouteError> {
-            Err(InteractionRouteError::ControlLost)
+            Err(rustx_events::runtime::interaction::InteractionRouteError::ControlLost)
         }
 
         fn try_admit_publication(
@@ -2513,11 +2627,13 @@ mod tests {
             let fail_settlement = self.fail_settlement.load(Ordering::SeqCst);
             Box::pin(async move {
                 if fail_settlement && matches!(event, InteractionRouteEvent::Settled { .. }) {
-                    return Err(InteractionRouteError::ControlLost);
+                    return Err(
+                        rustx_events::runtime::interaction::InteractionRouteError::ControlLost,
+                    );
                 }
-                events
-                    .send(event)
-                    .map_err(|_| InteractionRouteError::ControlLost)
+                events.send(event).map_err(|_| {
+                    rustx_events::runtime::interaction::InteractionRouteError::ControlLost
+                })
             })
         }
 
@@ -2525,11 +2641,11 @@ mod tests {
             if self.fail_settlement.load(Ordering::SeqCst)
                 && matches!(event, InteractionRouteEvent::Settled { .. })
             {
-                return Err(InteractionRouteError::ControlLost);
+                return Err(rustx_events::runtime::interaction::InteractionRouteError::ControlLost);
             }
             self.events
                 .send(event)
-                .map_err(|_| InteractionRouteError::ControlLost)
+                .map_err(|_| rustx_events::runtime::interaction::InteractionRouteError::ControlLost)
         }
 
         fn try_admit_publication(
@@ -2588,18 +2704,18 @@ mod tests {
     async fn review_for_a_foreign_conversation_cannot_publish() {
         let (owner, audit) = audited_coordinator();
         owner.set_provider_available(true);
-        let mut instance = crate::runtime::workflow::test_instance("review", "human");
+        let mut instance = rustx_transcript::runtime::workflow::test_instance("review", "human");
         instance.block.run.conversation_id =
             ConversationId::new("conv_0f3f0cba-1d5b-7e19-8c43-5c7a7d4e9a10");
         let review =
-            crate::events::review::ReviewSpecification::new(instance, "P".into(), ["Approve"]);
+            rustx_events::review::ReviewSpecification::new(instance, "P".into(), ["Approve"]);
         let cancellation =
-            crate::agent::cancellation::AgentCancellation::new(CancellationReason::UserRequested);
+            rustx_host::cancellation::AgentCancellation::new(CancellationReason::UserRequested);
         assert!(matches!(
             owner
                 .request_review(
                     review.clone(),
-                    InteractionExecution::Attempt {
+                    rustx_events::runtime::interaction::InteractionExecution::Attempt {
                         attempt_id: review
                             .instance
                             .block
@@ -2613,13 +2729,10 @@ mod tests {
                     cancellation.execution_cancellation()
                 )
                 .await,
-            Err(InteractionFailure::Invalid)
+            Err(rustx_events::runtime::interaction::InteractionFailure::Invalid)
         ));
         assert_eq!(owner.pending_count(), 0);
-        assert_eq!(
-            audit.events(),
-            [] as [crate::events::types::RuntimeEvent; 0]
-        );
+        assert_eq!(audit.events(), [] as [rustx_events::types::RuntimeEvent; 0]);
     }
 
     #[tokio::test]
@@ -2627,21 +2740,21 @@ mod tests {
         for accepted in [false, true] {
             let (first, audit) = audited_coordinator();
             first.set_provider_available(true);
-            let mut instance = crate::runtime::workflow::test_instance("review", "human");
+            let mut instance =
+                rustx_transcript::runtime::workflow::test_instance("review", "human");
             instance.block.run.conversation_id =
                 ConversationId::new("conv_8b34dbc2-c05e-74d7-825d-48efeace8245");
             let review =
-                crate::events::review::ReviewSpecification::new(instance, "A".into(), ["Approve"]);
-            let response = InteractionResponse::Review {
+                rustx_events::review::ReviewSpecification::new(instance, "A".into(), ["Approve"]);
+            let response = rustx_events::runtime::interaction::InteractionResponse::Review {
                 response: review.choose(0),
             };
-            let cancellation = crate::agent::cancellation::AgentCancellation::new(
-                CancellationReason::UserRequested,
-            );
+            let cancellation =
+                rustx_host::cancellation::AgentCancellation::new(CancellationReason::UserRequested);
             let mut wait = Box::pin(
                 first.request_review(
                     review.clone(),
-                    InteractionExecution::Attempt {
+                    rustx_events::runtime::interaction::InteractionExecution::Attempt {
                         attempt_id: review
                             .instance
                             .block
@@ -2672,7 +2785,7 @@ mod tests {
             );
             assert_eq!(
                 restarted.pending_snapshot(),
-                [] as [crate::runtime::interaction::InteractionRequest; 0]
+                [] as [rustx_events::runtime::interaction::InteractionRequest; 0]
             );
             assert!(restarted.respond_async(&id, response).await.is_err());
             assert_eq!(audit.events().len(), if accepted { 2 } else { 1 });
@@ -2691,19 +2804,16 @@ mod tests {
         let second = second.expect("provider is available");
         let restarted = publish(&coordinator, "conversation-attempt-2", "c3");
         let restarted = restarted.expect("provider is available");
-        assert_eq!(first.id.as_str(), "conversation-attempt-1-interaction-1");
-        assert_eq!(second.id.as_str(), "conversation-attempt-1-interaction-2");
-        assert_eq!(
-            restarted.id.as_str(),
-            "conversation-attempt-2-interaction-1"
-        );
+        assert_ne!(first.id, second.id);
+        assert_ne!(first.id, restarted.id);
+        assert_ne!(second.id, restarted.id);
         assert_eq!(coordinator.pending_snapshot().len(), 3);
         assert_eq!(observer.pending.lock().unwrap().len(), 3);
     }
 
     #[tokio::test]
     async fn ancestor_deadline_during_approval_keeps_typed_audit_provenance() {
-        use crate::tools::deadline::{ToolCancellationCause, ToolDeadlineKind};
+        use rustx_transcript::tools::deadline::{ToolCancellationCause, ToolDeadlineKind};
         let (coordinator, audit) = audited_coordinator();
         coordinator.set_provider_available(true);
         let owner = AgentCancellation::new(CancellationReason::UserRequested);
@@ -2721,13 +2831,13 @@ mod tests {
         trigger.cancel(ToolCancellationCause::Deadline(ToolDeadlineKind::Hard));
         let _ = coordinator.respond(
             &id,
-            InteractionResponse::Approval {
-                decision: ApprovalDecision::Allow,
+            rustx_events::runtime::interaction::InteractionResponse::Approval {
+                decision: rustx_events::runtime::interaction::ApprovalDecision::Allow,
             },
         );
         assert_eq!(
             coordinator.wait(ticket, cancellation).await,
-            InteractionOutcome::DeadlineExpired {
+            rustx_events::runtime::interaction::InteractionOutcome::DeadlineExpired {
                 kind: ToolDeadlineKind::Hard
             }
         );
@@ -2766,29 +2876,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn exhausted_interaction_ordinal_fails_closed_without_reusing_an_identity() {
-        let coordinator = coordinator();
-        coordinator.set_provider_available(true);
-        let attempt_id = AttemptId::new("conversation-attempt-exhausted");
-        coordinator
-            .state
-            .lock()
-            .expect("interaction state poisoned")
-            .next_ordinal_by_execution
-            .insert(format!("attempt:{attempt_id}"), Some(u64::MAX));
-
-        let first = coordinator
-            .publish_approval(attempt_id.clone(), facts("c1"))
-            .expect("the maximum ordinal is issued once");
-        assert_eq!(first.id, InteractionId::for_attempt(&attempt_id, u64::MAX));
-        assert!(matches!(
-            coordinator.publish_approval(attempt_id.clone(), facts("c2")),
-            Err(InteractionFailure::Invalid)
-        ));
-        assert_eq!(coordinator.pending_count(), 1);
-    }
-
     #[tokio::test]
     async fn response_wins_and_duplicate_response_is_not_pending() {
         let coordinator = coordinator();
@@ -2799,18 +2886,21 @@ mod tests {
         let id = ticket.id.clone();
         let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
         let wait = coordinator.wait(ticket, cancellation.execution_cancellation());
-        let response = InteractionResponse::Approval {
-            decision: ApprovalDecision::Allow,
+        let response = rustx_events::runtime::interaction::InteractionResponse::Approval {
+            decision: rustx_events::runtime::interaction::ApprovalDecision::Allow,
         };
         coordinator
             .respond(&id, response.clone())
             .expect("accepted");
-        assert_eq!(wait.await, InteractionOutcome::Responded { response });
+        assert_eq!(
+            wait.await,
+            rustx_events::runtime::interaction::InteractionOutcome::Responded { response }
+        );
         assert_eq!(
             coordinator.respond(
                 &id,
-                InteractionResponse::Approval {
-                    decision: ApprovalDecision::Allow,
+                rustx_events::runtime::interaction::InteractionResponse::Approval {
+                    decision: rustx_events::runtime::interaction::ApprovalDecision::Allow,
                 }
             ),
             Err(InteractionError::NotPending { interaction_id: id })
@@ -2818,10 +2908,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stale_allow_cannot_settle_another_call_in_the_same_resumed_attempt() {
+        let (first, audit) = audited_coordinator();
+        first.set_provider_available(true);
+        let execution = InteractionExecution::Attempt {
+            attempt_id: AttemptId::new("conversation-attempt-1"),
+            turn: 3,
+        };
+        let owner = AgentCancellation::new(CancellationReason::UserRequested);
+        let cancellation = owner.execution_cancellation();
+        let ticket = first
+            .publish_approval_async(execution.clone(), facts("c1"), &cancellation)
+            .await
+            .unwrap();
+        let stale = ticket.id.clone();
+        let allow = rustx_events::runtime::interaction::InteractionResponse::Approval {
+            decision: rustx_events::runtime::interaction::ApprovalDecision::Allow,
+        };
+        first.respond_async(&stale, allow.clone()).await.unwrap();
+        assert_eq!(
+            first.wait(ticket, cancellation.clone()).await,
+            InteractionOutcome::Responded {
+                response: allow.clone()
+            }
+        );
+        let conversation = first.conversation_id().clone();
+        drop(first);
+
+        let lifecycle = ConversationLifecycle::new();
+        assert!(lifecycle.activate());
+        let reopened = InteractionCoordinator::new(conversation, lifecycle, audit.clone());
+        reopened.set_provider_available(true);
+        let next = reopened
+            .publish_approval_async(execution, facts("c2"), &cancellation)
+            .await
+            .unwrap();
+        assert_eq!(
+            reopened.respond_async(&stale, allow.clone()).await,
+            Err(InteractionError::NotPending {
+                interaction_id: stale.clone()
+            })
+        );
+        assert_ne!(next.id, stale);
+        assert_eq!(reopened.pending_count(), 1);
+        assert_eq!(reopened.pending_snapshot()[0].id, next.id);
+        assert_eq!(audit.events().len(), 3);
+        reopened
+            .respond_async(&next.id, allow.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            reopened.wait(next, cancellation).await,
+            InteractionOutcome::Responded { response: allow }
+        );
+        assert_eq!(audit.events().len(), 4);
+    }
+
+    #[tokio::test]
     async fn executable_questionnaire_reattaches_then_reuses_the_committed_answer() {
-        use crate::durable::{CanonicalStore, JournalStore, SqliteConversationStore};
-        use crate::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
         use crate::runtime::identity::{EventId, MessageId};
+        use rustx_session::Session;
+        use rustx_transcript::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("conversation.sqlite");
         let conversation = coordinator().conversation_id().clone();
@@ -2830,7 +2977,7 @@ mod tests {
             MessageId::new("question-parent"),
             ContentBlockIndex::new(0),
         );
-        let open = || Arc::new(SqliteConversationStore::open(conversation.clone(), &path).unwrap());
+        let open = || Arc::new(Session::open(conversation.clone(), &path).unwrap());
         let request = |coordinator: Arc<InteractionCoordinator>| {
             let facts = questionnaire_facts();
             let wait = NativeWait::direct(
@@ -2839,7 +2986,7 @@ mod tests {
                 facts.invocation_id.clone(),
                 &occurrence,
             );
-            let execution = InteractionExecution::Attempt {
+            let execution = rustx_events::runtime::interaction::InteractionExecution::Attempt {
                 attempt_id: attempt.clone(),
                 turn: 1,
             };
@@ -2857,7 +3004,7 @@ mod tests {
             let store = open();
             store.initialize(&[]).unwrap();
             store
-                .append_event(RuntimeEventEnvelope {
+                .append_fixture_event(RuntimeEventEnvelope {
                     event_id: EventId::new("question-attempt-start"),
                     attempt_id: Some(attempt.clone()),
                     turn_id: None,
@@ -2893,7 +3040,7 @@ mod tests {
         let third = coordinator();
         assert_eq!(
             request(third.clone()).await.unwrap(),
-            InteractionOutcome::Responded { response: answer }
+            rustx_events::runtime::interaction::InteractionOutcome::Responded { response: answer }
         );
         assert_eq!(third.pending_count(), 0);
         assert_eq!(open().read_events(None, 10).unwrap().events.len(), 3);
@@ -2912,13 +3059,17 @@ mod tests {
         facts.questionnaire.questions[0].question = format!("Visit {url}");
         let (request, subject) = facts.into_published(
             ConversationId::new("conv_d4414864-5f68-7e4e-8937-dfb61ccc4692"),
-            InteractionExecution::Attempt {
+            rustx_events::runtime::interaction::InteractionExecution::Attempt {
                 attempt_id: AttemptId::new("attempt"),
                 turn: 4,
             },
             InteractionId::new("interaction"),
         );
-        let InteractionKind::Questionnaire { questionnaire, .. } = request.kind else {
+        let rustx_events::runtime::interaction::InteractionKind::Questionnaire {
+            questionnaire,
+            ..
+        } = request.kind
+        else {
             panic!("expected a questionnaire");
         };
         assert!(serde_json::to_string(&questionnaire).unwrap().contains(url));
@@ -2953,7 +3104,7 @@ mod tests {
         assert_eq!(request.id, id);
         assert!(matches!(
             request.kind,
-            InteractionKind::Questionnaire { questionnaire, .. }
+            rustx_events::runtime::interaction::InteractionKind::Questionnaire { questionnaire, .. }
                 if questionnaire == expected.questionnaire
         ));
         assert!(matches!(
@@ -2970,7 +3121,7 @@ mod tests {
             .expect("questionnaire submitted");
         assert_eq!(
             waiter.await,
-            InteractionOutcome::Responded {
+            rustx_events::runtime::interaction::InteractionOutcome::Responded {
                 response: response.clone()
             }
         );
@@ -3004,9 +3155,11 @@ mod tests {
         assert!(owner.request_cancel(CancellationReason::RuntimeShutdown));
         assert_eq!(
             waiter.await.expect("Questionnaire waiter"),
-            Ok(InteractionOutcome::Cancelled {
-                reason: CancellationReason::RuntimeShutdown
-            })
+            Ok(
+                rustx_events::runtime::interaction::InteractionOutcome::Cancelled {
+                    reason: CancellationReason::RuntimeShutdown
+                }
+            )
         );
         assert_eq!(
             coordinator.respond(&interaction_id, single_response(0),),
@@ -3026,7 +3179,7 @@ mod tests {
         assert!(matches!(
             coordinator.respond(
                 &id,
-                InteractionResponse::Questionnaire {
+                rustx_events::runtime::interaction::InteractionResponse::Questionnaire {
                     response: QuestionnaireResponse::Submitted(QuestionnaireSubmission {
                         answers: vec![QuestionnaireAnswerEntry {
                             question_index: 0,
@@ -3040,7 +3193,10 @@ mod tests {
         coordinator
             .respond(&id, single_response(1))
             .expect("valid answer");
-        assert!(matches!(waiter.await, InteractionOutcome::Responded { .. }));
+        assert!(matches!(
+            waiter.await,
+            rustx_events::runtime::interaction::InteractionOutcome::Responded { .. }
+        ));
     }
 
     #[tokio::test]
@@ -3099,7 +3255,12 @@ mod tests {
         ];
         for response in invalid_responses {
             assert!(matches!(
-                coordinator.respond(&id, InteractionResponse::Questionnaire { response }),
+                coordinator.respond(
+                    &id,
+                    rustx_events::runtime::interaction::InteractionResponse::Questionnaire {
+                        response
+                    }
+                ),
                 Err(InteractionError::InvalidResponse { .. })
             ));
         }
@@ -3107,7 +3268,7 @@ mod tests {
         coordinator
             .respond(
                 &id,
-                InteractionResponse::Questionnaire {
+                rustx_events::runtime::interaction::InteractionResponse::Questionnaire {
                     response: QuestionnaireResponse::Submitted(QuestionnaireSubmission {
                         answers: vec![QuestionnaireAnswerEntry {
                             question_index: 0,
@@ -3119,8 +3280,8 @@ mod tests {
             .expect("the valid response wins after rejected responses");
         assert_eq!(
             waiter.await,
-            InteractionOutcome::Responded {
-                response: InteractionResponse::Questionnaire {
+            rustx_events::runtime::interaction::InteractionOutcome::Responded {
+                response: rustx_events::runtime::interaction::InteractionResponse::Questionnaire {
                     response: QuestionnaireResponse::Submitted(QuestionnaireSubmission {
                         answers: vec![QuestionnaireAnswerEntry {
                             question_index: 0,
@@ -3149,15 +3310,15 @@ mod tests {
         coordinator
             .respond(
                 &id,
-                InteractionResponse::Questionnaire {
+                rustx_events::runtime::interaction::InteractionResponse::Questionnaire {
                     response: QuestionnaireResponse::Declined,
                 },
             )
             .expect("decline is a valid interaction response");
         assert_eq!(
             waiter.await,
-            InteractionOutcome::Responded {
-                response: InteractionResponse::Questionnaire {
+            rustx_events::runtime::interaction::InteractionOutcome::Responded {
+                response: rustx_events::runtime::interaction::InteractionResponse::Questionnaire {
                     response: QuestionnaireResponse::Declined,
                 },
             }
@@ -3182,7 +3343,7 @@ mod tests {
             coordinator
                 .wait(ticket, cancellation.execution_cancellation())
                 .await,
-            InteractionOutcome::Cancelled {
+            rustx_events::runtime::interaction::InteractionOutcome::Cancelled {
                 reason: CancellationReason::RuntimeShutdown
             }
         );
@@ -3208,7 +3369,7 @@ mod tests {
             tokio::spawn(async move {
                 coordinator
                     .request_approval(
-                        InteractionExecution::Attempt {
+                        rustx_events::runtime::interaction::InteractionExecution::Attempt {
                             attempt_id: AttemptId::new("approval-attempt"),
                             turn: 3,
                         },
@@ -3224,7 +3385,7 @@ mod tests {
             tokio::spawn(async move {
                 coordinator
                     .request_questionnaire(
-                        InteractionExecution::Attempt {
+                        rustx_events::runtime::interaction::InteractionExecution::Attempt {
                             attempt_id: AttemptId::new("questionnaire-attempt"),
                             turn: 4,
                         },
@@ -3249,27 +3410,27 @@ mod tests {
         assert!(requested.iter().any(|request| {
             matches!(
                 &request.kind,
-                crate::observation::interaction::RuntimeClientInteractionKind::Approval
+                crate::observation::interaction::ViewInteractionKind::Approval
             )
         }));
         assert!(requested.iter().any(|request| {
             matches!(
                 &request.kind,
-                crate::observation::interaction::RuntimeClientInteractionKind::Questionnaire
+                crate::observation::interaction::ViewInteractionKind::Questionnaire
             )
         }));
 
         for request in requested.iter().rev() {
             let response = match &request.kind {
-                crate::observation::interaction::RuntimeClientInteractionKind::Approval => {
-                    InteractionResponse::Approval {
-                        decision: ApprovalDecision::Allow,
+                crate::observation::interaction::ViewInteractionKind::Approval => {
+                    rustx_events::runtime::interaction::InteractionResponse::Approval {
+                        decision: rustx_events::runtime::interaction::ApprovalDecision::Allow,
                     }
                 }
-                crate::observation::interaction::RuntimeClientInteractionKind::Questionnaire => {
+                crate::observation::interaction::ViewInteractionKind::Questionnaire => {
                     single_response(0)
                 }
-                crate::observation::interaction::RuntimeClientInteractionKind::Review => {
+                crate::observation::interaction::ViewInteractionKind::Review => {
                     panic!("this fixture has no Review")
                 }
             };
@@ -3304,9 +3465,9 @@ mod tests {
         assert!(settled.iter().any(|(_, outcome)| {
             matches!(
                 outcome,
-                InteractionOutcome::Responded {
-                    response: InteractionResponse::Approval {
-                        decision: ApprovalDecision::Allow
+                rustx_events::runtime::interaction::InteractionOutcome::Responded {
+                    response: rustx_events::runtime::interaction::InteractionResponse::Approval {
+                        decision: rustx_events::runtime::interaction::ApprovalDecision::Allow
                     }
                 }
             )
@@ -3314,24 +3475,29 @@ mod tests {
         assert!(settled.iter().any(|(_, outcome)| {
             matches!(
                 outcome,
-                InteractionOutcome::Responded {
-                    response: InteractionResponse::Questionnaire { .. }
+                rustx_events::runtime::interaction::InteractionOutcome::Responded {
+                    response: rustx_events::runtime::interaction::InteractionResponse::Questionnaire { .. }
                 }
             )
         }));
         assert!(matches!(
             approval_task.await.expect("approval owner"),
-            Ok(InteractionOutcome::Responded {
-                response: InteractionResponse::Approval {
-                    decision: ApprovalDecision::Allow
+            Ok(
+                rustx_events::runtime::interaction::InteractionOutcome::Responded {
+                    response: rustx_events::runtime::interaction::InteractionResponse::Approval {
+                        decision: rustx_events::runtime::interaction::ApprovalDecision::Allow
+                    }
                 }
-            })
+            )
         ));
         assert!(matches!(
             questionnaire_task.await.expect("questionnaire owner"),
-            Ok(InteractionOutcome::Responded {
-                response: InteractionResponse::Questionnaire { .. }
-            })
+            Ok(
+                rustx_events::runtime::interaction::InteractionOutcome::Responded {
+                    response:
+                        rustx_events::runtime::interaction::InteractionResponse::Questionnaire { .. }
+                }
+            )
         ));
         assert_eq!(coordinator.pending_count(), 0);
 
@@ -3363,7 +3529,7 @@ mod tests {
             tokio::spawn(async move {
                 coordinator
                     .request_approval(
-                        InteractionExecution::Attempt {
+                        rustx_events::runtime::interaction::InteractionExecution::Attempt {
                             attempt_id: AttemptId::new("requested-route-loss"),
                             turn: 3,
                         },
@@ -3388,7 +3554,7 @@ mod tests {
         release.notify_one();
         assert_eq!(
             request.await.expect("request task"),
-            Err(InteractionFailure::ControlLost)
+            Err(rustx_events::runtime::interaction::InteractionFailure::ControlLost)
         );
         assert!(owner.interaction_failed());
         assert_eq!(coordinator.pending_count(), 0);
@@ -3425,7 +3591,7 @@ mod tests {
             tokio::spawn(async move {
                 coordinator
                     .request_approval(
-                        InteractionExecution::Attempt {
+                        rustx_events::runtime::interaction::InteractionExecution::Attempt {
                             attempt_id: AttemptId::new("settled-route-loss"),
                             turn: 3,
                         },
@@ -3446,8 +3612,8 @@ mod tests {
             coordinator
                 .respond_async(
                     &interaction_id,
-                    InteractionResponse::Approval {
-                        decision: ApprovalDecision::Allow,
+                    rustx_events::runtime::interaction::InteractionResponse::Approval {
+                        decision: rustx_events::runtime::interaction::ApprovalDecision::Allow,
                     },
                 )
                 .await,
@@ -3457,7 +3623,7 @@ mod tests {
         );
         assert_eq!(
             request.await.expect("request task"),
-            Err(InteractionFailure::ControlLost)
+            Err(rustx_events::runtime::interaction::InteractionFailure::ControlLost)
         );
         assert!(owner.interaction_failed());
         assert_eq!(coordinator.pending_count(), 0);
@@ -3489,8 +3655,8 @@ mod tests {
         gate.arm();
         coordinator.install_settle_gate(Arc::clone(&gate));
 
-        let response = InteractionResponse::Approval {
-            decision: ApprovalDecision::Allow,
+        let response = rustx_events::runtime::interaction::InteractionResponse::Approval {
+            decision: rustx_events::runtime::interaction::ApprovalDecision::Allow,
         };
         let response_coordinator = Arc::clone(&coordinator);
         let response_id = id.clone();
@@ -3527,7 +3693,7 @@ mod tests {
             coordinator
                 .wait(ticket, cancellation.execution_cancellation())
                 .await,
-            InteractionOutcome::Responded { response }
+            rustx_events::runtime::interaction::InteractionOutcome::Responded { response }
         );
     }
 
@@ -3567,8 +3733,8 @@ mod tests {
             coordinator
                 .respond(
                     &id,
-                    InteractionResponse::Approval {
-                        decision: ApprovalDecision::Allow,
+                    rustx_events::runtime::interaction::InteractionResponse::Approval {
+                        decision: rustx_events::runtime::interaction::ApprovalDecision::Allow,
                     },
                 )
                 .expect_err("the response is stale once cancellation already won"),
@@ -3581,7 +3747,7 @@ mod tests {
         waiter_gate.release();
         assert_eq!(
             waiter.await.expect("waiter task"),
-            InteractionOutcome::Cancelled {
+            rustx_events::runtime::interaction::InteractionOutcome::Cancelled {
                 reason: CancellationReason::UserRequested
             }
         );
@@ -3600,15 +3766,15 @@ mod tests {
         assert!(cancellation.request_cancel(CancellationReason::RuntimeShutdown));
         assert_eq!(
             wait.await,
-            InteractionOutcome::Cancelled {
+            rustx_events::runtime::interaction::InteractionOutcome::Cancelled {
                 reason: CancellationReason::RuntimeShutdown
             }
         );
         assert_eq!(
             coordinator.respond(
                 &id,
-                InteractionResponse::Approval {
-                    decision: ApprovalDecision::Allow,
+                rustx_events::runtime::interaction::InteractionResponse::Approval {
+                    decision: rustx_events::runtime::interaction::ApprovalDecision::Allow,
                 }
             ),
             Err(InteractionError::NotPending { interaction_id: id })
@@ -3641,8 +3807,8 @@ mod tests {
             let _ = response_started.send(());
             response_coordinator.respond(
                 &response_id,
-                InteractionResponse::Approval {
-                    decision: ApprovalDecision::Allow,
+                rustx_events::runtime::interaction::InteractionResponse::Approval {
+                    decision: rustx_events::runtime::interaction::ApprovalDecision::Allow,
                 },
             )
         });
@@ -3667,7 +3833,7 @@ mod tests {
             coordinator
                 .wait(ticket, cancellation.execution_cancellation())
                 .await,
-            InteractionOutcome::Cancelled {
+            rustx_events::runtime::interaction::InteractionOutcome::Cancelled {
                 reason: CancellationReason::RuntimeShutdown
             }
         );
@@ -3680,6 +3846,7 @@ mod tests {
         let ticket = coordinator
             .publish_approval(AttemptId::new("conversation-attempt-1"), facts("c1"))
             .expect("provider is available");
+        let id = ticket.id.clone();
         let lifecycle = coordinator.lifecycle.clone();
         assert!(lifecycle.begin_drain());
         coordinator.cancel_pending(CancellationReason::RuntimeShutdown);
@@ -3695,7 +3862,7 @@ mod tests {
             coordinator
                 .wait(ticket, cancellation.execution_cancellation())
                 .await,
-            InteractionOutcome::Cancelled {
+            rustx_events::runtime::interaction::InteractionOutcome::Cancelled {
                 reason: CancellationReason::RuntimeShutdown
             }
         );
@@ -3703,17 +3870,12 @@ mod tests {
         assert_eq!(lifecycle.state(), ConversationLifecycleState::Quiescent);
         assert_eq!(
             coordinator.respond(
-                &InteractionId::for_attempt(&AttemptId::new("conversation-attempt-1"), 1),
-                InteractionResponse::Approval {
-                    decision: ApprovalDecision::Allow,
+                &id,
+                rustx_events::runtime::interaction::InteractionResponse::Approval {
+                    decision: rustx_events::runtime::interaction::ApprovalDecision::Allow,
                 },
             ),
-            Err(InteractionError::NotPending {
-                interaction_id: InteractionId::for_attempt(
-                    &AttemptId::new("conversation-attempt-1"),
-                    1,
-                )
-            })
+            Err(InteractionError::NotPending { interaction_id: id })
         );
     }
 
@@ -3766,8 +3928,8 @@ mod tests {
         coordinator
             .respond(
                 &id,
-                InteractionResponse::Approval {
-                    decision: ApprovalDecision::Allow,
+                rustx_events::runtime::interaction::InteractionResponse::Approval {
+                    decision: rustx_events::runtime::interaction::ApprovalDecision::Allow,
                 },
             )
             .expect("response wins");
@@ -3780,7 +3942,7 @@ mod tests {
             coordinator
                 .wait(ticket, cancellation.execution_cancellation())
                 .await,
-            InteractionOutcome::Responded { .. }
+            rustx_events::runtime::interaction::InteractionOutcome::Responded { .. }
         ));
         assert_eq!(
             settled.lock().expect("settled states lock").as_slice(),
@@ -3806,7 +3968,7 @@ mod tests {
             coordinator.publish_approval(AttemptId::new("conversation-attempt-1"), facts("c2"));
         assert!(matches!(
             after_drain,
-            Err(InteractionFailure::PublicationFailed)
+            Err(rustx_events::runtime::interaction::InteractionFailure::PublicationFailed)
         ));
         assert_eq!(coordinator.pending_count(), 0);
     }
@@ -3830,8 +3992,8 @@ mod tests {
         assert_eq!(
             restarted.respond(
                 &old_id,
-                InteractionResponse::Approval {
-                    decision: ApprovalDecision::Allow,
+                rustx_events::runtime::interaction::InteractionResponse::Approval {
+                    decision: rustx_events::runtime::interaction::ApprovalDecision::Allow,
                 },
             ),
             Err(InteractionError::NotPending {
@@ -3861,8 +4023,8 @@ mod tests {
             owner
                 .respond(
                     &ticket.id,
-                    InteractionResponse::Approval {
-                        decision: ApprovalDecision::Allow,
+                    rustx_events::runtime::interaction::InteractionResponse::Approval {
+                        decision: rustx_events::runtime::interaction::ApprovalDecision::Allow,
                     },
                 )
                 .unwrap();
@@ -3887,8 +4049,8 @@ mod tests {
             owner
                 .respond(
                     &newer.id,
-                    InteractionResponse::Approval {
-                        decision: ApprovalDecision::Allow
+                    rustx_events::runtime::interaction::InteractionResponse::Approval {
+                        decision: rustx_events::runtime::interaction::ApprovalDecision::Allow
                     }
                 )
                 .is_ok()
@@ -3904,7 +4066,10 @@ mod tests {
         let (coordinator, audit) = audited_coordinator();
         let outcome =
             coordinator.publish_approval(AttemptId::new("conversation-attempt-1"), facts("c1"));
-        assert!(matches!(outcome, Err(InteractionFailure::Unavailable)));
+        assert!(matches!(
+            outcome,
+            Err(rustx_events::runtime::interaction::InteractionFailure::Unavailable)
+        ));
         assert_eq!(coordinator.pending_count(), 0);
         assert!(
             audit.events().is_empty(),
@@ -3958,7 +4123,7 @@ mod tests {
         assert!(
             matches!(
                 seen.as_slice(),
-                [RuntimeEvent::InteractionRequested { interaction_id, subject: InteractionSubject::Approval { invocation_id: crate::tools::types::ToolInvocationId::Agent { call_id }, tool_name, .. } }]
+                [RuntimeEvent::InteractionRequested { interaction_id, subject: InteractionSubject::Approval { invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent { call_id }, tool_name, .. } }]
                     if *interaction_id == ticket.id
                         && *call_id == ToolCallId::new("c1")
                         && tool_name == "read"
@@ -3988,14 +4153,11 @@ mod tests {
 
         assert!(matches!(
             coordinator.publish_approval(AttemptId::new("conversation-attempt-1"), facts("c1")),
-            Err(InteractionFailure::PublicationFailed)
+            Err(rustx_events::runtime::interaction::InteractionFailure::PublicationFailed)
         ));
         assert_eq!(coordinator.pending_count(), 0);
         assert!(observer.pending.lock().unwrap().is_empty());
-        assert_eq!(
-            audit.events(),
-            [] as [crate::events::types::RuntimeEvent; 0]
-        );
+        assert_eq!(audit.events(), [] as [rustx_events::types::RuntimeEvent; 0]);
 
         coordinator
             .publish_approval(AttemptId::new("conversation-attempt-1"), facts("c2"))
@@ -4013,7 +4175,7 @@ mod tests {
         oversized_reason.reason = "r".repeat(MAX_APPROVAL_REQUEST_REASON_CHARS + 1);
         assert!(matches!(
             coordinator.publish_approval(attempt.clone(), oversized_reason),
-            Err(InteractionFailure::Invalid)
+            Err(rustx_events::runtime::interaction::InteractionFailure::Invalid)
         ));
 
         let cancellation =
@@ -4033,7 +4195,7 @@ mod tests {
             _ => panic!("choice question"),
         }
         let facts_of = |questionnaire| QuestionnaireFacts {
-            invocation_id: crate::tools::types::ToolInvocationId::Agent {
+            invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                 call_id: crate::runtime::identity::ToolCallId::new("questionnaire-call"),
             },
             requester: ask_user_requester(),
@@ -4053,7 +4215,7 @@ mod tests {
                     facts,
                     &cancellation
                 ),
-                Err(InteractionFailure::Invalid)
+                Err(rustx_events::runtime::interaction::InteractionFailure::Invalid)
             ));
         }
 
@@ -4118,15 +4280,18 @@ mod tests {
         assert_eq!(
             coordinator.respond(
                 &id,
-                InteractionResponse::Approval {
-                    decision: ApprovalDecision::Allow,
+                rustx_events::runtime::interaction::InteractionResponse::Approval {
+                    decision: rustx_events::runtime::interaction::ApprovalDecision::Allow,
                 },
             ),
             Err(InteractionError::AuditFailed {
                 interaction_id: id.clone()
             })
         );
-        assert_eq!(wait.await, Err(InteractionFailure::AuditFailed));
+        assert_eq!(
+            wait.await,
+            Err(rustx_events::runtime::interaction::InteractionFailure::AuditFailed)
+        );
         assert!(
             matches!(
                 audit.events().as_slice(),
@@ -4137,8 +4302,8 @@ mod tests {
         assert_eq!(
             coordinator.respond(
                 &id,
-                InteractionResponse::Approval {
-                    decision: ApprovalDecision::Allow,
+                rustx_events::runtime::interaction::InteractionResponse::Approval {
+                    decision: rustx_events::runtime::interaction::ApprovalDecision::Allow,
                 },
             ),
             Err(InteractionError::NotPending { interaction_id: id }),
@@ -4163,7 +4328,7 @@ mod tests {
             coordinator
                 .wait(ticket, cancellation.execution_cancellation())
                 .await,
-            InteractionOutcome::Cancelled {
+            rustx_events::runtime::interaction::InteractionOutcome::Cancelled {
                 reason: CancellationReason::RuntimeShutdown
             }
         );
@@ -4207,14 +4372,14 @@ mod tests {
         );
         assert_eq!(
             restarted.pending_snapshot(),
-            [] as [crate::runtime::interaction::InteractionRequest; 0]
+            [] as [rustx_events::runtime::interaction::InteractionRequest; 0]
         );
 
         assert_eq!(
             restarted.respond(
                 &ticket.id,
-                InteractionResponse::Approval {
-                    decision: ApprovalDecision::Allow,
+                rustx_events::runtime::interaction::InteractionResponse::Approval {
+                    decision: rustx_events::runtime::interaction::ApprovalDecision::Allow,
                 },
             ),
             Err(InteractionError::NotPending {
@@ -4247,16 +4412,16 @@ mod tests {
         coordinator
             .respond(
                 &id,
-                InteractionResponse::Approval {
-                    decision: ApprovalDecision::Allow,
+                rustx_events::runtime::interaction::InteractionResponse::Approval {
+                    decision: rustx_events::runtime::interaction::ApprovalDecision::Allow,
                 },
             )
             .expect("reconnected provider can answer the old pending request");
         assert!(matches!(
             wait.await,
-            InteractionOutcome::Responded {
-                response: InteractionResponse::Approval {
-                    decision: ApprovalDecision::Allow
+            rustx_events::runtime::interaction::InteractionOutcome::Responded {
+                response: rustx_events::runtime::interaction::InteractionResponse::Approval {
+                    decision: rustx_events::runtime::interaction::ApprovalDecision::Allow
                 }
             }
         ));
@@ -4272,10 +4437,10 @@ mod tests {
         let request = coordinator.pending_snapshot().pop().expect("pending");
         assert_eq!(request.id, ticket.id);
         assert!(matches!(
-            InteractionResponse::Approval {
-                decision: ApprovalDecision::Allow
+            rustx_events::runtime::interaction::InteractionResponse::Approval {
+                decision: rustx_events::runtime::interaction::ApprovalDecision::Allow
             },
-            InteractionResponse::Approval { .. }
+            rustx_events::runtime::interaction::InteractionResponse::Approval { .. }
         ));
         assert_ne!(request.id.as_str(), "");
     }

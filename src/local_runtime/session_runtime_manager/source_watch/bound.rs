@@ -1,7 +1,6 @@
 use super::super::execution::workspace_entry;
 use super::super::{LocalExecutionEndpoint, SessionRuntimeManager};
 use crate::local_runtime::configuration::settings::SourceTarget;
-use crate::plugins::{PLUGIN_COLLECTION, PLUGIN_REFRESH_STATE, PluginBindingKey};
 use crate::runtime::identity::SessionId;
 use rustx_execution_protocol::watch::{ConfigWatchBatch, ConfigWatchSpec, MAX_CONFIG_WATCH_SPECS};
 use rustx_execution_server::{ConfigWatchWakeGuard, ControlHandle};
@@ -15,6 +14,10 @@ use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
 use tokio::time::{Duration, Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
+use {
+    crate::plugins::{PLUGIN_COLLECTION, PLUGIN_REFRESH_STATE},
+    rustx_declarations::plugins::PluginBindingKey,
+};
 
 const BINDING_RECHECK: Duration = Duration::from_millis(500);
 const COALESCE_WINDOW: Duration = Duration::from_millis(40);
@@ -97,7 +100,7 @@ struct WorkspaceWatchPlan {
     plugin_paths: WatchPlan,
     python_roots: BTreeSet<PathBuf>,
     incomplete_coverage: bool,
-    incomplete_python: BTreeSet<crate::capabilities::ToolSourceId>,
+    incomplete_python: BTreeSet<rustx_declarations::capabilities::source::ToolSourceId>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -762,7 +765,7 @@ async fn run_incomplete_python_check(
     session: &SessionId,
     endpoint: &Arc<LocalExecutionEndpoint>,
     lane: &ControlHandle,
-    incomplete_python: &BTreeSet<crate::capabilities::ToolSourceId>,
+    incomplete_python: &BTreeSet<rustx_declarations::capabilities::source::ToolSourceId>,
 ) -> Option<Instant> {
     let worker = manager.clone();
     let id = session.clone();

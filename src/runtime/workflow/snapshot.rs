@@ -1,6 +1,6 @@
-//! Workflow run snapshot vocabulary lives in `rustx_durable::workflow::snapshot`.
+//! Workflow run snapshot vocabulary lives in `rustx_session::workflow::snapshot`.
 
-pub use rustx_durable::workflow::snapshot::*;
+pub use rustx_session::workflow::snapshot::*;
 
 #[cfg(test)]
 mod tests {
@@ -14,7 +14,7 @@ mod tests {
             let document: rustx_workflow::workflow_file::WorkflowFileDocument =
                 serde_json::from_value(fixtures[key].clone()).unwrap();
             let program = crate::runtime::workflow::WorkflowProgram::compile_document(
-                rustx_types::runtime::workflow::WorkflowId::parse(key).unwrap(),
+                rustx_transcript::runtime::workflow::WorkflowId::parse(key).unwrap(),
                 "sha256:bounds-fixture",
                 document,
             )

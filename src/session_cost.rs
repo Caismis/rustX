@@ -9,7 +9,7 @@ pub(crate) static OUTBOUND_PEAK: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) fn write(path: &std::path::Path) {
     let counters = serde_json::json!({
-        "sqlite": rustx_durable::sqlite::session_profile::sample(),
+        "sqlite": rustx_session::sqlite::session_profile::sample(),
         "status_captures": CAPTURES.load(Relaxed),
         "status_wakeups": WAKEUPS.load(Relaxed),
         "status_jobs": BLOCKING_JOBS.load(Relaxed),

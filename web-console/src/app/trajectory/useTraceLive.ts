@@ -1,15 +1,15 @@
 import { useEffect, useState } from 'react';
-import type { InFlightAssistantMessage, RuntimeClientToolOccurrence, TraceLiveInspection, TraceRecord } from '../../../../protocol/app-server/v108';
+import type { InFlightAssistantMessage, ViewToolOccurrence, TraceLiveInspection, TraceRecord } from '../../../../protocol/app-server/v109';
 
-export type TraceLiveReader = (request: string | null, tool: RuntimeClientToolOccurrence | null, after: TraceLiveInspection['revision'] | null, current: () => boolean) => Promise<TraceLiveInspection | undefined>;
+export type TraceLiveReader = (request: string | null, tool: ViewToolOccurrence | null, after: TraceLiveInspection['revision'] | null, current: () => boolean) => Promise<TraceLiveInspection | undefined>;
 
-export function useTraceLive(reader: TraceLiveReader | undefined, request: string | null, tool: RuntimeClientToolOccurrence | null) {
+export function useTraceLive(reader: TraceLiveReader | undefined, request: string | null, tool: ViewToolOccurrence | null) {
   const toolKey = tool?.locator.type === 'by_ledger_position' ? JSON.stringify(tool) : null;
   const [value, setValue] = useState<{ reader: TraceLiveReader; request: string | null; toolKey: string | null; result: TraceLiveInspection }>();
   useEffect(() => {
     if (!reader || (!request && !toolKey)) return;
     let active = true;
-    const occurrence = toolKey ? JSON.parse(toolKey) as RuntimeClientToolOccurrence : null;
+    const occurrence = toolKey ? JSON.parse(toolKey) as ViewToolOccurrence : null;
     const follow = async () => {
       let after: TraceLiveInspection['revision'] | null = null;
       while (active) {

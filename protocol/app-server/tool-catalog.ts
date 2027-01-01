@@ -1,4 +1,4 @@
-import type { SourceScope, WorkflowToolCatalog, WorkflowToolCatalogCursor, WorkflowToolSource } from './v108.ts';
+import type { SourceScope, WorkflowToolCatalog, WorkflowToolCatalogCursor, WorkflowToolSource } from './v109.ts';
 
 export type ToolCatalogPage = (source?: string, cursor?: WorkflowToolCatalogCursor | null, owner?: SourceScope,
   signal?: AbortSignal, refresh?: boolean) => Promise<WorkflowToolCatalog>;

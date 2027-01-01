@@ -28,12 +28,12 @@ struct Participant {
 #[derive(Clone)]
 struct Subscription {
     id: String,
-    lifecycle: crate::runtime::types::ConversationLifecycle,
+    lifecycle: rustx_transcript::runtime::types::ConversationLifecycle,
     display: bool,
     provider: Option<RuntimeIncarnationId>,
 }
 impl Subscription {
-    fn new(lifecycle: crate::runtime::types::ConversationLifecycle) -> Self {
+    fn new(lifecycle: rustx_transcript::runtime::types::ConversationLifecycle) -> Self {
         Self {
             id: uuid::Uuid::new_v4().to_string(),
             lifecycle,
@@ -76,10 +76,10 @@ impl CallbackReply {
 #[derive(Clone)]
 enum Validity {
     Interaction {
-        owner: std::sync::Weak<crate::runtime_client::host::ClientInner>,
-        interaction: crate::runtime::interaction::InteractionRef,
+        owner: std::sync::Weak<crate::session_view::host::ClientInner>,
+        interaction: rustx_events::runtime::interaction::InteractionRef,
     },
-    Tool(crate::runtime::cancellation::ExecutionCancellation),
+    Tool(rustx_transcript::runtime::cancellation::ExecutionCancellation),
 }
 
 #[derive(Default)]
@@ -93,7 +93,7 @@ pub(crate) struct Callbacks {
     incarnation: String,
     upload_budget: Arc<tokio::sync::Semaphore>,
     state: Mutex<State>,
-    interactions: Mutex<BTreeMap<crate::runtime::interaction::InteractionRef, RequestId>>,
+    interactions: Mutex<BTreeMap<rustx_events::runtime::interaction::InteractionRef, RequestId>>,
 }
 
 impl std::fmt::Debug for Callbacks {
@@ -101,17 +101,17 @@ impl std::fmt::Debug for Callbacks {
         f.debug_struct("Callbacks").finish_non_exhaustive()
     }
 }
-impl crate::runtime_client::host::InteractionLifecycleSink for Arc<Callbacks> {
+impl crate::session_view::host::InteractionLifecycleSink for Arc<Callbacks> {
     fn pending(
         &self,
         thread: &ConversationId,
-        header: &crate::observation::interaction::RuntimeClientInteractionHeader,
-        owner: std::sync::Weak<crate::runtime_client::host::ClientInner>,
+        header: &crate::observation::interaction::ViewInteractionHeader,
+        owner: std::sync::Weak<crate::session_view::host::ClientInner>,
     ) {
         self.publish_interaction(thread, header, owner);
     }
 
-    fn retired(&self, interaction: &crate::runtime::interaction::InteractionRef) {
+    fn retired(&self, interaction: &rustx_events::runtime::interaction::InteractionRef) {
         self.interaction_settled(interaction);
     }
     fn origin_retired(&self, conversation: &ConversationId) {
@@ -239,8 +239,8 @@ impl Callbacks {
     pub(crate) fn interaction(
         self: &Arc<Self>,
         thread: &ConversationId,
-        interaction: &crate::runtime::interaction::InteractionRef,
-        owner: &Arc<crate::runtime_client::host::ClientInner>,
+        interaction: &rustx_events::runtime::interaction::InteractionRef,
+        owner: &Arc<crate::session_view::host::ClientInner>,
     ) {
         owner.with_pending_interaction_header(interaction, |header| {
             self.publish_interaction(thread, header, Arc::downgrade(owner));
@@ -250,8 +250,8 @@ impl Callbacks {
     fn publish_interaction(
         self: &Arc<Self>,
         thread: &ConversationId,
-        header: &crate::observation::interaction::RuntimeClientInteractionHeader,
-        owner: std::sync::Weak<crate::runtime_client::host::ClientInner>,
+        header: &crate::observation::interaction::ViewInteractionHeader,
+        owner: std::sync::Weak<crate::session_view::host::ClientInner>,
     ) {
         let interaction = &header.interaction;
         let mut interactions = self.interactions.lock().expect("interaction callbacks");
@@ -307,7 +307,7 @@ impl Callbacks {
 
     pub(crate) fn interaction_settled(
         &self,
-        interaction: &crate::runtime::interaction::InteractionRef,
+        interaction: &rustx_events::runtime::interaction::InteractionRef,
     ) {
         if let Some(id) = self
             .interactions
@@ -347,7 +347,7 @@ impl Callbacks {
         self: &Arc<Self>,
         client: &str,
         thread: &ConversationId,
-        lifecycle: crate::runtime::types::ConversationLifecycle,
+        lifecycle: rustx_transcript::runtime::types::ConversationLifecycle,
     ) {
         let _ = self.follow(client, thread, lifecycle, None);
     }
@@ -356,7 +356,7 @@ impl Callbacks {
         self: &Arc<Self>,
         client: &str,
         thread: &ConversationId,
-        lifecycle: crate::runtime::types::ConversationLifecycle,
+        lifecycle: rustx_transcript::runtime::types::ConversationLifecycle,
         provider: Option<RuntimeIncarnationId>,
     ) -> Result<(), ErrorData> {
         let mut state = self.state.lock().expect("callbacks");
@@ -730,10 +730,10 @@ impl Callbacks {
 }
 
 fn host_callback_id(
-    id: crate::tools::types::ToolInvocationId,
+    id: rustx_transcript::tools::types::ToolInvocationId,
     attempt: &crate::runtime::identity::AttemptId,
 ) -> Option<crate::runtime::identity::ToolCallId> {
-    use crate::tools::types::ToolInvocationId;
+    use rustx_transcript::tools::types::ToolInvocationId;
     match id {
         ToolInvocationId::Agent { call_id } => Some(call_id),
         ToolInvocationId::Programmatic {
@@ -755,12 +755,16 @@ impl crate::tools::host::HostToolDispatcher for Arc<Callbacks> {
         artifacts: &'a crate::tools::ArtifactStore,
         attempt: &'a crate::runtime::identity::AttemptId,
         definition: &'a crate::tools::host::HostToolDefinition,
-        invocation: crate::tools::ToolInvocation,
-        cancellation: crate::runtime::cancellation::ExecutionCancellation,
+        invocation: rustx_transcript::tools::types::ToolInvocation,
+        cancellation: rustx_transcript::runtime::cancellation::ExecutionCancellation,
         execution: Option<SessionExecutionScope>,
-    ) -> futures_util::future::BoxFuture<'a, crate::tools::ToolExecutionResult> {
+    ) -> futures_util::future::BoxFuture<'a, rustx_transcript::tools::types::ToolExecutionResult>
+    {
         Box::pin(async move {
-            use crate::tools::{ToolExecutionStatus as Status, host::result};
+            use {
+                crate::tools::host::result,
+                rustx_transcript::tools::types::ToolExecutionStatus as Status,
+            };
             let conversation = artifacts.conversation_id();
             let started = std::time::Instant::now();
             let Some(call_id) = host_callback_id(invocation.id, attempt) else {
@@ -777,7 +781,7 @@ impl crate::tools::host::HostToolDispatcher for Arc<Callbacks> {
                 return result(
                     Status::Cancelled {
                         reason: cancellation.reason(),
-                        phase: crate::tools::ToolCancellationPhase::BeforeStart,
+                        phase: rustx_transcript::tools::types::ToolCancellationPhase::BeforeStart,
                     },
                     Vec::new(),
                     0,
@@ -805,7 +809,8 @@ impl crate::tools::host::HostToolDispatcher for Arc<Callbacks> {
                     return result(
                         Status::Cancelled {
                             reason: cancellation.reason(),
-                            phase: crate::tools::ToolCancellationPhase::BeforeStart,
+                            phase:
+                                rustx_transcript::tools::types::ToolCancellationPhase::BeforeStart,
                         },
                         Vec::new(),
                         0,
@@ -849,7 +854,7 @@ impl crate::tools::host::HostToolDispatcher for Arc<Callbacks> {
                 },
                 () = cancellation.cancelled() => result(
                     if ticket.dispatched.load(std::sync::atomic::Ordering::Acquire) { unknown() }
-                    else { Status::Cancelled { reason:cancellation.reason(), phase:crate::tools::ToolCancellationPhase::BeforeStart } },
+                    else { Status::Cancelled { reason:cancellation.reason(), phase:rustx_transcript::tools::types::ToolCancellationPhase::BeforeStart } },
                     Vec::new(), duration()),
             };
             drop(ticket);
@@ -863,8 +868,8 @@ mod tests {
     use super::*;
     use crate::app_server::protocol::{ClientSuccess, HostToolCall};
     use std::time::Duration;
-    fn running_lifecycle() -> crate::runtime::types::ConversationLifecycle {
-        let lifecycle = crate::runtime::types::ConversationLifecycle::new();
+    fn running_lifecycle() -> rustx_transcript::runtime::types::ConversationLifecycle {
+        let lifecycle = rustx_transcript::runtime::types::ConversationLifecycle::new();
         assert!(lifecycle.activate());
         lifecycle
     }
@@ -915,30 +920,31 @@ mod tests {
             .unwrap();
         callbacks.unsubscribe(&client.id, &thread);
         callbacks.unfollow(&client.id, &thread, Some(other));
-        let request = crate::runtime::interaction::InteractionRequest {
+        let request = rustx_events::runtime::interaction::InteractionRequest {
             id: crate::runtime::identity::InteractionId::new("question"),
             conversation_id: thread.clone(),
-            execution: rustx::runtime::interaction::InteractionExecution::Attempt {
+            execution: rustx_events::runtime::interaction::InteractionExecution::Attempt {
                 attempt_id: crate::runtime::identity::AttemptId::new("provider-attempt"),
                 turn: 1,
             },
-            kind: crate::runtime::interaction::InteractionKind::Approval {
-                approval_mode: crate::runtime::types::ApprovalMode::Plan,
+            kind: rustx_events::runtime::interaction::InteractionKind::Approval {
+                approval_mode:
+                    rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::Plan,
                 cwd: None,
-                invocation_id: crate::tools::types::ToolInvocationId::Agent {
+                invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                     call_id: crate::runtime::identity::ToolCallId::new("call"),
                 },
                 tool_id: crate::runtime::identity::ToolId::new("provider-tool"),
                 tool_name: "provider".into(),
-                origin: crate::tools::types::ToolOrigin::Builtin,
-                mode: crate::tools::types::ToolInvocationMode::Foreground,
+                origin: rustx_transcript::tools::types::ToolOrigin::Builtin,
+                mode: rustx_transcript::tools::types::ToolInvocationMode::Foreground,
                 arguments: serde_json::Value::Null,
                 reason: "head test".into(),
             },
         };
         let header = crate::observation::interaction::interaction_request_header(
             &request,
-            crate::runtime::interaction::InteractionSource::Primary,
+            rustx_events::runtime::interaction::InteractionSource::Primary,
         );
         let prompt = || ServerRequestMethod::Interaction {
             thread_id: thread.clone(),
@@ -1198,8 +1204,9 @@ mod tests {
     async fn hosted_original_preserves_empty_items_and_split_utf8_for_both_reply_paths() {
         use crate::app_server::host_upload::{MAX_CHUNK_BYTES, PREVIEW_ITEMS};
         use crate::app_server::protocol::{HostToolContent, HostToolResponse};
-        use crate::runtime::{
-            CancellationSignal, ExecutionCancellation, types::CancellationReason,
+        use {
+            rustx_transcript::runtime::cancellation::{CancellationSignal, ExecutionCancellation},
+            rustx_transcript::runtime::types::CancellationReason,
         };
         for (count, large) in [(PREVIEW_ITEMS + 3, false), (40_000, true), (40_000, false)] {
             let callbacks = Arc::new(Callbacks::default());
@@ -1242,10 +1249,13 @@ mod tests {
                     .await;
             assert_eq!(streamed.content, ordinary.content);
             for result in [streamed, ordinary] {
-                assert_eq!(result.status, crate::tools::ToolExecutionStatus::Success);
+                assert_eq!(
+                    result.status,
+                    rustx_transcript::tools::types::ToolExecutionStatus::Success
+                );
                 assert!(result.truncation.as_ref().unwrap().truncated);
                 assert!(
-                    matches!(result.content.as_slice(), [crate::tools::ToolResultContent::Text(block)] if block.text.len() <= crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES)
+                    matches!(result.content.as_slice(), [rustx_transcript::tools::types::ToolResultContent::Text(block)] if block.text.len() <= rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES)
                 );
                 let original = crate::tools::ArtifactStore::open_archive_reader(
                     artifacts.root(),
@@ -1339,8 +1349,9 @@ mod tests {
         use crate::app_server::host_upload::{
             HostUploadBeginParams, HostUploadMethod, HostUploadRefusal,
         };
-        use crate::runtime::{
-            CancellationSignal, ExecutionCancellation, types::CancellationReason,
+        use {
+            rustx_transcript::runtime::cancellation::{CancellationSignal, ExecutionCancellation},
+            rustx_transcript::runtime::types::CancellationReason,
         };
         let callbacks = Arc::new(Callbacks::default());
         let conversation = ConversationId::generate();
@@ -1623,7 +1634,7 @@ mod tests {
         drop(old_ticket);
         old.messages.lock().await.recv().await.unwrap();
         let current = callbacks.connect();
-        let next_lifecycle = crate::runtime::types::ConversationLifecycle::new();
+        let next_lifecycle = rustx_transcript::runtime::types::ConversationLifecycle::new();
         callbacks.subscribe(&current.id, &thread, next_lifecycle.clone());
         assert!(next_lifecycle.activate());
         let mut ticket = callbacks
@@ -1671,8 +1682,8 @@ mod tests {
     #[tokio::test]
     async fn canceled_and_replaced_requests_are_fenced_at_carrier_acceptance() {
         use super::super::registration::Acceptance;
-        use crate::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
-        use crate::runtime::types::CancellationReason;
+        use rustx_transcript::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
+        use rustx_transcript::runtime::types::CancellationReason;
         let callbacks = Arc::new(Callbacks::default());
         let client = callbacks.connect();
         let thread = ConversationId::generate();
@@ -1729,12 +1740,14 @@ mod tests {
 
     #[tokio::test]
     async fn dispatch_cancellation_and_claim_order_preserve_only_known_evidence() {
-        use crate::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
-        use crate::runtime::types::CancellationReason;
-        use crate::tools::{
-            ToolCancellationPhase, ToolExecutionStatus, ToolInvocation, ToolInvocationMode,
-            host::{HostToolDefinition, HostToolDispatcher},
-            types::ToolInvocationId,
+        use rustx_transcript::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
+        use rustx_transcript::runtime::types::CancellationReason;
+        use {
+            crate::tools::host::{HostToolDefinition, HostToolDispatcher},
+            rustx_transcript::tools::types::{
+                ToolCancellationPhase, ToolExecutionStatus, ToolInvocation, ToolInvocationId,
+                ToolInvocationMode,
+            },
         };
         for order in 0..3 {
             let callbacks = Arc::new(Callbacks::default());

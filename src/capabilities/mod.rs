@@ -36,31 +36,23 @@
 //!
 //! # Optional-source availability (Issue #81)
 //!
-//! Source preparation records failures as typed [`CapabilitySourceState::Unavailable`]
-//! state keyed by stable [`ToolSourceId`]. Direct Agent selections require
+//! Source preparation records failures as typed [`rustx_declarations::capabilities::availability::CapabilitySourceState::Unavailable`]
+//! state keyed by stable [`ToolSourceId`](rustx_declarations::capabilities::source::ToolSourceId). Direct Agent selections require
 //! complete declarations and reject the candidate if their source fails.
 //! Other consumers apply their own admission policy to the source outcome.
 //! `CapabilityRevision` advances only when the effective committed executable
 //! set changes. A diagnostic reason alone does not advance it.
 
-pub(crate) use rustx_types::capabilities::availability;
-pub mod source;
-pub use source::ToolSourceId;
 mod coordinator;
-pub(crate) use rustx_types::capabilities::error;
-pub use rustx_types::capabilities::selected;
 pub mod selection;
 mod snapshot;
+pub mod source;
 pub(crate) use snapshot::Collaboration;
 mod tools;
 pub(crate) use tools::inspect_profile;
 #[cfg(test)]
 pub(crate) use tools::select_definitions;
 
-pub use availability::{
-    CAPABILITY_FAILURE_REASON_MAX_BYTES, CapabilityAvailability, CapabilitySourceState,
-    capability_failure_reason,
-};
 pub(crate) use coordinator::HookBindings;
 #[cfg(all(test, feature = "mcp-fixture"))]
 pub(crate) use coordinator::plugin_identity_tests::prepare_workflow_plugin;
@@ -68,8 +60,6 @@ pub use coordinator::{
     AttemptCapabilityLease, CapabilityCoordinator, CapabilityCoordinatorConfig, CapabilityObserver,
     CapabilityResourceInputs, PreparedCapabilityCandidate,
 };
-pub use error::{CapabilityCommitError, CapabilityPreparationError};
-pub use selected::{SelectedCapabilityPlan, SelectedMaterializationError, SelectedSourceTool};
 pub use snapshot::CapabilitySnapshot;
 pub use tools::{AgentActivation, AvailableTool, AvailableToolCatalog, extension_provided_tool};
 

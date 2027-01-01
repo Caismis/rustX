@@ -21,7 +21,7 @@ impl SemanticFailure {
     }
 
     pub(in crate::local_runtime) fn catalog(
-        error: &crate::model::catalog::ModelCatalogError,
+        error: &rustx_declarations::model::catalog::ModelCatalogError,
     ) -> Self {
         let (field, reason) = error.classification();
         Self::new(field, reason, error.to_string())
@@ -178,7 +178,7 @@ pub(in crate::local_runtime) fn composition_semantics(
         .map_err(|detail| SemanticFailure::new("agent.model", "invalid model selection", detail))?;
     let Some(model) = &config.agent.model else {
         return match catalog {
-            Ok(_) | Err(crate::model::catalog::ModelCatalogError::EmptyCatalog) => {
+            Ok(_) | Err(rustx_declarations::model::catalog::ModelCatalogError::EmptyCatalog) => {
                 Ok(Composition::NoDefaultModel)
             }
             Err(error) => Err(SemanticFailure::catalog(&error)),

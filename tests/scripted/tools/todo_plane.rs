@@ -1,16 +1,19 @@
 use super::super::{common, support::todo::TodoPlane};
-use rustx::message::types::{ContentBlockIndex, MessageBlock, ToolCallOccurrenceRef};
 use rustx::runtime::identity::{AttemptId, MessageId, ToolId};
-use rustx::runtime::types::CancellationReason;
-use rustx::tools::todo::{
-    ConversationTodoList, TODO_TOOL_ID, TodoMutationError, TodoRebuildError, TodoSnapshot,
-    TodoSnapshotError, TodoStatus, TodoTask, last_snapshot, published_snapshot,
-};
-use rustx::tools::types::{
+use rustx_transcript::message::types::{ContentBlockIndex, MessageBlock, ToolCallOccurrenceRef};
+use rustx_transcript::runtime::types::CancellationReason;
+use rustx_transcript::tools::types::{
     ToolCancellationPhase, ToolExecutionPolicy, ToolExecutionStatus, ToolInvocationId, ToolOrigin,
     ToolResultContent,
 };
 use serde_json::json;
+use {
+    rustx::tools::todo::{ConversationTodoList, TodoMutationError},
+    rustx_transcript::tools::todo::{
+        TODO_TOOL_ID, TodoRebuildError, TodoSnapshot, TodoSnapshotError, TodoStatus, TodoTask,
+        last_snapshot, published_snapshot,
+    },
+};
 
 #[test]
 fn todo_write_accepts_only_a_complete_list_of_content_and_status() {
@@ -32,7 +35,9 @@ fn todo_write_accepts_only_a_complete_list_of_content_and_status() {
         json!({"todos":[{"content":"Task", "status":"deleted"}]}),
         json!({"todos":[{"content":"Task", "status":"pending", "id":1}]}),
     ] {
-        assert!(rustx::tools::validate_business_arguments(schema, &arguments).is_err());
+        assert!(
+            rustx_tool_schema::schema::validate_business_arguments(schema, &arguments).is_err()
+        );
     }
 }
 
@@ -146,7 +151,7 @@ fn failed_outer_call_keeps_only_successful_children_in_admission_order() {
         let MessageBlock::Tool(tool) = &mut message else {
             unreachable!()
         };
-        tool.tool_id = ToolId::new(crate::tools::code_mode::TOOL_ID);
+        tool.tool_id = ToolId::new(rustx_transcript::tools::types::CODE_MODE_TOOL_ID);
         let batch = list.open_batch().unwrap();
         let writer = batch.writer(tool.occurrence.clone());
         let first = child(&tool.occurrence, 1);

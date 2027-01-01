@@ -1,5 +1,5 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source-derived; see PROVENANCE.md. */
-import type { RuntimeClientContextOccupancy, ConversationStatistics, ModelUsage } from '../../../../protocol/app-server/v108';
+import type { ViewContextOccupancy, ConversationStatistics, ModelUsage } from '../../../../protocol/app-server/v109';
 import { useTransition } from 'react';
 import type { Translate } from '../../locale/translation';
 import { useTranslation } from '../../locale/react';
@@ -106,7 +106,7 @@ const ROWS = [
  { key: 'message_tokens', label: 'agent:usage.context-messages', color: '[--meter-tint:var(--link)]' },
 ] as const;
 
-function ContextMeter({ occupancy }: { occupancy: RuntimeClientContextOccupancy }) {
+function ContextMeter({ occupancy }: { occupancy: ViewContextOccupancy }) {
  const tx = useTranslation();
  const capacity = BigInt(occupancy.context_window_tokens), input = BigInt(occupancy.input_tokens);
  if (capacity <= 0n) return null;
@@ -140,7 +140,7 @@ function ContextMeter({ occupancy }: { occupancy: RuntimeClientContextOccupancy 
 }
 
 /** The composer dock: native whole-conversation totals and current context reading. */
-export function ConversationStats({ statistics, occupancy, load }: { statistics?: ConversationStatistics | null; occupancy?: RuntimeClientContextOccupancy | null; load?: () => Promise<void> }) {
+export function ConversationStats({ statistics, occupancy, load }: { statistics?: ConversationStatistics | null; occupancy?: ViewContextOccupancy | null; load?: () => Promise<void> }) {
   const tx = useTranslation();
   const [pending, start] = useTransition();
   const [{ performanceUsage }] = useConversationPreferences();

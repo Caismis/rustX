@@ -87,7 +87,7 @@ async fn managed_workspaces_keep_independent_roots_and_recover_after_restart() {
             assert_eq!(path.join("AGENTS.md").exists(),index!=2);
             let MethodResult::SessionTransition {session,..}=result(&client,Method::SessionCreate{
                 settings:SessionPersistentState::from_input(&SessionConfigInput::new(path)),
-                input_references:None,submission:false,dynamic_tools:DynamicTools::default(),
+                input_references:None,dynamic_tools:DynamicTools::default(),
             }).await else { panic!("expected a new independent session") };
             if index!=2 {
                 let target=attach(&client,session.id,10+i64::try_from(index).unwrap()*3).await;

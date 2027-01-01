@@ -1,14 +1,14 @@
-use crate::durable::sqlite::test_support::member_completed_lineage;
-use crate::durable::sqlite::test_support::occupancy_origin_cut;
-use crate::durable::sqlite::test_support::*;
-use crate::durable::sqlite::*;
-use crate::durable::{CanonicalStore, ObservationStore, ProjectionStore};
-use crate::durable::{ConversationStore, ConversationStoreError, LineageSeed};
-use rustx_types::message::content::TextBlock;
-use rustx_types::message::types::{AssistantContentBlock, MessageBlock};
-use rustx_types::message::types::{AssistantMessageBlock, ToolMessageBlock};
-use rustx_types::runtime::identity::{ConversationId, MessageId, ToolCallId, ToolId};
-use rustx_types::tools::types::{ToolCall, ToolExecutionResult, ToolExecutionStatus};
+use rustx_session::sqlite::test_support::member_completed_lineage;
+use rustx_session::sqlite::test_support::occupancy_origin_cut;
+use rustx_session::sqlite::test_support::*;
+use rustx_session::sqlite::*;
+
+use rustx_identity::{ConversationId, MessageId, ToolCallId, ToolId};
+use rustx_session::{LineageSeed, StoreError};
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{AssistantContentBlock, MessageBlock};
+use rustx_transcript::message::types::{AssistantMessageBlock, ToolMessageBlock};
+use rustx_transcript::tools::types::{ToolCall, ToolExecutionResult, ToolExecutionStatus};
 #[test]
 fn t08_t12_t14_t19_giant_native_membership_witness_binds_exact_numeric_c() {
     let store = store();
@@ -24,7 +24,7 @@ fn t08_t12_t14_t19_giant_native_membership_witness_binds_exact_numeric_c() {
     store.initialize_lineage(&seed).unwrap();
     assert!(matches!(
         store.load_head(),
-        Err(ConversationStoreError::ResourceBoundExceeded(_))
+        Err(StoreError::ResourceBoundExceeded(_))
     ));
     let cut = store.observation_read_cut().unwrap();
     let process = store
@@ -33,7 +33,7 @@ fn t08_t12_t14_t19_giant_native_membership_witness_binds_exact_numeric_c() {
         .unwrap();
     assert_eq!(
         process.outcome,
-        crate::durable::reading::TurnProcessOutcome::Completed
+        rustx_session::reading::TurnProcessOutcome::Completed
     );
     assert_eq!(seed.turns()[0].process_message_ids.len(), 1);
     assert_eq!(process.message_count, 0);
@@ -47,7 +47,7 @@ fn t08_t12_t14_t19_giant_native_membership_witness_binds_exact_numeric_c() {
         [],
     ).unwrap();
     assert!(
-        crate::durable::sqlite::observation_membership::validate(&connection, 3).is_err(),
+        rustx_session::sqlite::observation_membership::validate(&connection, 3).is_err(),
         "another valid C cannot inherit the old native identity witness"
     );
 }
@@ -67,12 +67,12 @@ fn t10_t14_t19_membership_read_witness_failure_preserves_native_lineage() {
     let cut = store.observation_read_cut().unwrap();
     let error = store.observation_transcript_process(&cut, 2).unwrap_err();
     assert!(matches!(
-        crate::runtime_client::RuntimeClientError::observation_store_error(error),
-        crate::runtime_client::RuntimeClientError::ObservationUnavailable { .. }
+        crate::session_view::ViewError::observation_store_error(error),
+        crate::session_view::ViewError::ObservationUnavailable { .. }
     ));
 }
 pub(super) fn corrupt_selected_membership_metadata(
-    store: &SqliteConversationStore,
+    store: &Session,
     table: &str,
     column: &str,
     key: &str,
@@ -115,7 +115,7 @@ pub(super) fn corrupt_selected_membership_metadata(
         let plan = connection
             .prepare(&format!(
                 "EXPLAIN QUERY PLAN {}",
-                crate::durable::sqlite::observation_membership::SELECTED_EVIDENCE
+                rustx_session::sqlite::observation_membership::SELECTED_EVIDENCE
             ))
             .unwrap()
             .query_map([2], |row| row.get::<_, String>(3))
@@ -154,10 +154,10 @@ fn t08_t14_t19_membership_sql_bounds_reject_corruption_before_metadata_allocatio
         let original = corrupt_selected_membership_metadata(&store, table, column, key);
         let error = store.observation_transcript_process(&cut, 2).unwrap_err();
         assert!(matches!(
-            crate::runtime_client::RuntimeClientError::observation_store_error(error),
-            crate::runtime_client::RuntimeClientError::ObservationUnavailable { .. }
+            crate::session_view::ViewError::observation_store_error(error),
+            crate::session_view::ViewError::ObservationUnavailable { .. }
         ));
-        let (rows, bytes) = crate::durable::sqlite::observation_membership::read_work();
+        let (rows, bytes) = rustx_session::sqlite::observation_membership::read_work();
         assert_eq!(rows, 1);
         assert!(bytes <= 160, "corrupt {column} materialized {bytes} bytes");
         {
@@ -193,11 +193,8 @@ fn t08_t14_t19_membership_sql_bounds_reject_corruption_before_metadata_allocatio
         );
     }
 }
-pub(super) fn selected_delivery_fixture(
-    store: &SqliteConversationStore,
-    identity: &str,
-) -> MessageBlock {
-    use rustx_types::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
+pub(super) fn selected_delivery_fixture(store: &Session, identity: &str) -> MessageBlock {
+    use rustx_transcript::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
     let call = ToolCall {
         id: ToolCallId::new("selected-file-call"),
         tool_id: ToolId::new("selected-file-tool"),
@@ -222,20 +219,22 @@ pub(super) fn selected_delivery_fixture(
         tool_id: call.tool_id,
         result: ToolExecutionResult {
             todo_effects: Vec::new(),
-            deliveries: vec![rustx_types::tools::session_files::SessionFileReference {
-                snapshot: None,
-                scope: rustx_types::tools::session_files::SessionFileScope {
-                    conversation_id: store.conversation_id().clone(),
-                    device: "1".into(),
-                    inode: "2".into(),
+            deliveries: vec![
+                rustx_transcript::tools::session_files::SessionFileReference {
+                    snapshot: None,
+                    scope: rustx_transcript::tools::session_files::SessionFileScope {
+                        conversation_id: store.conversation_id().clone(),
+                        device: "1".into(),
+                        inode: "2".into(),
+                    },
+                    path: "report.txt".into(),
+                    name: "report.txt".into(),
+                    description: Some("Original declaration".into()),
+                    mime_type: "text/plain".into(),
                 },
-                path: "report.txt".into(),
-                name: "report.txt".into(),
-                description: Some("Original declaration".into()),
-                mime_type: "text/plain".into(),
-            }],
+            ],
             status: ToolExecutionStatus::Success,
-            content: vec![rustx_types::tools::types::ToolResultContent::Text(
+            content: vec![rustx_transcript::tools::types::ToolResultContent::Text(
                 TextBlock {
                     text: "original result 水".repeat(90_000),
                 },
@@ -252,7 +251,7 @@ pub(super) fn selected_delivery_fixture(
 }
 #[test]
 fn t08_t12_t14_t19_selected_delivery_reads_the_numeric_giant_owner() {
-    use rustx_types::observation::content::CanonicalContentLocator;
+    use rustx_observation::content::CanonicalContentLocator;
     let store = store();
     let original = "selected-result🙂水".repeat(70_000);
     let message = selected_delivery_fixture(&store, &original);
@@ -269,7 +268,7 @@ fn t08_t12_t14_t19_selected_delivery_reads_the_numeric_giant_owner() {
 
     assert!(matches!(
         store.observation_file_delivery(&locator, 1),
-        Err(ConversationStoreError::InvalidContentRange)
+        Err(StoreError::InvalidContentRange)
     ));
     assert_eq!(store.load_canonical().unwrap()[1], message);
     store
@@ -279,13 +278,13 @@ fn t08_t12_t14_t19_selected_delivery_reads_the_numeric_giant_owner() {
         .unwrap();
     assert!(matches!(
         store.observation_file_delivery(&locator, 0),
-        Err(ConversationStoreError::Storage(_))
+        Err(StoreError::Storage(_))
     ));
 }
 pub(super) fn escaped_delivery_file(
     root: &std::path::Path,
     conversation: &ConversationId,
-) -> rustx_types::tools::session_files::SessionFileReference {
+) -> rustx_transcript::tools::session_files::SessionFileReference {
     use nix::fcntl::{OFlag, openat};
     use nix::sys::stat::{Mode, mkdirat};
     use std::io::Write as _;
@@ -321,7 +320,7 @@ pub(super) fn escaped_delivery_file(
     );
     file.write_all(b"original authorized bytes").unwrap();
     relative.push(name);
-    rustx_types::tools::session_files::declare(
+    rustx_transcript::tools::session_files::declare(
         root,
         conversation,
         relative.to_str().unwrap(),
@@ -330,15 +329,15 @@ pub(super) fn escaped_delivery_file(
     .unwrap()
 }
 pub(super) fn read_selected_delivery_bytes(
-    store: &SqliteConversationStore,
-    cut: &crate::durable::observation::cut::ViewSources,
-    item: &crate::durable::observation::delivery::RuntimeClientDeliveryItem,
+    store: &Session,
+    cut: &rustx_session::observation::cut::ViewSources,
+    item: &rustx_session::observation::delivery::ViewDeliveryItem,
 ) -> Vec<u8> {
     use base64::Engine as _;
     let mut bytes = Vec::new();
     let mut offset = 0;
     loop {
-        let chunk = crate::runtime_client::history_observation::value_read(
+        let chunk = crate::session_view::history_observation::value_read(
             store,
             cut,
             &item.metadata_domain,
@@ -364,12 +363,12 @@ pub(super) fn read_selected_delivery_bytes(
     bytes
 }
 pub(super) fn assert_delivery_metadata_coordinates(
-    store: &SqliteConversationStore,
-    cut: &crate::durable::observation::cut::ViewSources,
-    item: &crate::durable::observation::delivery::RuntimeClientDeliveryItem,
+    store: &Session,
+    cut: &rustx_session::observation::cut::ViewSources,
+    item: &rustx_session::observation::delivery::ViewDeliveryItem,
 ) {
     assert!(
-        crate::runtime_client::history_observation::value_read(
+        crate::session_view::history_observation::value_read(
             store,
             cut,
             &item.metadata_domain,
@@ -380,7 +379,7 @@ pub(super) fn assert_delivery_metadata_coordinates(
         .is_err()
     );
     assert!(
-        crate::runtime_client::history_observation::value_read(
+        crate::session_view::history_observation::value_read(
             store,
             cut,
             &item.metadata_domain,
@@ -413,24 +412,24 @@ fn t08_t12_t14_t19_escaped_delivery_metadata_advances_beyond_inline_budget() {
         .next()
         .unwrap();
     let descriptor =
-        crate::durable::observation::transcript::RuntimeClientMessageDescriptor::from_header(
-            &header,
-        )
-        .unwrap();
+        rustx_session::observation::transcript::ViewMessageDescriptor::from_header(&header)
+            .unwrap();
     let head = descriptor.deliveries.as_ref().unwrap();
     assert_eq!((head.total, head.items.len()), (1, 1));
     let item = &head.items[0];
     assert!(item.file.is_none() && item.metadata_deferred);
     assert!(item.encoded_bytes > 16_384 && item.encoded_bytes < 65_536);
-    let page = crate::runtime_client::history_observation::page(&store, &cut, &head.domain, 0, 32)
-        .unwrap();
+    let page =
+        crate::session_view::history_observation::page(&store, &cut, &head.domain, 0, 32).unwrap();
     assert_eq!(page.total, 1);
     assert_eq!(page.items[0].offset, 0);
     let bytes = read_selected_delivery_bytes(&store, &cut, item);
     assert_eq!(bytes.len() as u64, item.encoded_bytes);
     assert_eq!(
-        serde_json::from_slice::<rustx_types::tools::session_files::SessionFileReference>(&bytes)
-            .unwrap(),
+        serde_json::from_slice::<rustx_transcript::tools::session_files::SessionFileReference>(
+            &bytes
+        )
+        .unwrap(),
         original_file
     );
     let selected = store
@@ -438,14 +437,18 @@ fn t08_t12_t14_t19_escaped_delivery_metadata_advances_beyond_inline_budget() {
         .unwrap();
     assert_eq!(selected.file, original_file);
     assert_eq!(
-        rustx_types::tools::session_files::read_authorized(&root_path, &selected.file, || Ok(()))
-            .unwrap(),
+        rustx_transcript::tools::session_files::read_authorized(&root_path, &selected.file, || Ok(
+            ()
+        ))
+        .unwrap(),
         b"original authorized bytes"
     );
     assert!(
-        rustx_types::tools::session_files::read_authorized(&root_path, &selected.file, || Err(
-            std::io::ErrorKind::PermissionDenied.into()
-        ))
+        rustx_transcript::tools::session_files::read_authorized(
+            &root_path,
+            &selected.file,
+            || Err(std::io::ErrorKind::PermissionDenied.into())
+        )
         .is_err()
     );
     assert_delivery_metadata_coordinates(&store, &cut, item);
@@ -458,11 +461,11 @@ fn t08_t12_t14_t19_escaped_delivery_metadata_advances_beyond_inline_budget() {
             511,
         )
         .unwrap_err();
-    assert!(matches!(error, ConversationStoreError::InvalidContentRange));
+    assert!(matches!(error, StoreError::InvalidContentRange));
     let mut foreign = cut.clone();
     foreign.conversation_id = ConversationId::generate();
     assert!(
-        crate::runtime_client::history_observation::value_read(
+        crate::session_view::history_observation::value_read(
             &store,
             &foreign,
             &item.metadata_domain,
@@ -478,7 +481,7 @@ fn t08_t12_t14_t19_escaped_delivery_metadata_advances_beyond_inline_budget() {
 
 #[test]
 fn t08_t12_t14_t19_original_nine_deliveries_advance_and_select_last_index() {
-    use rustx_types::observation::content::CanonicalContentLocator;
+    use rustx_observation::content::CanonicalContentLocator;
     let store = store();
     let root = tempfile::tempdir().unwrap();
     let root_path = root.path().canonicalize().unwrap();
@@ -486,7 +489,7 @@ fn t08_t12_t14_t19_original_nine_deliveries_advance_and_select_last_index() {
         .map(|index| {
             let path = format!("original-{index}.txt");
             std::fs::write(root_path.join(&path), format!("original file {index}")).unwrap();
-            rustx_types::tools::session_files::declare(
+            rustx_transcript::tools::session_files::declare(
                 &root_path,
                 store.conversation_id(),
                 &path,
@@ -516,8 +519,8 @@ fn t08_t12_t14_t19_original_nine_deliveries_advance_and_select_last_index() {
         head.items.iter().map(|item| item.index).collect::<Vec<_>>(),
         (0..8).collect::<Vec<_>>()
     );
-    let page = crate::runtime_client::history_observation::page(&store, &cut, &head.domain, 8, 32)
-        .unwrap();
+    let page =
+        crate::session_view::history_observation::page(&store, &cut, &head.domain, 8, 32).unwrap();
     assert_eq!(
         (page.total, page.items.len(), page.next_offset),
         (9, 1, None)
@@ -534,8 +537,10 @@ fn t08_t12_t14_t19_original_nine_deliveries_advance_and_select_last_index() {
     assert_eq!((item.index, &item.locator), (8, &locator));
     let bytes = read_selected_delivery_bytes(&store, &cut, item);
     assert_eq!(
-        serde_json::from_slice::<rustx_types::tools::session_files::SessionFileReference>(&bytes)
-            .unwrap(),
+        serde_json::from_slice::<rustx_transcript::tools::session_files::SessionFileReference>(
+            &bytes
+        )
+        .unwrap(),
         files[8]
     );
     let selected = store.observation_file_delivery(&locator, 8).unwrap();
@@ -544,13 +549,15 @@ fn t08_t12_t14_t19_original_nine_deliveries_advance_and_select_last_index() {
         (source.clone(), 8, files[8].clone())
     );
     assert_eq!(
-        rustx_types::tools::session_files::read_authorized(&root_path, &selected.file, || Ok(()))
-            .unwrap(),
+        rustx_transcript::tools::session_files::read_authorized(&root_path, &selected.file, || Ok(
+            ()
+        ))
+        .unwrap(),
         b"original file 8"
     );
     assert!(matches!(
         store.observation_file_delivery(&locator, 9),
-        Err(ConversationStoreError::InvalidContentRange)
+        Err(StoreError::InvalidContentRange)
     ));
     assert_eq!(store.observation_read_cut().unwrap(), *source);
     assert_eq!(store.load_canonical().unwrap()[1], message);
@@ -558,7 +565,7 @@ fn t08_t12_t14_t19_original_nine_deliveries_advance_and_select_last_index() {
 
 #[test]
 fn t08_t12_t14_t19_giant_delivery_alias_is_rejected_before_original_id_lookup() {
-    use rustx_types::observation::content::CanonicalContentLocator;
+    use rustx_observation::content::CanonicalContentLocator;
     let store = store();
     let original = "delivery-owner🙂水".repeat(70_000);
     let message = selected_delivery_fixture(&store, &original);
@@ -582,7 +589,7 @@ fn t08_t12_t14_t19_giant_delivery_alias_is_rejected_before_original_id_lookup() 
             .unwrap_err(),
     ] {
         assert!(
-            matches!(error, ConversationStoreError::InvalidReference(_)),
+            matches!(error, StoreError::InvalidReference(_)),
             "locator must fail validation before the authorizer denies original-ID SQL"
         );
     }

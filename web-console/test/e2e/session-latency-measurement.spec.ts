@@ -3,7 +3,7 @@ import { startDogfood } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
 import { connectRemote, openEmptySession, closeSessionView, inspectSessionTree } from './shell-actions';
 import { recoveredThreadStatusReads, supersededHistoryReads, supersededTraceReads, type RequestTiming, type ThreadStatusTiming } from '../session-latency';
-import type { ThreadStatusEntry } from '../../../protocol/app-server/v108';
+import type { ThreadStatusEntry } from '../../../protocol/app-server/v109';
 
 type HttpTiming = { path: string; start: number; end?: number };
 type Mark = { kind: 'click' | 'selected' | 'phase'; name: string; time: number };
@@ -61,7 +61,7 @@ async function observeLatency(page: Page) {
           }
           for (const entry of snapshots) if (entry) evidence.statuses.push({ ...statusTime, kind: 'snapshot', entry });
           const row = this.calls.get(reply.id);
-          if (reply.result?.type === 'session' || reply.result?.type === 'session_transition') {
+          if (reply.result?.type === 'session' || reply.result?.type === 'session_transition' || reply.result?.type === 'branch_accepted') {
             const session = reply.result.session;
             if (session?.id && session.active_node && session.active_conversation_id) lineage.set(session.active_conversation_id, { sessionId: session.id, nodeId: session.active_node });
           }
@@ -80,6 +80,11 @@ async function observeLatency(page: Page) {
             if (!row.error && reply.result) {
               if (row.method === 'session/node' && reply.result.node) {
                 rememberConversation(row.sessionId, reply.result.node.id, reply.result.node.conversation_id);
+              }
+              if (row.method === 'session/submitBranch' && reply.result.type === 'branch_accepted') {
+                // The request names the source. Only the receipt identifies the selected branch.
+                row.sessionId = reply.result.session?.id;
+                row.nodeId = reply.result.session?.active_node;
               }
               if (row.method === 'session/switchNode' && reply.result.session) {
                 const targetSession = row.target ? JSON.parse(row.target)[0] : undefined;
@@ -239,14 +244,12 @@ test('measure Retry preparation separately from model generation', async ({ page
     await expect(retries.nth(1)).toBeEnabled();
     await expect(page.getByRole('alert')).toHaveCount(0);
     const evidence = await report(page, info);
-    const branch = evidence.rpc.filter(row => row.method === 'session/branch');
+    const branch = evidence.rpc.filter(row => row.method === 'session/submitBranch');
     const switching = evidence.rpc.filter(row => row.method === 'session/switchNode');
     const attach = evidence.rpc.filter(row => row.method === 'thread/resume').at(-1)!;
     const input = evidence.rpc.filter(row => row.method === 'turn/start');
-    expect(branch).toHaveLength(1); expect(switching).toHaveLength(1); expect(input).toHaveLength(3);
-    expect(switching[0].start).toBeGreaterThanOrEqual(branch[0].end!);
-    expect(attach.start).toBeGreaterThanOrEqual(switching[0].end!);
-    expect(input[2].start).toBeGreaterThanOrEqual(attach.end!);
+    expect(branch).toHaveLength(1); expect(switching).toHaveLength(0); expect(input).toHaveLength(2);
+    expect(attach.start).toBeGreaterThanOrEqual(branch[0].end!);
     passed = true;
   } finally { await page.close(); await fixture.stop(passed); }
 });

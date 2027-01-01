@@ -11,7 +11,7 @@ const ALL_TOOLS: &[&str] = &[
 async fn submit(fixture: &mut Fixture, workspace: usize) -> SessionSnapshot {
     let created = fixture
         .manager
-        .create_session_submitted(
+        .create_thread(
             SessionPersistentState {
                 session_config: None,
                 session_resources: None,
@@ -19,7 +19,6 @@ async fn submit(fixture: &mut Fixture, workspace: usize) -> SessionSnapshot {
                 model: None,
             },
             Vec::new(),
-            SubmissionIntent::now(),
         )
         .await
         .unwrap();
@@ -30,6 +29,10 @@ async fn submit(fixture: &mut Fixture, workspace: usize) -> SessionSnapshot {
         .await
         .unwrap();
     fixture.sessions.push(session.clone());
+    begin_submission(fixture, &session, &session.active_node)
+        .await
+        .unwrap()
+        .unwrap();
     session
 }
 async fn first_request(fixture: &Fixture, session: &SessionSnapshot, expected: &[&str]) {
@@ -76,7 +79,7 @@ async fn first_request(fixture: &Fixture, session: &SessionSnapshot, expected: &
 }
 
 #[tokio::test]
-async fn submitted_creation_ack_does_not_wait_for_discovery_and_preserves_the_receipt_deadline() {
+async fn creation_is_cold_until_a_submission_arms_the_receipt_deadline() {
     use super::super::super::protocol::initialize;
     use crate::app_server::connection::AppServerConnection;
     use crate::app_server::protocol::{
@@ -93,8 +96,6 @@ async fn submitted_creation_ack_does_not_wait_for_discovery_and_preserves_the_re
         initialize(&connection).await;
         assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 0);
 
-        tokio::time::pause();
-        let received = tokio::time::Instant::now();
         let reply = connection.admitted_request_for_test(Request {
             jsonrpc: JsonRpcVersion::V2,
             id: RequestId::Integer(61),
@@ -107,10 +108,8 @@ async fn submitted_creation_ack_does_not_wait_for_discovery_and_preserves_the_re
                     cwd: fixture.workspaces[0].clone(),
                     model: None,
                 },
-                submission: true,
             },
         });
-        tokio::time::resume();
         let response = bounded(reply).await;
         let Response::Success(reply) = response.produced() else {
             panic!("expected successful creation");
@@ -125,10 +124,16 @@ async fn submitted_creation_ack_does_not_wait_for_discovery_and_preserves_the_re
             .await
             .unwrap();
         fixture.sessions.push(session.clone());
+        assert_eq!(fixture.manager.diagnostics().loading, 0);
+        assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 0);
+        tokio::time::pause();
+        let received = tokio::time::Instant::now();
+        let submit = begin_submission(&fixture, &session, &session.active_node);
+        tokio::time::resume();
+        submit.await.unwrap().unwrap();
         bounded(mcp.control.gate.entered()).await;
         let flight = {
             let registry = fixture.manager.registry.0.lock().unwrap();
-            assert_eq!(registry.pending_creations, 0);
             let Entry::Loading(flight) = &registry.entries[&session.active_conversation_id] else {
                 panic!("expected one loading flight after the ACK");
             };
@@ -304,9 +309,10 @@ async fn terminal_submission_failure_preserves_cold_history_and_trace_detail_wit
         let connection = AppServerConnection::new(fixture.host.clone());
         initialize(&connection).await;
         let read = || Method::SessionHistory {
+            statistics: false,
             session_id: session.id.clone(),
             node_id: None,
-            at: crate::durable::reading::ConversationWindowAt::Latest,
+            at: rustx_session::reading::ConversationWindowAt::Latest,
             limit: 32,
         };
         let MethodResult::SessionHistory { window: before, .. } =
@@ -354,15 +360,10 @@ async fn terminal_submission_failure_preserves_cold_history_and_trace_detail_wit
         };
         assert_eq!(before_detail.total, 1);
         replace_late_catalog(&fixture, &mcp, "missing_selected_tool");
-        call(
-            &connection,
-            13,
-            Method::SessionSubmissionIntent {
-                session_id: session.id.clone(),
-                node_id: session.active_node.clone(),
-            },
-        )
-        .await;
+        begin_submission(&fixture, &session, &session.active_node)
+            .await
+            .unwrap()
+            .unwrap();
         let failure = fixture.manager.load(&session.id, None).await.unwrap_err();
         assert_eq!(
             fixture.manager.residency(&session.active_conversation_id),
@@ -459,9 +460,10 @@ async fn cold_branch_after_terminal_submission_failure_loads_the_selected_node_w
                 &connection,
                 10,
                 Method::SessionHistory {
+                    statistics: false,
                     session_id: a.id.clone(),
                     node_id: Some(a.active_node.clone()),
-                    at: crate::durable::reading::ConversationWindowAt::Latest,
+                    at: rustx_session::reading::ConversationWindowAt::Latest,
                     limit: 32,
                 },
             )
@@ -477,15 +479,10 @@ async fn cold_branch_after_terminal_submission_failure_loads_the_selected_node_w
                 .next_back()
                 .unwrap();
             replace_late_catalog(&fixture, &mcp, "missing_selected_tool");
-            call(
-                &connection,
-                11,
-                Method::SessionSubmissionIntent {
-                    session_id: a.id.clone(),
-                    node_id: a.active_node.clone(),
-                },
-            )
-            .await;
+            begin_submission(&fixture, &a, &a.active_node)
+                .await
+                .unwrap()
+                .unwrap();
             let failure = fixture
                 .manager
                 .load(&a.id, Some(&a.active_node))
@@ -576,15 +573,10 @@ async fn cold_branch_after_terminal_submission_failure_loads_the_selected_node_w
             let probe = fixture.manager.probe(&b.active_conversation_id);
             probe.before_compose.arm();
             if path == "submission" {
-                call(
-                    &connection,
-                    15,
-                    Method::SessionSubmissionIntent {
-                        session_id: b.id.clone(),
-                        node_id: b.active_node.clone(),
-                    },
-                )
-                .await;
+                begin_submission(&fixture, &b, &b.active_node)
+                    .await
+                    .unwrap()
+                    .unwrap();
             }
             let client = connection.clone();
             let thread_id = b.active_conversation_id.clone();
@@ -797,7 +789,11 @@ async fn terminal_submission_failure_releases_residency_and_all_recovery_paths_r
                                 SubmissionIntent::now(),
                             )
                             .unwrap();
-                        fixture.manager.record_submission_intent(receipt).await
+                        fixture
+                            .manager
+                            .record_submission_intent(receipt)
+                            .await
+                            .map(drop)
                     }
                     "replace" => fixture.manager.replace(&a.id, None).await.map(|_| ()),
                     _ => unreachable!(),
@@ -834,6 +830,7 @@ async fn terminal_submission_failure_releases_residency_and_all_recovery_paths_r
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn committed_creation_durability_warning_keeps_the_loading_flight_and_send_clock() {
+    use crate::local_runtime::config::McpStartupPolicyDocument;
     bounded(async {
         let mcp = McpFixture::start().await;
         let mut fixture = Fixture::with_session_count(None, 0).await;
@@ -848,7 +845,7 @@ async fn committed_creation_durability_warning_keeps_the_loading_flight_and_send
             .arm_write_fault_after_rename();
         let created = fixture
             .manager
-            .create_session_submitted(
+            .create_thread(
                 SessionPersistentState {
                     session_config: None,
                     session_resources: None,
@@ -856,21 +853,29 @@ async fn committed_creation_durability_warning_keeps_the_loading_flight_and_send
                     model: None,
                 },
                 Vec::new(),
-                SubmissionIntent::now(),
             )
             .await
             .unwrap();
         assert!(created.durability_diagnostic.is_some());
+        assert_eq!(fixture.manager.diagnostics().loading, 0);
+        let received = tokio::time::Instant::now();
+        let submission = begin_submission(&fixture, &created.session, &created.session.active_node);
+        let submitted = tokio::time::Instant::now();
+        submission.await.unwrap().unwrap();
         let startup = {
             let registry = fixture.manager.registry.0.lock().unwrap();
             let Entry::Loading(flight) = &registry.entries[&created.session.active_conversation_id]
             else {
-                panic!("creation ACK must publish the loading flight");
+                panic!("input must publish the loading flight");
             };
             flight.startup.clone()
         };
+        bounded(mcp.control.gate.entered()).await;
+        let budget = McpStartupPolicyDocument::default()
+            .wait_timeout_seconds
+            .duration();
         let deadline = startup.deadline().deadline();
-        assert!(deadline.is_some());
+        assert!((received + budget..=submitted + budget).contains(&deadline.unwrap()));
         let session = fixture
             .manager
             .sessions
@@ -878,7 +883,6 @@ async fn committed_creation_durability_warning_keeps_the_loading_flight_and_send
             .await
             .unwrap();
         fixture.sessions.push(session.clone());
-        mcp.control.gate.entered().await;
         mcp.control.gate.release();
         first_request(&fixture, &session, ALL_TOOLS).await;
         assert_eq!(startup.deadline().deadline(), deadline);
@@ -911,9 +915,6 @@ async fn first_model_request_never_requires_a_live_connection_for_lazy_mcp() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn bound_session_first_submission_admits_the_configured_mcp_sources() {
-    use super::super::super::protocol::{call, initialize};
-    use crate::app_server::connection::AppServerConnection;
-    use crate::app_server::protocol::{Method, MethodResult};
     use crate::tools::mcp::fixture::{self, FIXTURE_MODE_ENV, FixtureServer, TOOL_PREFIX_ENV};
     use std::io::Write as _;
 
@@ -952,20 +953,7 @@ async fn bound_session_first_submission_admits_the_configured_mcp_sources() {
         assert!(!marker.exists());
         assert_eq!(fixture.provider.request_bodies(), [] as [String; 0]);
 
-        let connection = AppServerConnection::new(fixture.host.clone());
-        initialize(&connection).await;
-        assert!(matches!(
-            call(
-                &connection,
-                1,
-                Method::SessionSubmissionIntent {
-                    session_id: session.id.clone(),
-                    node_id: session.active_node.clone(),
-                },
-            )
-            .await,
-            MethodResult::SubmissionIntentAccepted {}
-        ));
+        begin_submission(&fixture, &session, &session.active_node).await.unwrap().unwrap();
         let expected = [&["client_echo"], ALL_TOOLS].concat();
         first_request(&fixture, &session, &expected).await;
         assert!(marker.exists());

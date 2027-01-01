@@ -5,7 +5,7 @@
  * Copyright (c) 2025 Mario Zechner. MIT; see THIRD_PARTY_NOTICES.md.
  */
 import { Box, Text } from '@earendil-works/pi-tui';
-import type { RuntimeClientCompactionView, RuntimeClientProjectionHeadView } from '../../protocol/app-server.ts';
+import type { ViewCompaction, LiveProjectionHeadView } from '../../protocol/app-server.ts';
 import { messageMarkdown } from './message-markdown.ts';
 import { groupedQuantity } from '../../protocol/quantities.ts';
 import { sanitizeField } from '../../sanitize.ts';
@@ -13,7 +13,7 @@ import { background, role } from '../theme.ts';
 
 /** Expansion is a view preference; only a committed native head supplies content. */
 export class CompactionSummary extends Box {
-  constructor(head: RuntimeClientProjectionHeadView, expanded: boolean, receipt?: RuntimeClientCompactionView) {
+  constructor(head: LiveProjectionHeadView, expanded: boolean, receipt?: ViewCompaction) {
     super(1, 0, background.compaction);
     if (!expanded) {
       this.addChild(new Text(role.compactionText('Compaction complete'), 0, 0));

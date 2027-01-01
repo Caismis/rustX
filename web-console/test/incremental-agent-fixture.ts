@@ -1,5 +1,5 @@
-import type { RuntimeClientAgent } from '../../protocol/app-server/v108';
-export const incrementalAgent = (activation_id = 'activation-1'): RuntimeClientAgent => ({ title: 'worker',
+import type { ViewAgent } from '../../protocol/app-server/v109';
+export const incrementalAgent = (activation_id = 'activation-1'): ViewAgent => ({ title: 'worker',
   agent_id: 'durable-child', parent_agent_id: 'parent', activation_id,
   current_activation: activation_id, child_conversation_id: 'child-conversation',
   agent: 'worker', definition_digest: 'definition', profile_digest: 'profile',

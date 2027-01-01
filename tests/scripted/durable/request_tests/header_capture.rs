@@ -1,20 +1,17 @@
-use crate::durable::ConversationStore;
-use crate::durable::model::snapshot::RequestSnapshot;
-use crate::durable::sqlite::test_support::*;
-use crate::durable::sqlite::*;
-use crate::durable::{
-    CanonicalStore, JournalStore, ObservationStore, ProjectionStore, RequestStore,
-};
+use rustx_session::model::snapshot::RequestSnapshot;
+use rustx_session::sqlite::test_support::*;
+use rustx_session::sqlite::*;
+
 use chrono::Utc;
 use rusqlite::Connection;
-use rustx_durable::store::observation::RequestFieldSource;
-use rustx_types::message::content::TextBlock;
-use rustx_types::message::types::AssistantMessageBlock;
-use rustx_types::message::types::{AssistantContentBlock, MessageBlock};
-use rustx_types::runtime::identity::MessageId;
+use rustx_identity::MessageId;
+use rustx_session::observation::RequestFieldSource;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::AssistantMessageBlock;
+use rustx_transcript::message::types::{AssistantContentBlock, MessageBlock};
 
-pub(super) fn header_capture_fixture() -> (SqliteConversationStore, RequestSnapshot) {
-    use crate::durable::sqlite::test_support::{checkpoint_commit_fixture, checkpoint_fixture};
+pub(super) fn header_capture_fixture() -> (Session, RequestSnapshot) {
+    use rustx_session::sqlite::test_support::{checkpoint_commit_fixture, checkpoint_fixture};
     let store = store();
     store
         .initialize(&[
@@ -53,7 +50,7 @@ pub(super) fn captured_header_rows(connection: &Connection, sequence: u64) -> Ve
         .collect()
 }
 pub(super) fn original_provenance_bytes(
-    store: &SqliteConversationStore,
+    store: &Session,
     snapshot: &RequestSnapshot,
     sequence: u64,
     item: usize,
@@ -88,6 +85,7 @@ pub(super) fn original_provenance_bytes(
 fn request_headers_match_legacy_headers_and_raw_provenance() {
     let (store, snapshot) = header_capture_fixture();
     let canonical = store.load_canonical().unwrap();
+    store.open_request_turn(&snapshot).unwrap();
     let started = store
         .commit_model_turn_start(&[], &snapshot, Utc::now())
         .unwrap()
@@ -105,10 +103,10 @@ fn request_headers_match_legacy_headers_and_raw_provenance() {
     for (frozen, bytes) in snapshot.input.iter().zip(&provenance) {
         let value: serde_json::Value = serde_json::from_slice(bytes).unwrap();
         match frozen {
-            rustx_types::model::projected::FrozenModelInput::Original(original) => {
+            rustx_model::projected::FrozenModelInput::Original(original) => {
                 assert_eq!(value["source"], serde_json::to_value(original).unwrap());
             }
-            rustx_types::model::projected::FrozenModelInput::Derived(original) => {
+            rustx_model::projected::FrozenModelInput::Derived(original) => {
                 assert_eq!(
                     value["sources"],
                     serde_json::to_value(&original.sources).unwrap()
@@ -120,7 +118,7 @@ fn request_headers_match_legacy_headers_and_raw_provenance() {
                 assert_eq!(value["truncated"], false);
                 saw_giant_derived = bytes.len() > 16_384;
             }
-            rustx_types::model::projected::FrozenModelInput::RequestOnly(_) => unreachable!(),
+            rustx_model::projected::FrozenModelInput::RequestOnly(_) => unreachable!(),
         }
     }
     assert!(
@@ -158,7 +156,7 @@ fn request_headers_match_legacy_headers_and_raw_provenance() {
 #[test]
 fn t08_t19_generic_json_message_lookalikes_never_claim_native_header_placeholders() {
     let opaque = serde_json::json!({"messages":[{"content":{"opaque":true},"collections":["original"],"deferred":true,"integer":u64::MAX}]});
-    let source = crate::durable::read_layout::SeekableObservationSource::new(&opaque).unwrap();
+    let source = rustx_session::read_layout::SeekableObservationSource::new(&opaque).unwrap();
     let bytes = source
         .byte_reader()
         .unwrap()
@@ -181,12 +179,14 @@ pub(super) fn inline_originals(unicode: &str, large: &str) -> Vec<MessageBlock> 
                 AssistantContentBlock::Text(TextBlock {
                     text: "original answer".into(),
                 }),
-                AssistantContentBlock::Reasoning(rustx_types::message::types::ReasoningBlock {
-                    origin: None,
-                    text: Some("original reasoning".into()),
-                    provider_state: None,
-                }),
-                AssistantContentBlock::Refusal(rustx_types::message::types::RefusalBlock {
+                AssistantContentBlock::Reasoning(
+                    rustx_transcript::message::types::ReasoningBlock {
+                        origin: None,
+                        text: Some("original reasoning".into()),
+                        provider_state: None,
+                    },
+                ),
+                AssistantContentBlock::Refusal(rustx_transcript::message::types::RefusalBlock {
                     text: "original refusal".into(),
                 }),
             ],
@@ -203,6 +203,7 @@ fn t08_t12_t19_request_headers_already_inline_complete_text_and_retain_deferred_
     store.initialize(&originals).unwrap();
     let mut snapshot = test_request_snapshot(store.load_head().unwrap().revision, invocation());
     freeze_test_input(&store, &mut snapshot, &[]);
+    store.open_request_turn(&snapshot).unwrap();
     let started = store
         .commit_model_turn_start(&[], &snapshot, Utc::now())
         .unwrap()
@@ -217,7 +218,7 @@ fn t08_t12_t19_request_headers_already_inline_complete_text_and_retain_deferred_
         .unwrap();
     assert_eq!(
         first.content,
-        [] as [crate::durable::observation::cut::ContentBinding; 0]
+        [] as [rustx_session::observation::cut::ContentBinding; 0]
     );
     assert_eq!(first.value["blocks"][0]["text"]["text"], unicode);
     assert_eq!(first.value["blocks"][0]["text"]["truncated"], false);
@@ -242,7 +243,7 @@ fn t08_t12_t19_request_headers_already_inline_complete_text_and_retain_deferred_
         .unwrap();
     assert_eq!(
         assistant.content,
-        [] as [crate::durable::observation::cut::ContentBinding; 0]
+        [] as [rustx_session::observation::cut::ContentBinding; 0]
     );
     assert_eq!(
         assistant.value["blocks"][0]["text"]["text"],
@@ -297,13 +298,9 @@ fn t08_t12_t19_request_headers_already_inline_complete_text_and_retain_deferred_
     assert_eq!(store.presentation_frontier().unwrap(), started.sequence);
 }
 
-pub(super) fn assert_deferred_text_remains_original(
-    store: &SqliteConversationStore,
-    start: u64,
-    text: &str,
-) {
+pub(super) fn assert_deferred_text_remains_original(store: &Session, start: u64, text: &str) {
     use base64::Engine as _;
-    use rustx_types::observation::content::ContentRepresentation;
+    use rustx_observation::content::ContentRepresentation;
     let field = store
         .request_field_header_at(
             RequestFieldSource::Frozen(start),

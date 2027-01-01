@@ -1,7 +1,10 @@
 use super::*;
-use crate::runtime::workflow::read_model::{
-    WorkflowInstanceView, WorkflowNodeKind, WorkflowRevision, WorkflowSnapshot, WorkflowState,
-    WorkflowWait,
+use rustx_transcript::runtime::workflow::WorkflowExecutionOutcome;
+use {
+    crate::runtime::workflow::read_model::{
+        WorkflowInstanceView, WorkflowRevision, WorkflowSnapshot, WorkflowState,
+    },
+    rustx_transcript::runtime::workflow::read_model::{WorkflowNodeKind, WorkflowWait},
 };
 
 type Published = tokio::sync::watch::Receiver<Option<(Arc<WorkflowSnapshot>, u64)>>;
@@ -58,7 +61,7 @@ async fn model_wait_and_call_identity_are_published_before_provider_completion()
     let plane = workflow_test_plane(1);
     let program = model_program(
         WorkflowModelOutput::Text {},
-        crate::model::DirectModelPolicy::Session,
+        rustx_declarations::model::session::DirectModelPolicy::Session,
     );
     let (context, executor, mut entries, _) = setup(
         &plane,
@@ -207,7 +210,7 @@ async fn failed_model_wait_append_withholds_call_identity_until_confirmed_progre
     let plane = workflow_test_plane(1);
     let program = model_program(
         WorkflowModelOutput::Text {},
-        crate::model::DirectModelPolicy::Session,
+        rustx_declarations::model::session::DirectModelPolicy::Session,
     );
     let (context, executor, mut entries, _) = setup(
         &plane,

@@ -13,8 +13,8 @@ Run `python3 test-support/verify_lifecycles.py SessionLineage` from the reposito
 | --- | --- |
 | Prepare, ExactPrefix | `lineage.rs` lineage_cut and remap_seed retain the canonical prefix on the selected side of a resolved boundary. |
 | CopyOne, ReadableArtifacts | `artifacts.rs` materialize and copy_artifacts remap binary references. RemoveOriginal checks that a published fork still resolves every retained artifact after source deletion. |
-| Abort, AtomicPublication | `lineage.rs` publish_session and publish_node expose completed state at catalog commit. Only branch publication switches the original session's active node. |
-| NoInheritedAuthority | prepare_fork_session and prepare_tree_node seed new conversations. Copied history grants no live agent ownership. |
+| Abort, AtomicPublication | `lineage.rs` publishes an independent copy at the catalog rename. A branch commits its tree head, node and optional input in one SQLite transaction. |
+| NoInheritedAuthority | `prepare_fork_session` and `prepare_branch` create separate conversation identities. Copied history grants no live agent ownership. |
 
 TLC explores one copy from three messages, one distinct binary per message, both sides of the middle message, either destination kind and every copy order. Abort includes private disposal after failed validation or publication. The linked set represents references that still depend on source bytes. Deleting the source session also deletes its branches, so independent removal applies only to forks. Shared uploads, partial tool batches, compaction, byte integrity and nested copies are outside this abstraction.
 

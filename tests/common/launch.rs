@@ -65,10 +65,8 @@ impl LaunchFixture {
     pub async fn compose(
         &self,
         dependencies: &rustx::local_runtime::LocalRuntimeDependencies,
-    ) -> Result<
-        rustx::local_runtime::LocalConversationRuntime,
-        rustx::local_runtime::LocalRuntimeError,
-    > {
+    ) -> Result<rustx::local_runtime::LocalSessionDriver, rustx::local_runtime::LocalRuntimeError>
+    {
         let dependencies = rustx::local_runtime::LocalRuntimeDependencies {
             host_tools: dependencies.host_tools.clone(),
             startup_session: self.startup_session.clone(),
@@ -77,8 +75,7 @@ impl LaunchFixture {
             estimator: dependencies.estimator.clone(),
             child_program: dependencies.child_program.clone(),
         };
-        rustx::local_runtime::LocalConversationRuntime::compose(&self.resolve(), &dependencies)
-            .await
+        rustx::local_runtime::LocalSessionDriver::compose(&self.resolve(), &dependencies).await
     }
 
     pub fn request(&self) -> LaunchRequest {

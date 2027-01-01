@@ -1,8 +1,8 @@
 use super::{SourceDirectory, WorkflowDiagnostic, file_name};
 use crate::local_runtime::configuration::settings::SettingsError;
 use crate::runtime::resources::SourceScope;
-use crate::runtime::workflow::WorkflowId;
 use crate::workflow_file::WorkflowFileDocument;
+use rustx_transcript::runtime::workflow::WorkflowId;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
 use std::path::Path;
@@ -22,7 +22,7 @@ pub enum WorkflowEdit<D = Box<WorkflowFileDocument>> {
     Create {
         description: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        exposure: Option<rustx_types::capabilities::selection::ToolExposure>,
+        exposure: Option<rustx_declarations::capabilities::selection::ToolExposure>,
         #[serde(default)]
         display: Option<crate::workflow_file::WorkflowDisplay>,
     },

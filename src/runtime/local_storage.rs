@@ -2,7 +2,6 @@
 use nix::fcntl::{Flock, FlockArg};
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -57,7 +56,7 @@ pub fn conversation_reservation_count() -> u64 {
 ///   or none, and a `write_all` may issue several `write(2)` calls. The
 ///   benchmark must not derive per-create syscall totals from these values.
 /// - They deliberately **exclude library-internal work**. In particular,
-///   `SqliteConversationStore::open` is counted once as a rustX open request;
+///   `Session::open` is counted once as a rustX open request;
 ///   every filesystem operation `SQLite` issues internally (journal, schema,
 ///   identity binding, its own fsyncs and directory work) is outside these
 ///   counters. The same applies to any future embedded store.
@@ -78,8 +77,6 @@ pub mod logical_operations {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static RESERVATION_MARKER_CREATE: AtomicU64 = AtomicU64::new(0);
-    static RESERVATION_MARKER_WRITE: AtomicU64 = AtomicU64::new(0);
-    static RESERVATION_MARKER_FILE_SYNC: AtomicU64 = AtomicU64::new(0);
     static RESERVATION_NAMESPACE_MKDIR: AtomicU64 = AtomicU64::new(0);
     static RESERVATION_NAMESPACE_DIR_SYNC: AtomicU64 = AtomicU64::new(0);
 
@@ -101,11 +98,7 @@ pub mod logical_operations {
     pub struct LogicalOperationCounts {
         /// Exclusive create-new requests for one reservation marker.
         pub reservation_marker_create: u64,
-        /// Payload-write requests for one reservation marker.
-        pub reservation_marker_write: u64,
-        /// `sync_all` requests on a reservation marker file.
-        pub reservation_marker_file_sync: u64,
-        /// Directory-creation requests for the reservation namespace.
+        /// Directory creation requests for the shared reservation namespace.
         pub reservation_namespace_mkdir: u64,
         /// Directory-sync requests for the product-root / reservation-namespace
         /// completion barriers, one per owned directory visited.
@@ -116,7 +109,7 @@ pub mod logical_operations {
         /// `create_dir_all` of the parent chain plus the exclusive `create_dir`
         /// of the leaf. A request may create zero or more physical directories.
         pub conversation_allocation_mkdir: u64,
-        /// `SqliteConversationStore::open` requests at the rustX boundary.
+        /// `Session::open` requests at the rustX boundary.
         /// SQLite-internal filesystem work is **not** counted.
         pub sqlite_store_open_request: u64,
         /// Temp-file open requests for the catalog commit.
@@ -140,8 +133,6 @@ pub mod logical_operations {
     pub fn snapshot() -> LogicalOperationCounts {
         LogicalOperationCounts {
             reservation_marker_create: RESERVATION_MARKER_CREATE.load(Ordering::Relaxed),
-            reservation_marker_write: RESERVATION_MARKER_WRITE.load(Ordering::Relaxed),
-            reservation_marker_file_sync: RESERVATION_MARKER_FILE_SYNC.load(Ordering::Relaxed),
             reservation_namespace_mkdir: RESERVATION_NAMESPACE_MKDIR.load(Ordering::Relaxed),
             reservation_namespace_dir_sync: RESERVATION_NAMESPACE_DIR_SYNC.load(Ordering::Relaxed),
             session_allocation_mkdir: SESSION_ALLOCATION_MKDIR.load(Ordering::Relaxed),
@@ -158,12 +149,6 @@ pub mod logical_operations {
 
     pub(crate) fn record_reservation_marker_create() {
         RESERVATION_MARKER_CREATE.fetch_add(1, Ordering::Relaxed);
-    }
-    pub(crate) fn record_reservation_marker_write() {
-        RESERVATION_MARKER_WRITE.fetch_add(1, Ordering::Relaxed);
-    }
-    pub(crate) fn record_reservation_marker_file_sync() {
-        RESERVATION_MARKER_FILE_SYNC.fetch_add(1, Ordering::Relaxed);
     }
     pub(crate) fn record_reservation_namespace_mkdir() {
         RESERVATION_NAMESPACE_MKDIR.fetch_add(1, Ordering::Relaxed);
@@ -207,10 +192,6 @@ pub mod logical_operations {
 pub mod logical_operations {
     #[inline(always)]
     pub(crate) fn record_reservation_marker_create() {}
-    #[inline(always)]
-    pub(crate) fn record_reservation_marker_write() {}
-    #[inline(always)]
-    pub(crate) fn record_reservation_marker_file_sync() {}
     #[inline(always)]
     pub(crate) fn record_reservation_namespace_mkdir() {}
     #[inline(always)]
@@ -268,15 +249,11 @@ fn reservation_namespace_root_barrier(root: &Path) -> io::Result<()> {
     File::open(root)?.sync_all()
 }
 
-fn sync_directory(path: &Path) -> io::Result<()> {
-    logical_operations::record_reservation_namespace_dir_sync();
-    File::open(path)?.sync_all()
-}
-
 /// Canonical product identity; this is not a live storage-access guard.
 #[derive(Debug, Clone)]
 pub struct ProductRoot {
     root: PathBuf,
+    reservation_root: Arc<std::sync::OnceLock<PathBuf>>,
 }
 impl ProductRoot {
     /// Establish canonical identity at explicit startup, creating the product root
@@ -286,7 +263,6 @@ impl ProductRoot {
     pub fn create(root: &Path) -> io::Result<Self> {
         std::fs::create_dir_all(root)?;
         let product = Self::existing(root)?;
-        sync_directory(product.root())?;
         product.ensure_reservation_namespace()?;
         Ok(product)
     }
@@ -299,65 +275,31 @@ impl ProductRoot {
     pub fn existing(root: &Path) -> io::Result<Self> {
         let root = root.canonicalize()?;
         directory(&root)?;
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            reservation_root: Arc::default(),
+        })
     }
 
-    fn reservation_namespace(&self) -> PathBuf {
-        self.root.join(CONVERSATION_RESERVATION_NAMESPACE)
-    }
-
-    fn reservation_namespace_present(&self) -> io::Result<bool> {
-        match std::fs::symlink_metadata(self.reservation_namespace()) {
-            Ok(metadata) if metadata.is_dir() => Ok(true),
-            Ok(_) => Err(io::Error::other(
-                "conversation reservation namespace is not a directory",
-            )),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(error),
+    fn ensure_reservation_namespace(&self) -> io::Result<&Path> {
+        if let Some(root) = self.reservation_root.get() {
+            return Ok(root);
         }
-    }
-
-    fn ensure_reservation_namespace(&self) -> io::Result<PathBuf> {
-        let namespace = self.reservation_namespace();
-        if self.reservation_namespace_present()? {
-            self.complete_namespace_initialization()?;
-            return Ok(namespace);
-        }
+        let path = self.root.join(CONVERSATION_RESERVATION_NAMESPACE);
         logical_operations::record_reservation_namespace_mkdir();
-        match std::fs::create_dir(&namespace) {
+        match std::fs::create_dir(&path) {
             Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error)
+                if error.kind() == io::ErrorKind::AlreadyExists
+                    && std::fs::symlink_metadata(&path)?.is_dir() => {}
             Err(error) => return Err(error),
         }
-        self.complete_namespace_initialization()?;
-        Ok(namespace)
+        reservation_namespace_root_barrier(&self.root)?;
+        Ok(self.reservation_root.get_or_init(|| path))
     }
 
-    fn complete_namespace_initialization(&self) -> io::Result<()> {
-        reservation_namespace_root_barrier(&self.root)
-    }
-
-    /// Exclusively reserve one Conversation identity.
-    ///
-    /// The exclusive create-new of the marker is the one allocation
-    /// linearization point: exactly one caller can observe `Ok`, and every
-    /// later attempt for the same identity observes `AlreadyExists` without
-    /// overwriting the consumed marker. The operation performs no enumeration
-    /// of existing Session directories or Conversation allocations.
-    ///
-    /// Durability: the marker file data and its directory entry are synced
-    /// before success is reported. The filesystem's exclusive create alone is
-    /// not a power-loss guarantee; the file fsync plus the namespace-directory
-    /// fsync are.
-    ///
-    /// A reserved identity is consumed for the lifetime of the root. This
-    /// method never unlinks a marker, including after later preparation or
-    /// publication failure; ordinary deletion and orphan cleanup must not make
-    /// the identity reusable.
-    /// # Errors
-    /// Returns `AlreadyExists` when the identity is already consumed, and the
-    /// unsupported-layout error when the root predates the reservation
-    /// namespace.
+    /// The marker's name consumes an identity permanently, even if the
+    /// private allocation fails or the corresponding session is deleted.
     pub(crate) fn reserve_conversation(
         &self,
         conversation: &crate::runtime::identity::ConversationId,
@@ -365,25 +307,13 @@ impl ProductRoot {
         let namespace = self.ensure_reservation_namespace()?;
         let marker = self.confined(&namespace.join(conversation.as_str()))?;
         logical_operations::record_reservation_marker_create();
-        let mut file = match OpenOptions::new()
+        OpenOptions::new()
             .write(true)
             .create_new(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(&marker)
-        {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                return Err(error);
-            }
-            Err(error) => return Err(error),
-        };
-        logical_operations::record_reservation_marker_write();
-        file.write_all(conversation.as_str().as_bytes())?;
-        logical_operations::record_reservation_marker_file_sync();
-        file.sync_all()?;
-        drop(file);
+            .open(&marker)?;
         logical_operations::record_reservation_namespace_dir_sync();
-        File::open(&namespace)?.sync_all()?;
+        File::open(namespace)?.sync_all()?;
         issue_387_profile::record_reservation();
         Ok(ConversationReservation)
     }
@@ -498,7 +428,8 @@ pub struct ConversationAccess {
     _lock: Flock<File>,
     controller: Option<Arc<ProductController>>,
 }
-impl rustx_durable::sqlite::OwnershipLock for ConversationAccess {
+impl rustx_session::sqlite::ReadLease for ConversationAccess {}
+impl rustx_session::sqlite::OwnershipLock for ConversationAccess {
     fn ownership_mutation(&self) -> std::io::Result<Box<dyn std::any::Any + Send>> {
         let mutation = OwnershipMutation {
             _lock: lock(directory(&self.root.root)?, FlockArg::LockSharedNonblock)?,
@@ -519,14 +450,20 @@ impl ConversationAccess {
     /// Missing/unsafe allocations or a destructive owner are rejected.
     pub fn existing(root: &ProductRoot, allocation: &Path) -> io::Result<Self> {
         let path = root.confined(allocation)?;
-        let access = Self {
-            root: root.clone(),
-            _lock: lock(directory(&path)?, FlockArg::LockSharedNonblock)?,
-            allocation: path.clone(),
-            controller: None,
-        };
-        crate::local_runtime::session::SessionCatalog::check_allocation_live(root, &path)?;
+        let access = Self::lock_allocation(root, path)?;
+        crate::local_runtime::session::SessionCatalog::check_allocation_live(
+            root,
+            &access.allocation,
+        )?;
         Ok(access)
+    }
+    pub(crate) fn lock_allocation(root: &ProductRoot, allocation: PathBuf) -> io::Result<Self> {
+        Ok(Self {
+            root: root.clone(),
+            _lock: lock(directory(&allocation)?, FlockArg::LockSharedNonblock)?,
+            allocation,
+            controller: None,
+        })
     }
     pub(crate) fn existing_for_catalog_read(
         controller: Arc<ProductController>,
@@ -534,14 +471,10 @@ impl ConversationAccess {
         validate: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<Self> {
         let path = controller.confined(allocation)?;
-        let retained = lock(directory(&path)?, FlockArg::LockSharedNonblock)?;
+        let mut access = Self::lock_allocation(&controller, path)?;
         validate()?;
-        Ok(Self {
-            root: controller.root.clone(),
-            allocation: path,
-            _lock: retained,
-            controller: Some(controller),
-        })
+        access.controller = Some(controller);
+        Ok(access)
     }
     pub(crate) fn existing_for_controller(
         controller: Arc<ProductController>,
@@ -570,7 +503,9 @@ impl ConversationAccess {
         let _mutation = controller.ownership_mutation()?;
         crate::local_runtime::session::SessionCatalog::check_allocation_live(&controller, &path)?;
         std::fs::create_dir_all(&path)?;
-        Self::existing_for_controller(controller, &path)
+        let mut access = Self::lock_allocation(&controller, path)?;
+        access.controller = Some(controller);
+        Ok(access)
     }
 }
 #[derive(Debug)]
@@ -795,12 +730,15 @@ mod tests {
             "conv_01900000-0000-7000-8000-0000000000a1",
         );
         product.reserve_conversation(&conversation).unwrap();
+        let other = crate::runtime::identity::ConversationId::generate();
+        product.clone().reserve_conversation(&other).unwrap();
         let barriers = reservation_namespace_root_barrier_count_on_thread() - before;
-        assert!(
-            barriers >= 1,
-            "a reservation accepted a visible namespace without completing the \
-             product-root durability barrier"
-        );
+        assert_eq!(barriers, 1);
+        let marker = product
+            .ensure_reservation_namespace()
+            .unwrap()
+            .join(other.as_str());
+        assert_eq!(std::fs::metadata(marker).unwrap().len(), 0);
     }
 
     #[test]
@@ -921,7 +859,7 @@ mod tests {
     #[test]
     fn native_private_storage_rejects_symlinks_before_creating_stores() {
         use crate::runtime::identity::ConversationId;
-        use crate::tools::runtime::{ConversationRuntimeConfig, ConversationToolRuntime};
+        use crate::tools::runtime::{ConversationToolRuntime, ToolRuntimeConfig};
         for leaf in [
             "artifacts",
             "artifacts/conversation.sqlite",
@@ -938,8 +876,7 @@ mod tests {
             let path = allocation.join(leaf);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::os::unix::fs::symlink(&external, &path).unwrap();
-            let mut config =
-                ConversationRuntimeConfig::new(&external, allocation.join("artifacts"));
+            let mut config = ToolRuntimeConfig::new(&external, allocation.join("artifacts"));
             config.lifecycle = Some(access);
             assert!(
                 ConversationToolRuntime::from_config(

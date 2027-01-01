@@ -1,7 +1,7 @@
 import { replaceFromSnapshot } from "../../src/presentation/projection.ts";
 import { banded } from '../../src/ui/components/transcript-block.ts';
 import type { PresentationState } from "../../src/presentation/state.ts";
-import type { RuntimeClientSnapshot } from "../../src/protocol/app-server.ts";
+import type { ViewSnapshot } from "../../src/protocol/app-server.ts";
 import {
   type TranscriptBlock,
   renderTranscript,

@@ -36,8 +36,10 @@ mod tests;
 
 use crate::tools::executor::ToolRegistration;
 use crate::tools::native::registration::{NativeToolRegistration, native_definition};
-use crate::tools::types::{TerminalPolicy, ToolDefinition, ToolInvocationPolicy, ToolOrigin};
 pub(crate) use remote::run as run_foreground_bash;
+use rustx_transcript::tools::types::{
+    TerminalPolicy, ToolDefinition, ToolInvocationPolicy, ToolOrigin,
+};
 
 use input::BashInput;
 
@@ -88,7 +90,9 @@ pub fn fixture_executor(
     std::sync::Arc::new(fixture::FixtureBashTool::with_diagnostic_fixture(control))
 }
 
-pub(super) fn definition(policy: ToolInvocationPolicy) -> crate::tools::types::ToolDefinition {
+pub(super) fn definition(
+    policy: ToolInvocationPolicy,
+) -> rustx_transcript::tools::types::ToolDefinition {
     native_definition::<BashInput>(
         "tool-bash",
         NAME,

@@ -430,8 +430,7 @@ async fn metadata_reads_bypass_full_ordinary_and_observation_lanes_without_borro
             })
             .collect::<Vec<_>>();
         let read = || Method::SessionRead {
-            session_id: f.sessions[0].id.clone(),
-        };
+            session_id: f.sessions[0].id.clone(), browse: false };
         let settings = || Method::SettingsRead {
             session_id: f.sessions[0].id.clone(),
         };
@@ -463,9 +462,9 @@ async fn metadata_reads_bypass_full_ordinary_and_observation_lanes_without_borro
         assert!(controls.iter().all(|reply| matches!(reply.produced(), Response::Success(success)
             if matches!(success.result, MethodResult::AgentObserveCancelled { accepted: true }))));
         assert_eq!(
-            rejected(&connection, Method::SessionSubmissionIntent {
+            rejected(&connection, Method::SessionRetryInitialization {
                 session_id: f.sessions[0].id.clone(),
-                node_id: f.sessions[0].active_node.clone(),
+                node_id: Some(f.sessions[0].active_node.clone()),
             }).await,
             ErrorData::RequestCapacity,
         );
@@ -507,7 +506,6 @@ async fn session_creation_uses_bounded_metadata_while_cold_attachments_remain_ow
         let create = || Method::SessionCreate {
             input_references: None,
             dynamic_tools: crate::app_server::protocol::DynamicTools::default(),
-            submission: false,
             settings: crate::local_runtime::session::SessionPersistentState {
                 session_config: None,
                 session_resources: None,
@@ -551,6 +549,7 @@ async fn session_creation_uses_bounded_metadata_while_cold_attachments_remain_ow
                 203,
                 Method::SessionRead {
                     session_id: session.id.clone(),
+                    browse: false,
                 },
             ))
             .await;

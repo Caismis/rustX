@@ -111,7 +111,7 @@ impl Fixture {
 
     pub(super) async fn with_owner_policy(
         count: usize,
-        clock: Arc<dyn crate::runtime::monotonic::MonotonicClock>,
+        clock: Arc<dyn rustx_transcript::runtime::monotonic::MonotonicClock>,
         policy: crate::local_runtime::app_server_policy::AppServerPolicy,
     ) -> Self {
         Self::with_provider_gating(None, count, false, None, Some((clock, policy)), None).await
@@ -127,7 +127,7 @@ impl Fixture {
         gate_summary: bool,
         anthropic_title: Option<String>,
         owner: Option<(
-            Arc<dyn crate::runtime::monotonic::MonotonicClock>,
+            Arc<dyn rustx_transcript::runtime::monotonic::MonotonicClock>,
             crate::local_runtime::app_server_policy::AppServerPolicy,
         )>,
         user_root_alias: Option<bool>,
@@ -757,7 +757,7 @@ pub(super) fn bounded<T>(
     }
 }
 
-pub(super) fn events(runtime: &ConversationRuntime) -> Vec<RuntimeEvent> {
+pub(super) fn events(runtime: &SessionDriver) -> Vec<RuntimeEvent> {
     runtime
         .tool_runtime()
         .durable_store()
@@ -769,7 +769,7 @@ pub(super) fn events(runtime: &ConversationRuntime) -> Vec<RuntimeEvent> {
         .collect()
 }
 
-pub(super) async fn gate_entered(gate: &Arc<crate::runtime::conversation_runtime::Gate>) {
+pub(super) async fn gate_entered(gate: &Arc<crate::runtime::driver::Gate>) {
     let gate = gate.clone();
     tokio::task::spawn_blocking(move || gate.wait_entered())
         .await

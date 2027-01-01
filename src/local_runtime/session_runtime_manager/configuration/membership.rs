@@ -1,6 +1,4 @@
-use super::{
-    BoundCapture, BoundObservationMode, ConversationRuntime, SessionId, SessionRuntimeManager,
-};
+use super::{BoundCapture, BoundObservationMode, SessionDriver, SessionId, SessionRuntimeManager};
 use crate::local_runtime::configuration::{
     application::{ApplicationState, ApplyUnit, UnitApplication},
     observation::SourceWriteReceipt,
@@ -79,7 +77,7 @@ impl SessionRuntimeManager {
     pub(super) fn membership_gate(
         &self,
         session: &SessionId,
-        runtime: &ConversationRuntime,
+        runtime: &SessionDriver,
     ) -> Arc<MembershipGate> {
         let Some(endpoint) = self
             .execution
@@ -104,7 +102,7 @@ impl SessionRuntimeManager {
         &self,
         session: &SessionId,
         incarnation: super::super::RuntimeIncarnationId,
-        runtime: &ConversationRuntime,
+        runtime: &SessionDriver,
         gate: &MembershipGate,
     ) {
         let mut changes = self.applications.subscribe();
@@ -146,7 +144,7 @@ impl SessionRuntimeManager {
         &self,
         session: &SessionId,
         incarnation: super::super::RuntimeIncarnationId,
-        runtime: &ConversationRuntime,
+        runtime: &SessionDriver,
         gate: &MembershipGate,
         retry: bool,
     ) -> Option<(u64, u64)> {

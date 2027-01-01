@@ -3,9 +3,7 @@ use futures_util::{SinkExt, StreamExt};
 use rustx::{
     app_server::protocol::*,
     runtime::identity::AttemptId,
-    runtime_client::{
-        RuntimeClientAttemptPhase, RuntimeClientOutcome, checkpoint::RuntimeClientCheckpoint,
-    },
+    session_view::{ViewAttemptPhase, ViewOutcome, checkpoint::ViewCheckpoint},
 };
 use std::collections::VecDeque;
 use tokio_tungstenite::{
@@ -169,12 +167,12 @@ impl Peer {
 }
 
 pub(crate) fn settlement_outcome<'a>(
-    view: &'a RuntimeClientCheckpoint,
+    view: &'a ViewCheckpoint,
     expected: &AttemptId,
-) -> Option<&'a RuntimeClientOutcome> {
+) -> Option<&'a ViewOutcome> {
     let attempt = view.snapshot.attempt.as_ref()?;
     if attempt.attempt_id.as_ref() == Some(expected)
-        && let RuntimeClientAttemptPhase::Settled { outcome, .. } = &attempt.phase
+        && let ViewAttemptPhase::Settled { outcome, .. } = &attempt.phase
     {
         Some(outcome)
     } else {

@@ -1,19 +1,24 @@
 use super::CatalogDocument;
+use rustx_session::sqlite::canonical::ForkEditor;
 
-use rustx_durable::lineage_remap;
+#[derive(Default)]
+pub(super) struct LineageFiles<'a> {
+    pub artifacts: Option<&'a crate::tools::artifacts::ArtifactStore>,
+    pub editor: Option<ForkEditor>,
+}
+
+use rustx_session::lineage_remap;
 
 pub(crate) fn remap_seed(
     destination: &ConversationId,
     canonical: &[MessageBlock],
-    surface_history: &[SurfaceOp],
-    completed_responses: &[crate::durable::response::CompletedResponseProvenance],
-    turns: &[crate::durable::reading::TurnReadingProvenance],
-    raw_tool_arguments: &[crate::durable::CanonicalRawToolArguments],
+    completed_responses: &[rustx_session::response::CompletedResponseProvenance],
+    turns: &[rustx_session::reading::TurnReadingProvenance],
+    raw_tool_arguments: &[rustx_session::CanonicalRawToolArguments],
 ) -> Result<LineageSeed, SessionError> {
     lineage_remap::remap_seed(
         destination,
         canonical,
-        surface_history,
         completed_responses,
         turns,
         raw_tool_arguments,
@@ -33,25 +38,31 @@ use super::SessionSnapshot;
 use super::creation::{create_fork_allocation, initialize_database};
 use super::projection::seed_preview;
 use super::uploads;
-use crate::conversation::SurfaceOp;
-use crate::durable::LineageSeed;
-use crate::durable::reading::LineageReadCut;
-use crate::message::types::InboundKind;
-use crate::message::types::MessageBlock;
-use crate::message::types::UserContentBlock;
-use crate::message::types::UserMessageBlock;
 use crate::runtime::identity::ConversationId;
 use crate::runtime::identity::MessageId;
 use crate::runtime::identity::SessionId;
 use crate::runtime::identity::SessionNodeId;
+use rustx_session::LineageSeed;
+use rustx_session::reading::LineageReadCut;
+use rustx_transcript::message::types::InboundKind;
+use rustx_transcript::message::types::MessageBlock;
+use rustx_transcript::message::types::UserContentBlock;
+use rustx_transcript::message::types::UserMessageBlock;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone)]
+pub(super) enum Creation {
+    Spawn(Box<super::super::fleet::SpawnOrigin>),
+    Fork(uuid::Uuid, Box<super::ForkSource>),
+}
+
+#[derive(Debug, Clone)]
 pub(crate) struct PreparedLineage {
-    pub(crate) spawn: Option<Box<super::super::fleet::SpawnOrigin>>,
+    pub(super) creation: Option<Creation>,
+    pub(super) fork_marker: Option<PathBuf>,
     pub(crate) start_hooks: bool,
     pub(crate) dynamic_tools: Vec<crate::tools::host::HostToolDefinition>,
     pub(crate) uploads: uploads::UploadRegistry,
@@ -80,6 +91,7 @@ pub(super) fn lineage_of(
                 session_id: session_id.clone(),
             })?;
     let node = session
+        .tree
         .nodes
         .get(node_id)
         .ok_or_else(|| SessionError::UnknownNode {
@@ -110,7 +122,7 @@ impl SessionCatalog {
             session_id,
             node_id,
             conversation_id,
-            &LineageSeed::history(seed.to_vec()),
+            LineageSeed::history(seed.to_vec()),
             None,
         )
     }
@@ -139,8 +151,14 @@ impl SessionCatalog {
             session_id,
             node_id,
             conversation_id,
-            &seed,
-            artifacts.as_ref(),
+            seed,
+            Some(LineageFiles {
+                artifacts: artifacts.as_ref(),
+                editor: (!editor.is_empty()).then(|| ForkEditor {
+                    source: source.conversation_id.clone(),
+                    blocks: editor.to_vec(),
+                }),
+            }),
         )?;
         prepared.uploads = uploads;
         Ok(prepared)
@@ -155,7 +173,7 @@ impl SessionCatalog {
     ) -> Result<
         (
             PreparedLineage,
-            Vec<crate::message::types::UserContentBlock>,
+            Vec<rustx_transcript::message::types::UserContentBlock>,
         ),
         SessionError,
     > {
@@ -165,6 +183,7 @@ impl SessionCatalog {
         Ok((prepared, editor_content))
     }
 
+    #[cfg(test)]
     pub(crate) fn prepare_tree_node(
         &self,
         session_id: &SessionId,
@@ -175,12 +194,65 @@ impl SessionCatalog {
     ) -> Result<
         (
             PreparedLineage,
-            Vec<crate::message::types::UserContentBlock>,
+            Vec<rustx_transcript::message::types::UserContentBlock>,
         ),
         SessionError,
     > {
         self.snapshot(session_id)?;
-        let (selected, editor_content) = editor_at_boundary(source, message_id, side)?;
+        let (selected, _) = editor_at_boundary(source, message_id, side)?;
+        let anchor = source.branch_anchor(selected, side == LineageSide::After);
+        let (prepared, editor) = self.prepare_branch(session_id, template, &anchor, side)?;
+        rustx_session::Session::commit_branch(
+            &prepared.database_path,
+            &prepared.conversation_id,
+            &anchor,
+            rustx_session::sqlite::tree::BranchCommit::Fixture(None),
+        )
+        .map_err(SessionError::Store)?;
+        Ok((prepared, editor))
+    }
+
+    pub(crate) fn branch_draft(
+        source: &rustx_session::reading::BranchAnchor,
+        correlation: String,
+        replacement: Option<String>,
+    ) -> Result<rustx_session::InboundDraft, SessionError> {
+        let mut content = editor_for(&source.message, LineageSide::Before)?;
+        if let Some(text) = replacement {
+            let index = content
+                .iter()
+                .position(|block| matches!(block, UserContentBlock::Text(_)))
+                .unwrap_or(0);
+            content.retain(|block| !matches!(block, UserContentBlock::Text(_)));
+            if !text.trim().is_empty() {
+                content.insert(
+                    index,
+                    UserContentBlock::Text(rustx_transcript::message::content::TextBlock { text }),
+                );
+            }
+        }
+        if content.is_empty() {
+            return Err(SessionError::Store(rustx_session::StoreError::EmptyContent));
+        }
+        Ok(rustx_session::InboundDraft {
+            message_id: None,
+            source: rustx_transcript::message::types::UserSource::Human,
+            kind: InboundKind::Message,
+            content,
+            timestamp: chrono::Utc::now(),
+            correlation: Some(correlation),
+        })
+    }
+
+    pub(crate) fn prepare_branch(
+        &self,
+        session_id: &SessionId,
+        template: &SessionPersistentState,
+        source: &rustx_session::reading::BranchAnchor,
+        side: LineageSide,
+    ) -> Result<(PreparedLineage, Vec<UserContentBlock>), SessionError> {
+        self.snapshot(session_id)?;
+        let editor_content = editor_for(&source.message, side)?;
         let mut chosen = None;
         for _ in 0..16 {
             let node_id = SessionNodeId::from_uuid(self.identities.next_uuid())
@@ -222,9 +294,9 @@ impl SessionCatalog {
             chosen.ok_or_else(|| SessionError::Catalog {
                 detail: "identity reservation exhausted".into(),
             })?;
-        let retained = source.whole_prefix(selected + usize::from(side == LineageSide::After));
         let prepared = PreparedLineage {
-            spawn: None,
+            creation: None,
+            fork_marker: None,
             start_hooks: false,
             dynamic_tools: Vec::new(),
             uploads: uploads::UploadRegistry::default(),
@@ -239,17 +311,11 @@ impl SessionCatalog {
             database_path: self.database_path(session_id),
             allocation_path,
         };
-        if let Err(error) = create_fork_allocation(
+        create_fork_allocation(
             &self.product,
             &prepared.database_path,
             &prepared.allocation_path,
-            &prepared.conversation_id,
-            source,
-            retained,
-        ) {
-            self.discard_prepared_node(&prepared)?;
-            return Err(error);
-        }
+        )?;
         Ok((prepared, editor_content))
     }
 
@@ -259,8 +325,8 @@ impl SessionCatalog {
         session_id: SessionId,
         node_id: SessionNodeId,
         conversation_id: ConversationId,
-        seed: &LineageSeed,
-        source_artifacts: Option<&crate::tools::artifacts::ArtifactStore>,
+        seed: LineageSeed,
+        files: Option<LineageFiles<'_>>,
     ) -> Result<PreparedLineage, SessionError> {
         self.reject_pending_identity(&session_id, &node_id, &conversation_id)?;
         self.validate_new_session_identity(&session_id, &node_id, &conversation_id)?;
@@ -272,8 +338,9 @@ impl SessionCatalog {
         })?;
         let database_path = self.database_path(&session_id);
         let allocation_path = self.allocation_path(&session_id, &conversation_id);
-        let prepared = PreparedLineage {
-            spawn: None,
+        let mut prepared = PreparedLineage {
+            creation: None,
+            fork_marker: None,
             start_hooks: false,
             dynamic_tools: Vec::new(),
             uploads: uploads::UploadRegistry::default(),
@@ -284,17 +351,27 @@ impl SessionCatalog {
             workspace_id: None,
             name: None,
             generated_title: None,
-            display_preview: seed_preview(seed),
+            display_preview: seed_preview(&seed),
             database_path,
             allocation_path,
         };
+        if files.is_some() {
+            match self.begin_copy(&prepared.session_id) {
+                Ok(path) => prepared.fork_marker = Some(path),
+                Err(error) => {
+                    self.discard_private_session_id(&prepared.session_id)?;
+                    return Err(error);
+                }
+            }
+            crate::runtime::process_death::reach("after:reserve_fork");
+        }
         if let Err(error) = initialize_database(
             &self.product,
             &prepared.database_path,
             &prepared.allocation_path,
             &prepared.conversation_id,
             seed,
-            source_artifacts,
+            files.unwrap_or_default(),
         ) {
             self.discard_prepared_session(&prepared)?;
             return Err(error);
@@ -318,15 +395,37 @@ impl SessionCatalog {
     ) -> Result<SessionSnapshot, SessionError> {
         let session_id = prepared.session_id.clone();
         let mut next = self.build_session_document(prepared, origin)?;
-        if let Some(spawn) = &prepared.spawn {
-            next.record_spawn(spawn, prepared)?;
+        match &prepared.creation {
+            Some(Creation::Spawn(spawn)) => next.record_spawn(spawn, prepared)?,
+            Some(Creation::Fork(operation, source)) => {
+                if let Some(name) = source.child_name(&self.document) {
+                    next.sessions.get_mut(&session_id).expect("new fork").name = Some(name);
+                }
+                let existing = next.forks.insert(
+                    *operation,
+                    super::fork::ForkReceipt {
+                        source: source.as_ref().clone(),
+                        target: session_id.clone(),
+                    },
+                );
+                if existing.is_some() {
+                    return Err(SessionError::Catalog {
+                        detail: "Fork already committed".into(),
+                    });
+                }
+            }
+            None => {}
         }
         crate::runtime::process_death::reach("before:publish_session");
         self.commit(next)?;
         crate::runtime::process_death::reach("after:publish_session");
+        if let Err(error) = prepared.finish_copy() {
+            tracing::warn!(%session_id, %error, "Committed fork marker awaits cleanup");
+        }
         self.snapshot(&session_id)
     }
 
+    #[cfg(test)]
     pub(crate) fn publish_node(
         &mut self,
         session_id: &SessionId,
@@ -334,13 +433,70 @@ impl SessionCatalog {
         parent: SessionNodeId,
         origin: SessionNodeOrigin,
     ) -> Result<SessionSnapshot, SessionError> {
+        let child = rustx_session::Session::open_bound_existing(
+            prepared.conversation_id.clone(),
+            &prepared.database_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )
+        .map_err(SessionError::Store)?;
+        self.commit_node(
+            session_id,
+            prepared,
+            parent,
+            origin,
+            None,
+            BranchWrite::Reserved {
+                child: std::sync::Arc::new(child),
+                input: None,
+            },
+        )
+        .map(|(session, _)| session)
+    }
+
+    pub(crate) fn commit_node(
+        &mut self,
+        session_id: &SessionId,
+        prepared: &PreparedLineage,
+        parent: SessionNodeId,
+        origin: SessionNodeOrigin,
+        ownership_generation: Option<&str>,
+        write: BranchWrite,
+    ) -> Result<(SessionSnapshot, Option<rustx_session::AcceptedInbound>), SessionError> {
         self.require_unbound(session_id)?;
+        if let Some(expected) = ownership_generation {
+            self.check_branch_source(session_id, &parent, expected)?;
+        }
         let next = self.build_node_document(session_id, prepared, parent, origin)?;
         crate::runtime::process_death::reach("before:publish_node");
-        self.commit(next)?;
+        let accepted = self.commit_tree(session_id, next, Some(&prepared.node_id), |tree| {
+            match write {
+                BranchWrite::New { anchor, input } => rustx_session::Session::commit_branch(
+                    &prepared.database_path,
+                    &prepared.conversation_id,
+                    &anchor,
+                    rustx_session::sqlite::tree::BranchCommit::Publish {
+                        update: tree,
+                        input: input.map(Box::new),
+                    },
+                ),
+                BranchWrite::Reserved { child, input } => child.publish_tree(tree, input),
+            }
+            .map_err(SessionError::Store)
+        })?;
         crate::runtime::process_death::reach("after:publish_node");
-        self.snapshot(session_id)
+        Ok((self.snapshot(session_id)?, accepted))
     }
+}
+
+pub(crate) enum BranchWrite {
+    New {
+        anchor: Box<rustx_session::reading::BranchAnchor>,
+        input: Option<rustx_session::InboundDraft>,
+    },
+    Reserved {
+        child: std::sync::Arc<rustx_session::Session>,
+        input: Option<rustx_session::InboundDraft>,
+    },
 }
 
 fn editor_at_boundary(
@@ -356,14 +512,25 @@ fn editor_at_boundary(
         .iter()
         .rposition(|message| message.id() == id)
         .ok_or_else(unknown)?;
-    let editor = match (side, &source.canonical[index]) {
+    Ok((index, editor_for(&source.canonical[index], side)?))
+}
+
+fn editor_for(
+    message: &MessageBlock,
+    side: LineageSide,
+) -> Result<Vec<UserContentBlock>, SessionError> {
+    let editor = match (side, message) {
         (LineageSide::Before, MessageBlock::User(user)) if user.kind == InboundKind::Message => {
             restorable_editor_content(user)?
         }
         (LineageSide::After, MessageBlock::Assistant(_)) => Vec::new(),
-        _ => return Err(unknown()),
+        _ => {
+            return Err(SessionError::UnknownBoundary {
+                message_id: message.id().clone(),
+            });
+        }
     };
-    Ok((index, editor))
+    Ok(editor)
 }
 
 fn restorable_editor_content(
@@ -406,12 +573,10 @@ pub(crate) fn lineage_cut(
     };
 
     let canonical = &source.canonical[..cut_at];
-    let retained = &source.surface_history[..cut_at];
     let referenced: BTreeSet<_> = canonical.iter().map(MessageBlock::id).collect();
     let seed = remap_seed(
         destination,
         canonical,
-        retained,
         &source.completed_responses,
         &source
             .turns
@@ -456,10 +621,10 @@ fn inherit_projections(
     destination: &ConversationId,
     originals: &[MessageBlock],
     mapped: &[MessageBlock],
-    projections: &crate::durable::projection::LineageProjections,
-) -> Result<crate::durable::projection::LineageProjections, SessionError> {
-    use crate::context::checkpoint::CheckpointMessage;
-    use crate::model::projected::CanonicalMessageRef;
+    projections: &rustx_session::projection::LineageProjections,
+) -> Result<rustx_session::projection::LineageProjections, SessionError> {
+    use rustx_model::context::checkpoint::CheckpointMessage;
+    use rustx_model::projected::CanonicalMessageRef;
     let fail = |detail: &str| SessionError::Seed {
         detail: detail.into(),
     };
@@ -472,7 +637,7 @@ fn inherit_projections(
     let installation =
         crate::runtime::identity::LineageInstallationId::new(format!("installation:{destination}"));
     let mut fingerprints = BTreeMap::new();
-    let mut copied = crate::durable::projection::LineageProjections::default();
+    let mut copied = rustx_session::projection::LineageProjections::default();
     let remap_ref = |reference: &mut CanonicalMessageRef| -> Result<(), SessionError> {
         let (original, message) = messages
             .get(&reference.message_id)
@@ -508,8 +673,9 @@ fn inherit_projections(
             })
             .transpose()?;
         checkpoint.candidate.read_cut.conversation_id = destination.clone();
-        checkpoint.candidate.read_cut.journal = crate::context::resources::JournalFrontier(0);
-        checkpoint.candidate.read_cut.transcript = crate::durable::TranscriptCursor::new(0);
+        checkpoint.candidate.read_cut.journal = rustx_model::context::resources::JournalFrontier(0);
+        checkpoint.candidate.read_cut.transcript =
+            rustx_transcript::durable::canonical::TranscriptCursor::new(0);
         checkpoint.candidate.items.remap(
             |item| {
                 match &mut item.message {

@@ -1,5 +1,5 @@
 import { attemptOwnerKey } from '../../../protocol/app-server/attempt-identity';
-import type { CodeModeObservation, AssistantContentBlock, InFlightBlock, MessageBlock, RuntimeClientTranscriptEntry, TurnProcessOutcome } from '../../../protocol/app-server/v108';
+import type { CodeModeObservation, AssistantContentBlock, InFlightBlock, MessageBlock, ViewTranscriptEntry, TurnProcessOutcome } from '../../../protocol/app-server/v109';
 import type { StepActivity, StepCounts } from '../presentation/agent/StepGroup';
 
 /** One member of a step group: an Assistant message's listed blocks, or a whole bodied entry. */
@@ -11,7 +11,7 @@ export interface StepMessageHead {
   /** Native transcript cursor, when a deferred entry has been published. */
   readonly cursor?: string;
 }
-export type StepMember = { readonly entry: RuntimeClientTranscriptEntry; readonly blocks?: readonly number[] }
+export type StepMember = { readonly entry: ViewTranscriptEntry; readonly blocks?: readonly number[] }
   | { readonly head: StepMessageHead; readonly entry?: never; readonly blocks: readonly number[] };
 export interface StepGroup {
   readonly key: string;
@@ -77,12 +77,12 @@ const SETTLED: ReadonlySet<TurnProcessOutcome> = new Set(['completed', 'cancelle
  * @param hasDeferredText - positive native content evidence when the inline text is empty.
  * @returns each entry's in-place pieces; an entry absent from the map renders unchanged.
  */
-export function stepGroups(entries: readonly RuntimeClientTranscriptEntry[], bodied: (entry: RuntimeClientTranscriptEntry) => boolean, independentBefore: (entry: RuntimeClientTranscriptEntry) => boolean = () => false,
+export function stepGroups(entries: readonly ViewTranscriptEntry[], bodied: (entry: ViewTranscriptEntry) => boolean, independentBefore: (entry: ViewTranscriptEntry) => boolean = () => false,
   hasDeferredText: (messageId: string, blockIndex: number, text: string) => boolean = () => false, heads: readonly StepMessageHead[] = []) {
   const pieces = new Map<string, StepPiece[]>();
   let owner: string | undefined;
   let pending: { members: StepMember[]; calls: Map<string, StepActivity>; seat: StepPiece[] } | undefined;
-  const between: RuntimeClientTranscriptEntry[] = [];
+  const between: ViewTranscriptEntry[] = [];
   const join = () => {
     for (const entry of between) {
       pieces.set(entry.cursor, []);
@@ -101,7 +101,7 @@ export function stepGroups(entries: readonly RuntimeClientTranscriptEntry[], bod
     }
     pending = undefined;
   };
-  const add = (entry: RuntimeClientTranscriptEntry, seat: StepPiece[], block?: number) => {
+  const add = (entry: ViewTranscriptEntry, seat: StepPiece[], block?: number) => {
     pending ??= { members: [], calls: new Map(), seat };
     const last = pending.members.at(-1);
     if (block === undefined) pending.members.push({ entry });
@@ -110,7 +110,7 @@ export function stepGroups(entries: readonly RuntimeClientTranscriptEntry[], bod
   };
   let ownerAttempt: string | undefined;
   const positioned = heads.filter(head => head.cursor != null).sort((a, b) => BigInt(a.cursor!) < BigInt(b.cursor!) ? -1 : 1);
-  const timeline: ({ entry: RuntimeClientTranscriptEntry } | { head: StepMessageHead })[] = [];
+  const timeline: ({ entry: ViewTranscriptEntry } | { head: StepMessageHead })[] = [];
   let nextHead = 0;
   for (const entry of entries) {
     while (nextHead < positioned.length && BigInt(positioned[nextHead].cursor!) < BigInt(entry.cursor)) timeline.push({ head: positioned[nextHead++] });

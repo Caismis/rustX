@@ -6,20 +6,23 @@ use support::request;
 
 use std::{fmt::Write as _, sync::Arc};
 
-use rustx::agent::{AgentCancellation, AgentExecution, AgentExecutionResult};
-use rustx::events::types::{AttemptOutcome, RuntimeEvent};
-use rustx::message::types::{
+use rustx::runtime::identity::ConversationId;
+use rustx::tools::executor::ToolRegistry;
+use rustx_events::types::{AttemptOutcome, RuntimeEvent};
+use rustx_model::event::ModelEvent;
+use rustx_transcript::message::types::{
     AssistantContentBlock, ContentBlockIndex, MessageBlock, ToolMessageBlock,
 };
-use rustx::model::event::ModelEvent;
-use rustx::model::finish::ModelFinishReason;
-use rustx::runtime::identity::ConversationId;
-use rustx::runtime::types::CancellationReason;
-use rustx::tools::executor::ToolRegistry;
-use rustx::tools::types::{ToolExecutionPolicy, ToolExecutionStatus};
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::runtime::types::CancellationReason;
+use rustx_transcript::tools::types::{ToolExecutionPolicy, ToolExecutionStatus};
 use support::fake::{
     FakeModel, FakeStep, FakeTool, ScriptedCall, await_started, fake_model, success_result,
     tool_call_events,
+};
+use {
+    rustx::agent::{AgentExecution, AgentExecutionResult},
+    rustx_host::cancellation::AgentCancellation,
 };
 
 async fn run(
@@ -97,7 +100,7 @@ fn tool_turn_then_stop(calls: &[&ScriptedCall]) -> Vec<Vec<FakeStep>> {
         vec![
             FakeStep::Emit(started()),
             FakeStep::Emit(ModelEvent::TextDelta {
-                block_index: rustx::message::types::ContentBlockIndex::new(0),
+                block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
                 text: "done".to_owned(),
             }),
             FakeStep::Emit(done(ModelFinishReason::Stop)),
@@ -128,7 +131,7 @@ fn tool_messages(result: &AgentExecutionResult) -> Vec<ToolMessageBlock> {
 fn next_request(
     result: &AgentExecutionResult,
     model: &std::sync::Arc<FakeModel>,
-) -> rustx::model::ModelRequest {
+) -> rustx_model::types::ModelRequest {
     let _ = result;
     let requests = model.requests();
     requests
@@ -142,7 +145,7 @@ fn next_request(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn client_bash_reversed_settlement_keeps_canonical_order() {
     use crate::agent::execution::test_sync::ToolPhysicalSettlementPause;
-    use rustx::tools::types::ToolInvocationPolicy;
+    use rustx_transcript::tools::types::ToolInvocationPolicy;
     use tokio::io::AsyncWriteExt as _;
 
     let private = tempfile::tempdir().unwrap();
@@ -152,9 +155,9 @@ async fn client_bash_reversed_settlement_keeps_canonical_order() {
     let execution = common::session_execution::ExecutionFixture::new(&workspace);
     let tool_runtime = rustx::tools::runtime::ConversationToolRuntime::from_config(
         ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
-        rustx::tools::runtime::ConversationRuntimeConfig {
+        rustx::tools::runtime::ToolRuntimeConfig {
             execution_scope: Some(execution.scope.clone()),
-            ..rustx::tools::runtime::ConversationRuntimeConfig::new(
+            ..rustx::tools::runtime::ToolRuntimeConfig::new(
                 &workspace,
                 private.path().join("artifacts"),
             )
@@ -533,7 +536,7 @@ async fn mixed_foreground_background_group_does_not_wait_for_detached_terminal()
     let accepted = &messages[1].result;
     assert_eq!(accepted.status, ToolExecutionStatus::Success);
     let accepted_json = match &accepted.content[0] {
-        rustx::tools::types::ToolResultContent::Json { value } => value.clone(),
+        rustx_transcript::tools::types::ToolResultContent::Json { value } => value.clone(),
         other => panic!("expected JSON accepted content, got {other:?}"),
     };
     let job_id = rustx::runtime::identity::JobId::FIRST;
@@ -653,12 +656,12 @@ async fn cancellation_during_mixed_batch_settles_structurally() {
         messages[0].result.status,
         ToolExecutionStatus::Cancelled {
             reason: CancellationReason::UserRequested,
-            phase: rustx::tools::types::ToolCancellationPhase::DuringExecution,
+            phase: rustx_transcript::tools::types::ToolCancellationPhase::DuringExecution,
         }
     ));
     assert_eq!(messages[1].result.status, ToolExecutionStatus::Success);
     let accepted = match &messages[1].result.content[0] {
-        rustx::tools::types::ToolResultContent::Json { value } => value.clone(),
+        rustx_transcript::tools::types::ToolResultContent::Json { value } => value.clone(),
         other => panic!("expected JSON, got {other:?}"),
     };
     let job_id = rustx::runtime::identity::JobId::FIRST;
@@ -673,14 +676,14 @@ async fn cancellation_during_mixed_batch_settles_structurally() {
         messages[2].result.status,
         ToolExecutionStatus::Cancelled {
             reason: CancellationReason::UserRequested,
-            phase: rustx::tools::types::ToolCancellationPhase::DuringExecution,
+            phase: rustx_transcript::tools::types::ToolCancellationPhase::DuringExecution,
         }
     ));
     assert!(matches!(
         messages[3].result.status,
         ToolExecutionStatus::Cancelled {
             reason: CancellationReason::UserRequested,
-            phase: rustx::tools::types::ToolCancellationPhase::DuringExecution,
+            phase: rustx_transcript::tools::types::ToolCancellationPhase::DuringExecution,
         }
     ));
     assert_eq!(
@@ -755,17 +758,19 @@ async fn business_schema_violation_is_a_normal_failed_result_slot() {
         .get(1)
         .and_then(|request| {
             request.messages.iter().find_map(|message| match message {
-                rustx::model::ModelInputMessage::Canonical(MessageBlock::Tool(tool)) => Some(tool),
-                rustx::model::ModelInputMessage::Canonical(
+                rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Tool(tool)) => {
+                    Some(tool)
+                }
+                rustx_model::input::ModelInputMessage::Canonical(
                     MessageBlock::User(_) | MessageBlock::Assistant(_),
                 )
-                | rustx::model::ModelInputMessage::RequestOnly(_)
-                | rustx::model::ModelInputMessage::Derived(_) => None,
+                | rustx_model::input::ModelInputMessage::RequestOnly(_)
+                | rustx_model::input::ModelInputMessage::Derived(_) => None,
             })
         })
         .expect("the rejected result reaches the next model request");
     let projection = correction.result.model_facing_projection();
-    assert!(projection.byte_len() <= rustx::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES);
+    assert!(projection.byte_len() <= rustx_transcript::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES);
     assert!(
         projection
             .as_text()

@@ -379,7 +379,7 @@ impl ConfigurationApplications {
                     })
             }
         } else {
-            let cancellation = crate::runtime::cancellation::CancellationSignal::new();
+            let cancellation = rustx_transcript::runtime::cancellation::CancellationSignal::new();
             let resource_loader = resource_loader
                 .as_ref()
                 .expect("a resident runtime has its composed resource preparation");

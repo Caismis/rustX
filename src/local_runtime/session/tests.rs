@@ -1,5 +1,3 @@
-use crate::durable::CanonicalStore;
-use crate::durable::ProjectionStore;
 mod catalog_document;
 mod cfg3_identity;
 mod cfg3_reservation;
@@ -21,14 +19,14 @@ use super::{
     SessionNodeOrigin, SessionPersistentState,
 };
 fn fixture_source_locator(
-    store: &dyn crate::durable::ConversationStore,
+    store: &rustx_session::Session,
     id: &str,
-) -> crate::observation::content::CanonicalContentLocator {
+) -> rustx_observation::content::CanonicalContentLocator {
     let position = fixture_source_position(store, id);
-    crate::observation::content::CanonicalContentLocator::ByLedgerPosition { position }
+    rustx_observation::content::CanonicalContentLocator::ByLedgerPosition { position }
 }
 
-fn fixture_source_position(store: &dyn crate::durable::ConversationStore, id: &str) -> u64 {
+fn fixture_source_position(store: &rustx_session::Session, id: &str) -> u64 {
     store
         .message_header(&crate::runtime::identity::MessageId::new(id))
         .unwrap()
@@ -37,26 +35,32 @@ fn fixture_source_position(store: &dyn crate::durable::ConversationStore, id: &s
         .unwrap()
 }
 
-use crate::context::assembly::ContextGeneration;
-use crate::conversation::SurfaceRevision;
-use crate::durable::{ConversationStore, SqliteConversationStore};
 use crate::local_runtime::CurrentRuntimeConfig;
-use crate::message::content::TextBlock;
-use crate::message::types::{
+use crate::runtime::identity::{
+    AttemptId, CapabilityRevision, ConversationId, MessageId, ToolCallId, ToolId, TurnId,
+};
+use rustx_declarations::model::protocol::ModelProtocol;
+use rustx_model::capabilities::{ModelCapabilities, ModelCompat};
+use rustx_session::Session;
+use rustx_session::working_set::SurfaceRevision;
+use rustx_transcript::context::assembly::ContextGeneration;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
     AgentStatusGenerationMetadata, AgentStatusModuleId, AssistantContentBlock,
     AssistantMessageBlock, ContextKind, ContributionEmission, InboundKind, MessageBlock,
     ToolMessageBlock, UserContentBlock, UserMessageBlock, UserSource,
 };
-use crate::model::catalog::{ModelCapabilities, ModelCompat};
-use crate::model::invocation::{ModelInvocationConfig, RequestParams};
-use crate::model::snapshot::{ContributionStart, RequestIdentity, RequestSnapshot};
-use crate::model::types::ModelProtocol;
-use crate::runtime::identity::{
-    AttemptId, CapabilityRevision, ConversationId, MessageId, ToolCallId, ToolId, TurnId,
+use {
+    crate::model::snapshot::RequestSnapshot, rustx_model::context::contribution::ContributionStart,
+    rustx_model::snapshot::RequestIdentity,
+};
+use {
+    rustx_declarations::model::request_params::RequestParams,
+    rustx_model::invocation_config::ModelInvocationConfig,
 };
 
-use crate::tools::types::{ToolCall, ToolExecutionResult, ToolExecutionStatus};
 use chrono::{TimeZone, Utc};
+use rustx_transcript::tools::types::{ToolCall, ToolExecutionResult, ToolExecutionStatus};
 use tempfile::TempDir;
 
 const CONFIG: &str = r#"agent_id = "agent-a"
@@ -164,23 +168,23 @@ fn todo_status(id: &str) -> MessageBlock {
 }
 
 fn freeze_session_test_input(
-    store: &dyn ConversationStore,
+    store: &rustx_session::Session,
     snapshot: &mut RequestSnapshot,
     contexts: &[MessageBlock],
 ) {
     let history = store.projected_history().unwrap();
     snapshot.history_cut = history.cut;
     let mut messages = history.messages;
-    messages.extend(crate::model::input::canonical_input(contexts));
+    messages.extend(rustx_model::input::canonical_input(contexts));
     snapshot
         .freeze_input(
             store.conversation_id(),
-            &crate::model::ModelRequest {
+            &rustx_model::types::ModelRequest {
                 prompt_fallback_authorization:
-                    crate::model::types::PromptFallbackAuthorization::default(),
+                    rustx_model::types::PromptFallbackAuthorization::default(),
                 response_schema: None,
                 response_byte_limit: None,
-                images: crate::model::images::ResolvedImages::new(),
+                images: rustx_model::images::ResolvedImages::new(),
                 invocation: snapshot.invocation.clone(),
                 messages,
                 tools: snapshot.tool_definitions.clone(),
@@ -203,9 +207,9 @@ fn todo_status_start_snapshot(
         retry_number: 0,
     };
     let mut snapshot = RequestSnapshot::new(
-        crate::runtime::types::ApprovalMode::FullAccess,
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
         identity,
-        crate::context::resources::LedgerFrontier((revision).get()),
+        rustx_model::context::resources::LedgerFrontier((revision).get()),
         "frozen".to_owned(),
         Vec::new(),
         crate::runtime::RuntimeResourceRevision::new(1),
@@ -232,13 +236,12 @@ fn todo_status_start_snapshot(
     let producer = crate::runtime::identity::ContextContributorIdentity::Native(
         crate::runtime::identity::NativeContextContributor::AgentStatus,
     );
-    snapshot
-        .context_generation
-        .contributors
-        .push(crate::context::ContributorGeneration {
+    snapshot.context_generation.contributors.push(
+        rustx_transcript::context::assembly::ContributorGeneration {
             identity: producer.clone(),
             attestation: None,
-        });
+        },
+    );
     snapshot.contributions = vec![ContributionStart {
         message_id,
         producer,
@@ -251,7 +254,7 @@ fn todo_status_start_snapshot(
         ),
         presentation: None,
         emissions: vec![emission],
-        opportunities: crate::context::ContributionOpportunities::default(),
+        opportunities: rustx_model::context::contribution::ContributionOpportunities::default(),
         post_tool_batch_anchor: None,
     }];
     snapshot
@@ -277,9 +280,9 @@ fn source_history() -> Vec<MessageBlock> {
             ],
         }),
         MessageBlock::Tool(ToolMessageBlock {
-            occurrence: crate::message::types::ToolCallOccurrenceRef::new(
+            occurrence: rustx_transcript::message::types::ToolCallOccurrenceRef::new(
                 crate::runtime::identity::MessageId::new("source-assistant"),
-                crate::message::types::ContentBlockIndex::new(1),
+                rustx_transcript::message::types::ContentBlockIndex::new(1),
             ),
             id: MessageId::new("source-tool-result"),
             tool_call_id: ToolCallId::new("source-call"),
@@ -339,8 +342,7 @@ fn append_history(
         .clone();
     let (node, _) = catalog.lineage(&session_id, None).expect("root lineage");
     let path = catalog.database_path(&session_id);
-    let store =
-        SqliteConversationStore::open(node.conversation_id.clone(), &path).expect("root store");
+    let store = Session::open(node.conversation_id.clone(), &path).expect("root store");
     for message in history {
         store
             .append_canonical(message)
@@ -353,13 +355,13 @@ fn store_for(
     catalog: &SessionCatalog,
     session_id: &crate::local_runtime::SessionId,
     conversation_id: &ConversationId,
-) -> SqliteConversationStore {
-    SqliteConversationStore::open(conversation_id.clone(), &catalog.database_path(session_id))
+) -> Session {
+    Session::open(conversation_id.clone(), &catalog.database_path(session_id))
         .expect("conversation store")
 }
 
 fn lineage_at(
-    store: &SqliteConversationStore,
+    store: &Session,
     conversation_id: &ConversationId,
     revision: SurfaceRevision,
 ) -> LineageReadCut {
@@ -375,7 +377,7 @@ mod artifact_lineage_tests;
 pub(crate) mod deletion_tests;
 
 #[test]
-fn activity_reuse_checks_changed_bytes_and_keeps_uncommitted_state_out() {
+fn prompt_activity_comes_from_the_session_without_rewriting_the_directory() {
     let (_directory, mut catalog, _) = open_catalog();
     let id = first_session(&catalog);
     let time = chrono::DateTime::parse_from_rfc3339("2100-01-01T00:00:00Z")
@@ -383,16 +385,16 @@ fn activity_reuse_checks_changed_bytes_and_keeps_uncommitted_state_out() {
         .with_timezone(&Utc);
     let original = std::fs::read(&catalog.path).unwrap();
     let generation = catalog.document.generation;
-    std::fs::write(&catalog.path, b"{broken").unwrap();
-    assert!(catalog.publish_activity(&id, time).is_err());
-    assert_eq!(catalog.document.generation, generation);
-    std::fs::write(&catalog.path, &original).unwrap();
-    catalog.arm_write_fault_before_rename();
-    assert!(catalog.publish_activity(&id, time).is_err());
+    let mut message = user("activity", "hello");
+    if let MessageBlock::User(prompt) = &mut message {
+        prompt.timestamp = Some(time);
+    }
+    append_history(&catalog, &[message]);
+    assert!(catalog.publish_activity(&id, time).unwrap());
+    assert!(!catalog.publish_activity(&id, time).unwrap());
+    assert_eq!(catalog.summary(&id).unwrap().updated_at, time);
     assert_eq!(catalog.document.generation, generation);
     assert_eq!(std::fs::read(&catalog.path).unwrap(), original);
-    assert!(catalog.publish_activity(&id, time).unwrap());
-    assert_eq!(catalog.summary(&id).unwrap().updated_at, time);
     let reopened = SessionCatalog::read_under_guard(&catalog.product)
         .unwrap()
         .unwrap();

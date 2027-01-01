@@ -9,7 +9,7 @@ async fn durable_omission_uses_current_sources_and_removed_explicit_model_fails_
     let a = catalog.create_session(omitted).await.unwrap().session;
     let mut explicit = crate::local_runtime::session::SessionPersistentState::from_input(&input);
     explicit.model = Some(crate::model::session::SessionModelConfig::of(
-        crate::model::catalog::ModelRef::parse("host/one").unwrap(),
+        rustx_declarations::model::catalog::ModelRef::parse("host/one").unwrap(),
     ));
     let b = catalog.create_session(explicit).await.unwrap().session;
     drop(catalog);
@@ -39,13 +39,13 @@ async fn durable_omission_uses_current_sources_and_removed_explicit_model_fails_
     let path = f.host.config_directory.join("rustx.toml");
     let bytes = std::fs::read_to_string(&path).unwrap();
     std::fs::write(path, bytes.replace("one", "removed")).unwrap();
-    let ((), effects) = crate::local_runtime::static_effects::measure(|| {
+    let ((), effects) = rustx_transcript::static_effects::measure(|| {
         assert!(manager.resolve_session(&b.input()).is_err());
     });
     assert_eq!(effects, [0; 11]);
 }
 use super::*;
-use crate::model::{catalog::ModelRef, session::SessionModelConfig};
+use {crate::model::session::SessionModelConfig, rustx_declarations::model::catalog::ModelRef};
 
 #[test]
 fn one_manager_isolates_explicit_cwd_and_captured_resources() {
@@ -95,7 +95,7 @@ fn fresh_sources_change_only_later_snapshots_and_omission_stays_omission() {
     assert!(input.model.is_none());
     assert_ne!(
         a.skill_sources,
-        [] as [crate::skills::source::AutomaticSkillRoot; 0]
+        [] as [rustx_packages::skills::source::AutomaticSkillRoot; 0]
     );
     assert_eq!(
         a.skill_sources, b.skill_sources,
@@ -136,7 +136,7 @@ fn explicit_session_model_is_whole_state_and_beats_current_defaults() {
         .request_params
         .insert("messages".into(), json!([]));
     let (invalid, effects) =
-        super::super::static_effects::measure(|| manager.resolve_session(&input));
+        rustx_transcript::static_effects::measure(|| manager.resolve_session(&input));
     assert!(invalid.is_err());
     assert_eq!(effects, [0; 11]);
 }
@@ -173,7 +173,7 @@ fn invalid_sources_and_disabled_external_sources_have_zero_effects() {
     ] {
         std::fs::write(f.host.config_directory.join("rustx.toml"), source).unwrap();
         let (result, effects) =
-            super::super::static_effects::measure(|| manager.resolve_session(&input));
+            rustx_transcript::static_effects::measure(|| manager.resolve_session(&input));
         assert!(result.is_err());
         assert_eq!(effects, [0; 11]);
     }
@@ -183,7 +183,7 @@ fn invalid_sources_and_disabled_external_sources_have_zero_effects() {
     );
     f.user(json!({"agent":{"model":{"model":"host/one"}}}));
     let (result, effects) =
-        super::super::static_effects::measure(|| manager.resolve_session(&input));
+        rustx_transcript::static_effects::measure(|| manager.resolve_session(&input));
     result.unwrap();
     assert_eq!(effects, [0; 11]);
 
@@ -200,7 +200,7 @@ fn invalid_sources_and_disabled_external_sources_have_zero_effects() {
 fn shared_resolver_refuses_relative_cwd_before_any_effect() {
     let f = Fixture::new();
     let (manager, _) = f.request.session_input(&f.host).unwrap();
-    let (result, effects) = super::super::static_effects::measure(|| {
+    let (result, effects) = rustx_transcript::static_effects::measure(|| {
         manager.resolve_session(&SessionConfigInput::new(".".into()))
     });
     assert_eq!(
@@ -226,7 +226,7 @@ fn cli_analysis_is_the_shared_resolver_result() {
     assert_eq!(
         shared.session_model(),
         &crate::model::session::SessionModelConfig::of(
-            crate::model::catalog::ModelRef::parse("host/one").unwrap()
+            rustx_declarations::model::catalog::ModelRef::parse("host/one").unwrap()
         )
     );
     assert_eq!(cli.session_model(), shared.session_model());
@@ -369,8 +369,8 @@ async fn workspace_agents_md_capture_survives_edit_and_fresh_resolution_refreshe
 
 #[test]
 fn whole_session_model_provenance_covers_every_field_and_catalog_default_choice() {
-    use crate::model::catalog::ModelProfileId;
     use crate::model::session::AuxiliaryModelPolicy;
+    use rustx_declarations::model::catalog::ModelProfileId;
     let f = Fixture::new();
     let path = f.host.config_directory.join("rustx.toml");
     let mut catalog: serde_json::Value =
@@ -445,7 +445,7 @@ fn broken_selected_role_keeps_ordinary_chat_and_healthy_skill_available() {
             .agent
             .agents
             .iter()
-            .all(crate::runtime::subagent::SubagentName::is_builtin),
+            .all(rustx_events::runtime::subagent::SubagentName::is_builtin),
         "unexpected activation: {:?}",
         chat.config().agent.agents
     );
@@ -465,7 +465,7 @@ fn broken_selected_role_keeps_ordinary_chat_and_healthy_skill_available() {
             .agent
             .agents
             .iter()
-            .all(crate::runtime::subagent::SubagentName::is_builtin),
+            .all(rustx_events::runtime::subagent::SubagentName::is_builtin),
         "directory shadow activated a role"
     );
 }

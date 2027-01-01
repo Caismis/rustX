@@ -1,9 +1,10 @@
 use super::{Entry, RuntimeIncarnationId, RuntimeRegistry, SessionRuntimeManager};
-use crate::runtime::conversation_runtime::EffectiveConfiguration;
+use crate::runtime::driver::EffectiveConfiguration;
 use crate::runtime::identity::ConversationId;
+use crate::session_view::history_observation::{HistoryAccess, HistoryDemand};
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 type Observation = Option<(ThreadRuntimeStatus, Option<EffectiveConfiguration>)>;
 type Observe = dyn Fn(&super::SessionId, &ConversationId, bool) -> Observation + Send + Sync;
@@ -90,6 +91,7 @@ enum PublishedStatus {
 struct StatusPublisher {
     revision: u64,
     current: HashMap<ConversationId, PublishedStatus>,
+    demand: watch::Sender<()>,
     events: broadcast::Sender<ThreadStatusEvent>,
 }
 impl Default for StatusPublisher {
@@ -97,6 +99,7 @@ impl Default for StatusPublisher {
         Self {
             revision: 0,
             current: HashMap::new(),
+            demand: watch::channel(()).0,
             events: broadcast::channel(256).0,
         }
     }
@@ -104,7 +107,7 @@ impl Default for StatusPublisher {
 
 fn observation_unavailable(message: &str) -> super::RuntimeManagerError {
     super::RuntimeManagerError::Client(
-        crate::runtime_client::types::RuntimeClientError::ObservationUnavailable {
+        crate::session_view::types::ViewError::ObservationUnavailable {
             message: message.into(),
         },
     )
@@ -212,6 +215,12 @@ impl RuntimeRegistry {
 }
 
 impl StatusPublisher {
+    fn wait_for_listener(&self, id: &ConversationId) -> Option<watch::Receiver<()>> {
+        (self.events.receiver_count() == 0
+            && self.current.get(id) != Some(&PublishedStatus::Unavailable))
+        .then(|| self.demand.subscribe())
+    }
+
     fn record(
         &mut self,
         id: &ConversationId,
@@ -247,14 +256,13 @@ impl StatusPublisher {
 }
 impl SessionRuntimeManager {
     pub(crate) fn status_notifications(&self) -> broadcast::Receiver<ThreadStatusEvent> {
-        self.registry
-            .0
-            .lock()
-            .expect("registry mutex")
-            .entries
-            .status
-            .events
-            .subscribe()
+        let registry = self.registry.0.lock().expect("registry mutex");
+        let status = &registry.entries.status;
+        let receiver = status.events.subscribe();
+        if status.events.receiver_count() == 1 {
+            status.demand.send_replace(());
+        }
+        receiver
     }
     pub(super) fn prepare_status_observer(
         &self,
@@ -273,14 +281,31 @@ impl SessionRuntimeManager {
                 else {
                     break;
                 };
-                if !registry
-                    .0
-                    .lock()
-                    .expect("registry mutex")
-                    .entries
-                    .is_current(&runtime)
-                {
-                    break;
+                let dormant = {
+                    let state = registry.0.lock().expect("registry mutex");
+                    if !state.entries.is_current(&runtime) {
+                        break;
+                    }
+                    state
+                        .entries
+                        .status
+                        .wait_for_listener(runtime.identity.conversation_id())
+                };
+                if let Some(mut demand) = dormant {
+                    drop(runtime);
+                    drop(registry);
+                    let wait = async {
+                        tokio::select! {
+                            () = wake.notified() => true,
+                            open = demand.changed() => open.is_ok(),
+                        }
+                    };
+                    #[cfg(test)]
+                    let wait = probe.status_before_wait.park_when_pending(wait);
+                    if !wait.await {
+                        break;
+                    }
+                    continue;
                 }
                 #[cfg(test)]
                 probe
@@ -345,21 +370,26 @@ impl SessionRuntimeManager {
         })
     }
 
-    pub(crate) async fn can_browse_history(&self, id: ConversationId) -> bool {
+    pub(crate) async fn history_access(&self, id: ConversationId) -> HistoryAccess {
         let manager = self.clone();
         tokio::task::spawn_blocking(move || {
-            match manager.registry.capture_status(&id, StatusRead::Immediate) {
-                Ok(observation) => match observation.status {
-                    ThreadRuntimeStatus::NotLoaded => true,
-                    ThreadRuntimeStatus::Idle => matches!(manager.published_history(&id),
-                        Ok(Some(history)) if !history.needs_controls),
-                    _ => false,
-                },
-                Err(_) => false,
+            match manager
+                .registry
+                .capture_status(&id, StatusRead::AfterCommit)
+                .map(|s| s.status)
+            {
+                Ok(ThreadRuntimeStatus::NotLoaded) => HistoryAccess::InspectStore,
+                Ok(ThreadRuntimeStatus::Idle) => {
+                    match manager.published_history(&id, HistoryDemand::Cut) {
+                        Ok(Some(history)) => history.access,
+                        _ => HistoryAccess::Attach,
+                    }
+                }
+                _ => HistoryAccess::Attach,
             }
         })
         .await
-        .unwrap_or(false)
+        .unwrap_or(HistoryAccess::Attach)
     }
 
     pub(crate) async fn thread_status(

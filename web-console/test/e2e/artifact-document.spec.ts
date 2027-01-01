@@ -1,8 +1,9 @@
+import { nativeHelper } from './native-binary';
 import { test, expect } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { AppServerHost } from '../../../tui/src/app-server/host.ts';
 import { fileResponse } from '../../src/workspaces/file-response';
 import { FILE_PREVIEW_LIMITS } from '../../shared/file-preview';
@@ -35,7 +36,7 @@ test('real immutable Artifact crosses private binary derivation and rejects late
     const conversation = session.active_conversation_id;
     const database = join(fixture.directory, 'runtime', 'sessions', session.id, 'store.sqlite');
     const source = resolve('test/fixtures/documents/sample.docx'), original = readFileSync(source);
-    const id = execFileSync(resolve(dirname(process.env.RUSTX_BINARY ?? '../target/debug/rustx'), 'examples/document_artifact_fixture'), [conversation, database, source], { encoding: 'utf8' }).trim();
+    const id = execFileSync(nativeHelper('examples/document_artifact_fixture'), [conversation, database, source], { encoding: 'utf8' }).trim();
     await remote.shutdown(); remote = undefined;
     const requests: any[] = [];
     const documentResponses = new Map<string, WorkspaceHostResponse>();

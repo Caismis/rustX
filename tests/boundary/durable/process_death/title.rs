@@ -1,6 +1,6 @@
-use crate::events::types::RuntimeEvent;
-use crate::model::{AuxiliaryCallAudit, AuxiliaryCallOutcome};
 use crate::runtime::identity::MessageId;
+use rustx_events::types::RuntimeEvent;
+use rustx_model::auxiliary::{AuxiliaryCallAudit, AuxiliaryCallOutcome};
 
 use super::child;
 use super::harness::{Durable, Lab};
@@ -46,7 +46,7 @@ fn title_call_death_recovery_releases_only_a_confirmed_zero_request_association(
                     3
                 )
                 .unwrap(),
-            [] as [crate::model::auxiliary::AuxiliaryRequestAudit; 0]
+            [] as [rustx_model::auxiliary::AuxiliaryRequestAudit; 0]
         );
         assert!(
             !durable

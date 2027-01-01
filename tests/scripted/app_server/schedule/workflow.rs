@@ -1,9 +1,10 @@
 use super::*;
 use crate::runtime::workflow::scheduled::lifecycle::*;
+use rustx_transcript::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowStartId;
 
 async fn finished(
     f: &Fixture,
-    runtime: &crate::runtime::conversation_runtime::ConversationRuntime,
+    runtime: &crate::runtime::driver::SessionDriver,
     id: &ScheduledWorkflowStartId,
 ) -> ScheduledWorkflowRecovery {
     loop {
@@ -62,7 +63,9 @@ fn workflow_create(f: &Fixture) -> ScheduleCreate {
         rrule: once(f, 60),
         target: SessionTarget::ThisSession,
         prompt: None,
-        workflow_id: Some(crate::runtime::workflow::WorkflowId::parse("scheduled").unwrap()),
+        workflow_id: Some(
+            rustx_transcript::runtime::workflow::WorkflowId::parse("scheduled").unwrap(),
+        ),
         workflow_arguments: None,
     }
 }
@@ -113,7 +116,7 @@ async fn scheduler85_native_runtime_executes_pure_workflow_once_without_an_attem
         f.manager.schedule_clock = clock.clone();
         let resident = f.load(0).await.unwrap().unwrap();
         let runtime = resident.inspect_runtime().unwrap();
-        let gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
+        let gate = Arc::new(crate::runtime::driver::Gate::default());
         let release = gate.arm_scoped();
         runtime.install_scheduled_settlement_gate(gate.clone());
         let created = scheduled(&f).await;
@@ -185,7 +188,7 @@ async fn scheduler85_native_runtime_executes_pure_workflow_once_without_an_attem
         );
         assert_eq!(
             store.load_pending().unwrap(),
-            [] as [rustx_durable::PendingInboundItem; 0]
+            [] as [rustx_session::PendingInboundItem; 0]
         );
         f.close().await;
     })
@@ -449,12 +452,12 @@ async fn scheduled_review(mode: u8) {
         let created=scheduled(&f).await;clock.add(60);
         let ScheduleOperationResult::Admission(ScheduleAdmission::WorkflowAdmitted{start,..})=f.manager.schedule_operation(&f.sessions[0].id,&f.sessions[0].active_node,due(&f,&created)).await.unwrap() else {panic!("Scheduled Review admission")};
         published.await;let request=owner.pending_snapshot().into_iter().next().expect("native pending Review");
-        assert!(matches!(&request.execution,crate::runtime::interaction::InteractionExecution::Scheduled{run} if run==&start.run_id));
+        assert!(matches!(&request.execution,rustx_events::runtime::interaction::InteractionExecution::Scheduled{run} if run==&start.run_id));
         assert!(request.id.as_str().starts_with(&format!("scheduled:{}:",start.id)));
         assert!(!runtime.is_quiescent());
         if mode==0 {
-            let crate::runtime::interaction::InteractionKind::Review{review,..}=&request.kind else {panic!("native Review")};
-            owner.respond_async(&request.id,crate::runtime::interaction::InteractionResponse::Review{response:review.choose(0)}).await.unwrap();
+            let rustx_events::runtime::interaction::InteractionKind::Review{review,..}=&request.kind else {panic!("native Review")};
+            owner.respond_async(&request.id,rustx_events::runtime::interaction::InteractionResponse::Review{response:review.choose(0)}).await.unwrap();
         } else if mode==1 {
             let cancelled=f.manager.cancel_scheduled_workflow(&f.sessions[0].id,&f.sessions[0].active_node,start.id.clone()).await.unwrap().unwrap();
             assert!(cancelled.start.cancellation_requested_at.is_some());
@@ -463,7 +466,7 @@ async fn scheduled_review(mode: u8) {
         let ScheduledWorkflowState::Settled{outcome,..}=view.start.state else {panic!("native physical settlement")};
         match mode {0=>assert_eq!(outcome,ScheduledWorkflowOutcome::Completed),1=>assert_eq!(outcome,ScheduledWorkflowOutcome::Cancelled),_=>assert_eq!(outcome,ScheduledWorkflowOutcome::TimedOut)}
         assert_eq!(view.effects.len(),1);assert!(view.effects[0].physical_settlement_proven);
-        assert_eq!(owner.pending_snapshot(), [] as [crate::runtime::interaction::InteractionRequest; 0]);
+        assert_eq!(owner.pending_snapshot(), [] as [rustx_events::runtime::interaction::InteractionRequest; 0]);
         assert!(events(&runtime).iter().all(|event|!matches!(event,RuntimeEvent::AttemptStarted{..})));
         f.close().await;
     }).await;
@@ -522,7 +525,7 @@ async fn reopened_workflow(claim_before_reopen: bool) {
                 .await
                 .controller()
                 .unwrap();
-            let store = crate::durable::SqliteConversationStore::recover_existing(
+            let store = rustx_session::Session::recover_existing(
                 conversation.clone(),
                 &access.database_path,
                 std::sync::Arc::new(
@@ -769,7 +772,7 @@ async fn scheduler85_review_reconcile_preserves_live_completed_return_and_digest
         f.manager.schedule_clock = clock.clone();
         let resident = f.load(0).await.unwrap().unwrap();
         let runtime = resident.inspect_runtime().unwrap();
-        let gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
+        let gate = Arc::new(crate::runtime::driver::Gate::default());
         let release = gate.arm_scoped();
         runtime.install_scheduled_settlement_gate(gate.clone());
         let created = scheduled(&f).await;
@@ -915,7 +918,7 @@ async fn scheduler85_prep_completes_before_the_claim_critical_section() {
         f.manager.schedule_clock = clock.clone();
         let resident = f.load(0).await.unwrap().unwrap();
         let runtime = resident.inspect_runtime().unwrap();
-        let gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
+        let gate = Arc::new(crate::runtime::driver::Gate::default());
         let release = gate.arm_scoped();
         runtime.install_scheduled_prep_gate(gate.clone());
         let created = scheduled(&f).await;
@@ -973,7 +976,7 @@ async fn scheduler85_prep_completes_before_the_claim_critical_section() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn scheduled_write_requires_a_live_decision_when_review_is_invalid() {
-    use crate::runtime::interaction::{
+    use rustx_events::runtime::interaction::{
         ApprovalDecision, InteractionExecution, InteractionKind, InteractionResponse,
     };
 
@@ -999,7 +1002,7 @@ async fn scheduled_write_requires_a_live_decision_when_review_is_invalid() {
             f.manager.schedule_clock = clock.clone();
             let resident = f.load(0).await.unwrap().unwrap();
             let runtime = resident.inspect_runtime().unwrap();
-            assert_eq!(runtime.approval_mode(), crate::runtime::ApprovalMode::Automatic);
+            assert_eq!(runtime.approval_mode(), rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::Automatic);
             let owner = runtime.interaction_test_owner();
             owner.set_provider_available(available);
             let pending = owner.pending_published.notified();

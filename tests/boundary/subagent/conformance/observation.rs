@@ -1,21 +1,15 @@
 use super::*;
-use crate::runtime_client::agent_observation::{AgentObservation, ObservationSource};
-use crate::runtime_client::{RuntimeClientRequest, RuntimeClientResult};
+use crate::session_view::agent_observation::{AgentObservation, ObservationSource};
+use crate::session_view::{InspectionAnswer, InspectionQuery};
 
 async fn observe(
-    attachment: &crate::runtime_client::RuntimeAttachment,
+    attachment: &crate::session_view::RuntimeAttachment,
     agent_id: &AgentId,
-    after: Option<crate::runtime_client::agent_observation::AgentObservationCursor>,
+    after: Option<crate::session_view::agent_observation::AgentObservationCursor>,
 ) -> AgentObservation {
-    let response = attachment
-        .handle_request_async(RuntimeClientRequest::AgentObserve {
-            id: crate::runtime_client::RequestId::new(467),
-            agent_id: agent_id.clone(),
-            after,
-        })
-        .await;
-    match response.result {
-        Some(RuntimeClientResult::AgentObserve { observation }) => observation,
+    let response = attachment.agent_observe(agent_id, after).await;
+    match response {
+        Ok(observation) => observation,
         _ => panic!("observation failed: {response:?}"),
     }
 }
@@ -97,9 +91,7 @@ async fn t18_live_durable_only_and_reactivation_preserve_source_and_execution_id
             wired.accepted.subagent_id.clone(),
         )
         .unwrap();
-    let (attachment, _) = host
-        .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-        .unwrap();
+    let attachment = host.attach().unwrap();
     let live = observe(&attachment, &agent, None).await;
     let AgentObservation::Checkpoint {
         source: ObservationSource::Live,
@@ -138,7 +130,7 @@ async fn t18_live_durable_only_and_reactivation_preserve_source_and_execution_id
     };
     assert_ne!(
         checkpoint.snapshot.messages,
-        [] as [crate::message::types::MessageBlock; 0]
+        [] as [rustx_transcript::message::types::MessageBlock; 0]
     );
     assert!(matches!(
         observe(&attachment, &agent, Some(old.clone())).await,
@@ -184,25 +176,19 @@ async fn closing_inspection_case(settle: bool, following: bool, trace_detail: bo
     let activation = wired.accepted.subagent_id.clone();
     let path = parent.plane.registry.agent_inspection_path(&agent).unwrap();
     let listener = tokio::net::UnixListener::bind(path).unwrap();
-    let (attachment, _) = host
-        .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-        .unwrap();
-    let after =
-        following.then(
-            || crate::runtime_client::agent_observation::AgentObservationCursor {
-                agent_id: agent.clone(),
-                conversation_id: conversation.clone(),
-                activation_id: activation.clone(),
-                cursor: child.host.checkpoint().unwrap().cursor,
-            },
-        );
+    let attachment = host.attach().unwrap();
+    let after = following.then(
+        || crate::session_view::agent_observation::AgentObservationCursor {
+            agent_id: agent.clone(),
+            conversation_id: conversation.clone(),
+            activation_id: activation.clone(),
+            cursor: child.host.checkpoint().unwrap().cursor,
+        },
+    );
     let mut release = Some(release);
     let mut serve = Some(wired.serve);
-    let RuntimeClientResult::TracePage { page, .. } =
-        child.host.inner.trace_page(None, 32, Vec::new()).unwrap()
-    else {
-        panic!("parked child Trace page");
-    };
+    let rustx::session_view::types::TraceRead { page, .. } =
+        child.host.inner.trace_page(None, 32, Vec::new()).unwrap();
     let record_id = page
         .records
         .iter()
@@ -210,78 +196,58 @@ async fn closing_inspection_case(settle: bool, following: bool, trace_detail: bo
         .expect("parked child has a native request record")
         .id
         .clone();
-    let request = if trace_detail {
-        RuntimeClientRequest::AgentTraceDetail {
-            id: crate::runtime_client::RequestId::new(461),
-            agent_id: agent.clone(),
-            record_id: record_id.clone(),
-        }
-    } else {
-        RuntimeClientRequest::AgentObserve {
-            id: crate::runtime_client::RequestId::new(461),
-            agent_id: agent.clone(),
-            after,
-        }
-    };
-    let (response, ()) = if trace_detail {
-        let live_response =
-            tokio::time::timeout(LIVENESS, attachment.handle_request_async(request))
-                .await
-                .unwrap();
-        let Some(RuntimeClientResult::DomainPage { page }) = &live_response.result else {
-            panic!(
-                "Trace detail must read from durable storage while child is live: {live_response:?}"
+    if trace_detail {
+        assert!(settle);
+        let check_detail = async || {
+            let page = tokio::time::timeout(
+                LIVENESS,
+                attachment
+                    .read_authority()
+                    .unwrap()
+                    .agent_trace_detail(&agent, record_id.clone()),
             )
+            .await
+            .unwrap()
+            .expect("Trace detail must remain readable across the terminal handoff");
+            assert_eq!(page.read_cut.conversation_id, conversation);
+            assert_eq!(page.read_cut.activation_id.as_ref(), Some(&activation));
+            assert!(page.read_cut.source_cut.is_some());
+            assert_eq!(page.items.len(), 1);
+            assert_eq!(page.items[0].identity, record_id);
         };
-        assert_eq!(page.read_cut.conversation_id, conversation);
-        assert_eq!(page.read_cut.activation_id.as_ref(), Some(&activation));
-        assert!(page.read_cut.source_cut.is_some());
-        assert_eq!(page.items.len(), 1);
-        assert_eq!(page.items[0].identity, record_id);
-        if settle {
-            release.take().unwrap().send(true).unwrap();
-            await_serve(serve.take().unwrap()).await;
-            parent
-                .plane
-                .registry
-                .wait_until_settled(&activation)
-                .await
-                .unwrap();
-        }
+        check_detail().await;
+
+        release.take().unwrap().send(true).unwrap();
+        await_serve(serve.take().unwrap()).await;
+        parent
+            .plane
+            .registry
+            .wait_until_settled(&activation)
+            .await
+            .unwrap();
         drop(listener);
-        let settled_response = tokio::time::timeout(
-            LIVENESS,
-            attachment.handle_request_async(RuntimeClientRequest::AgentTraceDetail {
-                id: crate::runtime_client::RequestId::new(462),
-                agent_id: agent.clone(),
-                record_id: record_id.clone(),
-            }),
-        )
-        .await
-        .unwrap();
-        (settled_response, ())
+        check_detail().await;
     } else {
-        let read = attachment.handle_request_async(request);
+        let read = attachment.agent_observe(&agent, after);
         let close = async {
             let (stream, _) = listener.accept().await.unwrap();
             let mut stream = tokio::io::BufReader::new(stream);
             let mut line = String::new();
             stream.read_line(&mut line).await.unwrap();
-            let request: RuntimeClientRequest = serde_json::from_str(&line).unwrap();
-            assert!(matches!(request, RuntimeClientRequest::Initialize { .. }));
-            let response = crate::runtime_client::RuntimeClientResponse {
+            let request: InspectionQuery = serde_json::from_str(&line).unwrap();
+            assert!(matches!(request, InspectionQuery::Identity { .. }));
+            let response = crate::session_view::InspectionReply {
                 id: request.id(),
                 error: None,
-                result: Some(RuntimeClientResult::Initialized {
-                    attachment_id: crate::runtime_client::types::AttachmentId::new(
+                result: Some(InspectionAnswer::Identity {
+                    attachment_id: crate::session_view::types::AttachmentId::new(
                         "closing-inspection",
                     ),
                     conversation_id: conversation.clone(),
                     agent_id: agent.clone(),
                     activation_id: Some(activation.clone()),
-                    protocol_version: crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION,
+
                     read_only: true,
-                    capabilities: vec!["checkpoint".into()],
                 }),
             };
             let mut bytes = serde_json::to_vec(&response).unwrap();
@@ -289,11 +255,11 @@ async fn closing_inspection_case(settle: bool, following: bool, trace_detail: bo
             stream.get_mut().write_all(&bytes).await.unwrap();
             line.clear();
             stream.read_line(&mut line).await.unwrap();
-            let request: RuntimeClientRequest = serde_json::from_str(&line).unwrap();
+            let request: InspectionQuery = serde_json::from_str(&line).unwrap();
             assert!(if following {
-                matches!(request, RuntimeClientRequest::ObserveView { .. })
+                matches!(request, InspectionQuery::ObserveView { .. })
             } else {
-                matches!(request, RuntimeClientRequest::CheckpointGet { .. })
+                matches!(request, InspectionQuery::CheckpointGet { .. })
             });
             if settle {
                 release.take().unwrap().send(true).unwrap();
@@ -307,65 +273,54 @@ async fn closing_inspection_case(settle: bool, following: bool, trace_detail: bo
             }
             drop(stream);
         };
-        tokio::time::timeout(LIVENESS, async { tokio::join!(read, close) })
-            .await
-            .unwrap()
-    };
-    if trace_detail && settle {
-        let Some(RuntimeClientResult::DomainPage { page }) = &response.result else {
-            panic!("Trace detail must consume the terminal handoff: {response:?}")
-        };
-        assert_eq!(page.read_cut.conversation_id, conversation);
-        assert_eq!(page.read_cut.activation_id.as_ref(), Some(&activation));
-        assert!(page.read_cut.source_cut.is_some());
-        assert_eq!(page.items.len(), 1);
-        assert_eq!(page.items[0].identity, record_id);
-    } else if settle {
-        assert!(
-            matches!(
-                response.result,
-                Some(RuntimeClientResult::AgentObserve {
-                    observation: AgentObservation::ResyncRequired {
-                        source: ObservationSource::DurableOnly,
-                        ..
-                    }
-                })
-            ),
-            "terminal handoff is not a failed read: {response:?}"
-        );
-        let AgentObservation::Checkpoint {
-            source: ObservationSource::DurableOnly,
-            checkpoint,
-            cursor: None,
-            ..
-        } = observe(&attachment, &agent, None).await
-        else {
-            panic!("next read must own retained authoritative history")
-        };
-        assert!(
-            checkpoint
-                .snapshot
-                .messages
-                .iter()
-                .any(|message| format!("{message:?}").contains("retained closing answer"))
-        );
-    } else {
-        assert!(
-            matches!(
-                response.error,
-                Some(crate::runtime_client::RuntimeClientError::ObservationUnavailable { .. })
-            ),
-            "a socket failure cannot fabricate settlement: {response:?}"
-        );
-        assert!(response.result.is_none());
-        release.take().unwrap().send(true).unwrap();
-        await_serve(serve.take().unwrap()).await;
-        parent
-            .plane
-            .registry
-            .wait_until_settled(&activation)
+        let (response, ()) = tokio::time::timeout(LIVENESS, async { tokio::join!(read, close) })
             .await
             .unwrap();
+        if settle {
+            assert!(
+                matches!(
+                    response,
+                    Ok(AgentObservation::ResyncRequired {
+                        source: ObservationSource::DurableOnly,
+                        ..
+                    })
+                ),
+                "terminal handoff is not a failed read: {response:?}"
+            );
+            let AgentObservation::Checkpoint {
+                source: ObservationSource::DurableOnly,
+                checkpoint,
+                cursor: None,
+                ..
+            } = observe(&attachment, &agent, None).await
+            else {
+                panic!("next read must own retained authoritative history")
+            };
+            assert!(
+                checkpoint
+                    .snapshot
+                    .messages
+                    .iter()
+                    .any(|message| format!("{message:?}").contains("retained closing answer"))
+            );
+        } else {
+            assert!(
+                matches!(
+                    response,
+                    Err(crate::session_view::ViewError::ObservationUnavailable { .. })
+                ),
+                "a socket failure cannot fabricate settlement: {response:?}"
+            );
+            assert!(response.is_err());
+            release.take().unwrap().send(true).unwrap();
+            await_serve(serve.take().unwrap()).await;
+            parent
+                .plane
+                .registry
+                .wait_until_settled(&activation)
+                .await
+                .unwrap();
+        }
     }
     assert_eq!(
         child.model.requests().len(),
@@ -443,10 +398,10 @@ fn original_terminal_field(trace: &crate::observation::trace::TracePage) -> Reta
 }
 
 async fn assert_deferred_durable_trace(
-    host: &crate::runtime_client::RuntimeClientHost,
+    host: &crate::session_view::ViewHost,
     agent: &AgentId,
-    checkpoint: &crate::runtime_client::checkpoint::RuntimeClientCheckpoint,
-    store: &dyn ConversationStore,
+    checkpoint: &crate::session_view::checkpoint::ViewCheckpoint,
+    store: &rustx_session::Session,
 ) -> RetainedTraceField {
     use crate::observation::trace::TraceKind;
     use base64::Engine as _;
@@ -455,14 +410,11 @@ async fn assert_deferred_durable_trace(
         checkpoint.snapshot.trace.records,
         [] as [crate::observation::trace::TraceRecord; 0]
     );
-    let RuntimeClientResult::TracePage { page: trace, .. } = host
+    let rustx::session_view::types::TraceRead { page: trace, .. } = host
         .inner
         .agent_trace_via_inspection(agent, None, 32, Vec::new())
         .await
-        .unwrap()
-    else {
-        panic!("durable agent Trace page");
-    };
+        .unwrap();
     let cut = trace
         .read_cut
         .as_ref()
@@ -527,7 +479,7 @@ async fn assert_deferred_durable_trace(
                 (0, 65_536)
             )
             .await,
-        Err(crate::runtime_client::RuntimeClientError::ReadCutExpired)
+        Err(crate::session_view::ViewError::ReadCutExpired)
     ));
     assert_eq!(store.observation_read_cut().unwrap(), before);
     field
@@ -536,9 +488,9 @@ async fn assert_deferred_durable_trace(
 async fn assert_reactivation(
     directory: &tempfile::TempDir,
     parent: &ParentRuntimePlane,
-    attachment: &crate::runtime_client::RuntimeAttachment,
-    old: crate::runtime_client::agent_observation::AgentObservationCursor,
-    host: &crate::runtime_client::RuntimeClientHost,
+    attachment: &crate::session_view::RuntimeAttachment,
+    old: crate::session_view::agent_observation::AgentObservationCursor,
+    host: &crate::session_view::ViewHost,
     retained: RetainedTraceField,
 ) {
     let (release_again, next_model_gate) = support::fake::model_release();
@@ -562,9 +514,9 @@ async fn assert_reactivation(
         .send_message(
             &old.agent_id,
             "second activation",
-            crate::runtime::subagent::AgentActivationOrigin::ClientControl,
+            rustx_events::runtime::subagent::AgentActivationOrigin::ClientControl,
             rustx::runtime::subagent::ActivationPermissions::new(
-                rustx::runtime::types::ApprovalMode::FullAccess,
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                 &std::collections::BTreeMap::new(),
             ),
             CancellationSignal::new(),
@@ -583,7 +535,7 @@ async fn assert_reactivation(
                 (0, 65_536),
             )
             .await,
-        Err(crate::runtime_client::RuntimeClientError::ReadCutExpired)
+        Err(crate::session_view::ViewError::ReadCutExpired)
     ));
     await_model_parks(&resumed.model, 1).await;
     let mut inspection =
@@ -660,15 +612,14 @@ async fn t20_real_unix_listener_bounds_and_reaps_its_physical_workset() {
         let response = live_inspection_call(
             &mut reader,
             &mut writer,
-            RuntimeClientRequest::Initialize {
-                id: crate::runtime_client::RequestId::new(index),
-                protocol_version: crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION,
+            InspectionQuery::Identity {
+                id: crate::session_view::RequestId::new(index),
             },
         )
         .await;
         assert!(matches!(
             response.result,
-            Some(RuntimeClientResult::Initialized {
+            Some(InspectionAnswer::Identity {
                 read_only: true,
                 ..
             })
@@ -696,22 +647,21 @@ async fn t20_real_unix_listener_bounds_and_reaps_its_physical_workset() {
         let response = live_inspection_call(
             &mut reader,
             &mut writer,
-            RuntimeClientRequest::Initialize {
-                id: crate::runtime_client::RequestId::new(index + 8),
-                protocol_version: crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION,
+            InspectionQuery::Identity {
+                id: crate::session_view::RequestId::new(index + 8),
             },
         )
         .await;
         assert!(matches!(
             response.result,
-            Some(RuntimeClientResult::Initialized { .. })
+            Some(InspectionAnswer::Identity { .. })
         ));
         assert_eq!(*workset.borrow(), 8);
         clients.push((reader, writer));
     }
     assert_eq!(
         child.model.requests(),
-        [] as [crate::model::types::ModelRequest; 0]
+        [] as [rustx_model::types::ModelRequest; 0]
     );
     inspection.shutdown().await.unwrap();
     assert_eq!(*workset.borrow(), 0);
@@ -794,7 +744,7 @@ async fn t08_t11_t12_child_pending_body_uses_its_own_unix_source_and_exact_root_
             .unwrap()
             .snapshot
             .pending_interactions,
-        [] as [crate::observation::interaction::RuntimeClientInteractionHeader; 0]
+        [] as [crate::observation::interaction::ViewInteractionHeader; 0]
     );
     host.inner.park_projection_worker();
     let checkpoint = host.inner.checkpoint().unwrap();
@@ -805,7 +755,7 @@ async fn t08_t11_t12_child_pending_body_uses_its_own_unix_source_and_exact_root_
     let mut bytes = Vec::new();
     let mut offset = 0;
     loop {
-        let RuntimeClientResult::InteractionValueChunk {
+        let rustx::session_view::types::InteractionValueChunk {
             interaction,
             path,
             offset: actual,
@@ -816,10 +766,7 @@ async fn t08_t11_t12_child_pending_body_uses_its_own_unix_source_and_exact_root_
             .inner
             .interaction_value_read_async(&header.interaction, &[], (offset, 8192))
             .await
-            .unwrap()
-        else {
-            panic!("interaction value")
-        };
+            .unwrap();
         assert_eq!(interaction, header.interaction);
         assert_eq!(path, [] as [String; 0]);
         assert_eq!(actual, offset);
@@ -833,10 +780,10 @@ async fn t08_t11_t12_child_pending_body_uses_its_own_unix_source_and_exact_root_
         assert!(next > offset);
         offset = next;
     }
-    let body: crate::runtime::interaction::InteractionRequest =
+    let body: rustx_events::runtime::interaction::InteractionRequest =
         serde_json::from_slice(&bytes).unwrap();
     assert_eq!(body.interaction_ref(), header.interaction);
-    let crate::runtime::interaction::InteractionKind::Approval {
+    let rustx_events::runtime::interaction::InteractionKind::Approval {
         arguments: actual, ..
     } = &body.kind
     else {
@@ -844,19 +791,16 @@ async fn t08_t11_t12_child_pending_body_uses_its_own_unix_source_and_exact_root_
     };
     assert_eq!(actual, &arguments);
     let mut path = vec!["kind".into(), "arguments".into()];
-    let RuntimeClientResult::InteractionFields { total, fields, .. } = host
+    let rustx::session_view::types::InteractionFields { total, fields, .. } = host
         .inner
         .interaction_fields_async(&header.interaction, &path, 0, 32)
         .await
-        .unwrap()
-    else {
-        panic!("approval fields")
-    };
+        .unwrap();
     assert_eq!(total, 1);
     assert_eq!(fields[0].key.as_deref(), Some("target"));
     assert!(fields[0].deferred);
     path.push("@0".into());
-    let RuntimeClientResult::InteractionValueChunk {
+    let rustx::session_view::types::InteractionValueChunk {
         bytes_base64,
         readable_end,
         ..
@@ -864,10 +808,7 @@ async fn t08_t11_t12_child_pending_body_uses_its_own_unix_source_and_exact_root_
         .inner
         .interaction_value_read_async(&header.interaction, &path, (0, 8192))
         .await
-        .unwrap()
-    else {
-        panic!("target value")
-    };
+        .unwrap();
     let expected = serde_json::to_vec(&arguments["target"]).unwrap();
     assert_eq!(
         base64::engine::general_purpose::STANDARD
@@ -877,14 +818,11 @@ async fn t08_t11_t12_child_pending_body_uses_its_own_unix_source_and_exact_root_
     );
     assert_eq!(readable_end, expected.len() as u64);
     path.push("$key".into());
-    let RuntimeClientResult::InteractionValueChunk { bytes_base64, .. } = host
+    let rustx::session_view::types::InteractionValueChunk { bytes_base64, .. } = host
         .inner
         .interaction_value_read_async(&header.interaction, &path, (0, 16))
         .await
-        .unwrap()
-    else {
-        panic!("target key")
-    };
+        .unwrap();
     assert_eq!(
         base64::engine::general_purpose::STANDARD
             .decode(bytes_base64)
@@ -902,14 +840,12 @@ async fn t08_t11_t12_child_pending_body_uses_its_own_unix_source_and_exact_root_
         host.inner
             .interaction_value_read_async(&foreign, &[], (0, 1))
             .await,
-        Err(crate::runtime_client::RuntimeClientError::InteractionNotPending { .. })
+        Err(crate::session_view::ViewError::InteractionNotPending { .. })
     ));
     assert!(calls.borrow().is_empty());
     assert!(!*executor_started.borrow());
     host.inner.unpark_projection_worker();
-    let (attachment, _) = host
-        .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-        .unwrap();
+    let attachment = host.attach().unwrap();
     attachment
         .cancel_interaction(&header.interaction)
         .await
@@ -958,7 +894,7 @@ async fn nested_pending_fixture(stop_at_seal: bool) {
             answer_script("nested result"),
         ],
         SubagentId::for_conversation(root.runtime.conversation_id(), 1),
-        crate::runtime::conversation_runtime::ConversationRole::SubagentChild,
+        crate::runtime::ConversationRole::SubagentChild,
     )
     .await;
     let middle_child = ChildFixture {
@@ -1045,7 +981,7 @@ async fn nested_pending_fixture(stop_at_seal: bool) {
             .unwrap()
             .snapshot
             .pending_interactions,
-        [] as [crate::observation::interaction::RuntimeClientInteractionHeader; 0]
+        [] as [crate::observation::interaction::ViewInteractionHeader; 0]
     );
     root_host.inner.park_projection_worker();
     let before = root_host.inner.checkpoint().unwrap();
@@ -1082,7 +1018,7 @@ async fn nested_pending_fixture(stop_at_seal: bool) {
         header.interaction.conversation_id,
         *leaf.runtime.conversation_id()
     );
-    let crate::runtime::interaction::InteractionSource::Subagent { subagent_id, .. } =
+    let rustx_events::runtime::interaction::InteractionSource::Subagent { subagent_id, .. } =
         &header.source
     else {
         panic!("originating Leaf metadata")
@@ -1096,21 +1032,18 @@ async fn nested_pending_fixture(stop_at_seal: bool) {
     assert_eq!(direct_cid, *middle.runtime.conversation_id());
     assert_eq!(direct_activation, root_child.accepted.subagent_id);
     let path = ["kind".into(), "arguments".into()];
-    let RuntimeClientResult::InteractionFields { total, fields, .. } = root_host
+    let rustx::session_view::types::InteractionFields { total, fields, .. } = root_host
         .inner
         .interaction_fields_async(&header.interaction, &path, 0, 32)
         .await
-        .unwrap()
-    else {
-        panic!("nested fields")
-    };
+        .unwrap();
     assert_eq!(total, 1);
     assert!(fields[0].deferred);
     let target = ["kind".into(), "arguments".into(), "@0".into()];
     let expected = serde_json::to_vec(&arguments["target"]).unwrap();
     let (mut offset, mut bytes) = (0, Vec::new());
     loop {
-        let RuntimeClientResult::InteractionValueChunk {
+        let rustx::session_view::types::InteractionValueChunk {
             interaction,
             bytes_base64,
             next_offset,
@@ -1119,10 +1052,7 @@ async fn nested_pending_fixture(stop_at_seal: bool) {
             .inner
             .interaction_value_read_async(&header.interaction, &target, (offset, 8192))
             .await
-            .unwrap()
-        else {
-            panic!("nested argument")
-        };
+            .unwrap();
         assert_eq!(interaction, header.interaction);
         let data = base64::engine::general_purpose::STANDARD
             .decode(bytes_base64)
@@ -1170,9 +1100,7 @@ async fn nested_pending_fixture(stop_at_seal: bool) {
             .snapshot(&root_child.accepted.subagent_id)
             .unwrap();
         let cancellation = async {
-            let (attachment, _) = leaf
-                .host
-                .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)?;
+            let attachment = leaf.host.attach()?;
             attachment.cancel_interaction(&header.interaction).await
         }
         .await;
@@ -1185,18 +1113,14 @@ async fn nested_pending_fixture(stop_at_seal: bool) {
         assert!(
             matches!(
                 read,
-                Err(
-                    crate::runtime_client::RuntimeClientError::ContentSourceUnavailable
-                        | crate::runtime_client::RuntimeClientError::ObservationUnavailable { .. }
-                )
+                Err(crate::session_view::ViewError::ContentSourceUnavailable
+                    | crate::session_view::ViewError::ObservationUnavailable { .. })
             ),
             "stopping source classification: {read:?}"
         );
         cancellation.unwrap();
     } else {
-        let (attachment, _) = root_host
-            .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-            .unwrap();
+        let attachment = root_host.attach().unwrap();
         attachment
             .cancel_interaction(&header.interaction)
             .await
@@ -1247,15 +1171,14 @@ async fn t20_real_unix_shutdown_joins_admitted_physical_source_worker() {
     let initialized = live_inspection_call(
         &mut reader,
         &mut writer,
-        RuntimeClientRequest::Initialize {
-            id: crate::runtime_client::RequestId::new(1),
-            protocol_version: crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION,
+        InspectionQuery::Identity {
+            id: crate::session_view::RequestId::new(1),
         },
     )
     .await;
     assert!(matches!(
         initialized.result,
-        Some(RuntimeClientResult::Initialized { .. })
+        Some(InspectionAnswer::Identity { .. })
     ));
     let (entered, entered_rx) = tokio::sync::oneshot::channel();
     let (release, release_rx) = std::sync::mpsc::channel();
@@ -1263,14 +1186,14 @@ async fn t20_real_unix_shutdown_joins_admitted_physical_source_worker() {
         conversation,
         (entered, release_rx),
     );
-    let request = RuntimeClientRequest::TraceLocateTool {
-        id: crate::runtime_client::RequestId::new(2),
-        locator: crate::runtime_client::trace::TraceToolLocator {
-            occurrence: crate::observation::tool::RuntimeClientToolOccurrence {
-                locator: crate::observation::content::CanonicalContentLocator::ByLedgerPosition {
+    let request = InspectionQuery::TraceLocateTool {
+        id: crate::session_view::RequestId::new(2),
+        locator: crate::session_view::trace::TraceToolLocator {
+            occurrence: crate::observation::tool::ViewToolOccurrence {
+                locator: rustx_observation::content::CanonicalContentLocator::ByLedgerPosition {
                     position: 1,
                 },
-                block_index: crate::message::types::ContentBlockIndex::new(0),
+                block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
             },
             call_id: None,
             tool_id: None,
@@ -1297,32 +1220,26 @@ async fn t20_real_unix_shutdown_joins_admitted_physical_source_worker() {
     assert!(reader.next_line().await.unwrap().is_none());
     assert_eq!(
         child.model.requests(),
-        [] as [crate::model::types::ModelRequest; 0]
+        [] as [rustx_model::types::ModelRequest; 0]
     );
     child.runtime.shutdown().await.unwrap();
 }
 
 async fn assert_child_source_unavailable(
-    attachment: &crate::runtime_client::RuntimeAttachment,
+    attachment: &crate::session_view::RuntimeAttachment,
     agent: &AgentId,
-    after: Option<crate::runtime_client::agent_observation::AgentObservationCursor>,
+    after: Option<crate::session_view::agent_observation::AgentObservationCursor>,
     expected: &str,
 ) {
-    let response = attachment
-        .handle_request_async(RuntimeClientRequest::AgentObserve {
-            id: crate::runtime_client::RequestId::new(478),
-            agent_id: agent.clone(),
-            after,
-        })
-        .await;
+    let response = attachment.agent_observe(agent, after).await;
     assert!(
-        response.result.is_none(),
+        response.is_err(),
         "expected {expected:?}, no Live resync or cold fallback: {response:?}"
     );
     assert!(
         matches!(
-            response.error.as_ref(),
-            Some(crate::runtime_client::RuntimeClientError::ObservationUnavailable { message })
+            response.as_ref().err(),
+            Some(crate::session_view::ViewError::ObservationUnavailable { message })
                 if message.contains(expected)
         ),
         "expected typed Child Source failure containing {expected:?}: {response:?}"
@@ -1330,13 +1247,13 @@ async fn assert_child_source_unavailable(
 }
 
 async fn assert_child_source_failure_and_repair(
-    attachment: &crate::runtime_client::RuntimeAttachment,
+    attachment: &crate::session_view::RuntimeAttachment,
     child: &ChildFixture,
     agent: &AgentId,
     activation: &SubagentId,
     store_path: &std::path::Path,
 ) {
-    struct Unpark<'a>(&'a crate::runtime_client::RuntimeClientHost);
+    struct Unpark<'a>(&'a crate::session_view::ViewHost);
     impl Drop for Unpark<'_> {
         fn drop(&mut self) {
             self.0.inner.unpark_projection_worker();
@@ -1357,7 +1274,7 @@ async fn assert_child_source_failure_and_repair(
         panic!("actual live Child checkpoint")
     };
     let native = child.store.observation_read_cut().unwrap();
-    let fault = crate::durable::sqlite::test_support::OccupancySourceFault::new(store_path);
+    let fault = rustx_session::sqlite::test_support::OccupancySourceFault::new(store_path);
     child
         .host
         .fail_projection_read_for_test("held Child Source fault");
@@ -1444,9 +1361,7 @@ async fn t18_child_source_failure_recovers_over_unix_at_the_same_activation_with
             wired.accepted.subagent_id.clone(),
         )
         .unwrap();
-    let (attachment, _) = host
-        .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-        .unwrap();
+    let attachment = host.attach().unwrap();
     assert_child_source_failure_and_repair(
         &attachment,
         &child,
@@ -1470,7 +1385,7 @@ async fn t18_child_source_failure_recovers_over_unix_at_the_same_activation_with
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn t20_real_unix_shutdown_retires_the_exact_pending_observe_before_its_deadline() {
-    struct Unpark<'a>(&'a crate::runtime_client::host::ClientInner);
+    struct Unpark<'a>(&'a crate::session_view::host::ClientInner);
     impl Drop for Unpark<'_> {
         fn drop(&mut self) {
             self.0.unpark_projection_worker();
@@ -1503,17 +1418,16 @@ async fn t20_real_unix_shutdown_retires_the_exact_pending_observe_before_its_dea
     let initialized = live_inspection_call(
         &mut reader,
         &mut writer,
-        RuntimeClientRequest::Initialize {
-            id: crate::runtime_client::RequestId::new(1),
-            protocol_version: crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION,
+        InspectionQuery::Identity {
+            id: crate::session_view::RequestId::new(1),
         },
     )
     .await;
-    let Some(RuntimeClientResult::Initialized { attachment_id, .. }) = initialized.result else {
+    let Some(InspectionAnswer::Identity { attachment_id, .. }) = initialized.result else {
         panic!("the exact read-only endpoint was admitted");
     };
-    let request = RuntimeClientRequest::ObserveView {
-        id: crate::runtime_client::RequestId::new(2),
+    let request = InspectionQuery::ObserveView {
+        id: crate::session_view::RequestId::new(2),
         after_cursor: before.cursor,
     };
     writer
@@ -1551,7 +1465,7 @@ async fn t20_real_unix_shutdown_retires_the_exact_pending_observe_before_its_dea
     assert_eq!(child.store.observation_read_cut().unwrap(), native);
     assert_eq!(
         child.model.requests(),
-        [] as [crate::model::types::ModelRequest; 0]
+        [] as [rustx_model::types::ModelRequest; 0]
     );
     drop(unpark);
     child.runtime.shutdown().await.unwrap();
@@ -1559,10 +1473,10 @@ async fn t20_real_unix_shutdown_retires_the_exact_pending_observe_before_its_dea
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn frozen_child_message_continuation_survives_live_admission_and_binds_registry_owner() {
-    use crate::durable::reading::ConversationWindowAt;
     use crate::observation::cut::ViewSources;
-    use crate::runtime_client::RuntimeClientError;
+    use crate::session_view::ViewError;
     use base64::Engine as _;
+    use rustx_session::reading::ConversationWindowAt;
 
     let directory = inspection_tempdir().unwrap();
     let (parent, host) = parent_runtime_host_plane(
@@ -1577,16 +1491,16 @@ async fn frozen_child_message_continuation_survives_live_admission_and_binds_reg
     let mut message = support::fake::inbound_message("frozen-instruction", "", UserSource::Human);
     message.content = (0..32)
         .map(|n| {
-            UserContentBlock::Text(crate::message::content::TextBlock {
+            UserContentBlock::Text(rustx_transcript::message::content::TextBlock {
                 text: format!("Instruction part {n}"),
             })
         })
         .collect();
-    message
-        .content
-        .push(UserContentBlock::Text(crate::message::content::TextBlock {
+    message.content.push(UserContentBlock::Text(
+        rustx_transcript::message::content::TextBlock {
             text: suffix.clone(),
-        }));
+        },
+    ));
     let (release, released) = support::fake::model_release();
     let child = child_fixture_scoped_at(
         &directory,
@@ -1638,8 +1552,8 @@ async fn frozen_child_message_continuation_survives_live_admission_and_binds_reg
         .find(|binding| {
             matches!(
                 binding.content_ref.source,
-                crate::observation::content::ContentSource::CanonicalMessageBlock {
-                    component: crate::observation::content::CanonicalContentComponent::Payload,
+                rustx_observation::content::ContentSource::CanonicalMessageBlock {
+                    component: rustx_observation::content::CanonicalContentComponent::Payload,
                     ..
                 }
             )
@@ -1714,7 +1628,7 @@ async fn frozen_child_message_continuation_survives_live_admission_and_binds_reg
             host.inner
                 .agent_checkpoint_page(agent, &foreign, domain, 32, 32)
                 .await,
-            Err(RuntimeClientError::ReadCutExpired)
+            Err(ViewError::ReadCutExpired)
         ));
     }
     assert_eq!(

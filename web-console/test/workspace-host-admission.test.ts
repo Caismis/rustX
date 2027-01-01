@@ -91,10 +91,10 @@ it.each(['known', 'unknown'] as const)('bounded metadata admission for a %s node
     }
     const requests = vi.spyOn(server.client, 'request');
     const port = firstSubmitPort(server.client, f.host, () => true, () => () => {}, true);
-    submitting = port.readExisting!(id);
+    submitting = port.readExisting!(id).then(async session => { await port.send(session,{text:'early',files:[],workspaceId:''},[],()=>{}); return session; });
     void submitting.catch(() => {});
-    const intent = await server.waitFor('session/submissionIntent', 1);
-    expect(intent.params).toEqual({ session_id: id, node_id: `node-${id}` });
+    const intent = await server.waitFor('turn/start', 1);
+    expect(intent.params).toMatchObject({target:{ session_id: id, node_id: `node-${id}` }});
     expect(server.requests.filter(row => row.request.method === 'thread/resume')).toEqual(held.requests);
     expect(server.loaded.size).toBe(0);
     expect(server.requests.filter(row => row.request.method === 'session/settings')).toHaveLength(held.settingsCount);
@@ -111,7 +111,7 @@ it.each(['known', 'unknown'] as const)('bounded metadata admission for a %s node
     for (const { request, socket } of held.requests) server.reply(request, socket);
     await Promise.all(held.openings);
     await expect(submitting).resolves.toEqual({ id, node: `node-${id}`, conversation: `conversation-${id}` });
-    expect(server.requests.filter(row => row.request.method === 'session/submissionIntent')).toHaveLength(1);
+    expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(1);
   } finally {
     server.client.disconnect();
     await Promise.allSettled([...(held?.openings ?? []), ...(submitting ? [submitting] : [])]);
@@ -144,11 +144,11 @@ it.each([false, true])('first-submit creation with six cold peers; registration 
     if (removed) {
       expect(await outcome).toMatchObject({ message: expect.stringContaining('Workspace registration was removed') });
       expect(acknowledged).not.toHaveBeenCalled();
-      expect(server.requests.filter(row => ['thread/start', 'session/submissionIntent', 'turn/start'].includes(row.request.method))).toEqual([]);
+      expect(server.requests.filter(row => ['thread/start', 'turn/start'].includes(row.request.method))).toEqual([]);
       expect(server.loaded.size).toBe(0);
     } else {
       const create = await server.waitFor('thread/start', 1);
-      expect(create.params).toMatchObject({ settings: { cwd: f.root }, submission: true });
+      expect(create.params).toMatchObject({ settings: { cwd: f.root } });
       server.reply(create);
       const session = await creating;
       expect(acknowledged).toHaveBeenCalledTimes(1);
@@ -161,7 +161,7 @@ it.each([false, true])('first-submit creation with six cold peers; registration 
       await attaching;
       await port.send(session, draft, [], () => {});
       expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(1);
-      expect(server.requests.filter(row => row.request.method === 'session/submissionIntent')).toEqual([]);
+
       expect([...server.loaded]).toEqual(['G']);
       expect(server.claims().map(target => target.session_id)).toEqual(['G']);
       expect(server.requests.filter(row => row.request.method === 'thread/start')).toHaveLength(1);
@@ -203,7 +203,7 @@ it('with six held attachments, Host authority replacement retires final submissi
     held = await holdSixAttachments(server);
     final = f.holdList(f.calls() + 2);
     const port = firstSubmitPort(server.client, f.host, () => true, () => () => {}, true);
-    submitting = port.readExisting!('A');
+    submitting = port.readExisting!('A').then(session=>port.send(session,{text:'early',files:[],workspaceId:''},[],()=>{}));
     const refused = submitting.catch(error => error);
     await final.entered;
     const initial = f.lists.at(-1);
@@ -215,7 +215,7 @@ it('with six held attachments, Host authority replacement retires final submissi
     expect(f.accepted).toHaveBeenCalledTimes(2);
     expect(server.requests.filter(row => row.request.method === 'session/settings')).toHaveLength(held.settingsCount);
     expect(server.requests.filter(row => row.request.method === 'thread/resume')).toEqual(held.requests);
-    expect(server.requests.filter(row => ['session/submissionIntent', 'turn/start'].includes(row.request.method))).toHaveLength(0);
+    expect(server.requests.filter(row => ['turn/start'].includes(row.request.method))).toHaveLength(0);
     expect(server.loaded.size).toBe(0);
     expect(server.client.getSnapshot().uncertain).toEqual([]);
   } finally {

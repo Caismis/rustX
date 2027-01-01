@@ -6,7 +6,7 @@ pub(crate) mod plugins;
 use super::super::{configuration::application::BoundObservationMode, session::SessionId};
 use super::Entry;
 use super::SessionRuntimeManager;
-use crate::runtime::conversation_runtime::ConversationRuntime;
+use crate::runtime::driver::SessionDriver;
 use std::sync::Arc;
 use tokio::sync::watch;
 
@@ -162,7 +162,7 @@ impl SessionRuntimeManager {
         &self,
         session: &SessionId,
         incarnation: super::RuntimeIncarnationId,
-        runtime: &ConversationRuntime,
+        runtime: &SessionDriver,
     ) {
         let mut application = self.applications.lock();
         if !self.is_current_resident(session, incarnation) {
@@ -275,7 +275,7 @@ impl SessionRuntimeManager {
     pub(in crate::local_runtime) fn configuration_runtime(
         &self,
         id: &SessionId,
-    ) -> Option<ConversationRuntime> {
+    ) -> Option<SessionDriver> {
         let resident = {
             let state = self.registry.0.lock().expect("registry mutex");
             state.by_session.get(id).and_then(|conversation| {
@@ -331,7 +331,7 @@ impl SessionRuntimeManager {
     ) -> (
         Option<super::RuntimeIncarnationId>,
         Option<(
-            ConversationRuntime,
+            SessionDriver,
             std::sync::Arc<crate::local_runtime::composition::LocalRuntimeResourceLoader>,
         )>,
     ) {
@@ -353,7 +353,7 @@ impl SessionRuntimeManager {
             return (incarnation, None);
         };
         if composition.runtime().lifecycle_state()
-            != crate::runtime::ConversationLifecycleState::Running
+            != rustx_transcript::runtime::types::ConversationLifecycleState::Running
         {
             return (incarnation, None);
         }
@@ -379,7 +379,7 @@ impl SessionRuntimeManager {
     pub(crate) fn configuration_host(
         &self,
         id: &SessionId,
-    ) -> Option<crate::runtime_client::RuntimeClientHost> {
+    ) -> Option<crate::session_view::ViewHost> {
         let state = self.registry.0.lock().expect("registry mutex");
         let conversation = state.by_session.get(id)?;
         let Some(Entry::Loaded(resident)) = state.entries.get(conversation) else {
@@ -833,7 +833,9 @@ impl SessionRuntimeManager {
         session: &SessionId,
         endpoint: &Arc<super::LocalExecutionEndpoint>,
         watch: rustx_execution_server::ControlHandle,
-        incomplete: &std::collections::BTreeSet<crate::capabilities::ToolSourceId>,
+        incomplete: &std::collections::BTreeSet<
+            rustx_declarations::capabilities::source::ToolSourceId,
+        >,
     ) -> bool {
         let same_binding = || {
             self.execution
@@ -1186,7 +1188,10 @@ impl SessionRuntimeManager {
     ) -> Vec<String> {
         use super::super::configuration::{SessionConfigInput, settings::SettingsError};
         use crate::runtime::agent_profile::AgentProfileDiagnostic;
-        use crate::runtime::workflow::{WorkflowAdmission, WorkflowDependencyFailure, WorkflowId};
+        use {
+            crate::runtime::workflow::{WorkflowAdmission, WorkflowDependencyFailure},
+            rustx_transcript::runtime::workflow::WorkflowId,
+        };
         let names: Vec<_> = files
             .iter()
             .filter_map(|file| {
@@ -1809,7 +1814,7 @@ impl SessionRuntimeManager {
     pub async fn workflow_source(
         &self,
         target: super::super::configuration::settings::SourceTarget,
-        id: crate::runtime::workflow::WorkflowId,
+        id: rustx_transcript::runtime::workflow::WorkflowId,
     ) -> Result<super::super::workflow_authoring::WorkflowSource, SourceSettingsError> {
         let endpoint = self
             .workspace_source_endpoint(&target)
@@ -1864,7 +1869,7 @@ impl SessionRuntimeManager {
     pub async fn check_workflow(
         &self,
         target: super::super::configuration::settings::SourceTarget,
-        id: crate::runtime::workflow::WorkflowId,
+        id: rustx_transcript::runtime::workflow::WorkflowId,
         document: crate::workflow_file::WorkflowFileDocument,
         context: Option<std::path::PathBuf>,
         explain: bool,
@@ -1900,7 +1905,7 @@ impl SessionRuntimeManager {
     pub async fn analyze_workflow(
         &self,
         target: super::super::configuration::settings::SourceTarget,
-        id: crate::runtime::workflow::WorkflowId,
+        id: rustx_transcript::runtime::workflow::WorkflowId,
         document: crate::workflow_file::WorkflowFileDocument,
         generation: String,
         query: Option<crate::runtime::workflow::authoring::WorkflowAnalysisQuery>,

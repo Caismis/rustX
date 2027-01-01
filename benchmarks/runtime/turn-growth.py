@@ -188,7 +188,8 @@ class Server:
             async for line in self.process.stderr:
                 self.log.write(line.decode())
         self.draining = asyncio.create_task(drain())
-        self.client = await CAPACITY.Client.open(endpoint, Path(str(prefix) + '.client.jsonl'))
+        cost = CAPACITY.SessionCost(Path(str(prefix) + '.cost.json'))
+        self.client = await CAPACITY.Client.open(endpoint, Path(str(prefix) + '.client.jsonl'), cost)
         return sample(self.pid, self.runtime)
 
     async def attach(self, thread):
@@ -292,9 +293,9 @@ shutdown_deadline_seconds = 30
             if a.cpu_profiler and turn == a.profile_from:
                 os.kill(server.pid, signal.SIGUSR2)
             began = time.monotonic_ns()
-            ack = await server.client.call('turn/start', {'target': server.target,
+            ack = await server.client.call('turn/start', {'target': CAPACITY.input_target(server.target),
                 'inputId': f'growth-{turn:08}', 'content': [{'type': 'text', 'text': PROMPT}]})
-            terminal = await asyncio.wait_for(server.client.settled[thread].get(), 60)
+            terminal = await server.client.wait_for_turn(thread, ack['turnId'], 'settled', 60)
             assert terminal['outcome']['type'] == 'completed', terminal
             finished = time.monotonic_ns()
             checks = 0
@@ -347,7 +348,7 @@ shutdown_deadline_seconds = 30
                     'wall_p95_ms': sorted(r['settled_ms'] for r in subset)[min(n - 1, int(n * .95))],
                     **{k: after[k] for k in ['rss_bytes', 'pss_bytes', 'sqlite_main_bytes', 'sqlite_wal_bytes']},
                     'before': before, 'after': after, 'dbstat': dbstat(server.runtime, a.strace),
-                    'notifications': dict(server.client.notifications)}
+                    'notifications': dict(server.client.cost.deliveries)}
                 windows.append(window)
                 write(out / 'windows.json', windows)
                 write(out / 'turns.json', rows)
@@ -446,6 +447,8 @@ shutdown_deadline_seconds = 30
 
 
 async def main(a):
+    import websockets
+
     if not a.skip_build:
         subprocess.run(['cargo', 'build', '--release', '--locked', '--bins', '-p', 'rustx',
                         '-p', 'rustx-execution-client', '-p', 'rustx-process-supervisor'], cwd=REPO, check=True)
@@ -458,7 +461,7 @@ async def main(a):
     write(out / 'identity.json', {'head': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=REPO, text=True).strip(),
         'binary': str(a.binary.resolve()), 'binary_sha256': hashlib.sha256(a.binary.read_bytes()).hexdigest(),
         'inputs': {str(p.relative_to(REPO)): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs},
-        'protocol_version': CAPACITY.PROTOCOL_VERSION, 'python': sys.version, 'websockets': CAPACITY.websockets.__version__,
+        'protocol_version': CAPACITY.PROTOCOL_VERSION, 'python': sys.version, 'websockets': websockets.__version__,
         'affinity': sorted(os.sched_getaffinity(0)), 'tokio_workers': 4, 'turns': a.turns, 'window': a.window,
         'settle_seconds': a.settle, 'reopen_at': a.reopen, 'strace': a.strace,
         'strace_counts': a.strace_counts, 'git_workspace': a.git_workspace,

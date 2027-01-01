@@ -47,10 +47,13 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::model::deadline::ModelTimeoutPolicy;
 use crate::runtime::identity::{AgentId, ConversationId, SubagentId};
-use crate::runtime::types::{ApprovalMode, CancellationReason};
+use rustx_model::deadline::ModelTimeoutPolicy;
 use rustx_process_supervisor::identity::ProcessUnitId;
+use {
+    rustx_declarations::runtime::permission::mode::ExecutionPermissionMode as ApprovalMode,
+    rustx_transcript::runtime::types::CancellationReason,
+};
 
 pub(crate) mod descriptor;
 pub(crate) mod jobs;
@@ -102,7 +105,7 @@ const KIND_SEAL_OPEN: u8 = 115;
 const KIND_INTERACTION_REMOVED: u8 = 116;
 const KIND_WORKFLOW_JSON: u8 = 118;
 
-const MAX_CONTROL_FRAME_BYTES: usize = 1 + crate::runtime::workflow::MAX_VALUE_BYTES;
+const MAX_CONTROL_FRAME_BYTES: usize = 1 + rustx_transcript::runtime::workflow::MAX_VALUE_BYTES;
 
 fn frame_limit(kind: u8) -> usize {
     if kind == KIND_WORKFLOW_JSON {
@@ -143,7 +146,7 @@ pub(crate) struct SubagentChildSpec {
     /// The parent runtime's frozen generic tool execution-liveness policy,
     /// inherited by the child unchanged (Issue #204): the child applies it
     /// to the hard/idle deadlines of its own foreground Tool executions.
-    pub tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy,
+    pub tool_deadline_policy: rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy,
     /// The session context policy of the child.
     /// The invoking Session's execution workspace binding, frozen by the
     /// parent at creation. The child uses exactly this directory; it never
@@ -221,7 +224,7 @@ pub(crate) enum ChildTerminalMode {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct DelegationFrame {
-    pub attachments: Vec<crate::message::content::UploadedFileRef>,
+    pub attachments: Vec<rustx_transcript::message::content::UploadedFileRef>,
     /// The delegated task.
     pub task: WireText,
     /// The explicit context supplied by the delegating call, if any.
@@ -238,7 +241,7 @@ pub(crate) struct InteractionResponseResultFrame {
     /// Transport-only response correlation identity.
     pub response_id: u64,
     /// The routed semantic address echoed by the child.
-    pub interaction: crate::runtime::interaction::InteractionRef,
+    pub interaction: rustx_events::runtime::interaction::InteractionRef,
     /// The originating coordinator's accepted or fail-closed result.
     pub result: Result<(), crate::runtime::interaction::RoutedInteractionError>,
 }
@@ -281,7 +284,7 @@ pub(crate) struct ResultFrame {
     /// The complete inline answer or schema-validated Workflow JSON.
     pub content: Option<String>,
     /// Exact final assistant identity. Large answers travel by reference alone.
-    pub report: Option<rustx_types::runtime::subagent::ChildReportSource>,
+    pub report: Option<rustx_events::runtime::subagent::ChildReportSource>,
     /// The bounded failure diagnostic (failed only).
     pub diagnostic: Option<String>,
 }
@@ -337,7 +340,7 @@ pub(crate) struct ActivityFrame {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct GuidanceFrame {
-    pub attachments: Vec<crate::message::content::UploadedFileRef>,
+    pub attachments: Vec<rustx_transcript::message::content::UploadedFileRef>,
     /// Transport-only acceptance correlation identity.
     pub guidance_id: u64,
     /// The bounded parent-authored guidance text.
@@ -386,7 +389,7 @@ pub(crate) struct InteractionPublicationAdmissionFrame {
     /// Transport-only admission correlation identity.
     pub request_id: u64,
     /// The exact interaction whose publication is asking for admission.
-    pub interaction: crate::runtime::interaction::InteractionRef,
+    pub interaction: rustx_events::runtime::interaction::InteractionRef,
     /// Whether the root human-facing provider admitted this publication.
     pub admitted: bool,
 }
@@ -402,13 +405,13 @@ pub(crate) enum ChildFrame {
     Diagnostic(DiagnosticFrame),
     AnchorOffered(ProcessUnitAnchorFrame),
     AnchorReleased(ProcessUnitAnchorFrame),
-    InteractionRequested(Box<crate::observation::interaction::RuntimeClientInteractionHeader>),
+    InteractionRequested(Box<crate::observation::interaction::ViewInteractionHeader>),
     InteractionRemoved {
-        interaction: crate::runtime::interaction::InteractionRef,
+        interaction: rustx_events::runtime::interaction::InteractionRef,
     },
     InteractionSettled {
-        interaction: crate::runtime::interaction::InteractionRef,
-        outcome: crate::runtime::interaction::InteractionOutcome,
+        interaction: rustx_events::runtime::interaction::InteractionRef,
+        outcome: rustx_events::runtime::interaction::InteractionOutcome,
     },
     InteractionResponseResult(InteractionResponseResultFrame),
     InteractionPublicationAdmissionRequested(InteractionPublicationAdmissionFrame),
@@ -428,8 +431,8 @@ pub(crate) enum ParentFrame {
     AnchorRefused(ProcessUnitRefusalFrame),
     InteractionRespond {
         response_id: u64,
-        interaction: crate::runtime::interaction::InteractionRef,
-        response: crate::runtime::interaction::InteractionControl,
+        interaction: rustx_events::runtime::interaction::InteractionRef,
+        response: rustx_events::runtime::interaction::InteractionControl,
     },
     InteractionProviderAvailable {
         available: bool,
@@ -660,8 +663,8 @@ pub(crate) fn decode_child_frame(kind: u8, payload: &[u8]) -> Result<ChildFrame,
         },
         KIND_INTERACTION_SETTLED => {
             let (interaction, outcome): (
-                crate::runtime::interaction::InteractionRef,
-                crate::runtime::interaction::InteractionOutcome,
+                rustx_events::runtime::interaction::InteractionRef,
+                rustx_events::runtime::interaction::InteractionOutcome,
             ) = decode(payload)?;
             ChildFrame::InteractionSettled {
                 interaction,
@@ -761,8 +764,8 @@ pub(crate) async fn read_parent_frame<R: tokio::io::AsyncRead + Unpin + ?Sized>(
         KIND_INTERACTION_RESPOND => {
             let (response_id, interaction, response): (
                 u64,
-                crate::runtime::interaction::InteractionRef,
-                crate::runtime::interaction::InteractionControl,
+                rustx_events::runtime::interaction::InteractionRef,
+                rustx_events::runtime::interaction::InteractionControl,
             ) = decode(&payload)?;
             ParentFrame::InteractionRespond {
                 response_id,
@@ -786,13 +789,17 @@ pub(crate) async fn read_parent_frame<R: tokio::io::AsyncRead + Unpin + ?Sized>(
 mod tests {
     use super::*;
     use crate::runtime::identity::{InteractionId, McpServerId, ToolId};
-    use crate::runtime::interaction::{
-        InteractionKind, InteractionOutcome, InteractionRequest, InteractionResponse,
-        QuestionnaireResponse,
-    };
-    use crate::runtime::subagent::catalog::SubagentName;
     use crate::runtime::subagent::resolver::ResolvedSubagentTool;
-    use crate::tools::types::{ToolDefinition, ToolExecutionPolicy, ToolOrigin, ToolReplayPolicy};
+    use rustx_events::runtime::subagent::SubagentName;
+    use rustx_transcript::tools::types::{
+        ToolDefinition, ToolExecutionPolicy, ToolOrigin, ToolReplayPolicy,
+    };
+    use {
+        rustx_events::interaction::QuestionnaireResponse,
+        rustx_events::runtime::interaction::{
+            InteractionKind, InteractionOutcome, InteractionRequest, InteractionResponse,
+        },
+    };
 
     fn pair() -> (tokio::net::UnixStream, tokio::net::UnixStream) {
         tokio::net::UnixStream::pair().expect("control socket pair")
@@ -839,7 +846,9 @@ mod tests {
                     definition: tool_definition("read", ToolOrigin::Builtin),
                 },
                 ResolvedSubagentTool::Source {
-                    source_id: crate::capabilities::ToolSourceId::Mcp(McpServerId::new("github")),
+                    source_id: rustx_declarations::capabilities::source::ToolSourceId::Mcp(
+                        McpServerId::new("github"),
+                    ),
                     tool_id: ToolId::new("tool-get_issue"),
                     name: "get_issue".to_owned(),
                     identity: crate::tools::mcp::identity::definition_identity(&tool_definition(
@@ -863,7 +872,10 @@ mod tests {
                     ),
                 },
                 ResolvedSubagentTool::Source {
-                    source_id: crate::capabilities::ToolSourceId::ManagedPython("symbols".into()),
+                    source_id:
+                        rustx_declarations::capabilities::source::ToolSourceId::ManagedPython(
+                            "symbols".into(),
+                        ),
                     tool_id: ToolId::new("tool-symbols"),
                     name: "repository_symbols".to_owned(),
                     identity: crate::tools::mcp::identity::definition_identity(&tool_definition(
@@ -884,7 +896,7 @@ mod tests {
             skills: vec![crate::runtime::subagent::ResolvedSubagentSkill {
                 provenance: crate::skills::SkillProvenance {
                     name: "repository-navigation".into(),
-                    source: crate::skills::SkillSource::Workspace,
+                    source: rustx_packages::skills::source::SkillSource::Workspace,
                     location: "/w/.agents/skills/nav/SKILL.md".to_owned(),
                     shadowed: Vec::new(),
                     plugin: None,
@@ -893,7 +905,7 @@ mod tests {
                     skill_id: crate::runtime::identity::SkillId::new("skill-repository-navigation"),
                     version_id: crate::runtime::identity::SkillVersionId::new("sha256:skill-v1"),
                 },
-                catalog_entry: crate::skills::SkillCatalogEntry {
+                catalog_entry: rustx_transcript::context::code_mode::SkillCatalogEntry {
                     name: "repository-navigation".to_owned(),
                     description: "Navigate the repository.".to_owned(),
                     location: "/w/.agents/skills/nav/SKILL.md".to_owned(),
@@ -905,7 +917,9 @@ mod tests {
             }],
             materialization: crate::runtime::subagent::resolver::ResolvedSubagentMaterialization {
                 sources: [(
-                    crate::capabilities::ToolSourceId::Mcp(McpServerId::new("github")),
+                    rustx_declarations::capabilities::source::ToolSourceId::Mcp(McpServerId::new(
+                        "github",
+                    )),
                     crate::tools::mcp::McpServerBinding {
                         credentials: crate::credentials::SourceCredentials::default(),
                         transport: crate::tools::mcp::McpTransportConfig::Stdio {
@@ -916,7 +930,7 @@ mod tests {
                                 .into_iter()
                                 .collect(),
                         },
-                        policy: crate::tools::types::ToolInvocationPolicy::default(),
+                        policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
                         permissions: None,
                         selection: None,
                         resources: true,
@@ -1046,7 +1060,8 @@ mod tests {
             resolved: resolved_spec(),
             approval_mode: ApprovalMode::FullAccess,
             model_timeout_policy: ModelTimeoutPolicy::default(),
-            tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
+            tool_deadline_policy:
+                rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy::default(),
             execution: None,
             workspace: PathBuf::from("/tmp/ws"),
             incarnation: "incarnation-test".to_owned(),
@@ -1218,28 +1233,28 @@ mod tests {
         let routed_request = InteractionRequest {
             id: InteractionId::new("interaction-questionnaire"),
             conversation_id: ConversationId::new("conv_b520d0ec-730a-7133-8d51-7de417e31c5a"),
-            execution: rustx::runtime::interaction::InteractionExecution::Attempt {
+            execution: rustx_events::runtime::interaction::InteractionExecution::Attempt {
                 attempt_id: crate::runtime::identity::AttemptId::new("attempt-1"),
                 turn: 3,
             },
             kind: InteractionKind::Questionnaire {
-                invocation_id: crate::tools::types::ToolInvocationId::Agent {
+                invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                     call_id: crate::runtime::identity::ToolCallId::new("questionnaire-call"),
                 },
-                requester: crate::events::InteractionRequester {
+                requester: rustx_events::interaction::InteractionRequester {
                     tool_id: crate::runtime::identity::ToolId::new("tool-ask-user"),
                     tool_name: "ask_user_question".to_owned(),
-                    origin: crate::tools::types::ToolOrigin::Builtin,
+                    origin: rustx_transcript::tools::types::ToolOrigin::Builtin,
                 },
-                questionnaire: crate::runtime::interaction::QuestionnaireSpecification {
-                    questions: vec![crate::runtime::interaction::QuestionSpecification {
+                questionnaire: rustx_events::interaction::QuestionnaireSpecification {
+                    questions: vec![rustx_events::interaction::QuestionSpecification {
                         id: None,
                         question: "Which target?".to_owned(),
                         header: "Target".to_owned(),
-                        answer: crate::runtime::interaction::AnswerSpecification::SingleChoice(
-                            crate::runtime::interaction::SingleChoiceSpecification {
+                        answer: rustx_events::interaction::AnswerSpecification::SingleChoice(
+                            rustx_events::interaction::SingleChoiceSpecification {
                                 external_url: None,
-                                options: vec![crate::runtime::interaction::OptionSpecification {
+                                options: vec![rustx_events::interaction::OptionSpecification {
                                     label: "staging".to_owned(),
                                     description: "safe".to_owned(),
                                     preview: None,
@@ -1254,7 +1269,7 @@ mod tests {
         let routed_ref = routed_request.interaction_ref();
         let routed_header = crate::observation::interaction::interaction_request_header(
             &routed_request,
-            crate::runtime::interaction::InteractionSource::Primary,
+            rustx_events::runtime::interaction::InteractionSource::Primary,
         );
         let response = InteractionResponse::Questionnaire {
             response: QuestionnaireResponse::Declined,
@@ -1264,7 +1279,7 @@ mod tests {
             &ParentFrame::InteractionRespond {
                 response_id: 44,
                 interaction: routed_ref.clone(),
-                response: crate::runtime::interaction::InteractionControl::Respond {
+                response: rustx_events::runtime::interaction::InteractionControl::Respond {
                     response: response.clone(),
                 },
             },
@@ -1294,7 +1309,7 @@ mod tests {
             Some(ParentFrame::InteractionRespond {
                 response_id: 44,
                 interaction: routed_ref.clone(),
-                response: crate::runtime::interaction::InteractionControl::Respond {
+                response: rustx_events::runtime::interaction::InteractionControl::Respond {
                     response: response.clone()
                 },
             })

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import type { CompletedResponseView, ContentBinding, RuntimeClientTranscriptEntry, TurnProcessView } from '../../protocol/app-server/v108';
+import type { CompletedResponseView, ContentBinding, ViewTranscriptEntry, TurnProcessView } from '../../protocol/app-server/v109';
 import { responseRetry, responseRetryReady } from '../src/app/agent/response-retry';
 import { deferredToolDescriptors } from '../src/bindings/deferred-tools';
 import { snapshot } from './fixture';
@@ -10,7 +10,7 @@ const process: TurnProcessView = { conversation_id: 'conversation-A', attempt_id
 const response: CompletedResponseView = { origin: process, closing_locator: { type: 'by_message_id', message_id: 'reply' },
   retry_locator: { type: 'by_message_id', message_id: 'question' }, retry_message_id: 'question', closing_message_id: 'reply',
   completed_at: '2026-10-20T00:00:00Z', surface_revision: '8', deferred_fields: [] };
-const row = (cursor: string, id: string, role: 'user' | 'assistant', text: string): RuntimeClientTranscriptEntry => ({
+const row = (cursor: string, id: string, role: 'user' | 'assistant', text: string): ViewTranscriptEntry => ({
   cursor, item: { type: 'message', message: role === 'user' ? { id, role, source: 'human', content: [{ type: 'text', text }] }
     : { id, role, content: [{ type: 'text', text }] } },
 });

@@ -1,7 +1,8 @@
-use super::{
-    BackgroundLifecycle, BackgroundRecord, JobId, ToolExecutionResult, ToolResultContent, jobs,
-};
 use std::fmt::Write as _;
+use {
+    super::{BackgroundRecord, JobId, ToolExecutionResult, ToolResultContent, jobs},
+    rustx_transcript::tools::background::BackgroundLifecycle,
+};
 
 const INLINE_BYTES: usize = 2048;
 const FAILURE_TAIL_BYTES: usize = 1024;
@@ -68,8 +69,8 @@ impl<'a> BashNotice<'a> {
         let incomplete = matches!(
             result.managed_output.as_deref(),
             Some(
-                crate::tools::types::ManagedOutputContinuation::Partial { .. }
-                    | crate::tools::types::ManagedOutputContinuation::Unavailable { .. }
+                rustx_transcript::tools::types::ManagedOutputContinuation::Partial { .. }
+                    | rustx_transcript::tools::types::ManagedOutputContinuation::Unavailable { .. }
             )
         );
         let unread = if truncated {

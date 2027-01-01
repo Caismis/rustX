@@ -1,13 +1,16 @@
 //! Bounded, inert projections of the authoritative compiled program.
 //! No executor, runtime owner, discovery service, or authority is accepted here.
 
-use super::{
-    BTreeMap, BTreeSet, MAX_LOCAL_BYTES, MAX_VALUE_BYTES, Serialize, SubagentName, Value,
-    WorkflowBlockProgram, WorkflowNodeProgram, WorkflowPort, WorkflowPredicate, WorkflowProgram,
-    WorkflowToolIdentity, WorkflowValue,
-};
 use serde_json::json;
 use std::borrow::Cow;
+use {
+    super::{
+        BTreeMap, BTreeSet, Serialize, SubagentName, Value, WorkflowBlockProgram,
+        WorkflowNodeProgram, WorkflowPredicate, WorkflowProgram, WorkflowValue,
+    },
+    rustx_transcript::runtime::workflow::{MAX_LOCAL_BYTES, MAX_VALUE_BYTES, WorkflowToolIdentity},
+    rustx_workflow::syntax::WorkflowPort,
+};
 
 impl WorkflowNodeProgram {
     fn value_schema(&self) -> Option<Value> {
@@ -99,7 +102,7 @@ impl WorkflowProgram {
 #[derive(Debug, Clone)]
 pub struct ModelPolicyNode<'a> {
     pub path: String,
-    pub policy: &'a crate::model::session::DirectModelPolicy,
+    pub policy: &'a rustx_declarations::model::session::DirectModelPolicy,
 }
 
 /// Static program facts. Literals and task text are deliberately not exported.
@@ -114,14 +117,14 @@ pub struct WorkflowInspection {
     pub policy_source: Cow<'static, str>,
     pub input_schema: Value,
     pub output_schema: Value,
-    pub configured_timeout_seconds: rustx_types::Seconds,
+    pub configured_timeout_seconds: rustx_execution_protocol::Seconds,
     pub conservative_steps: usize,
     pub conservative_agent_runs: usize,
     pub conservative_model_calls: usize,
     pub conservative_retained_bytes: usize,
     pub caps: BTreeMap<Cow<'static, str>, usize>,
     pub blocks: BTreeMap<String, BlockInspection>,
-    pub tools: BTreeSet<crate::capabilities::selection::ExactToolSelector>,
+    pub tools: BTreeSet<rustx_declarations::capabilities::selection::ExactToolSelector>,
     pub profiles: BTreeSet<SubagentName>,
 }
 
@@ -141,7 +144,7 @@ pub struct NodeInspection {
     pub profile: Option<SubagentName>,
     /// Selector identities only; provider parameters may contain secrets.
     pub model: Option<ModelPolicyInspection>,
-    pub selector: Option<crate::capabilities::selection::ExactToolSelector>,
+    pub selector: Option<rustx_declarations::capabilities::selection::ExactToolSelector>,
     pub output_schema: Option<Value>,
     pub result_kind: Option<Cow<'static, str>>,
     pub loop_count: Option<u32>,
@@ -152,8 +155,8 @@ pub struct NodeInspection {
 pub enum ModelPolicyInspection {
     Session,
     Explicit {
-        model: crate::model::catalog::ModelRef,
-        profile: Option<crate::model::catalog::ModelProfileId>,
+        model: rustx_declarations::model::catalog::ModelRef,
+        profile: Option<rustx_declarations::model::catalog::ModelProfileId>,
         max_output_tokens: Option<u32>,
     },
 }
@@ -190,11 +193,17 @@ impl WorkflowProgram {
                 ("block_depth".into(), policy.compile.block_depth),
                 ("value_bytes".into(), MAX_VALUE_BYTES),
                 ("retained_bytes".into(), MAX_LOCAL_BYTES),
-                ("program_bytes".into(), super::MAX_WORKFLOW_BYTES),
-                ("value_depth".into(), super::MAX_VALUE_DEPTH),
+                (
+                    "program_bytes".into(),
+                    rustx_transcript::runtime::workflow::MAX_WORKFLOW_BYTES,
+                ),
+                (
+                    "value_depth".into(),
+                    rustx_workflow::syntax::MAX_VALUE_DEPTH,
+                ),
                 (
                     "reference_components".into(),
-                    super::MAX_REFERENCE_COMPONENTS,
+                    rustx_workflow::syntax::MAX_REFERENCE_COMPONENTS,
                 ),
             ]),
             blocks: BTreeMap::new(),
@@ -386,10 +395,10 @@ fn block(program: &WorkflowBlockProgram, path: &str, result: &mut WorkflowInspec
                 }
                 .into();
                 view.model = Some(match &model.model {
-                    crate::model::session::DirectModelPolicy::Session => {
+                    rustx_declarations::model::session::DirectModelPolicy::Session => {
                         ModelPolicyInspection::Session
                     }
-                    crate::model::session::DirectModelPolicy::Explicit {
+                    rustx_declarations::model::session::DirectModelPolicy::Explicit {
                         model,
                         profile,
                         max_output_tokens,
@@ -605,7 +614,7 @@ mod tests {
                 },
             })).unwrap();
             let program = WorkflowProgram::compile(
-                super::super::WorkflowId::parse("private_list").unwrap(),
+                rustx_transcript::runtime::workflow::WorkflowId::parse("private_list").unwrap(),
                 definition,
             )
             .unwrap();

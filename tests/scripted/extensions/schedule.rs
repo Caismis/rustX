@@ -4,7 +4,7 @@ use crate::scheduler::{ScheduleBinding, ScheduleContext, SchedulerStore};
 fn schedule_extensions() -> NativeAgentExtensions {
     NativeAgentExtensions::resolve(
         &serde_json::from_value(serde_json::json!({"native":{"scheduler":"direct"}})).unwrap(),
-        &crate::extensions::AgentContextDocument::default(),
+        &rustx_declarations::capabilities::selection::AgentContextDocument::default(),
     )
 }
 
@@ -62,7 +62,8 @@ fn statuses(result: &AgentExecutionResult) -> Vec<serde_json::Value> {
         .filter_map(|message| {
             if let MessageBlock::Tool(tool) = message {
                 tool.result.content.iter().find_map(|part| {
-                    if let rustx::tools::types::ToolResultContent::Json { value } = part {
+                    if let rustx_transcript::tools::types::ToolResultContent::Json { value } = part
+                    {
                         Some(value.clone())
                     } else {
                         None
@@ -132,7 +133,7 @@ async fn scheduler_nine_model_mutations_share_one_live_human_grant() {
 
 #[tokio::test]
 async fn schedule_list_saves_the_complete_selected_page_on_the_client() {
-    use rustx::tools::types::ManagedOutputContinuation;
+    use rustx_transcript::tools::types::ManagedOutputContinuation;
     let extensions = schedule_extensions();
     let fixture = common::native_fixture_inner(
         Vec::new(),
@@ -214,7 +215,7 @@ async fn interleaving(source: UserSource, newer_human: bool) {
         agent_id: AgentId::new("schedule-root"),
         conversation_id: tools.conversation_id().clone(),
         attempt_id: AttemptId::new("schedule-request"),
-        conversation: rustx::conversation::ConversationState::from_messages(vec![
+        conversation: rustx_session::working_set::WorkingSet::from_messages(vec![
             MessageBlock::User(initial),
         ])
         .unwrap(),
@@ -273,7 +274,7 @@ async fn interleaving(source: UserSource, newer_human: bool) {
         );
     } else {
         assert_eq!(rows.len(), 0);
-        assert!(result.messages().iter().any(|message|matches!(message,MessageBlock::Tool(tool) if matches!(&tool.result.status,rustx::tools::types::ToolExecutionStatus::Failed{error} if error.contains("live current Human request")))));
+        assert!(result.messages().iter().any(|message|matches!(message,MessageBlock::Tool(tool) if matches!(&tool.result.status,rustx_transcript::tools::types::ToolExecutionStatus::Failed{error} if error.contains("live current Human request")))));
     }
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -307,7 +308,7 @@ async fn scheduler85_historical_human_transcript_does_not_reopen_request_authori
         agent_id: AgentId::new("schedule-root"),
         conversation_id: tools.conversation_id().clone(),
         attempt_id: AttemptId::new("independent-recovered-request"),
-        conversation: rustx::conversation::ConversationState::from_messages(vec![
+        conversation: rustx_session::working_set::WorkingSet::from_messages(vec![
             MessageBlock::User(inbound("old-human", "An old reminder request")),
         ])
         .unwrap(),
@@ -329,7 +330,7 @@ async fn scheduler85_historical_human_transcript_does_not_reopen_request_authori
     .await;
     assert!(matches!(result.outcome, AttemptOutcome::Completed { .. }));
     assert_eq!(store.list(None, 0, 100, None, None).unwrap().total, 0);
-    assert!(result.messages().iter().any(|message|matches!(message,MessageBlock::Tool(tool) if matches!(&tool.result.status,rustx::tools::types::ToolExecutionStatus::Failed{error} if error.contains("live current Human request")))));
+    assert!(result.messages().iter().any(|message|matches!(message,MessageBlock::Tool(tool) if matches!(&tool.result.status,rustx_transcript::tools::types::ToolExecutionStatus::Failed{error} if error.contains("live current Human request")))));
 }
 #[tokio::test]
 async fn scheduler85_fresh_human_text_without_native_root_binding_cannot_create_a_schedule() {
@@ -349,7 +350,7 @@ async fn scheduler85_fresh_human_text_without_native_root_binding_cannot_create_
     .await;
     assert!(matches!(result.outcome, AttemptOutcome::Completed { .. }));
     assert!(tools.schedule().binding().is_none());
-    assert!(result.messages().iter().any(|message|matches!(message,MessageBlock::Tool(tool) if matches!(&tool.result.status,rustx::tools::types::ToolExecutionStatus::Failed{error} if error.contains("native root Session binding")))));
+    assert!(result.messages().iter().any(|message|matches!(message,MessageBlock::Tool(tool) if matches!(&tool.result.status,rustx_transcript::tools::types::ToolExecutionStatus::Failed{error} if error.contains("native root Session binding")))));
 }
 #[test]
 fn scheduler85_schedule_control_has_no_child_or_fixed_workflow_materialization() {
@@ -357,7 +358,7 @@ fn scheduler85_schedule_control_has_no_child_or_fixed_workflow_materialization()
         assert!(
             crate::tools::native::subagent_child_definition(
                 &registration.definition.name,
-                crate::tools::types::ToolInvocationPolicy::default()
+                rustx_transcript::tools::types::ToolInvocationPolicy::default()
             )
             .is_none()
         );
@@ -376,7 +377,7 @@ fn scheduler85_schedule_control_has_no_child_or_fixed_workflow_materialization()
 async fn schedule_creation_and_pause_share_a_native_receipt_after_script_failure() {
     let extensions = NativeAgentExtensions::resolve(
         &serde_json::from_value(serde_json::json!({"native":{"scheduler":"code_mode"}})).unwrap(),
-        &crate::extensions::AgentContextDocument::default(),
+        &rustx_declarations::capabilities::selection::AgentContextDocument::default(),
     );
     let (_dir, tools) = todo_tool_runtime("conv_01900000-0000-7000-8000-000000000002", &extensions);
     let store = bind(&tools);

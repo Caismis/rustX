@@ -1,5 +1,5 @@
 use super::*;
-use crate::durable::{CanonicalStore, JournalStore};
+
 use crate::local_runtime::session::LineageSeed;
 use crate::local_runtime::session::deletion::*;
 use crate::runtime::local_storage::{ConversationAccess, ProductController, ProductRoot};
@@ -63,7 +63,7 @@ fn deletion_preview_releases_guards_execute_reacquires_and_rejects_stale() {
     ));
     drop(access);
     let original = catalog.document.sessions[&preview.session_id].clone();
-    let node = original.nodes.values().next().unwrap();
+    let node = original.tree.nodes.values().next().unwrap();
     let store = store_for(&catalog, &preview.session_id, &node.conversation_id);
     child(dir.path(), &store, 2, false);
     drop(store);
@@ -267,7 +267,7 @@ fn deletion_cleanup_owns_frozen_plan_without_root_guard_and_identity_is_absorbin
                 preview.session_id.clone(),
                 node_id.clone(),
                 conversation_id.clone(),
-                &LineageSeed::history(vec![]),
+                LineageSeed::history(vec![]),
                 None,
             )
             .is_err()
@@ -435,7 +435,7 @@ async fn deletion_recursive_worker_releases_controller_catalog_and_never_finishe
         .commit_delete(&preview.session_id, &preview.target_revision)
         .unwrap()
         .unwrap();
-    let gate = std::sync::Arc::new(crate::runtime::conversation_runtime::Gate::default());
+    let gate = std::sync::Arc::new(crate::runtime::driver::Gate::default());
     let release = gate.arm_scoped();
     work.cleanup_gate = Some(gate.clone());
     let controller = crate::local_runtime::session_controller::SessionController::new(catalog);
@@ -637,6 +637,7 @@ fn deletion_never_removes_the_shared_session_workspace() {
     fs::create_dir_all(&workspace).unwrap();
     fs::write(workspace.join("user-work.txt"), b"preserve").unwrap();
     let node = catalog.document.sessions[&preview.session_id]
+        .tree
         .nodes
         .values()
         .next()
@@ -763,11 +764,11 @@ fn deletion_live_ownership_cannot_claim_a_pending_frozen_child() {
         .find(|event| {
             matches!(
                 event.event,
-                crate::events::types::RuntimeEvent::SubagentOwnershipCommitted { .. }
+                rustx_events::types::RuntimeEvent::SubagentOwnershipCommitted { .. }
             )
         })
         .unwrap();
-    let crate::events::types::RuntimeEvent::SubagentOwnershipCommitted { child_agent_id, .. } =
+    let rustx_events::types::RuntimeEvent::SubagentOwnershipCommitted { child_agent_id, .. } =
         &event.event
     else {
         unreachable!("selected ownership event")
@@ -793,7 +794,7 @@ fn deletion_live_ownership_cannot_claim_a_pending_frozen_child() {
     event.conversation_id = active.active_conversation_id.clone();
     event.sequence = 0;
     let store = store_for(&catalog, &active.id, &active.active_conversation_id);
-    store.append_agent_admission(event, &authority).unwrap();
+    store.admit_agent_fixture(event, &authority).unwrap();
     drop(store);
     let error = DeletionTargetSnapshot::inspect(dir.path(), &active.id).unwrap_err();
     assert!(error.to_string().contains("deleted Conversation identity"));

@@ -8,47 +8,56 @@ use std::sync::{Arc, Mutex};
 use futures_util::future::BoxFuture;
 use tokio::sync::{oneshot, watch};
 
-use crate::runtime::interaction::{
-    ApprovalDecision, ApprovalFacts, InteractionAdmissionError, InteractionCoordinator,
-    InteractionError, InteractionObserver, InteractionOutcome, InteractionPublicationPermit,
-    InteractionRef, InteractionRequest, InteractionResponse, InteractionRoute,
-    InteractionRouteError, InteractionRouteEvent, RecordingInteractionAudit,
-    TestInteractionRendezvous,
-};
-use rustx::agent::{
-    AgentCancellation, AgentExecution, AgentExecutionRequest, AgentExecutionResult,
-    AttemptLifecycle, LifecycleError, ObservedToolInvocation, PreStepBatch, PreStepDecision,
-    PreStepPolicy, PreToolDecision, PreToolPolicy, PreToolView, ToolResultObservation,
-    ToolResultObserver,
-};
-use rustx::context::{
-    ContextAssembly, ContextProposal, ContextRuntime, ContributorInputSnapshot,
-    DefaultTokenEstimator, MAX_DEFERRED_CONTEXT_PROPOSALS, MAX_PROPOSALS_PER_CONTRIBUTOR,
-    UserMessageProposal,
-};
-use rustx::conversation::ConversationState;
-use rustx::events::types::{AttemptFailure, AttemptOutcome, RuntimeEvent};
-use rustx::message::content::TextBlock;
-use rustx::message::types::{
-    ContextKind, InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
-};
-use rustx::model::event::ModelEvent;
-use rustx::model::finish::ModelFinishReason;
-use rustx::runtime::ExecutionCancellation;
 use rustx::runtime::identity::{
     AgentId, AttemptId, CertifiedExtensionIdentity, ContextContributorIdentity, ConversationId,
     MessageId, NativeContextContributor, ToolCallId, ToolId,
 };
-use rustx::runtime::types::{CancellationReason, ConversationLifecycle, RuntimeError};
-use rustx::tools::ToolProgressCapability;
-use rustx::tools::executor::{
-    ToolExecutionContext, ToolExecutionHandle, ToolExecutor, ToolRegistry,
+use rustx_events::types::{AttemptFailure, AttemptOutcome, RuntimeEvent};
+use rustx_model::event::ModelEvent;
+use rustx_session::working_set::WorkingSet;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
+    ContextKind, InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
 };
-use rustx::tools::types::{
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::runtime::cancellation::ExecutionCancellation;
+use rustx_transcript::runtime::types::{CancellationReason, ConversationLifecycle, RuntimeError};
+use rustx_transcript::tools::deadline::ToolProgressCapability;
+use rustx_transcript::tools::types::{
     ToolDefinition, ToolExecutionPolicy, ToolExecutionResult, ToolExecutionStatus, ToolInvocation,
     ToolInvocationMode, ToolOrigin, ToolReplayPolicy,
 };
 use support::fake::{FakeModel, FakeStep, ScriptedCall, fake_model, tool_call_events};
+use {
+    crate::runtime::interaction::{
+        ApprovalFacts, InteractionCoordinator, InteractionError, InteractionObserver,
+        InteractionPublicationPermit, InteractionRoute, InteractionRouteEvent,
+        RecordingInteractionAudit, TestInteractionRendezvous,
+    },
+    rustx_events::runtime::interaction::{
+        ApprovalDecision, InteractionAdmissionError, InteractionOutcome, InteractionRef,
+        InteractionRequest, InteractionResponse, InteractionRouteError,
+    },
+};
+use {
+    rustx::agent::{
+        AgentExecution, AgentExecutionRequest, AgentExecutionResult, AttemptLifecycle,
+        LifecycleError, ObservedToolInvocation, PreStepBatch, PreStepDecision, PreStepPolicy,
+        PreToolDecision, PreToolPolicy, PreToolView, ToolResultObservation, ToolResultObserver,
+    },
+    rustx_host::cancellation::AgentCancellation,
+};
+use {
+    rustx::context::{
+        ContextAssembly, ContextProposal, ContextRuntime, ContributorInputSnapshot,
+        MAX_DEFERRED_CONTEXT_PROPOSALS, MAX_PROPOSALS_PER_CONTRIBUTOR, UserMessageProposal,
+    },
+    rustx_host::tokens::DefaultTokenEstimator,
+};
+use {
+    rustx::tools::executor::{ToolExecutionContext, ToolExecutor, ToolRegistry},
+    rustx_host::tools::ToolExecutionHandle,
+};
 
 type ObservedBatch = Vec<(UserSource, ContextKind, String)>;
 
@@ -161,13 +170,13 @@ impl PreToolPolicy for ScriptedPreToolPolicy {
     fn evaluate<'a>(
         &'a self,
         view: &'a PreToolView<'a>,
-        _cancellation: &'a rustx::runtime::cancellation::ExecutionCancellation,
+        _cancellation: &'a rustx_transcript::runtime::cancellation::ExecutionCancellation,
     ) -> BoxFuture<'a, Result<PreToolDecision, LifecycleError>> {
         self.observed
             .lock()
             .expect("pre-tool facts lock")
             .push(view.approval_facts(
-                crate::runtime::types::ApprovalMode::Plan,
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::Plan,
                 "recorded pre-tool facts",
             ));
         let decision = self
@@ -290,8 +299,8 @@ impl InteractionObserver for NativePendingSignal {
         &self,
         source: &std::sync::Arc<rustx::runtime::interaction::PendingInteractionSource>,
         _audit: Option<&(
-            rustx::events::types::RuntimeEventEnvelope,
-            rustx::durable::TranscriptCursor,
+            rustx_events::types::RuntimeEventEnvelope,
+            rustx_transcript::durable::canonical::TranscriptCursor,
         )>,
         _proof: &crate::runtime::interaction::PendingHeadProof,
     ) {
@@ -309,8 +318,8 @@ impl InteractionObserver for NativePendingSignal {
         _interaction_id: &rustx::runtime::InteractionId,
         _outcome: &InteractionOutcome,
         _audit: Option<&(
-            rustx::events::types::RuntimeEventEnvelope,
-            rustx::durable::TranscriptCursor,
+            rustx_events::types::RuntimeEventEnvelope,
+            rustx_transcript::durable::canonical::TranscriptCursor,
         )>,
         _proof: &crate::runtime::interaction::PendingHeadProof,
     ) {
@@ -579,9 +588,11 @@ impl ToolExecutor for InstantTool {
                     todo_effects: Vec::new(),
                     deliveries: Vec::new(),
                     status: ToolExecutionStatus::Success,
-                    content: vec![rustx::tools::types::ToolResultContent::Text(TextBlock {
-                        text: format!("{name} done"),
-                    })],
+                    content: vec![rustx_transcript::tools::types::ToolResultContent::Text(
+                        TextBlock {
+                            text: format!("{name} done"),
+                        },
+                    )],
                     duration_ms: 1,
                     exit_code: Some(0),
                     artifacts: Vec::new(),
@@ -710,9 +721,11 @@ impl ToolExecutor for GatedTool {
                     todo_effects: Vec::new(),
                     deliveries: Vec::new(),
                     status: ToolExecutionStatus::Success,
-                    content: vec![rustx::tools::types::ToolResultContent::Text(TextBlock {
-                        text: format!("{} done", invocation.tool_name),
-                    })],
+                    content: vec![rustx_transcript::tools::types::ToolResultContent::Text(
+                        TextBlock {
+                            text: format!("{} done", invocation.tool_name),
+                        },
+                    )],
                     duration_ms: 1,
                     exit_code: Some(0),
                     artifacts: Vec::new(),
@@ -836,7 +849,7 @@ fn tool_turn_then_stop(calls: &[ScriptedCall]) -> Vec<Vec<FakeStep>> {
         vec![
             FakeStep::Emit(ModelEvent::Started),
             FakeStep::Emit(ModelEvent::TextDelta {
-                block_index: rustx::message::types::ContentBlockIndex::new(0),
+                block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
                 text: "done".to_owned(),
             }),
             FakeStep::Emit(ModelEvent::Completed {
@@ -851,7 +864,7 @@ fn stop_turn() -> Vec<Vec<FakeStep>> {
     vec![vec![
         FakeStep::Emit(ModelEvent::Started),
         FakeStep::Emit(ModelEvent::TextDelta {
-            block_index: rustx::message::types::ContentBlockIndex::new(0),
+            block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
             text: "done".to_owned(),
         }),
         FakeStep::Emit(ModelEvent::Completed {
@@ -866,25 +879,23 @@ fn request(conversation_id: ConversationId, model: &Arc<FakeModel>) -> AgentExec
         agent_id: AgentId::new("agent-a"),
         conversation_id,
         attempt_id: AttemptId::new("attempt-1"),
-        conversation: ConversationState::from_messages(vec![MessageBlock::User(
-            UserMessageBlock {
-                id: MessageId::new("msg-user-1"),
-                content: vec![UserContentBlock::Text(TextBlock {
-                    text: "go".to_owned(),
-                })],
-                source: UserSource::Human,
-                kind: InboundKind::Message,
-                timestamp: None,
-            },
-        )])
+        conversation: WorkingSet::from_messages(vec![MessageBlock::User(UserMessageBlock {
+            id: MessageId::new("msg-user-1"),
+            content: vec![UserContentBlock::Text(TextBlock {
+                text: "go".to_owned(),
+            })],
+            source: UserSource::Human,
+            kind: InboundKind::Message,
+            timestamp: None,
+        })])
         .expect("bootstrap conversation"),
         initial_turn_trigger: rustx::agent::InitialTurnTrigger::Continuation,
         model: support::attempt_model(model.clone(), "fake-model"),
     }
 }
 
-fn bootstrap_revision() -> rustx::conversation::SurfaceRevision {
-    ConversationState::from_messages(vec![MessageBlock::User(UserMessageBlock {
+fn bootstrap_revision() -> rustx_session::working_set::SurfaceRevision {
+    WorkingSet::from_messages(vec![MessageBlock::User(UserMessageBlock {
         id: MessageId::new("msg-user-1"),
         content: vec![UserContentBlock::Text(TextBlock {
             text: "go".to_owned(),
@@ -903,7 +914,7 @@ fn context_runtime(model: &Arc<FakeModel>, assembly: ContextAssembly) -> Context
         None,
         assembly,
         &support::attempt_model(model.clone(), "fake-model"),
-        rustx::model::ModelTimeoutPolicy::default(),
+        rustx_model::deadline::ModelTimeoutPolicy::default(),
         support::default_monotonic_clock(),
     )
     .expect("valid context runtime")
@@ -960,7 +971,7 @@ fn ledger_shape(result: &AgentExecutionResult) -> Vec<String> {
                     .content
                     .iter()
                     .filter_map(|block| match block {
-                        rustx::message::types::AssistantContentBlock::ToolCall(call) => {
+                        rustx_transcript::message::types::AssistantContentBlock::ToolCall(call) => {
                             Some(call.id.as_str().to_owned())
                         }
                         _ => None,
@@ -979,7 +990,9 @@ fn ledger_shape(result: &AgentExecutionResult) -> Vec<String> {
 
 use support::audit::assert_single_terminal;
 
-fn tool_messages(result: &AgentExecutionResult) -> Vec<rustx::message::types::ToolMessageBlock> {
+fn tool_messages(
+    result: &AgentExecutionResult,
+) -> Vec<rustx_transcript::message::types::ToolMessageBlock> {
     result
         .messages()
         .into_iter()
@@ -1053,7 +1066,7 @@ fn assert_cancelled_tool_slot_without_start(
         &messages[0].result.status,
         ToolExecutionStatus::Cancelled {
             reason: CancellationReason::RuntimeShutdown,
-            phase: rustx::tools::types::ToolCancellationPhase::BeforeStart,
+            phase: rustx_transcript::tools::types::ToolCancellationPhase::BeforeStart,
         }
     ));
     assert_eq!(
@@ -1241,7 +1254,7 @@ async fn requested_route_loss_fails_the_attempt_after_publication() {
     let coordinator = Arc::new(InteractionCoordinator::new(
         conversation_id,
         lifecycle,
-        audit.clone(),
+        audit,
     ));
     let route = FailingInteractionRoute::requested();
     coordinator.install_route(route.clone());
@@ -1314,7 +1327,15 @@ async fn requested_route_loss_fails_the_attempt_after_publication() {
     assert!(cancellation.interaction_failed());
     assert_eq!(coordinator.pending_count(), 0);
     assert!(matches!(
-        audit.events().as_slice(),
+        result
+            .event_history
+            .iter()
+            .filter(|event| matches!(
+                event,
+                RuntimeEvent::InteractionRequested { .. } | RuntimeEvent::InteractionSettled { .. }
+            ))
+            .collect::<Vec<_>>()
+            .as_slice(),
         [RuntimeEvent::InteractionRequested { .. }]
     ));
     assert!(route.events().is_empty(), "the requested frame was refused");
@@ -1337,7 +1358,7 @@ async fn settled_route_loss_is_not_a_healthy_waiter_release() {
     let coordinator = Arc::new(InteractionCoordinator::new(
         conversation_id,
         lifecycle,
-        audit.clone(),
+        audit,
     ));
     let route = FailingInteractionRoute::settled();
     coordinator.install_route(route.clone());
@@ -1434,7 +1455,15 @@ async fn settled_route_loss_is_not_a_healthy_waiter_release() {
     assert_eq!(coordinator.pending_count(), 0);
     assert!(cancellation.interaction_failed());
     assert!(matches!(
-        audit.events().as_slice(),
+        result
+            .event_history
+            .iter()
+            .filter(|event| matches!(
+                event,
+                RuntimeEvent::InteractionRequested { .. } | RuntimeEvent::InteractionSettled { .. }
+            ))
+            .collect::<Vec<_>>()
+            .as_slice(),
         [
             RuntimeEvent::InteractionRequested { .. },
             RuntimeEvent::InteractionSettled { .. }
@@ -1656,7 +1685,7 @@ async fn every_contributor_proposal_reaches_the_same_policy() {
     assert_eq!(ledger_shape(&result), vec!["user(Message):go".to_owned()]);
     assert_eq!(
         model.requests(),
-        [] as [crate::model::types::ModelRequest; 0]
+        [] as [rustx_model::types::ModelRequest; 0]
     );
     assert_single_terminal(&result.event_history);
 }
@@ -1698,7 +1727,7 @@ async fn pre_step_policy_failure_admits_nothing_and_settles_once() {
     assert_eq!(result.snapshot_history(), []);
     assert_eq!(
         model.requests(),
-        [] as [crate::model::types::ModelRequest; 0]
+        [] as [rustx_model::types::ModelRequest; 0]
     );
     assert_single_terminal(&result.event_history);
 }
@@ -1758,7 +1787,7 @@ async fn cancellation_during_pending_pre_step_policy_wins_admission() {
     assert_eq!(result.snapshot_history(), []);
     assert_eq!(
         model.requests(),
-        [] as [crate::model::types::ModelRequest; 0]
+        [] as [rustx_model::types::ModelRequest; 0]
     );
     assert_single_terminal(&result.event_history);
 }
@@ -1937,8 +1966,8 @@ async fn deferred_post_tool_context_cannot_bypass_a_later_policy_rejection() {
 async fn native_mutation_defaults_gate_start_allow_deny_cancel_and_full_access() {
     use crate::agent::lifecycle::ConfiguredApprovalPolicy;
     use crate::observation::trace::{TraceState, TraceToolOutcome};
-    use crate::runtime::ApprovalMode;
     use crate::runtime::permission::review::{PermissionReviewVerdict, ScriptedPermissionReviewer};
+    use rustx_declarations::runtime::permission::mode::ExecutionPermissionMode as ApprovalMode;
     use tokio::io::AsyncWriteExt as _;
     for name in ["write", "edit", "bash"] {
         for decision in ["allow", "deny", "cancel", "full_access", "automatic_deny"]
@@ -2076,7 +2105,7 @@ async fn native_mutation_defaults_gate_start_allow_deny_cancel_and_full_access()
                         tool_messages(&audit)
                     );
                 }
-                let trace = crate::runtime_client::trace::TraceProjection::new(store.as_ref())
+                let trace = crate::session_view::trace::TraceProjection::new(store.as_ref())
                     .unwrap()
                     .page(None, 32)
                     .unwrap();
@@ -2132,7 +2161,7 @@ async fn native_mutation_defaults_gate_start_allow_deny_cancel_and_full_access()
             }
             let audit = task.await.unwrap();
             assert_single_terminal(&audit.event_history);
-            let trace = crate::runtime_client::trace::TraceProjection::new(store.as_ref())
+            let trace = crate::session_view::trace::TraceProjection::new(store.as_ref())
                 .unwrap()
                 .page(None, 32)
                 .unwrap();
@@ -2196,7 +2225,7 @@ async fn native_mutation_defaults_gate_start_allow_deny_cancel_and_full_access()
                     );
                     assert_eq!(
                         tool_runtime.background().all_snapshots(),
-                        [] as [crate::tools::background::BackgroundExecutionSnapshot; 0]
+                        [] as [rustx_transcript::tools::background::BackgroundExecutionSnapshot; 0]
                     );
                 }
             }
@@ -2217,7 +2246,7 @@ async fn native_mutation_defaults_gate_start_allow_deny_cancel_and_full_access()
                 assert!(matches!(
                     tool_messages(&audit)[0].result.status,
                     ToolExecutionStatus::Cancelled {
-                        phase: rustx::tools::types::ToolCancellationPhase::BeforeStart,
+                        phase: rustx_transcript::tools::types::ToolCancellationPhase::BeforeStart,
                         ..
                     }
                 ));
@@ -2310,7 +2339,7 @@ async fn approval_allow_executes_the_exact_prepared_invocation() {
     assert_eq!(
         tool_handle.invocations(),
         vec![ToolInvocation {
-            id: rustx::tools::types::ToolInvocationId::Agent {
+            id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new("call-a")
             },
             tool_id: ToolId::new("tool-alpha"),
@@ -2331,7 +2360,7 @@ async fn approval_allow_executes_the_exact_prepared_invocation() {
         })
         .flat_map(|assistant| assistant.content.iter())
         .filter_map(|block| match block {
-            rustx::message::types::AssistantContentBlock::ToolCall(call) => Some(call),
+            rustx_transcript::message::types::AssistantContentBlock::ToolCall(call) => Some(call),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -2390,7 +2419,7 @@ async fn approval_deny_emits_one_denied_result_without_starting_executor() {
     );
     assert_eq!(
         tool_handle.invocations(),
-        [] as [crate::tools::types::ToolInvocation; 0]
+        [] as [rustx_transcript::tools::types::ToolInvocation; 0]
     );
     assert_eq!(
         result
@@ -2613,7 +2642,7 @@ async fn observer_sees_the_exact_committed_result_and_changes_nothing() {
         })
         .flat_map(|assistant| assistant.content.iter())
         .filter_map(|block| match block {
-            rustx::message::types::AssistantContentBlock::ToolCall(call) => Some(call),
+            rustx_transcript::message::types::AssistantContentBlock::ToolCall(call) => Some(call),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -2691,13 +2720,13 @@ async fn native_read_is_distinguished_from_a_non_native_tool_named_read() {
     let order = Arc::new(Mutex::new(Vec::new()));
     let (tool, _handle) = GatedTool::new(impostor, Arc::clone(&order));
     tool.register(&mut tools);
-    let source = rustx::capabilities::ToolSourceId::Mcp(
+    let source = rustx_declarations::capabilities::source::ToolSourceId::Mcp(
         rustx::runtime::identity::McpServerId::new("mcp-fs"),
     );
     let mut activation = rustx::capabilities::AgentActivation::default();
     activation.profile.tools.sources.insert(
         source,
-        rustx::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
+        rustx_declarations::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
     );
     let env = tempfile::tempdir().unwrap();
     let coordinator = rustx::capabilities::CapabilityCoordinator::new(
@@ -3068,7 +3097,7 @@ async fn a_post_tool_only_certified_extension_produces_deferred_context() {
     );
     assert_eq!(
         result.snapshot_history()[1].context_generation.contributors,
-        vec![rustx::context::ContributorGeneration {
+        vec![rustx_transcript::context::assembly::ContributorGeneration {
             identity: ContextContributorIdentity::CertifiedExtension(
                 CertifiedExtensionIdentity::new("observer.only").expect("identity"),
             ),

@@ -1,8 +1,8 @@
 use crate::compile_error::WorkflowCompileError;
 use crate::definition::{WorkflowDefinition, WorkflowNodeDefinition};
 use crate::nav::{WorkflowBlockStep, WorkflowNodeAddress, block_at};
-pub use rustx_types::display_icon::MAX_DISPLAY_ICON_BYTES;
-use rustx_types::display_icon::valid_iconify_id;
+
+use rustx_declarations::display_icon::valid_iconify_id;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 

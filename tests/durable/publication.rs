@@ -1,58 +1,37 @@
-//! Issue #108 (FND-03) — the durable publication plane's store contract.
-//!
-//! Every regression here builds an **exact committed prefix** of the three
-//! Issue #108 linearization points in a file-backed `SQLite` conversation,
-//! drops the store (the "process died here" boundary), reopens the same
-//! database, and asserts what the durable authority permits and what recovery
-//! classifies:
-//!
-//! ```text
-//! P — ModelRequestCompleted durable        (Event Journal)
-//! U — final frame + terminal marker        (publication plane, one transaction)
-//! C — canonical Assistant durable          (Message Ledger)
-//!
-//! required ordering            P < U < C
-//! durable-store implication    C => U => P
-//! ```
-//!
-//! The crash boundary is a `drop` and the reopen is a
-//! `SqliteConversationStore::open`. There is no sleep, no timer, and no
-//! timing assumption anywhere.
-//!
-//! The Agent-Loop-facing half of the same contract — bounded coalescing, the
-//! fake-clock latency flush, release-after-commit, and the settlement each
-//! control-flow exit reaches — lives in the in-crate scripted suite
-//! `tests/scripted/agent/publication.rs`, because it needs the scripted
-//! model adapter.
+//! Model output is live until a timer persists its prefix. Ordinary completion
+//! commits the provider fact and canonical assistant together. Only interruption
+//! turns a partial response into an aborted assistant.
 
 #![allow(clippy::too_many_lines)]
 
 use chrono::{DateTime, TimeZone, Utc};
-use rustx::context::ContextGeneration;
-use rustx::durable::{
-    CanonicalStore, JournalStore, ObservationStore, ProjectionStore, PublicationStore, RequestStore,
-};
-use rustx::durable::{ConversationStoreError, SqliteConversationStore};
-use rustx::events::types::{RuntimeEvent, RuntimeEventEnvelope};
-use rustx::message::content::TextBlock;
-use rustx::message::types::{
-    AssistantContentBlock, AssistantMessageBlock, ContentBlockIndex, MessageBlock, ToolMessageBlock,
-};
-use rustx::model::catalog::{ModelCapabilities, ModelCompat};
-use rustx::model::{
-    ModelFinishReason, ModelInvocationConfig, ModelProtocol, ModelRequestOwner, RequestIdentity,
-    RequestParams, RequestSnapshot,
-};
-use rustx::publication::{PublicationFrame, PublicationPayload, PublicationStreamStart};
+use rustx_transcript::context::assembly::ContextGeneration;
+
 use rustx::runtime::identity::{
     AttemptId, CapabilityRevision, ConversationId, EventId, MessageId, PublicationStreamId,
     RequestId, ToolCallId, ToolId, TurnId,
 };
-use rustx::runtime::recovery::{RecoveryReport, recover};
-use rustx::runtime::types::RuntimeClock;
-use rustx::tools::types::{ToolCall, ToolCallStart};
-use rustx::tools::types::{ToolExecutionResult, ToolExecutionStatus};
+use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
+use rustx_model::capabilities::{ModelCapabilities, ModelCompat};
+use rustx_session::recovery::inspection::{Attachment, recover};
+use rustx_session::stream::{PublicationFrame, PublicationPayload, PublicationStreamStart};
+use rustx_session::{Session, StoreError};
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
+    AssistantContentBlock, AssistantMessageBlock, ContentBlockIndex, MessageBlock, ToolMessageBlock,
+};
+use rustx_transcript::runtime::types::RuntimeClock;
+use rustx_transcript::tools::types::{ToolCall, ToolCallStart};
+use rustx_transcript::tools::types::{ToolExecutionResult, ToolExecutionStatus};
 use tempfile::TempDir;
+use {
+    rustx::model::RequestSnapshot,
+    rustx_declarations::model::protocol::ModelProtocol,
+    rustx_declarations::model::request_params::RequestParams,
+    rustx_model::invocation_config::ModelInvocationConfig,
+    rustx_model::snapshot::{ModelRequestOwner, RequestIdentity},
+    rustx_transcript::model::finish::ModelFinishReason,
+};
 
 const CONVERSATION: &str = "conv_601cccec-75c7-703d-af18-cdf2cb42a8a1";
 
@@ -87,8 +66,8 @@ impl Durable {
         Self { _dir: dir, path }
     }
 
-    fn open(&self) -> SqliteConversationStore {
-        SqliteConversationStore::open(conversation_id(), &self.path).expect("open durable store")
+    fn open(&self) -> Session {
+        Session::open(conversation_id(), &self.path).expect("open durable store")
     }
 }
 
@@ -118,16 +97,28 @@ fn agent_owner(turn: &str) -> ModelRequestOwner {
     }
 }
 
-fn start_request(store: &SqliteConversationStore, turn: &str) -> RequestId {
+fn start_attempt(store: &Session) {
+    let mut started = envelope(
+        "attempt-start",
+        "1",
+        RuntimeEvent::AttemptStarted {
+            attempt_id: attempt(),
+        },
+    );
+    started.turn_id = None;
+    store.append_fixture_event(started).unwrap();
+}
+
+fn start_request(store: &Session, turn: &str) -> RequestId {
     let head = store.load_head().expect("head");
     let mut snapshot = RequestSnapshot::new(
-        rustx::runtime::types::ApprovalMode::FullAccess,
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
         RequestIdentity {
             attempt_id: attempt(),
             turn: TurnId::new(turn),
             retry_number: 0,
         },
-        rustx::context::resources::LedgerFrontier((head.revision).get()),
+        rustx_model::context::resources::LedgerFrontier((head.revision).get()),
         "the frozen effective system prompt".to_owned(),
         Vec::new(),
         rustx::runtime::RuntimeResourceRevision::new(1),
@@ -145,6 +136,13 @@ fn start_request(store: &SqliteConversationStore, turn: &str) -> RequestId {
     );
     let request_id = snapshot.request_id.clone();
     crate::freeze_request(store, &mut snapshot);
+    store
+        .append_fixture_event(envelope(
+            &format!("turn-{turn}"),
+            turn,
+            RuntimeEvent::TurnStarted,
+        ))
+        .unwrap();
     store
         .commit_model_turn_start(&[], &snapshot, fixed_time())
         .expect("request start");
@@ -165,20 +163,45 @@ fn envelope(event_id: &str, turn: &str, event: RuntimeEvent) -> RuntimeEventEnve
     }
 }
 
-fn commit_provider_outcome(store: &SqliteConversationStore, turn: &str, request_id: &RequestId) {
-    store
-        .append_event(envelope(
-            &format!("request-completed-{turn}"),
-            turn,
-            RuntimeEvent::ModelRequestCompleted {
-                owner: agent_owner(turn),
-                request_id: request_id.clone(),
-                finish_reason: ModelFinishReason::Stop,
-                usage: None,
-                generation: None,
+fn settlement<'a>(
+    start: &'a PublicationStreamStart,
+    frames: &'a [PublicationFrame],
+    message: &'a MessageBlock,
+) -> rustx_session::ModelTurnSettlement<'a> {
+    let turn = start.turn_id.as_str();
+    let tools = matches!(message, MessageBlock::Assistant(a) if a.content.iter().any(|b| matches!(b, AssistantContentBlock::ToolCall(_))));
+    let provider = envelope(
+        &format!("request-completed-{turn}"),
+        turn,
+        RuntimeEvent::ModelRequestCompleted {
+            owner: agent_owner(turn),
+            request_id: start.request_id.clone(),
+            finish_reason: if tools {
+                ModelFinishReason::ToolCalls
+            } else {
+                ModelFinishReason::Stop
             },
-        ))
-        .expect("provider outcome");
+            usage: None,
+            generation: None,
+        },
+    );
+    rustx_session::ModelTurnSettlement {
+        start,
+        frames,
+        assistant: message,
+        canonical: committed_event(&start.message_id, turn),
+        provider,
+        start_tools: &[],
+        batch: rustx_session::work::BatchPolicy::default(),
+        stop_hooks: None,
+    }
+}
+
+fn checkpoint_count(durable: &Durable) -> u64 {
+    rusqlite::Connection::open(&durable.path)
+        .unwrap()
+        .query_row("SELECT count(*) FROM output_chunks", [], |row| row.get(0))
+        .unwrap()
 }
 
 fn stream_start(request_id: &RequestId, turn: &str, _message_id: &str) -> PublicationStreamStart {
@@ -262,9 +285,9 @@ fn tool_message_with_tool(
     tool_id: ToolId,
 ) -> MessageBlock {
     MessageBlock::Tool(ToolMessageBlock {
-        occurrence: rustx::message::types::ToolCallOccurrenceRef::new(
+        occurrence: rustx_transcript::message::types::ToolCallOccurrenceRef::new(
             owner.clone(),
-            rustx::message::types::ContentBlockIndex::new(index),
+            rustx_transcript::message::types::ContentBlockIndex::new(index),
         ),
         id: MessageId::new(message_id),
         tool_call_id: call_id.clone(),
@@ -368,7 +391,7 @@ fn proposal_complete_frame_with(
 }
 
 fn stage_completed_proposal(
-    store: &SqliteConversationStore,
+    store: &Session,
     start: &PublicationStreamStart,
     sequence: u64,
     block_index: ContentBlockIndex,
@@ -377,9 +400,9 @@ fn stage_completed_proposal(
     name: &str,
 ) -> u64 {
     store
-        .stage_publication_frames(
+        .hold_publication_frames(
             start,
-            &[proposal_start_frame_with(
+            vec![proposal_start_frame_with(
                 start,
                 sequence,
                 block_index,
@@ -390,9 +413,9 @@ fn stage_completed_proposal(
         )
         .expect("proposal Started");
     store
-        .stage_publication_frames(
+        .hold_publication_frames(
             start,
-            &[proposal_complete_frame_with(
+            vec![proposal_complete_frame_with(
                 start,
                 sequence + 1,
                 block_index,
@@ -416,30 +439,28 @@ fn committed_event(message_id: &MessageId, turn: &str) -> RuntimeEventEnvelope {
     )
 }
 
-fn recover_reopened(durable: &Durable) -> RecoveryReport {
+fn recover_reopened(durable: &Durable) -> Attachment {
     let store = durable.open();
     recover(&store, &FixedClock).expect("recovery succeeds")
 }
 
-fn prepared_test_stream(
-    store: &SqliteConversationStore,
-    turn: &str,
-) -> (RequestId, PublicationStreamStart) {
+fn prepared_test_stream(store: &Session, turn: &str) -> (RequestId, PublicationStreamStart) {
     let request_id = start_request(store, turn);
     let start = stream_start(&request_id, turn, "ignored");
 
     (request_id, start)
 }
 
-fn event_count(store: &SqliteConversationStore) -> usize {
+fn event_count(store: &Session) -> usize {
     store.read_events(None, 256).expect("events").events.len()
 }
 
 #[test]
 fn canonical_multiple_proposals_execute_and_commit_results() {
-    let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
+    let store = Session::in_memory(conversation_id()).expect("store");
     store.initialize(&[]).expect("initialize");
-    let (request_id, start) = prepared_test_stream(&store, "canonical-multiple");
+    start_attempt(&store);
+    let (_, start) = prepared_test_stream(&store, "canonical-multiple");
     let first = ToolCallId::new("call-multiple-a");
     let second = ToolCallId::new("call-multiple-b");
     let next = stage_completed_proposal(
@@ -460,10 +481,7 @@ fn canonical_multiple_proposals_execute_and_commit_results() {
         ToolId::new("tool-beta"),
         "beta",
     );
-    commit_provider_outcome(&store, "canonical-multiple", &request_id);
-    store
-        .commit_publication_terminal(&start, &[text(next, &start, "done")])
-        .expect("U");
+
     let assistant = assistant_with_tools(
         &start.message_id,
         vec![
@@ -484,15 +502,15 @@ fn canonical_multiple_proposals_execute_and_commit_results() {
         ],
     );
     store
-        .commit_canonical_publication(
-            &start.stream_id,
+        .settle_model_turn(settlement(
+            &start,
+            &[text(next, &start, "done")],
             &assistant,
-            committed_event(&start.message_id, "canonical-multiple"),
-        )
-        .expect("C");
+        ))
+        .expect("commit provider and assistant");
 
     let before_wrong_tool_event = event_count(&store);
-    let rejected = store.append_event(envelope(
+    let rejected = store.append_fixture_event(envelope(
         "multiple-wrong-tool-id",
         "canonical-multiple",
         RuntimeEvent::ToolExecutionStarted {
@@ -501,10 +519,7 @@ fn canonical_multiple_proposals_execute_and_commit_results() {
         },
     ));
     assert!(
-        matches!(
-            rejected,
-            Err(ConversationStoreError::PublicationViolation(_))
-        ),
+        matches!(rejected, Err(StoreError::PublicationViolation(_))),
         "canonical owner accepted a foreign tool ID"
     );
     assert_eq!(event_count(&store), before_wrong_tool_event);
@@ -514,7 +529,7 @@ fn canonical_multiple_proposals_execute_and_commit_results() {
         ("multiple-start-b", second.clone(), ToolId::new("tool-beta")),
     ] {
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 event_id,
                 "canonical-multiple",
                 RuntimeEvent::ToolExecutionStarted {
@@ -565,150 +580,67 @@ fn canonical_multiple_proposals_execute_and_commit_results() {
 }
 
 #[test]
-fn publication_terminal_requires_a_durable_provider_outcome() {
-    let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
-    store.initialize(&[]).expect("initialize");
-    let request_id = start_request(&store, "1");
-    let start = stream_start(&request_id, "1", "msg-1");
-
-    store
-        .stage_publication_frames(&start, &[text(0, &start, "hello")])
-        .expect("stage");
-
-    let terminal = [text(1, &start, " world")];
-    let rejected = store.commit_publication_terminal(&start, &terminal);
-    assert!(
-        matches!(
-            &rejected,
-            Err(ConversationStoreError::PublicationViolation(detail))
-                if detail.contains("no durable provider outcome")
-        ),
-        "U without P must be rejected, got {rejected:?}"
-    );
-
-    commit_provider_outcome(&store, "1", &request_id);
-    store
-        .commit_publication_terminal(&start, &terminal)
-        .expect("U commits once P is durable");
-}
-
-#[test]
-fn publication_terminal_frame_and_marker_commit_together() {
+fn failed_settlement_rolls_back_provider_assistant_and_checkpoint_removal() {
     let durable = Durable::new();
-    {
-        let store = durable.open();
-        store.initialize(&[]).expect("initialize");
-        let request_id = start_request(&store, "1");
-        let start = stream_start(&request_id, "1", "msg-1");
-
-        commit_provider_outcome(&store, "1", &request_id);
-        store
-            .commit_publication_terminal(&start, &[text(0, &start, "tail")])
-            .expect("U");
-        assert!(matches!(
-            store.commit_publication_terminal(&start, &[text(1, &start, "more")]),
-            Err(ConversationStoreError::PublicationViolation(_))
-        ));
-        assert!(matches!(
-            store.stage_publication_frames(&start, &[text(1, &start, "late")]),
-            Err(ConversationStoreError::PublicationViolation(_))
-        ));
-    }
     let store = durable.open();
-    let unsettled = store
-        .load_unsettled_publication_streams()
-        .expect("unsettled streams");
-    assert_eq!(unsettled.len(), 1);
-    assert!(
-        unsettled[0].reached_publication_terminal(),
-        "U is durable after the crash boundary"
-    );
-
-    let empty = Durable::new();
-    let store = empty.open();
-    store.initialize(&[]).expect("initialize");
-    let request_id = start_request(&store, "1");
-    let start = stream_start(&request_id, "1", "msg-1");
-
-    commit_provider_outcome(&store, "1", &request_id);
+    store.initialize(&[]).unwrap();
+    start_attempt(&store);
+    let (_, start) = prepared_test_stream(&store, "rollback");
+    let (_, began) = store
+        .hold_publication_frames(&start, vec![text(0, &start, "part")])
+        .unwrap();
+    assert!(began);
+    assert_eq!(checkpoint_count(&durable), 0);
+    store.persist_held_publication(&start).unwrap();
+    let before = event_count(&store);
+    let answer = assistant(&start.message_id, "partial");
+    let tail = [text(1, &start, "ial")];
+    let mut invalid = settlement(&start, &tail, &answer);
+    invalid.canonical.turn_id = Some(TurnId::new("foreign-turn"));
+    assert!(store.settle_model_turn(invalid).is_err());
+    assert_eq!(event_count(&store), before);
+    assert_eq!(store.load_canonical().unwrap(), []);
+    assert_eq!(checkpoint_count(&durable), 1);
     store
-        .commit_publication_terminal(
-            &start,
-            &[frame(&start, 0, PublicationPayload::TerminalOnly)],
-        )
-        .expect("terminal-only U");
-    assert!(store.load_unsettled_publication_streams().unwrap()[0].reached_publication_terminal());
+        .settle_model_turn(settlement(&start, &tail, &answer))
+        .unwrap();
+    assert_eq!(
+        store.load_canonical().unwrap(),
+        std::slice::from_ref(&answer)
+    );
+    assert_eq!(checkpoint_count(&durable), 0);
+    assert!(
+        store
+            .settle_model_turn(settlement(&start, &tail, &answer))
+            .is_err()
+    );
+    assert_eq!(store.load_canonical().unwrap(), [answer]);
 }
-
 #[test]
-fn canonical_acceptance_requires_the_publication_terminal() {
-    let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
-    store.initialize(&[]).expect("initialize");
-    let request_id = start_request(&store, "1");
-    let start = stream_start(&request_id, "1", "msg-1");
-
-    store
-        .stage_publication_frames(&start, &[text(0, &start, "hello")])
-        .expect("stage");
-    commit_provider_outcome(&store, "1", &request_id);
-
-    let message = assistant(&start.message_id, "hello");
-    let rejected = store.commit_canonical_publication(
-        &start.stream_id,
-        &message,
-        committed_event(&start.message_id, "1"),
-    );
-    assert!(
-        matches!(
-            &rejected,
-            Err(ConversationStoreError::PublicationViolation(detail))
-                if detail.contains("no durable publication terminal")
-        ),
-        "C without U must be rejected, got {rejected:?}"
-    );
-    assert!(
-        store.load_canonical().expect("canonical").is_empty(),
-        "the rejected acceptance wrote no Ledger row"
-    );
-
-    store
-        .commit_publication_terminal(&start, &[text(1, &start, "!")])
-        .expect("U");
-    store
-        .commit_canonical_publication(
-            &start.stream_id,
-            &message,
-            committed_event(&start.message_id, "1"),
-        )
-        .expect("C commits once U is durable");
-    assert_eq!(store.load_canonical().expect("canonical").len(), 1);
-}
-
-#[test]
-fn canonical_acceptance_clears_staging() {
+fn canonical_acceptance_clears_the_checkpoint() {
     let durable = Durable::new();
     {
         let store = durable.open();
         store.initialize(&[]).expect("initialize");
+        start_attempt(&store);
         let request_id = start_request(&store, "1");
         let start = stream_start(&request_id, "1", "msg-1");
 
         for (sequence, chunk) in ["a", "b", "c"].into_iter().enumerate() {
             store
-                .stage_publication_frames(&start, &[text(sequence as u64, &start, chunk)])
-                .expect("stage");
+                .hold_publication_frames(&start, vec![text(sequence as u64, &start, chunk)])
+                .expect("hold output");
         }
-        commit_provider_outcome(&store, "1", &request_id);
+        store.persist_held_publication(&start).unwrap();
+        assert_eq!(checkpoint_count(&durable), 1);
+
         store
-            .commit_publication_terminal(&start, &[text(3, &start, "d")])
-            .expect("U");
-        store
-            .commit_canonical_publication(
-                &start.stream_id,
+            .settle_model_turn(settlement(
+                &start,
+                &[text(3, &start, "d")],
                 &assistant(&start.message_id, "abcd"),
-                committed_event(&start.message_id, "1"),
-            )
-            .expect("C");
+            ))
+            .expect("commit provider and assistant");
         assert!(
             store
                 .load_unsettled_publication_streams()
@@ -720,29 +652,30 @@ fn canonical_acceptance_clears_staging() {
 
     let report = recover_reopened(&durable);
     assert!(
-        report.publication_classes().is_empty(),
+        report.publications.is_empty(),
         "a settled stream is never reclassified"
     );
-    assert_eq!(report.reconciliation().discarded_publications, []);
+    assert_eq!(report.committed.discarded_publications, []);
     let store = durable.open();
     assert_eq!(store.load_canonical().expect("canonical").len(), 1);
 }
 
 #[test]
 fn canonical_proposal_can_execute_and_commit_its_tool_result() {
-    let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
+    let store = Session::in_memory(conversation_id()).expect("store");
     store.initialize(&[]).expect("initialize");
+    start_attempt(&store);
     let request_id = start_request(&store, "1");
     let start = stream_start(&request_id, "1", "msg-1");
     let call_id = ToolCallId::new("call-canonical");
 
     store
-        .stage_publication_frames(&start, &[proposal_start_frame(&start, 0, &call_id)])
+        .hold_publication_frames(&start, vec![proposal_start_frame(&start, 0, &call_id)])
         .expect("proposal");
     store
-        .stage_publication_frames(
+        .hold_publication_frames(
             &start,
-            &[proposal_complete_frame_with(
+            vec![proposal_complete_frame_with(
                 &start,
                 1,
                 ContentBlockIndex::new(0),
@@ -752,21 +685,14 @@ fn canonical_proposal_can_execute_and_commit_its_tool_result() {
             )],
         )
         .expect("complete proposal");
-    commit_provider_outcome(&store, "1", &request_id);
-    store
-        .commit_publication_terminal(&start, &[text(2, &start, "done")])
-        .expect("U");
+
     let assistant = assistant_with_tool(&start.message_id, &call_id);
     store
-        .commit_canonical_publication(
-            &start.stream_id,
-            &assistant,
-            committed_event(&start.message_id, "1"),
-        )
-        .expect("C");
+        .settle_model_turn(settlement(&start, &[text(2, &start, "done")], &assistant))
+        .expect("commit provider and assistant");
 
     store
-        .append_event(envelope(
+        .append_fixture_event(envelope(
             "canonical-tool-start",
             "1",
             RuntimeEvent::ToolExecutionStarted {
@@ -776,7 +702,7 @@ fn canonical_proposal_can_execute_and_commit_its_tool_result() {
         ))
         .expect("tool start");
     store
-        .append_event(envelope(
+        .append_fixture_event(envelope(
             "canonical-tool-completed",
             "1",
             RuntimeEvent::ToolExecutionCompleted {
@@ -819,10 +745,10 @@ fn canonical_proposal_can_execute_and_commit_its_tool_result() {
 
 #[test]
 fn recovery_repairs_a_canonical_proposal_without_audit_aliasing() {
-    let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
+    let store = Session::in_memory(conversation_id()).expect("store");
     store.initialize(&[]).expect("initialize");
     store
-        .append_event(RuntimeEventEnvelope {
+        .append_fixture_event(RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
             event_id: EventId::new("attempt-start-repair"),
@@ -841,12 +767,12 @@ fn recovery_repairs_a_canonical_proposal_without_audit_aliasing() {
     let call_id = ToolCallId::new("call-repair");
 
     store
-        .stage_publication_frames(&start, &[proposal_start_frame(&start, 0, &call_id)])
+        .hold_publication_frames(&start, vec![proposal_start_frame(&start, 0, &call_id)])
         .expect("proposal");
     store
-        .stage_publication_frames(
+        .hold_publication_frames(
             &start,
-            &[proposal_complete_frame_with(
+            vec![proposal_complete_frame_with(
                 &start,
                 1,
                 ContentBlockIndex::new(0),
@@ -856,19 +782,16 @@ fn recovery_repairs_a_canonical_proposal_without_audit_aliasing() {
             )],
         )
         .expect("complete proposal");
-    commit_provider_outcome(&store, "1", &request_id);
+
     store
-        .commit_publication_terminal(&start, &[text(2, &start, "done")])
-        .expect("U");
-    store
-        .commit_canonical_publication(
-            &start.stream_id,
+        .settle_model_turn(settlement(
+            &start,
+            &[text(2, &start, "done")],
             &assistant_with_tool(&start.message_id, &call_id),
-            committed_event(&start.message_id, "1"),
-        )
-        .expect("C");
+        ))
+        .expect("commit provider and assistant");
     store
-        .append_event(envelope(
+        .append_fixture_event(envelope(
             "repair-tool-start",
             "1",
             RuntimeEvent::ToolExecutionStarted {
@@ -879,7 +802,7 @@ fn recovery_repairs_a_canonical_proposal_without_audit_aliasing() {
         .expect("tool start");
 
     let report = recover(&store, &FixedClock).expect("recovery");
-    assert_eq!(report.reconciliation().repaired_tool_results, vec![call_id]);
+    assert_eq!(report.committed.repaired_tool_results, vec![call_id]);
     assert!(store.load_canonical().expect("canonical").iter().any(|message| {
         matches!(message, MessageBlock::Tool(tool) if tool.tool_call_id == ToolCallId::new("call-repair"))
     }));
@@ -887,20 +810,21 @@ fn recovery_repairs_a_canonical_proposal_without_audit_aliasing() {
 
 #[test]
 fn reused_tool_call_id_keeps_publication_ownership_exact() {
-    let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
+    let store = Session::in_memory(conversation_id()).expect("store");
     store.initialize(&[]).expect("initialize");
     let call_id = ToolCallId::new("provider-reused-call");
 
+    start_attempt(&store);
     let first_request = start_request(&store, "1");
     let first = stream_start(&first_request, "1", "msg-1");
 
     store
-        .stage_publication_frames(&first, &[proposal_start_frame(&first, 0, &call_id)])
+        .hold_publication_frames(&first, vec![proposal_start_frame(&first, 0, &call_id)])
         .expect("first proposal");
     store
-        .stage_publication_frames(
+        .hold_publication_frames(
             &first,
-            &[proposal_complete_frame_with(
+            vec![proposal_complete_frame_with(
                 &first,
                 1,
                 ContentBlockIndex::new(0),
@@ -910,24 +834,39 @@ fn reused_tool_call_id_keeps_publication_ownership_exact() {
             )],
         )
         .expect("first complete proposal");
-    commit_provider_outcome(&store, "1", &first_request);
-    store
-        .commit_publication_terminal(&first, &[text(2, &first, "first")])
-        .expect("first U");
+
     store
         .abort_publication(&first, fixed_time())
         .expect("abort first publication");
+    store
+        .append_fixture_event(envelope(
+            "provider-finished",
+            "1",
+            RuntimeEvent::ModelRequestCompleted {
+                owner: agent_owner("1"),
+                request_id: first_request,
+                finish_reason: ModelFinishReason::ToolCalls,
+                usage: None,
+                generation: None,
+            },
+        ))
+        .unwrap();
 
     let second_request = start_request(&store, "2");
     let second = stream_start(&second_request, "2", "msg-2");
+    assert!(
+        store
+            .hold_publication_frames(&first, vec![text(0, &first, "late")])
+            .is_err()
+    );
 
     store
-        .stage_publication_frames(&second, &[proposal_start_frame(&second, 0, &call_id)])
+        .hold_publication_frames(&second, vec![proposal_start_frame(&second, 0, &call_id)])
         .expect("same provider call id has a distinct owner");
     store
-        .stage_publication_frames(
+        .hold_publication_frames(
             &second,
-            &[proposal_complete_frame_with(
+            vec![proposal_complete_frame_with(
                 &second,
                 1,
                 ContentBlockIndex::new(0),
@@ -937,20 +876,17 @@ fn reused_tool_call_id_keeps_publication_ownership_exact() {
             )],
         )
         .expect("second complete proposal");
-    commit_provider_outcome(&store, "2", &second_request);
+
     store
-        .commit_publication_terminal(&second, &[text(2, &second, "second")])
-        .expect("second U");
-    store
-        .commit_canonical_publication(
-            &second.stream_id,
+        .settle_model_turn(settlement(
+            &second,
+            &[text(2, &second, "second")],
             &assistant_with_tool(&second.message_id, &call_id),
-            committed_event(&second.message_id, "2"),
-        )
+        ))
         .expect("second C");
 
     store
-        .append_event(envelope(
+        .append_fixture_event(envelope(
             "reused-call-second-start",
             "2",
             RuntimeEvent::ToolExecutionStarted {
@@ -959,7 +895,7 @@ fn reused_tool_call_id_keeps_publication_ownership_exact() {
             },
         ))
         .expect("the accepted second proposal resolves exactly");
-    let rejected = store.append_event(envelope(
+    let rejected = store.append_fixture_event(envelope(
         "reused-call-first-start",
         "1",
         RuntimeEvent::ToolExecutionStarted {
@@ -968,7 +904,7 @@ fn reused_tool_call_id_keeps_publication_ownership_exact() {
         },
     ));
     assert!(
-        matches!(rejected, Err(ConversationStoreError::PublicationViolation(ref detail)) if detail.contains("has no canonical Assistant owner")),
+        matches!(rejected, Err(StoreError::PublicationViolation(ref detail)) if detail.contains("has no canonical Assistant owner")),
         "the audited first owner must remain forbidden: {rejected:?}"
     );
 }
@@ -981,14 +917,16 @@ fn cold_reopen_classifies_the_old_stream_from_its_frozen_request() {
     {
         let store = durable.open();
         store.initialize(&[]).expect("initialize");
+        start_attempt(&store);
         old_request = start_request(&store, "1");
         let start = stream_start(&old_request, "1", "msg-1");
         old_stream = start.stream_id.clone();
 
         store
-            .stage_publication_frames(&start, &[text(0, &start, "old generation")])
-            .expect("stage");
-        commit_provider_outcome(&store, "1", &old_request);
+            .hold_publication_frames(&start, vec![text(0, &start, "old generation")])
+            .expect("hold output");
+
+        store.persist_held_publication(&start).unwrap();
     }
 
     let store = durable.open();
@@ -996,286 +934,188 @@ fn cold_reopen_classifies_the_old_stream_from_its_frozen_request() {
         .load_unsettled_publication_streams()
         .expect("unsettled");
     assert_eq!(unsettled.len(), 1);
-    assert_eq!(unsettled[0].start.request_id, old_request);
-    assert_eq!(unsettled[0].start.turn_id, TurnId::new("1"));
-    assert!(!unsettled[0].reached_publication_terminal());
+    assert_eq!(unsettled[0].request_id, old_request);
+    assert_eq!(unsettled[0].turn_id, TurnId::new("1"));
     drop(store);
 
     let report = recover_reopened(&durable);
-    assert_eq!(report.publication_classes()[0].request_id, old_request);
-    assert_eq!(
-        report.reconciliation().discarded_publications,
-        vec![old_stream]
-    );
+    assert_eq!(report.publications[0].request_id, old_request);
+    assert_eq!(report.committed.discarded_publications, vec![old_stream]);
 
     let store = durable.open();
-    let new_request = start_request(&store, "2");
-    assert_ne!(new_request, old_request);
-    let new_start = stream_start(&new_request, "2", "msg-2");
-
-    commit_provider_outcome(&store, "2", &new_request);
-    store
-        .commit_publication_terminal(&new_start, &[text(0, &new_start, "new")])
-        .expect("U");
-    store
-        .commit_canonical_publication(
-            &new_start.stream_id,
-            &assistant(&new_start.message_id, "new"),
-            committed_event(&new_start.message_id, "2"),
-        )
-        .expect("C");
     assert_eq!(store.load_unsettled_publication_streams().unwrap(), []);
-    let history = store.load_canonical().expect("canonical");
+    let history = store.load_canonical().unwrap();
+    assert!(matches!(history.as_slice(),[MessageBlock::Assistant(old)] if old.aborted));
+    let stale = &report.publications[0];
     assert!(
-        matches!(history.as_slice(), [MessageBlock::Assistant(old), MessageBlock::Assistant(new)]
-        if old.aborted && !new.aborted && new.id == new_start.message_id)
+        store
+            .hold_publication_frames(stale, vec![text(1, stale, "late")])
+            .is_err()
     );
+    assert_eq!(store.load_canonical().unwrap(), history);
+    drop(store);
+    assert_eq!(recover_reopened(&durable).publications, []);
 }
 
 #[test]
 fn a_publication_stream_is_pinned_to_its_opening_generation() {
-    let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
+    let store = Session::in_memory(conversation_id()).expect("store");
     store.initialize(&[]).expect("initialize");
+    start_attempt(&store);
     let first = start_request(&store, "1");
     let start = stream_start(&first, "1", "msg-1");
 
     assert_eq!(
         store.load_unsettled_publication_streams().unwrap(),
-        [] as [rustx::publication::PublicationStreamRecord; 0]
+        [] as [rustx_session::stream::PublicationStreamStart; 0]
     );
     store
-        .stage_publication_frames(&start, &[text(0, &start, "opened")])
+        .hold_publication_frames(&start, vec![text(0, &start, "opened")])
         .unwrap();
 
-    let second = start_request(&store, "2");
+    let second = RequestId::new("different-request");
     let mut spliced = start.clone();
     spliced.request_id = second;
-    let rejected = store.stage_publication_frames(&spliced, &[text(1, &start, "spliced")]);
+    let rejected = store.hold_publication_frames(&spliced, vec![text(1, &start, "spliced")]);
     assert!(
-        matches!(
-            &rejected,
-            Err(ConversationStoreError::PublicationViolation(detail))
-                if detail.contains("exact Request Snapshot generation")
-        ),
+        matches!(&rejected, Err(StoreError::PublicationViolation(_))),
         "a newer generation must never splice into an in-flight stream, got {rejected:?}"
     );
 
     let mut foreign = text(1, &start, "x");
     foreign.message_id = MessageId::new("msg-other");
     assert!(matches!(
-        store.stage_publication_frames(&start, &[foreign]),
-        Err(ConversationStoreError::PublicationViolation(_))
+        store.hold_publication_frames(&start, vec![foreign]),
+        Err(StoreError::PublicationViolation(_))
     ));
 
     assert!(
         matches!(
-            store.stage_publication_frames(&start, &[text(7, &start, "x")]),
-            Err(ConversationStoreError::PublicationViolation(_))
+            store.hold_publication_frames(&start, vec![text(7, &start, "x")]),
+            Err(StoreError::PublicationViolation(_))
         ),
         "publication frame ordering is deterministic and gapless"
     );
-    store
-        .stage_publication_frames(&start, &[text(1, &start, "x")])
+    let (output, began) = store
+        .hold_publication_frames(&start, vec![text(1, &start, "x")])
         .expect("the next contiguous sequence is accepted");
+    assert!(!began);
+    assert_eq!(
+        read_content_bytes(
+            &store,
+            &output.head(output.revision(), 1, 256).unwrap().rows[0].content[0]
+        ),
+        b"openedx"
+    );
+}
+
+#[test]
+fn stale_interruption_cannot_consume_a_checkpoint_for_the_same_stream() {
+    let durable = Durable::new();
+    let start = {
+        let store = durable.open();
+        store.initialize(&[]).unwrap();
+        start_attempt(&store);
+        let (_, start) = prepared_test_stream(&store, "interrupted");
+        store
+            .hold_publication_frames(&start, vec![text(0, &start, "current")])
+            .unwrap();
+        store.persist_held_publication(&start).unwrap();
+        start
+    };
+    let reopened = durable.open();
+    let mut stale = start.clone();
+    stale.request_id = RequestId::new("obsolete");
+    let before = event_count(&reopened);
+    assert!(reopened.abort_publication(&stale, fixed_time()).is_err());
+    assert_eq!(event_count(&reopened), before);
+    assert_eq!(reopened.load_canonical().unwrap(), []);
+    assert_eq!(checkpoint_count(&durable), 1);
+    let aborted = reopened
+        .abort_publication(&start, fixed_time())
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(aborted.message,MessageBlock::Assistant(a) if a.aborted && a.id == start.message_id)
+    );
+    assert_eq!(checkpoint_count(&durable), 0);
 }
 
 #[test]
 fn publication_generation_rejections_are_side_effect_free() {
-    let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
-    store.initialize(&[]).expect("initialize");
-    let request_id = start_request(&store, "1");
-    let valid = stream_start(&request_id, "1", "msg-1");
-    let foreign_request_id = start_request(&store, "2");
-    let before_head = store.load_head().expect("head");
-    let before_events = store.read_events(None, 256).expect("events").events.len();
-
-    let missing = stream_start(&RequestId::new("request-missing"), "1", "msg-1");
-    assert!(matches!(
-        store.stage_publication_frames(&missing, &[text(0, &missing, "invalid")]),
-        Err(ConversationStoreError::InvalidReference(_))
-    ));
-    let mut foreign_request = valid.clone();
-    foreign_request.request_id = foreign_request_id;
-    assert!(matches!(
-        store.stage_publication_frames(&foreign_request, &[text(0, &foreign_request, "invalid")]),
-        Err(ConversationStoreError::PublicationViolation(_))
-    ));
-    let mut foreign_attempt = valid.clone();
-    foreign_attempt.attempt_id = AttemptId::new("foreign-attempt");
-    assert!(matches!(
-        store.stage_publication_frames(&foreign_attempt, &[text(0, &foreign_attempt, "invalid")]),
-        Err(ConversationStoreError::PublicationViolation(_))
-    ));
-    let mut foreign_turn = valid.clone();
-    foreign_turn.turn_id = TurnId::new("foreign-turn");
-    assert!(matches!(
-        store.stage_publication_frames(&foreign_turn, &[text(0, &foreign_turn, "invalid")]),
-        Err(ConversationStoreError::PublicationViolation(_))
-    ));
-    assert_eq!(store.load_head().expect("head"), before_head);
-    assert_eq!(
-        store.read_events(None, 256).expect("events").events.len(),
-        before_events
-    );
-    assert_eq!(
-        store.load_unsettled_publication_streams().expect("streams"),
-        [] as [rustx::publication::PublicationStreamRecord; 0]
-    );
-
-    let provider_before = store.read_events(None, 256).expect("events").events.len();
-    let mut foreign_provider_attempt = envelope(
-        "foreign-provider-attempt",
-        "1",
-        RuntimeEvent::ModelRequestCompleted {
-            owner: agent_owner("1"),
-            request_id: request_id.clone(),
-            finish_reason: ModelFinishReason::Stop,
-            usage: None,
-            generation: None,
-        },
-    );
-    foreign_provider_attempt.attempt_id = Some(AttemptId::new("foreign-attempt"));
-    assert!(matches!(
-        store.append_event(foreign_provider_attempt),
-        Err(ConversationStoreError::InvalidReference(_))
-    ));
-    let mut foreign_provider_turn = envelope(
-        "foreign-provider-turn",
-        "1",
-        RuntimeEvent::ModelRequestCompleted {
-            owner: agent_owner("1"),
-            request_id: request_id.clone(),
-            finish_reason: ModelFinishReason::Stop,
-            usage: None,
-            generation: None,
-        },
-    );
-    foreign_provider_turn.turn_id = Some(TurnId::new("foreign-turn"));
-    assert!(matches!(
-        store.append_event(foreign_provider_turn),
-        Err(ConversationStoreError::InvalidReference(_))
-    ));
-    assert_eq!(
-        store.read_events(None, 256).expect("events").events.len(),
-        provider_before
-    );
-    commit_provider_outcome(&store, "1", &request_id);
-    let after_provider = store.read_events(None, 256).expect("events").events.len();
-    let duplicate = store.append_event(envelope(
-        "duplicate-provider-outcome",
-        "1",
-        RuntimeEvent::ModelRequestCompleted {
-            owner: agent_owner("1"),
-            request_id: request_id.clone(),
-            finish_reason: ModelFinishReason::Stop,
-            usage: None,
-            generation: None,
-        },
-    ));
-    assert!(matches!(
-        duplicate,
-        Err(ConversationStoreError::TerminalViolation(_))
-    ));
-    let contradictory = store.append_event(envelope(
-        "contradictory-provider-outcome",
-        "1",
-        RuntimeEvent::ModelRequestFailed {
-            owner: agent_owner("1"),
-            request_id: request_id.clone(),
-            error: rustx::model::ModelError {
-                kind: rustx::model::ModelErrorKind::ProviderError,
-                message: "contradictory".to_owned(),
-                retry_disposition: rustx::model::error::ModelRetryDisposition::Never,
-                retry_after_ms: None,
-                provider_code: None,
-                context_overflow: None,
-                malformed_tool_proposal: None,
-                timeout_phase: None,
-                generation: None,
-            },
-            usage: None,
-            generation: None,
-        },
-    ));
-    assert!(matches!(
-        contradictory,
-        Err(ConversationStoreError::TerminalViolation(_))
-    ));
-    assert_eq!(
-        store.read_events(None, 256).expect("events").events.len(),
-        after_provider
-    );
+    let durable = Durable::new();
+    let store = durable.open();
+    store.initialize(&[]).unwrap();
+    start_attempt(&store);
+    let (_, start) = prepared_test_stream(&store, "exact");
+    let before = event_count(&store);
+    let answer = assistant(&start.message_id, "body");
+    let frames = [text(0, &start, "body")];
+    for field in 0..5 {
+        let mut foreign = start.clone();
+        match field {
+            0 => foreign.request_id = RequestId::new("foreign"),
+            1 => foreign.attempt_id = AttemptId::new("foreign"),
+            2 => foreign.turn_id = TurnId::new("foreign"),
+            3 => foreign.message_id = MessageId::new("foreign"),
+            _ => foreign.stream_id = PublicationStreamId::new("foreign"),
+        }
+        let forged = [text(0, &foreign, "foreign")];
+        assert!(
+            store
+                .hold_publication_frames(&foreign, forged.to_vec())
+                .is_err(),
+            "foreign field {field}"
+        );
+        assert_eq!(checkpoint_count(&durable), 0);
+        let invalid = settlement(&foreign, &forged, &answer);
+        assert!(
+            store.settle_model_turn(invalid).is_err(),
+            "foreign field {field}"
+        );
+        assert_eq!(event_count(&store), before);
+        assert_eq!(store.load_canonical().unwrap(), []);
+    }
+    for field in 0..5 {
+        let mut invalid = settlement(&start, &frames, &answer);
+        match field {
+            0 => invalid.provider.attempt_id = Some(AttemptId::new("foreign")),
+            1 => invalid.provider.turn_id = Some(TurnId::new("foreign")),
+            2 => invalid.canonical.attempt_id = Some(AttemptId::new("foreign")),
+            3 => invalid.canonical.turn_id = Some(TurnId::new("foreign")),
+            _ => invalid.canonical = committed_event(&MessageId::new("foreign"), "exact"),
+        }
+        assert!(store.settle_model_turn(invalid).is_err());
+        assert_eq!(event_count(&store), before);
+    }
     store
-        .commit_publication_terminal(&valid, &[text(0, &valid, "answer")])
-        .expect("U");
-
-    let exact_assistant = assistant(&valid.message_id, "answer");
-    let c_head = store.load_head().expect("head");
-    let c_events = store.read_events(None, 256).expect("events").events.len();
-    let mut foreign_c_attempt = committed_event(&valid.message_id, "1");
-    foreign_c_attempt.attempt_id = Some(AttemptId::new("foreign-attempt"));
-    assert!(matches!(
-        store.commit_canonical_publication(&valid.stream_id, &exact_assistant, foreign_c_attempt),
-        Err(ConversationStoreError::PublicationViolation(_))
-    ));
-    let mut foreign_c_turn = committed_event(&valid.message_id, "1");
-    foreign_c_turn.turn_id = Some(TurnId::new("foreign-turn"));
-    assert!(matches!(
-        store.commit_canonical_publication(&valid.stream_id, &exact_assistant, foreign_c_turn),
-        Err(ConversationStoreError::PublicationViolation(_))
-    ));
-    let foreign_message_id = MessageId::new("foreign-message");
-    assert!(matches!(
-        store.commit_canonical_publication(
-            &valid.stream_id,
-            &assistant(&foreign_message_id, "foreign"),
-            committed_event(&foreign_message_id, "1"),
-        ),
-        Err(ConversationStoreError::PublicationViolation(_))
-    ));
-    assert_eq!(store.load_head().expect("head"), c_head);
-    assert_eq!(
-        store.read_events(None, 256).expect("events").events.len(),
-        c_events
-    );
-    assert_eq!(
-        store.load_canonical().expect("canonical"),
-        [] as [rustx::message::MessageBlock; 0]
-    );
-    store
-        .commit_canonical_publication(
-            &valid.stream_id,
-            &exact_assistant,
-            committed_event(&valid.message_id, "1"),
-        )
-        .expect("exact P -> U -> C generation");
-    assert_eq!(store.load_canonical().expect("canonical").len(), 1);
+        .settle_model_turn(settlement(&start, &frames, &answer))
+        .unwrap();
+    assert_eq!(store.load_canonical().unwrap(), [answer]);
 }
-
 #[test]
 fn the_event_journal_does_not_grow_per_streamed_increment() {
     fn journal_rows(frame_count: u64) -> usize {
-        let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
+        let store = Session::in_memory(conversation_id()).expect("store");
         store.initialize(&[]).expect("initialize");
+        start_attempt(&store);
+        let initial = event_count(&store);
         let request_id = start_request(&store, "1");
         let start = stream_start(&request_id, "1", "msg-1");
 
         for sequence in 0..frame_count {
             store
-                .stage_publication_frames(&start, &[text(sequence, &start, "token ")])
-                .expect("stage");
+                .hold_publication_frames(&start, vec![text(sequence, &start, "token ")])
+                .expect("hold output");
         }
-        commit_provider_outcome(&store, "1", &request_id);
+
         store
-            .commit_publication_terminal(&start, &[text(frame_count, &start, "!")])
-            .expect("U");
-        store
-            .commit_canonical_publication(
-                &start.stream_id,
+            .settle_model_turn(settlement(
+                &start,
+                &[text(frame_count, &start, "!")],
                 &assistant(&start.message_id, "body"),
-                committed_event(&start.message_id, "1"),
-            )
-            .expect("C");
+            ))
+            .expect("commit provider and assistant");
         let mut rows = 0;
         let mut cursor = None;
         loop {
@@ -1286,7 +1126,7 @@ fn the_event_journal_does_not_grow_per_streamed_increment() {
             rows += page.events.len();
             cursor = page.next_sequence;
         }
-        rows
+        rows - initial
     }
 
     let quiet = journal_rows(0);
@@ -1296,65 +1136,19 @@ fn the_event_journal_does_not_grow_per_streamed_increment() {
         "500 released increments cost zero additional Event Journal rows"
     );
     assert_eq!(
-        quiet, 3,
-        "one turn journals exactly ModelRequestStarted, ModelRequestCompleted, and AssistantMessageCommitted"
+        quiet, 6,
+        "one completed turn journals turn start, request, provider, assistant, turn end and attempt end"
     );
-}
-
-#[test]
-fn a_provider_outcome_names_one_started_request_exactly_once() {
-    let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
-    store.initialize(&[]).expect("initialize");
-    let request_id = start_request(&store, "1");
-
-    let before_events = event_count(&store);
-    let unknown = store.append_event(envelope(
-        "unknown-request",
-        "1",
-        RuntimeEvent::ModelRequestCompleted {
-            owner: agent_owner("1"),
-            request_id: RequestId::new("request-never-started"),
-            finish_reason: ModelFinishReason::Stop,
-            usage: None,
-            generation: None,
-        },
-    ));
-    assert!(
-        matches!(
-            &unknown,
-            Err(ConversationStoreError::InvalidReference(detail))
-                if detail.contains("never started")
-        ),
-        "P must name an actually started request, got {unknown:?}"
-    );
-
-    assert_eq!(event_count(&store), before_events);
-
-    commit_provider_outcome(&store, "1", &request_id);
-    assert!(matches!(
-        store.append_event(envelope(
-            "duplicate-outcome",
-            "1",
-            RuntimeEvent::ModelRequestCompleted {
-                owner: agent_owner("1"),
-                request_id,
-                finish_reason: ModelFinishReason::Stop,
-                usage: None,
-                generation: None,
-            },
-        )),
-        Err(ConversationStoreError::TerminalViolation(_))
-    ));
 }
 
 // Issue #467 byte-observation contracts. Real file-backed SQLite and reopen
-// are the boundary; staging/C/audit transactions are the linearization points.
+// are the boundary; prefix checkpoints and assistant acceptance are separate transactions.
 fn live_content_source(
     start: &PublicationStreamStart,
     block: u32,
-) -> rustx::observation::content::ContentSource {
-    rustx::observation::content::ContentSource::LivePublicationPrefix {
-        component: rustx::observation::content::PublicationContentComponent::Payload,
+) -> rustx_observation::content::ContentSource {
+    rustx_observation::content::ContentSource::LivePublicationPrefix {
+        component: rustx_observation::content::PublicationContentComponent::Payload,
         stream_id: start.stream_id.clone(),
         message_id: start.message_id.clone(),
         attempt_id: start.attempt_id.clone(),
@@ -1364,8 +1158,8 @@ fn live_content_source(
     }
 }
 fn read_content_bytes(
-    store: &SqliteConversationStore,
-    reference: &rustx::observation::content::ContentRef,
+    store: &Session,
+    reference: &rustx_observation::content::ContentRef,
 ) -> Vec<u8> {
     use base64::Engine;
     let mut offset = 0;
@@ -1391,7 +1185,7 @@ fn read_content_bytes(
 }
 #[test]
 fn t08_large_canonical_content_exact_byte_chunks_survive_restart() {
-    use rustx::observation::content::{ContentRepresentation as Rep, ContentSource};
+    use rustx_observation::content::{ContentRepresentation as Rep, ContentSource};
     let durable = Durable::new();
     let original = format!("a{}", "水🙂".repeat(600_000));
     let message_id = MessageId::new("large-canonical");
@@ -1405,8 +1199,8 @@ fn t08_large_canonical_content_exact_byte_chunks_survive_restart() {
     let reference = store
         .content_descriptor(
             &ContentSource::CanonicalMessageBlock {
-                component: rustx::observation::content::CanonicalContentComponent::Payload,
-                locator: rustx::observation::content::CanonicalContentLocator::ByMessageId {
+                component: rustx_observation::content::CanonicalContentComponent::Payload,
+                locator: rustx_observation::content::CanonicalContentLocator::ByMessageId {
                     message_id,
                 },
                 block_index: ContentBlockIndex::new(0),
@@ -1432,14 +1226,15 @@ fn t08_large_canonical_content_exact_byte_chunks_survive_restart() {
 }
 #[test]
 fn t09_t12_t19_committed_live_prefix_fixed_identity_and_frontier() {
-    use rustx::observation::content::ContentRepresentation as Rep;
+    use rustx_observation::content::ContentRepresentation as Rep;
     let durable = Durable::new();
     let (start, reference) = {
         let store = durable.open();
         store.initialize(&[]).unwrap();
+        start_attempt(&store);
         let (_, start) = prepared_test_stream(&store, "1");
         store
-            .stage_publication_frames(&start, &[text(0, &start, "α")])
+            .hold_publication_frames(&start, vec![text(0, &start, "α")])
             .unwrap();
         let reference = store
             .content_descriptor(&live_content_source(&start, 0), Rep::Utf8Text)
@@ -1447,7 +1242,7 @@ fn t09_t12_t19_committed_live_prefix_fixed_identity_and_frontier() {
             .unwrap();
         assert!(
             store
-                .stage_publication_frames(&start, &[text(2, &start, "secret")])
+                .hold_publication_frames(&start, vec![text(2, &start, "secret")])
                 .is_err()
         );
         assert_eq!(
@@ -1457,26 +1252,16 @@ fn t09_t12_t19_committed_live_prefix_fixed_identity_and_frontier() {
                 .unwrap(),
             reference
         );
-        let raw_db = rusqlite::Connection::open(&durable.path).unwrap();
-        raw_db.execute_batch("CREATE TRIGGER fail_frame BEFORE INSERT ON document_revisions WHEN NEW.kind='live' AND NEW.form='delta' BEGIN SELECT RAISE(ABORT,'staging failure'); END;").unwrap();
-        assert!(
-            store
-                .stage_publication_frames(&start, &[text(1, &start, "hidden")])
-                .is_err()
-        );
-        assert_eq!(
-            store
-                .content_descriptor(&live_content_source(&start, 0), Rep::Utf8Text)
-                .unwrap()
-                .unwrap(),
-            reference
-        );
-        assert_eq!(read_content_bytes(&store, &reference), "α".as_bytes());
-        raw_db.execute_batch("DROP TRIGGER fail_frame;").unwrap();
+
+        store.persist_held_publication(&start).unwrap();
+        assert_eq!(checkpoint_count(&durable), 1);
         store
-            .stage_publication_frames(&start, &[text(1, &start, "🙂")])
+            .hold_publication_frames(&start, vec![text(1, &start, "🙂")])
             .unwrap();
         assert_eq!(read_content_bytes(&store, &reference), "α".as_bytes());
+
+        store.persist_held_publication(&start).unwrap();
+        assert_eq!(checkpoint_count(&durable), 2);
         (start, reference)
     };
     let store = durable.open();
@@ -1497,7 +1282,7 @@ fn t09_t12_t19_committed_live_prefix_fixed_identity_and_frontier() {
                     ConversationId::new("conv_601cccec-75c7-703d-af18-cdf2cb42a8a3");
             }
             _ => {
-                if let rustx::observation::content::ContentSource::LivePublicationPrefix {
+                if let rustx_observation::content::ContentSource::LivePublicationPrefix {
                     attempt_id,
                     ..
                 } = &mut forged.source
@@ -1524,21 +1309,22 @@ fn t09_t12_t19_committed_live_prefix_fixed_identity_and_frontier() {
 }
 #[test]
 fn t19_raw_tool_json_retains_original_bytes_after_canonical_commit() {
-    use rustx::observation::content::{ContentRepresentation as Rep, ContentSource};
+    use rustx_observation::content::{ContentRepresentation as Rep, ContentSource};
     let durable = Durable::new();
     let raw = "{ \n}\t";
     let (message_id, live) = {
         let store = durable.open();
         store.initialize(&[]).unwrap();
-        let (request, start) = prepared_test_stream(&store, "1");
+        start_attempt(&store);
+        let (_, start) = prepared_test_stream(&store, "1");
         let call = ToolCallId::new("raw-call");
         store
-            .stage_publication_frames(&start, &[proposal_start_frame(&start, 0, &call)])
+            .hold_publication_frames(&start, vec![proposal_start_frame(&start, 0, &call)])
             .unwrap();
         store
-            .stage_publication_frames(
+            .hold_publication_frames(
                 &start,
-                &[proposal_arguments_frame(
+                vec![proposal_arguments_frame(
                     &start,
                     1,
                     ContentBlockIndex::new(0),
@@ -1547,15 +1333,17 @@ fn t19_raw_tool_json_retains_original_bytes_after_canonical_commit() {
                 )],
             )
             .unwrap();
+        store.persist_held_publication(&start).unwrap();
+        assert_eq!(checkpoint_count(&durable), 1);
         let live = store
             .content_descriptor(&live_content_source(&start, 0), Rep::RawJsonUtf8)
             .unwrap()
             .unwrap();
         assert_eq!(read_content_bytes(&store, &live), raw.as_bytes());
         store
-            .stage_publication_frames(
+            .hold_publication_frames(
                 &start,
-                &[proposal_complete_frame_with(
+                vec![proposal_complete_frame_with(
                     &start,
                     2,
                     ContentBlockIndex::new(0),
@@ -1565,28 +1353,22 @@ fn t19_raw_tool_json_retains_original_bytes_after_canonical_commit() {
                 )],
             )
             .unwrap();
-        commit_provider_outcome(&store, "1", &request);
-        store
-            .commit_publication_terminal(
-                &start,
-                &[frame(&start, 3, PublicationPayload::TerminalOnly)],
-            )
-            .unwrap();
+
         let message = assistant_with_tool(&start.message_id, &call);
         store
-            .commit_canonical_publication(
-                &start.stream_id,
+            .settle_model_turn(settlement(
+                &start,
+                &[frame(&start, 3, PublicationPayload::TerminalOnly)],
                 &message,
-                committed_event(&start.message_id, "1"),
-            )
+            ))
             .unwrap();
         (start.message_id, live)
     };
     let store = durable.open();
     assert!(store.content_read(&live, 0, 1).is_err());
     let source = ContentSource::CanonicalMessageBlock {
-        component: rustx::observation::content::CanonicalContentComponent::Payload,
-        locator: rustx::observation::content::CanonicalContentLocator::ByMessageId { message_id },
+        component: rustx_observation::content::CanonicalContentComponent::Payload,
+        locator: rustx_observation::content::CanonicalContentLocator::ByMessageId { message_id },
         block_index: ContentBlockIndex::new(0),
     };
     let raw_ref = store
@@ -1610,16 +1392,17 @@ fn t19_raw_tool_json_retains_original_bytes_after_canonical_commit() {
 
 #[test]
 fn t19_parsed_only_tool_value_never_invents_canonical_raw_json() {
-    use rustx::observation::content::{ContentRepresentation as Rep, ContentSource};
+    use rustx_observation::content::{ContentRepresentation as Rep, ContentSource};
     let durable = Durable::new();
     let store = durable.open();
     store.initialize(&[]).unwrap();
-    let (request, start) = prepared_test_stream(&store, "1");
+    start_attempt(&store);
+    let (_, start) = prepared_test_stream(&store, "1");
     let call = ToolCallId::new("parsed-only-call");
     store
-        .stage_publication_frames(
+        .hold_publication_frames(
             &start,
-            &[
+            vec![
                 proposal_start_frame(&start, 0, &call),
                 proposal_complete_frame_with(
                     &start,
@@ -1640,23 +1423,17 @@ fn t19_parsed_only_tool_value_never_invents_canonical_raw_json() {
         provisional.readable_end, 0,
         "an opened raw stream has a real empty provisional prefix"
     );
-    commit_provider_outcome(&store, "1", &request);
+
     store
-        .commit_publication_terminal(
+        .settle_model_turn(settlement(
             &start,
             &[frame(&start, 2, PublicationPayload::TerminalOnly)],
-        )
-        .unwrap();
-    store
-        .commit_canonical_publication(
-            &start.stream_id,
             &assistant_with_tool(&start.message_id, &call),
-            committed_event(&start.message_id, "1"),
-        )
+        ))
         .unwrap();
     let source = ContentSource::CanonicalMessageBlock {
-        component: rustx::observation::content::CanonicalContentComponent::Payload,
-        locator: rustx::observation::content::CanonicalContentLocator::ByMessageId {
+        component: rustx_observation::content::CanonicalContentComponent::Payload,
+        locator: rustx_observation::content::CanonicalContentLocator::ByMessageId {
             message_id: start.message_id,
         },
         block_index: ContentBlockIndex::new(0),
@@ -1678,10 +1455,12 @@ fn t19_parsed_only_tool_value_never_invents_canonical_raw_json() {
 
 #[test]
 fn t08_t09_t19_lineage_keeps_original_raw_bytes_after_parent_removal() {
-    use rustx::durable::LineageSeed;
-    use rustx::message::types::{InboundKind, UserContentBlock, UserMessageBlock, UserSource};
-    use rustx::observation::content::{
+    use rustx_observation::content::{
         CanonicalContentComponent as Component, ContentRepresentation as Rep, ContentSource,
+    };
+    use rustx_session::LineageSeed;
+    use rustx_transcript::message::types::{
+        InboundKind, UserContentBlock, UserMessageBlock, UserSource,
     };
     let parent = Durable::new();
     let original = "λ🙂".repeat(350_000);
@@ -1691,7 +1470,8 @@ fn t08_t09_t19_lineage_keeps_original_raw_bytes_after_parent_removal() {
     );
     let store = parent.open();
     store.initialize(&[]).unwrap();
-    let (request, start) = prepared_test_stream(&store, "1");
+    start_attempt(&store);
+    let (_, start) = prepared_test_stream(&store, "1");
     let call = ToolCall {
         id: ToolCallId::new("lineage-raw-call"),
         tool_id: ToolId::new("tool-alpha"),
@@ -1700,9 +1480,9 @@ fn t08_t09_t19_lineage_keeps_original_raw_bytes_after_parent_removal() {
         arguments_error: None,
     };
     store
-        .stage_publication_frames(
+        .hold_publication_frames(
             &start,
-            &[
+            vec![
                 proposal_start_frame(&start, 0, &call.id),
                 proposal_arguments_frame(&start, 1, ContentBlockIndex::new(0), &call.id, &raw),
                 frame(
@@ -1716,23 +1496,17 @@ fn t08_t09_t19_lineage_keeps_original_raw_bytes_after_parent_removal() {
             ],
         )
         .unwrap();
-    commit_provider_outcome(&store, "1", &request);
+
     store
-        .commit_publication_terminal(
+        .settle_model_turn(settlement(
             &start,
             &[frame(&start, 3, PublicationPayload::TerminalOnly)],
-        )
-        .unwrap();
-    store
-        .commit_canonical_publication(
-            &start.stream_id,
             &MessageBlock::Assistant(AssistantMessageBlock {
                 aborted: false,
                 id: start.message_id.clone(),
                 content: vec![AssistantContentBlock::ToolCall(call)],
             }),
-            committed_event(&start.message_id, "1"),
-        )
+        ))
         .unwrap();
     let inbound = MessageId::new("inherited-large-user");
     store
@@ -1748,7 +1522,7 @@ fn t08_t09_t19_lineage_keeps_original_raw_bytes_after_parent_removal() {
         .unwrap();
     let parent_source = ContentSource::CanonicalMessageBlock {
         component: Component::Payload,
-        locator: rustx::observation::content::CanonicalContentLocator::ByMessageId {
+        locator: rustx_observation::content::CanonicalContentLocator::ByMessageId {
             message_id: start.message_id.clone(),
         },
         block_index: ContentBlockIndex::new(0),
@@ -1762,8 +1536,7 @@ fn t08_t09_t19_lineage_keeps_original_raw_bytes_after_parent_removal() {
         .unwrap();
     assert_eq!(captured.raw_tool_arguments.len(), 1);
     assert_eq!(captured.raw_tool_arguments[0].bytes, raw.as_bytes());
-    let seed = LineageSeed::replayed(captured.canonical, captured.surface_history)
-        .unwrap()
+    let seed = LineageSeed::history(captured.canonical)
         .with_completed_responses(captured.completed_responses)
         .unwrap()
         .with_turns(captured.turns)
@@ -1775,12 +1548,12 @@ fn t08_t09_t19_lineage_keeps_original_raw_bytes_after_parent_removal() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("child.sqlite");
     let child_id = ConversationId::generate();
-    let child = SqliteConversationStore::open(child_id.clone(), &path).unwrap();
+    let child = Session::open(child_id.clone(), &path).unwrap();
     child.initialize_lineage(&seed).unwrap();
     drop(store);
     drop(parent);
     drop(child);
-    let child = SqliteConversationStore::open(child_id.clone(), &path).unwrap();
+    let child = Session::open(child_id.clone(), &path).unwrap();
     assert!(child.content_read(&parent_ref, 0, 1).is_err());
     let child_ref = child
         .content_descriptor(&parent_source, Rep::RawJsonUtf8)
@@ -1792,7 +1565,7 @@ fn t08_t09_t19_lineage_keeps_original_raw_bytes_after_parent_removal() {
         .content_descriptor(
             &ContentSource::CanonicalMessageBlock {
                 component: Component::Payload,
-                locator: rustx::observation::content::CanonicalContentLocator::ByMessageId {
+                locator: rustx_observation::content::CanonicalContentLocator::ByMessageId {
                     message_id: inbound,
                 },
                 block_index: ContentBlockIndex::new(0),
@@ -1823,19 +1596,20 @@ fn t08_t09_t19_lineage_keeps_original_raw_bytes_after_parent_removal() {
 
 #[test]
 fn t08_t12_t19_live_tool_metadata_keeps_exact_components_and_frame_frontiers() {
-    use rustx::observation::content::{
+    use rustx_observation::content::{
         ContentRepresentation as Rep, ContentSource, PublicationContentComponent as Component,
     };
     let durable = Durable::new();
     let store = durable.open();
     store.initialize(&[]).unwrap();
-    let (request, start) = prepared_test_stream(&store, "1");
+    start_attempt(&store);
+    let (_, start) = prepared_test_stream(&store, "1");
     let name = "工具 name ".repeat(250_000);
     let call_id = ToolCallId::new("large-name");
     store
-        .stage_publication_frames(
+        .hold_publication_frames(
             &start,
-            &[proposal_start_frame_with(
+            vec![proposal_start_frame_with(
                 &start,
                 0,
                 ContentBlockIndex::new(0),
@@ -1872,13 +1646,6 @@ fn t08_t12_t19_live_tool_metadata_keeps_exact_components_and_frame_frontiers() {
     };
     *component = Component::Payload;
     assert!(store.content_read(&forged, 0, 1).is_err());
-    commit_provider_outcome(&store, "1", &request);
-    store
-        .commit_publication_terminal(
-            &start,
-            &[frame(&start, 1, PublicationPayload::TerminalOnly)],
-        )
-        .unwrap();
     store.abort_publication(&start, fixed_time()).unwrap();
     assert!(store.content_read(&first, 0, 1).is_err());
 }
@@ -1917,13 +1684,13 @@ fn t08_t15_t20_request_detail_ranges_are_frozen_allowlisted_and_bounded() {
         serde_json::json!("secret-key".repeat(200_000)),
     );
     let mut snapshot = RequestSnapshot::new(
-        rustx::runtime::types::ApprovalMode::FullAccess,
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
         RequestIdentity {
             attempt_id: attempt(),
             turn: TurnId::new("trace-source"),
             retry_number: 0,
         },
-        rustx::context::resources::LedgerFrontier(head.revision.get()),
+        rustx_model::context::resources::LedgerFrontier(head.revision.get()),
         prompt.clone(),
         Vec::new(),
         rustx::runtime::RuntimeResourceRevision::new(1),
@@ -1940,6 +1707,14 @@ fn t08_t15_t20_request_detail_ranges_are_frozen_allowlisted_and_bounded() {
         Vec::new(),
     );
     crate::freeze_request(&store, &mut snapshot);
+    start_attempt(&store);
+    store
+        .append_fixture_event(envelope(
+            "turn",
+            snapshot.identity.turn.as_str(),
+            RuntimeEvent::TurnStarted,
+        ))
+        .unwrap();
     let started = store
         .commit_model_turn_start(&[], &snapshot, fixed_time())
         .unwrap()
@@ -2040,20 +1815,20 @@ fn t08_t15_request_field_pages_advance_past_large_keys_without_losing_source_byt
     schema.insert("@80".into(), serde_json::json!("reserved-looking-key"));
     schema.insert(huge_key.clone(), serde_json::json!("large-key-value"));
     let mut snapshot = RequestSnapshot::new(
-        rustx::runtime::types::ApprovalMode::FullAccess,
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
         RequestIdentity {
             attempt_id: attempt(),
             turn: TurnId::new("source-large-key"),
             retry_number: 0,
         },
-        rustx::context::resources::LedgerFrontier(store.load_head().unwrap().revision.get()),
+        rustx_model::context::resources::LedgerFrontier(store.load_head().unwrap().revision.get()),
         "prompt".into(),
         Vec::new(),
         rustx::runtime::RuntimeResourceRevision::new(1),
         invocation(),
         64_000,
         None,
-        vec![rustx::tools::types::ModelToolDefinition {
+        vec![rustx_transcript::tools::types::ModelToolDefinition {
             id: ToolId::new("schema-tool"),
             name: "schema_tool".into(),
             description: "description".into(),
@@ -2068,6 +1843,14 @@ fn t08_t15_request_field_pages_advance_past_large_keys_without_losing_source_byt
         Vec::new(),
     );
     crate::freeze_request(&store, &mut snapshot);
+    start_attempt(&store);
+    store
+        .append_fixture_event(envelope(
+            "turn",
+            snapshot.identity.turn.as_str(),
+            RuntimeEvent::TurnStarted,
+        ))
+        .unwrap();
     let sequence = store
         .commit_model_turn_start(&[], &snapshot, fixed_time())
         .unwrap()
@@ -2156,65 +1939,79 @@ fn t08_t15_request_field_pages_advance_past_large_keys_without_losing_source_byt
 }
 
 #[test]
-fn t19_staging_receipts_pin_each_committed_frame_without_later_source_reads() {
+fn t19_live_receipts_pin_each_held_frame_without_later_source_reads() {
     let durable = Durable::new();
     let store = durable.open();
     store.initialize(&[]).unwrap();
-    let (request, start) = prepared_test_stream(&store, "1");
-    let receipts = store
-        .stage_publication_frames(&start, &[text(0, &start, "α"), text(1, &start, "🙂")])
+    start_attempt(&store);
+    let (_, start) = prepared_test_stream(&store, "1");
+    let data = |frame: &PublicationFrame| match &frame.payload {
+        PublicationPayload::TextSuffix { suffix, .. } => suffix.as_ptr(),
+        _ => panic!("expected text"),
+    };
+    let first = text(0, &start, "α");
+    let ptr = data(&first);
+    let (output, _) = store
+        .hold_publication_frames(&start, vec![first, text(1, &start, "🙂")])
         .unwrap();
-    assert_eq!(receipts.len(), 2);
-    for (index, receipt) in receipts.iter().enumerate() {
-        assert_eq!(receipt.stream_id, start.stream_id);
-        assert_eq!(receipt.sequence, index as u64);
-        assert_eq!(receipt.content.len(), 1);
-        assert_eq!(receipt.content[0].content_revision, index as u64 + 1);
+    assert_eq!(data(output.frame(0).unwrap()), ptr);
+    assert_eq!(output.revision(), 2);
+    assert_eq!(output.indexed_frames(), 0);
+    for index in 0..2 {
+        let frame = output.frame(index).unwrap();
+        assert_eq!(frame.stream_id, start.stream_id);
+        assert_eq!(frame.sequence, index);
+        let head = output.head(index + 1, 1, 256).unwrap();
+        assert_eq!(output.indexed_frames() as u64, index + 1);
+        assert_eq!(head.rows[0].content.len(), 1);
+        assert_eq!(head.rows[0].content[0].content_revision, index + 1);
     }
-    assert_eq!(receipts[0].suffix_bytes, Some(2));
-    assert_eq!(receipts[1].suffix_bytes, Some(4));
-    assert_eq!(receipts[0].content[0].readable_end, 2);
-    assert_eq!(receipts[1].content[0].readable_end, 6);
-    assert_eq!(
-        read_content_bytes(&store, &receipts[0].content[0]),
-        "α".as_bytes()
-    );
+    let first = output.head(1, 1, 256).unwrap();
+    let second = output.head(2, 1, 256).unwrap();
+    let initial = &first.rows[0].content[0];
+    let appended = &second.rows[0].content[0];
+    assert_eq!(initial.readable_end, 2);
+    assert_eq!(appended.readable_end - initial.readable_end, 4);
+    assert_eq!(appended.readable_end, 6);
+    assert_eq!(read_content_bytes(&store, initial), "α".as_bytes());
+
     assert!(
         store
-            .commit_publication_terminal(&start, &[text(2, &start, "secret")])
+            .hold_publication_frames(&start, vec![text(3, &start, "gap")])
             .is_err()
     );
-    assert_eq!(
-        read_content_bytes(&store, &receipts[1].content[0]),
-        "α🙂".as_bytes()
-    );
-    commit_provider_outcome(&store, "1", &request);
-    let terminal = store
-        .commit_publication_terminal(&start, &[text(2, &start, "!")])
+    assert_eq!(read_content_bytes(&store, appended), "α🙂".as_bytes());
+
+    let (terminal, began) = store
+        .hold_publication_frames(&start, vec![text(2, &start, "!")])
         .unwrap();
-    assert_eq!(terminal[0].content[0].readable_end, 7);
-    assert_eq!(terminal[0].content[0].content_revision, 3);
-    assert_eq!(terminal[0].suffix_bytes, Some(1));
-    assert_eq!(
-        read_content_bytes(&store, &receipts[0].content[0]),
-        "α".as_bytes()
-    );
+    assert!(!began);
+    assert_eq!(terminal.indexed_frames(), 2);
+    let last = terminal.head(3, 1, 256).unwrap();
+    let reference = &last.rows[0].content[0];
+    assert_eq!(reference.readable_end, 7);
+    assert_eq!(reference.content_revision, 3);
+    assert_eq!(reference.readable_end - appended.readable_end, 1);
+    assert!(output.head(3, 1, 256).is_err());
+    assert_eq!(output.head(1, 1, 256).unwrap().rows[0].preview, "α");
+    assert_eq!(read_content_bytes(&store, initial), "α".as_bytes());
 }
 
 #[test]
 fn t15_t19_t20_live_native_pages_seek_sparse_block_and_tool_ordinals_at_fixed_p_frontier() {
-    use rustx::observation::content::{ContentSource, PublicationContentComponent};
+    use rustx_observation::content::{ContentSource, PublicationContentComponent};
     let durable = Durable::new();
     let store = durable.open();
     store.initialize(&[]).unwrap();
-    let (_request, start) = prepared_test_stream(&store, "1");
+    start_attempt(&store);
+    let (_, start) = prepared_test_stream(&store, "1");
     let mut frames = Vec::new();
     for index in 0..73_u32 {
         let block = ContentBlockIndex::new((72 - index) * 3);
         let payload = if index % 3 == 0 {
             PublicationPayload::ProposedToolCallStarted {
                 block_index: block,
-                call: rustx::tools::types::ToolCallStart {
+                call: rustx_transcript::tools::types::ToolCallStart {
                     id: ToolCallId::new(format!("sparse-live-{index}")),
                     tool_id: ToolId::new("sparse-tool"),
                     name: "sparse".into(),
@@ -2233,13 +2030,15 @@ fn t15_t19_t20_live_native_pages_seek_sparse_block_and_tool_ordinals_at_fixed_p_
             payload,
         });
     }
-    let receipts = store.stage_publication_frames(&start, &frames).unwrap();
-    for (index, receipt) in receipts.iter().enumerate() {
-        assert_eq!(receipt.block_ordinal, Some(index as u64));
-        assert_eq!(receipt.block_total, index as u64 + 1);
-        assert_eq!(receipt.tool_total, (index as u64 + 3) / 3);
+    let count = frames.len();
+    let (output, _) = store.hold_publication_frames(&start, frames).unwrap();
+    for index in 0..count {
+        let head = output.head(index as u64 + 1, count, 256).unwrap();
+        assert_eq!(head.rows[index].ordinal, index);
+        assert_eq!(head.blocks, index + 1);
+        assert_eq!(head.tools, (index + 3) / 3);
         assert_eq!(
-            receipt.tool_ordinal,
+            head.rows[index].tool_ordinal,
             if index % 3 == 0 {
                 Some(index as u64 / 3)
             } else {
@@ -2305,20 +2104,21 @@ fn t09_t19_live_metadata_revisions_keep_exact_frame_evidence() {
     let durable = Durable::new();
     let store = durable.open();
     store.initialize(&[]).unwrap();
-    let (_request, start) = prepared_test_stream(&store, "1");
+    start_attempt(&store);
+    let (_, start) = prepared_test_stream(&store, "1");
     let block = ContentBlockIndex::new(0);
     let id = ToolCallId::new("metadata-revision");
     let tool = ToolId::new("metadata-tool");
-    let first = store
-        .stage_publication_frames(
+    let (first, _) = store
+        .hold_publication_frames(
             &start,
-            &[PublicationFrame {
+            vec![PublicationFrame {
                 stream_id: start.stream_id.clone(),
                 message_id: start.message_id.clone(),
                 sequence: 0,
                 payload: PublicationPayload::ProposedToolCallStarted {
                     block_index: block,
-                    call: rustx::tools::types::ToolCallStart {
+                    call: rustx_transcript::tools::types::ToolCallStart {
                         id: id.clone(),
                         tool_id: tool.clone(),
                         name: "alpha".into(),
@@ -2327,16 +2127,16 @@ fn t09_t19_live_metadata_revisions_keep_exact_frame_evidence() {
             }],
         )
         .unwrap();
-    let second = store
-        .stage_publication_frames(
+    let (second, _) = store
+        .hold_publication_frames(
             &start,
-            &[PublicationFrame {
+            vec![PublicationFrame {
                 stream_id: start.stream_id.clone(),
                 message_id: start.message_id.clone(),
                 sequence: 1,
                 payload: PublicationPayload::ProposedToolCallCompleted {
                     block_index: block,
-                    call: rustx::tools::types::ToolCall {
+                    call: rustx_transcript::tools::types::ToolCall {
                         id,
                         tool_id: tool,
                         name: "alpha".into(),
@@ -2347,8 +2147,10 @@ fn t09_t19_live_metadata_revisions_keep_exact_frame_evidence() {
             }],
         )
         .unwrap();
-    let old = first[0].content.last().unwrap();
-    let new = second[0].content.last().unwrap();
+    let previous = first.head(1, 1, 256).unwrap();
+    let current = second.head(2, 1, 256).unwrap();
+    let old = previous.rows[0].content.last().unwrap();
+    let new = current.rows[0].content.last().unwrap();
     assert_eq!(old.readable_end, new.readable_end);
     assert_ne!(old.content_revision, new.content_revision);
     let original: serde_json::Value =
@@ -2358,6 +2160,7 @@ fn t09_t19_live_metadata_revisions_keep_exact_frame_evidence() {
     assert_eq!(original["name"], "alpha");
     assert_eq!(replaced["name"], "alpha");
     assert_eq!(original, replaced);
+    store.persist_held_publication(&start).unwrap();
     drop(store);
     let store = durable.open();
     assert_eq!(
@@ -2368,28 +2171,29 @@ fn t09_t19_live_metadata_revisions_keep_exact_frame_evidence() {
 
 #[test]
 fn t10_t19_live_document_avoids_derived_display_writes_and_preserves_original_raw_json() {
-    use rustx::observation::content::{
+    use rustx_observation::content::{
         CanonicalContentComponent, CanonicalContentLocator, ContentRepresentation, ContentSource,
     };
     let durable = Durable::new();
     let store = durable.open();
     store.initialize(&[]).unwrap();
-    let (request, start) = prepared_test_stream(&store, "layout-failure");
+    start_attempt(&store);
+    let (_, start) = prepared_test_stream(&store, "layout-failure");
     let call = ToolCallId::new("raw-layout-failure");
     let connection = rusqlite::Connection::open(&durable.path).unwrap();
     let derived_tables: u64 = connection.query_row(
         "SELECT count(*) FROM sqlite_schema WHERE name IN ('content_source_ids','content_segments','content_frontiers')", [], |row| row.get(0),
     ).unwrap();
     assert_eq!(derived_tables, 0);
-    let first = store
-        .stage_publication_frames(&start, &[proposal_start_frame(&start, 0, &call)])
+    let (first, _) = store
+        .hold_publication_frames(&start, vec![proposal_start_frame(&start, 0, &call)])
         .unwrap();
-    assert!(!first[0].unavailable);
+    assert_eq!(first.head(1, 1, 256).unwrap().tools, 1);
     let raw = " { \n } ";
-    let rest = store
-        .stage_publication_frames(
+    let (rest, _) = store
+        .hold_publication_frames(
             &start,
-            &[
+            vec![
                 proposal_arguments_frame(&start, 1, ContentBlockIndex::new(0), &call, raw),
                 proposal_complete_frame_with(
                     &start,
@@ -2402,21 +2206,16 @@ fn t10_t19_live_document_avoids_derived_display_writes_and_preserves_original_ra
             ],
         )
         .unwrap();
-    assert!(rest.iter().all(|receipt| !receipt.unavailable));
-    commit_provider_outcome(&store, "layout-failure", &request);
-    store
-        .commit_publication_terminal(
-            &start,
-            &[frame(&start, 3, PublicationPayload::TerminalOnly)],
-        )
-        .unwrap();
+    assert_eq!(rest.head(2, 1, 256).unwrap().rows[0].preview, raw);
+    assert!(rest.head(3, 1, 256).unwrap().rows[0].assembled);
+
     let message = assistant_with_tool(&start.message_id, &call);
     store
-        .commit_canonical_publication(
-            &start.stream_id,
+        .settle_model_turn(settlement(
+            &start,
+            &[frame(&start, 3, PublicationPayload::TerminalOnly)],
             &message,
-            committed_event(&start.message_id, "layout-failure"),
-        )
+        ))
         .unwrap();
     assert_eq!(store.load_canonical().unwrap(), vec![message]);
     let reference = store
@@ -2443,14 +2242,15 @@ fn t10_t19_statistics_source_failure_does_not_refuse_native_request() {
     let durable = Durable::new();
     let store = durable.open();
     store.initialize(&[]).unwrap();
+    start_attempt(&store);
     let (request, start) = prepared_test_stream(&store, "source-family-failure");
     let connection = rusqlite::Connection::open(&durable.path).unwrap();
     let witness = store.observation_event_witness(1, 1).unwrap().unwrap();
-    assert_eq!(witness.event_kind, "model_request_started");
+    assert_eq!(witness.event_kind, "attempt_started");
     assert!(store.observation_statistics(1).is_ok());
     connection
         .execute(
-            "UPDATE entries SET event_json_digest=zeroblob(32) WHERE wire_sequence=1",
+            "UPDATE entries SET event_json=json_set(event_json,'$.timestamp','not-a-time') WHERE wire_sequence=1",
             [],
         )
         .unwrap();
@@ -2460,37 +2260,35 @@ fn t10_t19_statistics_source_failure_does_not_refuse_native_request() {
         request
     );
     store
-        .stage_publication_frames(&start, &[text(0, &start, "semantic execution continues")])
-        .unwrap();
-    commit_provider_outcome(&store, "source-family-failure", &request);
-    store
-        .commit_publication_terminal(
+        .hold_publication_frames(
             &start,
-            &[frame(&start, 1, PublicationPayload::TerminalOnly)],
+            vec![text(0, &start, "semantic execution continues")],
         )
         .unwrap();
+
     let message = assistant(&start.message_id, "semantic execution continues");
     store
-        .commit_canonical_publication(
-            &start.stream_id,
+        .settle_model_turn(settlement(
+            &start,
+            &[frame(&start, 1, PublicationPayload::TerminalOnly)],
             &message,
-            committed_event(&start.message_id, "source-family-failure"),
-        )
+        ))
         .unwrap();
     assert_eq!(store.load_canonical().unwrap(), vec![message]);
 }
 
 #[test]
 fn t08_t19_native_usage_u64_frontier_and_opaque_canonical_bytes_remain_exact() {
-    use rustx::model::types::{ModelUsage, UsageDetails};
-    use rustx::observation::content::{
+    use rustx_model::types::{ModelUsage, UsageDetails};
+    use rustx_observation::content::{
         CanonicalContentComponent, CanonicalContentLocator, ContentRepresentation, ContentSource,
     };
-    let store = SqliteConversationStore::in_memory(conversation_id()).unwrap();
+    let store = Session::in_memory(conversation_id()).unwrap();
     store.initialize(&[]).unwrap();
+    start_attempt(&store);
     let request = start_request(&store, "wide-usage");
     let event = store
-        .append_event(envelope(
+        .append_fixture_event(envelope(
             "wide-usage",
             "wide-usage",
             RuntimeEvent::ModelRequestCompleted {
@@ -2563,24 +2361,21 @@ fn t08_t19_native_usage_u64_frontier_and_opaque_canonical_bytes_remain_exact() {
     );
 }
 
-fn publication_row_counts(durable: &Durable) -> [u64; 2] {
-    rusqlite::Connection::open(&durable.path).unwrap().query_row(
-        "SELECT (SELECT COUNT(*) FROM documents WHERE kind='live'),(SELECT COUNT(*) FROM document_revisions WHERE kind='live' AND form='delta')",
-        [], |row| Ok([row.get(0)?,row.get(1)?]),
-    ).unwrap()
-}
-
 #[test]
 fn interruption_commits_held_partial_output_and_excludes_it_from_model_input() {
     let durable = Durable::new();
     let store = durable.open();
     store.initialize(&[]).unwrap();
+    start_attempt(&store);
     let (_, start) = prepared_test_stream(&store, "aborted-prefix");
     store
-        .stage_publication_frames(&start, &[text(0, &start, "visible prefix")])
+        .hold_publication_frames(&start, vec![text(0, &start, "visible prefix")])
         .unwrap();
+
+    store.persist_held_publication(&start).unwrap();
+    assert_eq!(checkpoint_count(&durable), 1);
     store
-        .hold_publication_frames(&start, &[text(1, &start, " and held suffix")])
+        .hold_publication_frames(&start, vec![text(1, &start, " and held suffix")])
         .unwrap();
 
     let aborted = store
@@ -2612,12 +2407,12 @@ fn interruption_commits_held_partial_output_and_excludes_it_from_model_input() {
     );
     let page = reopened.load_transcript_page(None, 16).unwrap();
     assert!(page.entries.iter().any(|entry| matches!(&entry.item,
-        rustx::durable::TranscriptItem::Message { message: MessageBlock::Assistant(stored) } if stored == &assistant
+        rustx_session::TranscriptItem::Message { message: MessageBlock::Assistant(stored) } if stored == &assistant
     )));
     assert_eq!(reopened.load_unsettled_publication_streams().unwrap(), []);
     let history = reopened.projected_history().unwrap();
     assert!(history.messages.iter().all(|message| !matches!(message,
-        rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(message)) if message.aborted
+        rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Assistant(message)) if message.aborted
     )));
 }
 
@@ -2629,7 +2424,7 @@ fn restart_interruption_classifies_the_retained_draft() {
     let store = durable.open();
     store.initialize(&[]).unwrap();
     store
-        .append_event(envelope(
+        .append_fixture_event(envelope(
             "restart-start",
             "restart-draft",
             RuntimeEvent::AttemptStarted {
@@ -2639,14 +2434,16 @@ fn restart_interruption_classifies_the_retained_draft() {
         .unwrap();
     let (request_id, start) = prepared_test_stream(&store, "restart-draft");
     store
-        .stage_publication_frames(&start, &[text(0, &start, "interrupted draft")])
+        .hold_publication_frames(&start, vec![text(0, &start, "interrupted draft")])
         .unwrap();
+
+    store.persist_held_publication(&start).unwrap();
     drop(store);
 
     recover_reopened(&durable);
     let store = durable.open();
     let cut = store.observation_read_cut().unwrap();
-    let page = store.transcript_header_page(&cut, None, 16).unwrap();
+    let (page, ()) = store.transcript_view(&cut, None, 16, |_| ()).unwrap();
     let recovery = page.model_recovery.unwrap();
     let [draft] = recovery.drafts.as_slice() else {
         panic!("expected one interrupted draft: {recovery:?}");
@@ -2658,135 +2455,58 @@ fn restart_interruption_classifies_the_retained_draft() {
 }
 
 #[test]
-fn first_publication_frame_failure_rolls_back_admission_and_all_partial_sources() {
+fn failed_checkpoint_keeps_the_prefix_available_for_one_retry() {
     let durable = Durable::new();
     let store = durable.open();
     store.initialize(&[]).unwrap();
-    let (_, start) = prepared_test_stream(&store, "first-frame");
-    let raw = rusqlite::Connection::open(&durable.path).unwrap();
-    assert_eq!(publication_row_counts(&durable), [0; 2]);
-
-    raw.execute_batch("CREATE TRIGGER reject_second_frame BEFORE INSERT ON document_revisions WHEN NEW.kind='live' AND NEW.form='delta' AND json_extract(NEW.content,'$[1].sequence')=1 BEGIN SELECT RAISE(ABORT,'second native frame failed'); END").unwrap();
-    let frames = [text(0, &start, "prefix"), text(1, &start, "suffix")];
-    assert!(store.stage_publication_frames(&start, &frames).is_err());
-    assert_eq!(publication_row_counts(&durable), [0; 2]);
-    raw.execute_batch("DROP TRIGGER reject_second_frame")
-        .unwrap();
-
-    // The admission row itself is authenticated after SQLite trigger effects.
-    raw.execute_batch("CREATE TRIGGER alter_first_generation AFTER INSERT ON document_revisions WHEN NEW.kind='live' AND NEW.form='base' BEGIN UPDATE document_revisions SET content=json_set(content,'$.start.message_id','foreign-message') WHERE document_id=NEW.document_id AND seq=NEW.seq; END").unwrap();
-    assert!(matches!(
-        store.stage_publication_frames(&start, &frames),
-        Err(ConversationStoreError::PublicationViolation(_))
-    ));
-    assert_eq!(publication_row_counts(&durable), [0; 2]);
-    raw.execute_batch("DROP TRIGGER alter_first_generation")
-        .unwrap();
-    drop(raw);
+    start_attempt(&store);
+    let (_, start) = prepared_test_stream(&store, "checkpoint");
+    let frames = vec![text(0, &start, "prefix")];
+    let (output, began) = store.hold_publication_frames(&start, frames).unwrap();
+    assert!(began);
+    let db = rusqlite::Connection::open(&durable.path).unwrap();
+    db.execute_batch("CREATE TRIGGER fail_frame BEFORE INSERT ON output_chunks BEGIN SELECT RAISE(ABORT,'checkpoint failure'); END;").unwrap();
+    assert!(store.persist_held_publication(&start).is_err());
+    assert_eq!(checkpoint_count(&durable), 0);
+    assert_eq!(
+        read_content_bytes(
+            &store,
+            &output.head(output.revision(), 1, 256).unwrap().rows[0].content[0]
+        ),
+        b"prefix"
+    );
+    db.execute_batch("DROP TRIGGER fail_frame").unwrap();
+    store.persist_held_publication(&start).unwrap();
+    store.persist_held_publication(&start).unwrap();
+    assert_eq!(checkpoint_count(&durable), 1);
     drop(store);
-
-    let reopened = durable.open();
-    assert_eq!(
-        reopened.load_unsettled_publication_streams().unwrap(),
-        [] as [rustx::publication::PublicationStreamRecord; 0]
-    );
-    let receipts = reopened.stage_publication_frames(&start, &frames).unwrap();
-    assert_eq!(receipts.len(), 2);
-    assert_eq!(publication_row_counts(&durable), [1, 1]);
-    drop(reopened);
     let report = recover_reopened(&durable);
-    assert_eq!(report.publication_classes().len(), 1);
-    assert_eq!(
-        report.reconciliation().discarded_publications,
-        vec![start.stream_id]
-    );
-    assert_eq!(publication_row_counts(&durable), [1, 0]);
+    assert_eq!(report.publications, [start]);
+    assert_eq!(checkpoint_count(&durable), 0);
 }
 
 #[test]
-fn every_first_publication_write_rejects_foreign_generation_without_admission() {
-    let durable = Durable::new();
-    let store = durable.open();
-    store.initialize(&[]).unwrap();
-    let (request, start) = prepared_test_stream(&store, "first-identity");
-    let another = start_request(&store, "another-generation");
-    commit_provider_outcome(&store, "first-identity", &request);
-    let before_events = event_count(&store);
-    let before_head = store.load_head().unwrap();
-    let mut candidates = Vec::new();
-    let mut other = start.clone();
-    other.request_id = another;
-    candidates.push(other);
-    let mut other = start.clone();
-    other.attempt_id = AttemptId::new("foreign-attempt");
-    candidates.push(other);
-    let mut other = start.clone();
-    other.turn_id = TurnId::new("foreign-turn");
-    candidates.push(other);
-    let mut other = start.clone();
-    other.message_id = MessageId::new("foreign-message");
-    candidates.push(other);
-    let mut other = start.clone();
-    other.stream_id = PublicationStreamId::new("foreign-stream");
-    candidates.push(other);
-    for candidate in candidates {
-        let frames = [text(0, &candidate, "must not persist")];
-        assert!(matches!(
-            store.stage_publication_frames(&candidate, &frames),
-            Err(ConversationStoreError::PublicationViolation(_))
-        ));
-        assert!(matches!(
-            store.commit_publication_terminal(&candidate, &frames),
-            Err(ConversationStoreError::PublicationViolation(_))
-        ));
-        assert_eq!(publication_row_counts(&durable), [0; 2]);
-        assert_eq!(event_count(&store), before_events);
-        assert_eq!(store.load_head().unwrap(), before_head);
-    }
-    let mut foreign_frame = text(0, &start, "foreign frame");
-    foreign_frame.message_id = MessageId::new("wrong-frame-message");
-    for frames in [
-        Vec::new(),
-        vec![text(1, &start, "gap")],
-        vec![foreign_frame],
-    ] {
-        assert!(store.stage_publication_frames(&start, &frames).is_err());
-        assert!(store.commit_publication_terminal(&start, &frames).is_err());
-        assert_eq!(publication_row_counts(&durable), [0; 2]);
-    }
-    store
-        .commit_publication_terminal(&start, &[text(0, &start, "accepted tail")])
-        .unwrap();
-    assert_eq!(publication_row_counts(&durable), [1, 1]);
-}
-
-#[test]
-fn an_unpublished_request_does_not_recover_as_a_live_document() {
-    for provider_completed in [false, true] {
+fn crash_before_the_first_checkpoint_leaves_no_partial_output() {
+    for held in [false, true] {
         let durable = Durable::new();
         {
             let store = durable.open();
             store.initialize(&[]).unwrap();
-            let (request, _) = prepared_test_stream(&store, "no-output");
-            if provider_completed {
-                commit_provider_outcome(&store, "no-output", &request);
+            start_attempt(&store);
+            let (_, start) = prepared_test_stream(&store, "no-output");
+            if held {
+                store
+                    .hold_publication_frames(&start, vec![text(0, &start, "volatile")])
+                    .unwrap();
             }
-            assert_eq!(publication_row_counts(&durable), [0; 2]);
+            assert_eq!(checkpoint_count(&durable), 0);
         }
         for _ in 0..2 {
             let report = recover_reopened(&durable);
-            assert_eq!(report.publication_classes(), []);
-            assert_eq!(report.reconciliation().discarded_publications, []);
-            let reopened = durable.open();
-            assert_eq!(
-                reopened.load_unsettled_publication_streams().unwrap(),
-                [] as [rustx::publication::PublicationStreamRecord; 0]
-            );
-            assert_eq!(
-                reopened.load_canonical().unwrap(),
-                [] as [rustx::message::MessageBlock; 0]
-            );
-            assert_eq!(publication_row_counts(&durable), [0; 2]);
+            assert_eq!(report.publications, []);
+            assert_eq!(report.committed.discarded_publications, []);
+            assert_eq!(durable.open().load_canonical().unwrap(), []);
+            assert_eq!(checkpoint_count(&durable), 0);
         }
     }
 }

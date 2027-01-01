@@ -1,9 +1,9 @@
 #![allow(clippy::cast_precision_loss, clippy::too_many_lines)]
 use super::*;
-use crate::durable::{CanonicalStore, SqliteConversationStore, conversation_store_open_count};
-use crate::message::types::{InboundKind, MessageBlock, UserMessageBlock, UserSource};
 use crate::runtime::identity::MessageId;
 use crate::scheduler::{ScheduleCommand, ScheduleCreate, ScheduleMutation, SessionTarget};
+use rustx_session::{Session, conversation_store_open_count};
+use rustx_transcript::message::types::{InboundKind, MessageBlock, UserMessageBlock, UserSource};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -101,9 +101,7 @@ async fn measure_native_scheduler_reconciliation() {
         .acquire_session(&sessions[0].id, Some(&sessions[0].active_node))
         .await
         .unwrap();
-    let store =
-        SqliteConversationStore::open(access.node.conversation_id.clone(), &access.database_path)
-            .unwrap();
+    let store = Session::open(access.node.conversation_id.clone(), &access.database_path).unwrap();
     store.append_canonical(&history).unwrap();
     let mut databases = vec![access.database_path.clone()];
     drop(store);

@@ -3,7 +3,7 @@
 //! Every suite here composes the **real** runtime — the real model catalog,
 //! the resolved model binding, the production provider adapter, the real
 //! HTTP client and streaming parser, the Agent Loop, the context engine, the
-//! tool runtime, the capability plane, and the Runtime Client transport —
+//! tool runtime, the capability plane, and the session view transport —
 //! against the external [`common::provider_emulator::ProviderEmulator`]
 //! process. The emulator's strict ordered scenarios and deterministic gates
 //! are the synchronization; nothing here sleeps to manufacture a race.

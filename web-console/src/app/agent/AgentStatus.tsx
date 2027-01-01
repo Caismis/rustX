@@ -3,7 +3,7 @@ import { statusIdentity } from '../../../../protocol/app-server/projection';
 import { useTranslation } from '../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted ContextInjectionRow chrome; native status semantics. See PROVENANCE.md. */
 import { useState } from 'react';
-import type { AgentStatusView, RuntimeClientStatusSection } from '../../../../protocol/app-server/v108';
+import type { AgentStatusView, ViewStatusSection } from '../../../../protocol/app-server/v109';
 import { agentStatusFacets, agentStatusModules } from '../../bindings/agent-status';
 import { DisclosureRow } from '../../presentation/primitives/DisclosureRow';
 import { IconContextInjectionOutline16 } from '../../presentation/primitives/icons';
@@ -49,7 +49,7 @@ function CombinedInput({ status }: { status: AgentStatusView }) {
 function StatusRow({ status, name, sections, combined }: {
   status: AgentStatusView;
   name?: string;
-  sections: RuntimeClientStatusSection[];
+  sections: ViewStatusSection[];
   combined?: boolean;
 }) {
   const tx = useTranslation();

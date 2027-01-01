@@ -1,12 +1,12 @@
 import { attemptOwnerKey } from '../../../protocol/app-server/attempt-identity.ts';
 import { canonicalLocatorKey } from '../../../protocol/app-server/content-identity.ts';
 import { messageDescriptor } from '../../../protocol/app-server/message-descriptor.ts';
-import type { AttemptIdentitySource, RuntimeClientMessageDescriptor } from '../../../protocol/app-server/v108.ts';
+import type { AttemptIdentitySource, ViewMessageDescriptor } from '../../../protocol/app-server/v109.ts';
 import type { PresentationState } from './state.ts';
 
 /** Original deferred rows retain their native facts; an exact current head replaces its cache. */
 export function messageDescriptors(state: Pick<PresentationState,'messageDescriptors'|'deferredTranscriptEntries'>) {
-  const descriptors=new Map<string,RuntimeClientMessageDescriptor>();
+  const descriptors=new Map<string,ViewMessageDescriptor>();
   for(const row of state.deferredTranscriptEntries){
     const descriptor=messageDescriptor(row.value);
     if(descriptor)descriptors.set(canonicalLocatorKey(descriptor.locator),descriptor);

@@ -22,11 +22,11 @@ includes it through `f4c044e9`, as recorded in the current validation document.
 
 | Concern | Native / Web owner inspected |
 | --- | --- |
-| Journal-backed Trace read cut, bounded page/detail, refresh | `src/runtime_client/trace/mod.rs`, `record.rs`, `anchor.rs`, `lifecycle.rs`, `bounds.rs` |
+| Journal-backed Trace read cut, bounded page/detail, refresh | `src/session_view/trace/mod.rs`, `record.rs`, `anchor.rs`, `lifecycle.rs`, `bounds.rs` |
 | Tool proposal and historical definition | `trace/detail.rs::step_tool_call`, `owning_request_snapshot`, `trace/tool.rs` |
 | Immutable request-relative presentation | `trace/summary.rs`, `record.rs`; native predecessor and Context joins |
 | Tool summary and lifecycle separation | `TraceToolSummary` in `trace/types.rs`, `record.rs` immutable materialization, `anchor.rs` lifecycle evidence |
-| Runtime protocol | `src/runtime_client/types.rs`; reviewed main 52, current 54 |
+| Runtime protocol | `src/session_view/types.rs`; reviewed main 52, current 54 |
 | App Server protocol and schemas | `src/app_server/protocol.rs`, `schema.rs`, `examples/generate_app_server_protocol.rs`; reviewed main 27, current 29 |
 | Generated consumers | `protocol/app-server/{generate.mjs,package.json,type-contracts.ts,fixtures.json,fixtures.ts,v29.ts,v29.schema.json}` |
 | Web transport and Trace cache | `web-console/src/client/{app-server.ts,trace.ts}` |
@@ -118,7 +118,7 @@ Lifecycle refresh resolves none of these immutable proposal facts. Results remai
 the bounded canonical ToolMessage preview, and an absent result is not replaced
 by the Tool name. The ledger shows input → result without a detail read.
 
-Runtime Client 55 is the internal projection/request vocabulary; App Server 29
+session view 55 is the internal projection/request vocabulary; App Server 29
 is the sole external product control protocol. Rust generation,
 JSON schema, TypeScript, native serialized fixture, Web and TUI move atomically.
 The previous generated files are removed. No dual decoder, flags, aliases,
@@ -214,7 +214,7 @@ TUI and Web. `cargo build --bins` supplied the native integration executables.
 | `cargo fmt --all -- --check` (root) | Pass |
 | `cargo clippy --all-targets --all-features -- -D warnings` (root) | Pass |
 | `cargo test --all-targets --all-features` (root) | Pass: 3,968 tests, eight existing ignored tests; no new ignores |
-| `cargo test --lib --all-features runtime_client::trace::` (root) | Pass: 78 tests, including exact proposal count and lifecycle regressions |
+| `cargo test --lib --all-features session_view::trace::` (root) | Pass: 78 tests, including exact proposal count and lifecycle regressions |
 | `pnpm generate && pnpm check && pnpm typecheck` (protocol/app-server) | Pass; one generated v26 vocabulary, no drift |
 | `pnpm typecheck && pnpm test` (tui) | Pass: 852 tests |
 | `pnpm typecheck` (web-console) | Pass |
@@ -250,7 +250,7 @@ No unrelated screenshot changes are included.
   Clippy caught a panic-documentation issue and collapsible conditional; both
   were removed. The first focused Trace run had 75 passes and two failures: an
   out-of-range test page limit and an obsolete “arguments are detail-only” assertion.
-* Full Rust runs exposed old current/future version literals in Runtime Client,
+* Full Rust runs exposed old current/future version literals in session view,
   App Server process tests and current protocol documentation. They now test
   exactly 51/26 and reject future/obsolete versions. No decoder fallback was added.
 * One intermediate full Rust run observed the unchanged
@@ -365,7 +365,7 @@ anchor for a subpixel edge difference.
   when the anchored seat shrinks. Its sub-2px tolerance is unchanged.
 
 No Rust, wire schema, Tool proposal, Timeline, Trace cache, Chat, i18n vocabulary
-or Inspector data owner changes are required. Runtime Client remains 51 and App
+or Inspector data owner changes are required. session view remains 51 and App
 Server remains 26. Pinned Harness provenance is unchanged; descendant hashes
 are refreshed. The native Tool proposal counter and lifecycle regression remains
 part of the passing full Rust suite.
@@ -492,7 +492,7 @@ Only `layout.ts` and its `Trajectory.tsx` call site change product behavior.
 Ledger keyboard/focus/virtualizer code, Row/CSS, Inspector, Timeline, Trace cache,
 Chat and all native/protocol/TUI sources are unchanged. Request-only, structural
 and semantic heights remain 10/20/30px. Turn/Step inspection remains summary-only.
-The historical Runtime Client 51 / App Server 26 implementation and the pinned Harness revision
+The historical session view 51 / App Server 26 implementation and the pinned Harness revision
 `477b4f420553e8a52c2fbccc464d7561b239c443` remain unchanged. Provenance descendant
 hashes reflect this local projection repair; no new Harness runtime semantics
 are imported.
@@ -586,7 +586,7 @@ remove hidden Step seats; their expanded/Inspector presentation is preserved.
 Product changes are limited to the collapsed fallback decision in `layout.ts`.
 Turn/Step/Request identity, keyboard handlers, focus restoration, 10/20/30px
 geometry, CSS, virtualizer, Inspector, Timeline, cache/#420 and native Tool owners
-are unchanged. Runtime Client stays 51, App Server stays 26; generated wire
+are unchanged. session view stays 51, App Server stays 26; generated wire
 artifacts have no drift. Harness pin `477b4f420553e8a52c2fbccc464d7561b239c443`
 is unchanged; provenance hashes are refreshed for the changed descendants.
 

@@ -8,7 +8,7 @@ pub(crate) use inventory::InventoryError;
 pub(crate) const TOOL_PAGE_BYTES: usize = 64 * 1024;
 use serde::{Deserialize, Serialize};
 
-pub use rustx_types::tools::invocation::{McpIcon, McpIconTheme};
+use rustx_transcript::tools::invocation::McpIcon;
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -57,8 +57,8 @@ pub(super) fn display_icons(icons: Option<&[rmcp::model::Icon]>) -> Vec<McpIcon>
             mime_type: icon.mime_type.clone(),
             sizes: icon.sizes.clone(),
             theme: icon.theme.as_ref().and_then(|theme| match theme {
-                IconTheme::Light => Some(McpIconTheme::Light),
-                IconTheme::Dark => Some(McpIconTheme::Dark),
+                IconTheme::Light => Some(rustx_transcript::tools::invocation::McpIconTheme::Light),
+                IconTheme::Dark => Some(rustx_transcript::tools::invocation::McpIconTheme::Dark),
                 _ => None,
             }),
         })

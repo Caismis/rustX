@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
-import type { RuntimeClientContextView, RuntimeClientProjectionHeadView } from '../src/protocol/app-server.ts';
+import type { ViewContext, LiveProjectionHeadView } from '../src/protocol/app-server.ts';
 import { expandPreference } from '../src/commands/outcome.ts';
 import { backgroundCompactionStatus, compactionNotice, workingStatus } from '../src/ui/components/status.ts';
 import { renderTranscript } from '../src/ui/components/transcript.ts';
@@ -11,12 +11,12 @@ import { stateOf, prefs, blockText } from './support/render.ts';
 import { userMessage, assistantMessage } from './support/fixtures.ts';
 import { harness } from './support/app-server-harness.ts';
 
-type Operation = NonNullable<RuntimeClientContextView['compaction_operations']>[number];
+type Operation = NonNullable<ViewContext['compaction_operations']>[number];
 const operation = (phase: Operation['status']['phase'], live = true): Operation => ({ live,
   status: { operation_id: 'summary-operation', admission_generation: '1', triggering_attempt_id: 'ended-attempt',
     waiting_attempt_id: null, phase, accepted_fragments: 21, diagnostic: null } });
 const base = { compaction_count: 0, compaction_in_progress: false };
-const head: RuntimeClientProjectionHeadView = {
+const head: LiveProjectionHeadView = {
   checkpoint_id: 'checkpoint-one', activation_id: '1', transcript_anchor: '2', base_frontier: '2', activation_ledger: '2',
   origin: { conversation_id: 'conversation-one', activation: '1', completed_journal: '10' },
   destination_installation: null, original_items: 1, derived_items: 1,

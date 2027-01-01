@@ -243,7 +243,7 @@ forces SQLite to visit the whole 20,206,190-byte value.
 | Length after concatenating the content with an empty string, document 8 | 36.126 | 13.196 | 61,198,406 | 20,364,933 |
 
 The two-table copy grew from 72,523,776 to 72,532,480 bytes. The
-[declaration](../../../crates/rustx-durable/src/records/sql.rs) keeps the
+[declaration](https://github.com/Caismis/rustX/blob/3a113c37c0440be6462c20708b6bb1dde6f42c93/crates/rustx-durable/src/records/sql.rs) keeps the
 unique, non-null composite key and uses a rowid table for new stores.
 Opening an existing file leaves its layout intact. In particular, all
 four primary pairs measure old files. The [revised writer](resume-profile/current.md)
@@ -251,19 +251,19 @@ changes the selected input representation as well as the physical
 layout. Its results cannot isolate the effect of the layout.
 
 The production change removes the repeated document lookup in both
-layouts. The [reader](../../../crates/rustx-durable/src/sqlite/observation_request/frozen_read.rs)
+layouts. The [reader](https://github.com/Caismis/rustX/blob/3a113c37c0440be6462c20708b6bb1dde6f42c93/crates/rustx-durable/src/sqlite/observation_request/frozen_read.rs)
 uses the verified identity at request start. A terminal contributes to
 a response only after its own sequence is visible. A later fragment
 can use the same verified outcome and predecessor. The
-[boundary tests](../../../crates/rustx-durable/src/sqlite/observation_request/input_tests.rs)
+[boundary tests](https://github.com/Caismis/rustX/blob/3a113c37c0440be6462c20708b6bb1dde6f42c93/crates/rustx-durable/src/sqlite/observation_request/input_tests.rs)
 move the read cut backward and corrupt the sources between reads. The
-[field tests](../../../crates/rustx-durable/src/sqlite/observation/tests/event_probe.rs)
+[field tests](https://github.com/Caismis/rustX/blob/3a113c37c0440be6462c20708b6bb1dde6f42c93/crates/rustx-durable/src/sqlite/observation/tests/event_probe.rs)
 compare disjoint pieces of a long failure and optional generation
 evidence with the canonical serialization.
 
 ### Cost of the extra primary key index
 
-The [warmed turn test](../../../src/runtime_client/host/tests/commit_count_tests.rs)
+The [warmed turn test](https://github.com/Caismis/rustX/blob/3a113c37c0440be6462c20708b6bb1dde6f42c93/src/runtime_client/host/tests/commit_count_tests.rs)
 truncates the WAL after one ordinary turn. It counts outer write commits
 and checks the size of the WAL after the next turn settles. We ran it
 three times per build with the same test profile, then traced one more
@@ -284,7 +284,7 @@ table page writes. It saved one overflow page write. All changed
 counts belonged to `document_revisions` and its index. The previous
 108-frame budget allowed two spare frames. The revised test caps
 text at 109 frames and leaves the other two caps and all commit
-counts unchanged. The separate [store test](../../../crates/rustx-durable/src/sqlite/turn_write_work_tests.rs)
+counts unchanged. The separate [store test](https://github.com/Caismis/rustX/blob/3a113c37c0440be6462c20708b6bb1dde6f42c93/crates/rustx-durable/src/sqlite/turn_write_work_tests.rs)
 uses a different fixture. Its text turn went from 135 to 134 frames
 and its tool turn stayed at 289.
 
@@ -296,7 +296,7 @@ failed the old text budget before we updated the test.
 
 Both servers used rustc 1.100.0 on Linux 7.0.0-43-generic, an Intel
 Core i9-14900K and 131,513,068 KiB of RAM. Node 24.22.0 drove Chrome
-157.0.8103.38 on CPUs 0 to 7. The [file store](../../../crates/rustx-durable/src/sqlite/schema.rs)
+157.0.8103.38 on CPUs 0 to 7. The [file store](https://github.com/Caismis/rustX/blob/3a113c37c0440be6462c20708b6bb1dde6f42c93/crates/rustx-durable/src/sqlite/schema.rs)
 used WAL, NORMAL synchronization and 512-byte pages. The builds used the
 same locked dependencies, release settings and opt-in counters. These
 are instrumented measurements. The [native audit](../../app-server/history-reads.mts)

@@ -50,6 +50,7 @@ impl SessionCatalog {
     pub(crate) fn thread(&self, id: &ConversationId) -> Result<Thread, SessionError> {
         for session in self.document.sessions.values() {
             if let Some(node) = session
+                .tree
                 .nodes
                 .values()
                 .find(|node| node.conversation_id == *id)
@@ -84,7 +85,13 @@ impl SessionCatalog {
             .document
             .sessions
             .values()
-            .flat_map(|session| session.nodes.values().map(move |node| (&session.id, node)))
+            .flat_map(|session| {
+                session
+                    .tree
+                    .nodes
+                    .values()
+                    .map(move |node| (&session.id, node))
+            })
             .filter(|(_, node)| node.archived == archived)
             .collect();
         nodes.sort_by_key(|(_, node)| node.ordinal);
@@ -128,6 +135,7 @@ impl SessionCatalog {
             .sessions
             .get_mut(&thread.session_id)
             .expect("resolved Session")
+            .tree
             .nodes
             .get_mut(&thread.node_id)
             .expect("resolved node");
@@ -135,7 +143,7 @@ impl SessionCatalog {
             ThreadUpdate::Name(name) => node.name = name,
             ThreadUpdate::Archive(archived) => node.archived = archived,
         }
-        self.commit(next)?;
+        self.save_selection(&thread.session_id, next, Some(&thread.node_id))?;
         self.thread(id)
     }
 }

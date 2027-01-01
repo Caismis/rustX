@@ -1,5 +1,6 @@
 #![allow(clippy::too_many_lines, clippy::large_futures)]
 
+use rustx_transcript::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowStartId;
 use std::sync::Mutex;
 
 use base64::Engine as _;
@@ -14,14 +15,14 @@ use crate::app_server::protocol::*;
 use crate::app_server::session_deletion::SessionDeletionResult;
 use crate::local_runtime::session::{LineageSide, SessionNodeId};
 use crate::runtime::identity::{AgentId, AttemptId, SubagentId};
-use crate::runtime::types::RuntimeClock;
 use crate::runtime::workflow::scheduled::lifecycle::*;
-use crate::runtime::workflow::{
-    WORKFLOW_SNAPSHOT_CHUNK_BYTES, WorkflowId, WorkflowRunId, WorkflowRunOrigin,
-    WorkflowRunSnapshotHeader,
-};
-use crate::runtime_client::agent_observation::AgentObservation;
 use crate::scheduler::*;
+use crate::session_view::agent_observation::AgentObservation;
+use rustx_transcript::runtime::types::RuntimeClock;
+use {
+    crate::runtime::workflow::{WORKFLOW_SNAPSHOT_CHUNK_BYTES, WorkflowRunSnapshotHeader},
+    rustx_transcript::runtime::workflow::{WorkflowId, WorkflowRunId, WorkflowRunOrigin},
+};
 
 #[derive(Debug)]
 struct Clock(Mutex<DateTime<Utc>>);
@@ -102,7 +103,7 @@ fn due_workflow(f: &Fixture, schedule: &ScheduleValue) -> ScheduleOperation {
 
 async fn wait_scheduled_settled(
     f: &Fixture,
-    runtime: &crate::runtime::conversation_runtime::ConversationRuntime,
+    runtime: &crate::runtime::driver::SessionDriver,
     id: &ScheduledWorkflowStartId,
 ) -> ScheduledWorkflowRecovery {
     loop {
@@ -1001,7 +1002,7 @@ async fn issue552_rpc_header_and_chunk_authorization_routing_and_warmed_cache_de
             next_id,
             Method::TurnStart {
                 input_id: uuid::Uuid::new_v4().to_string(),
-                target: target0.clone(),
+                target: target0.input_target(),
                 content: wire_text("seed turn for branch routing"),
             },
         )
@@ -1118,7 +1119,7 @@ async fn issue552_rpc_header_and_chunk_authorization_routing_and_warmed_cache_de
         next_id += 1;
 
         let mut future_cut = cp0.read_cut.clone();
-        future_cut.through = crate::observation::content::CONTENT_SAFE_INTEGER_MAX;
+        future_cut.through = rustx_observation::content::CONTENT_SAFE_INTEGER_MAX;
         let mut future_rev_live = cp0.read_cut.clone();
         future_rev_live
             .source_cut
@@ -1339,9 +1340,9 @@ async fn issue552_rpc_header_and_chunk_authorization_routing_and_warmed_cache_de
 
         assert!(root_cut.through > 0);
         let mut future_hist_cut = root_cut.clone();
-        future_hist_cut.through = crate::observation::content::CONTENT_SAFE_INTEGER_MAX;
+        future_hist_cut.through = rustx_observation::content::CONTENT_SAFE_INTEGER_MAX;
         if let Some(source) = future_hist_cut.source_cut.as_mut() {
-            source.read.journal = crate::observation::content::CONTENT_SAFE_INTEGER_MAX;
+            source.read.journal = rustx_observation::content::CONTENT_SAFE_INTEGER_MAX;
         }
         let mut mismatched_source_cut = root_cut.clone();
         mismatched_source_cut
@@ -1533,7 +1534,7 @@ async fn issue552_rpc_header_and_chunk_authorization_routing_and_warmed_cache_de
         let mut absent_activation_cut = child_cut.clone();
         absent_activation_cut.activation_id = None;
         let mut future_child_cut = child_cut.clone();
-        future_child_cut.through = crate::observation::content::CONTENT_SAFE_INTEGER_MAX;
+        future_child_cut.through = rustx_observation::content::CONTENT_SAFE_INTEGER_MAX;
 
         let agent_denials = [
             (Some(child.agent.clone()), None, child_scoped_run.clone()),
@@ -1606,7 +1607,7 @@ async fn issue552_rpc_header_and_chunk_authorization_routing_and_warmed_cache_de
 async fn issue552_workflow_trace_locator_routes_exact_reads_without_execution_or_history_mutation()
 {
     bounded(async {
-        use crate::durable::{CanonicalStore, JournalStore, SqliteConversationStore};
+        use rustx_session::Session;
         let mut f = Fixture::with_session_count(None, 2).await;
         f.install_scheduled_workflow("Inspection-only locator fixture");
         let clock = Clock::new();
@@ -1669,11 +1670,9 @@ async fn issue552_workflow_trace_locator_routes_exact_reads_without_execution_or
             .acquire_session(&f.sessions[0].id, None)
             .await
             .unwrap();
-        let store = SqliteConversationStore::open_existing(
-            start.run_id.conversation_id.clone(),
-            &access.database_path,
-        )
-        .unwrap();
+        let store =
+            Session::open_existing(start.run_id.conversation_id.clone(), &access.database_path)
+                .unwrap();
         let canonical = store.load_canonical().unwrap();
         let journal = store.presentation_frontier().unwrap();
         let requests = f.provider.request_bodies().len();
@@ -1724,8 +1723,8 @@ async fn issue552_workflow_trace_locator_routes_exact_reads_without_execution_or
         };
         assert_eq!(page.read_cut, cut);
         assert_eq!(page.items.len(), 2);
-        let first_node: crate::durable::observation::WorkflowTraceNode =
-            crate::observation::structural_json::decode(page.items[0].value.clone().unwrap())
+        let first_node: rustx_session::observation::WorkflowTraceNode =
+            rustx_observation::structural_json::decode(page.items[0].value.clone().unwrap())
                 .unwrap();
         let MethodResult::WorkflowTraceNode {
             node: Some(exact_node),
@@ -1861,12 +1860,14 @@ async fn issue552_workflow_trace_locator_routes_exact_reads_without_execution_or
             },
             invocation: 1,
         };
-        let child_instance = crate::runtime::workflow::WorkflowNodeInstance {
-            block: crate::runtime::workflow::WorkflowBlockInstance {
+        let child_instance = rustx_transcript::runtime::workflow::WorkflowNodeInstance {
+            block: rustx_transcript::runtime::workflow::WorkflowBlockInstance {
                 run: run.clone(),
-                definition: crate::runtime::workflow::WorkflowDefinitionPath {
-                    workflow_id: crate::runtime::workflow::WorkflowId::parse("absent_workflow")
-                        .unwrap(),
+                definition: rustx_transcript::runtime::workflow::WorkflowDefinitionPath {
+                    workflow_id: rustx_transcript::runtime::workflow::WorkflowId::parse(
+                        "absent_workflow",
+                    )
+                    .unwrap(),
                     blocks: Vec::new(),
                 },
                 invocations: vec![0],
@@ -1962,7 +1963,7 @@ async fn issue552_cold_workflow_trace_node_retains_host_operation_and_associatio
     bounded(async {
         use tokio::io::AsyncWriteExt as _;
 
-        struct ReleaseGateOnDrop(Arc<crate::runtime::conversation_runtime::Gate>);
+        struct ReleaseGateOnDrop(Arc<crate::runtime::driver::Gate>);
         impl Drop for ReleaseGateOnDrop {
             fn drop(&mut self) {
                 self.0.release();
@@ -2046,11 +2047,11 @@ async fn issue552_cold_workflow_trace_node_retains_host_operation_and_associatio
             else {
                 panic!("cold workflow node page");
             };
-            let first_node: crate::durable::observation::WorkflowTraceNode =
-                crate::observation::structural_json::decode(page.items[0].value.clone().unwrap())
+            let first_node: rustx_session::observation::WorkflowTraceNode =
+                rustx_observation::structural_json::decode(page.items[0].value.clone().unwrap())
                     .unwrap();
 
-            let gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
+            let gate = Arc::new(crate::runtime::driver::Gate::default());
             let _release_gate = ReleaseGateOnDrop(gate.clone());
             f.manager
                 .session_controller()
@@ -2263,8 +2264,8 @@ async fn issue552_maximum_depth_eight_visit_matches_between_paged_and_exact_look
             };
             next_id += 1;
             for item in page.items {
-                let node: crate::durable::observation::WorkflowTraceNode =
-                    crate::observation::structural_json::decode(item.value.unwrap()).unwrap();
+                let node: rustx_session::observation::WorkflowTraceNode =
+                    rustx_observation::structural_json::decode(item.value.unwrap()).unwrap();
                 if node.instance.node == "start_d8" {
                     deepest = Some(node);
                 }

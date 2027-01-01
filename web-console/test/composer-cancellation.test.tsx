@@ -1,7 +1,7 @@
 import { compactReceipt } from './fixture';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { RuntimeClientSnapshot } from '../../protocol/app-server/v108';
+import type { ViewSnapshot } from '../../protocol/app-server/v109';
 import { composerPreferences } from '../src/app/composer/preferences';
 import { App } from '../src/app/App';
 import { isOutcomeUncertain } from '../src/client/errors';
@@ -9,7 +9,7 @@ import { Server, snapshot, endpoint, interaction } from './fixture';
 let server: Server;
 beforeEach(() => { localStorage.clear(); server = new Server(); server.handlers.set('turn/interrupt', request => ({type:'cancellation_accepted',attempt_id:request.method==='turn/interrupt' ? server.snapshots.get(request.params.target.session_id)?.attempt?.attempt_id ?? 'attempt-A' : 'attempt-A'})); });
 afterEach(() => { cleanup(); server.client.disconnect(); vi.useRealTimers(); });
-const running = (id = 'attempt-A'): RuntimeClientSnapshot => ({ ...snapshot(), attempt: { attempt_id: id, phase: { type: 'running' as const }, turn: 1 } });
+const running = (id = 'attempt-A'): ViewSnapshot => ({ ...snapshot(), attempt: { attempt_id: id, phase: { type: 'running' as const }, turn: 1 } });
 const cancels = () => server.requests.filter(row => row.request.method === 'turn/interrupt').map(row => row.request);
 const input = () => screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement;
 const escape = () => fireEvent.keyDown(input(), { key: 'Escape' });
@@ -134,7 +134,7 @@ it.each(['button', 'Escape'] as const)('%s captures cancellation authority after
   expect(server.requests.filter(row => row.request.method === 'session/checkpoint')).toHaveLength(reads);
 });
 
-const unavailableSnapshots: readonly (readonly [string, RuntimeClientSnapshot])[] = [
+const unavailableSnapshots: readonly (readonly [string, ViewSnapshot])[] = [
   ['settled', { ...running(), attempt: { ...running().attempt!, phase: { type: 'settled' as const, outcome: { type: 'cancelled' as const, reason: 'user_requested' } } } }],
   ['absent Attempt', snapshot()],
   ['shutdown and durability failure', { ...snapshot(), shutting_down: true, durability_failure: { operation: 'retained', diagnostic: 'retained failure' } }],

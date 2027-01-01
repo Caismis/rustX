@@ -1,12 +1,14 @@
 //! Real SQLite writer interleavings and lifetime ownership, with explicit gates.
-use crate::durable::SqliteConversationStore;
 use crate::local_runtime::session::tests::{deletion_tests::child, open_catalog};
-use crate::message::content::TextBlock;
-use crate::message::types::{AssistantContentBlock, AssistantMessageBlock, MessageBlock};
 use crate::runtime::identity::{ConversationId, MessageId, SessionId};
 use crate::runtime::local_storage::{ConversationExclusion, ProductRoot};
 use crate::session_archive::{SessionArchivePrepareError, SessionArchiveProducer, capture_probe};
-use rustx::durable::{CanonicalStore, ProjectionStore};
+use rustx_session::Session;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
+    AssistantContentBlock, AssistantMessageBlock, MessageBlock,
+};
+
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -33,7 +35,7 @@ impl Fixture {
             .clone();
         let (node, _) = catalog.lineage(&session, None).unwrap();
         let database = catalog.database_path(&session);
-        let store = SqliteConversationStore::open(node.conversation_id.clone(), &database).unwrap();
+        let store = Session::open(node.conversation_id.clone(), &database).unwrap();
         // macOS temporary roots can be /var aliases of canonical /private/var.
         let canonical_root = root.path().canonicalize().unwrap();
         let descendant = child(&canonical_root, &store, 1, false);
@@ -73,7 +75,7 @@ fn wal_archive_excludes_ordered_writes_across_conversations() {
     let writers: Vec<_> = fixture
         .members
         .iter()
-        .map(|(id, path)| SqliteConversationStore::open(id.clone(), path).unwrap())
+        .map(|(id, path)| Session::open(id.clone(), path).unwrap())
         .collect();
     let (start, wait_start) = mpsc::channel();
     let (blocked, wait_blocked) = mpsc::channel();
@@ -81,7 +83,7 @@ fn wal_archive_excludes_ordered_writes_across_conversations() {
     let writer = std::thread::spawn(move || {
         wait_start.recv().unwrap();
         let mut release = Some(wait_release);
-        let _probe = crate::durable::sqlite::busy_probe::observe(move |_| {
+        let _probe = rustx_session::sqlite::busy_probe::observe(move |_| {
             if let Some(release) = release.take() {
                 blocked.send(()).unwrap();
                 release.recv().unwrap();
@@ -118,7 +120,7 @@ fn wal_archive_excludes_ordered_writes_across_conversations() {
             .read_to_string(&mut messages)
             .unwrap();
         assert!(messages.is_empty(), "torn cut: {messages}");
-        let store = SqliteConversationStore::open_existing(id.clone(), path).unwrap();
+        let store = Session::open_existing(id.clone(), path).unwrap();
         assert_eq!(store.load_head().unwrap().active_message_ids.len(), 1);
     }
     fixture.assert_released();
@@ -163,14 +165,16 @@ fn wal_archive_cancel_after_first_frontier_releases_barriers_and_pins() {
 #[test]
 fn wal_fork_installs_frozen_uncheckpointed_source_and_survives_source_removal() {
     use crate::local_runtime::session::{LineageSide, SessionNodeOrigin};
-    use crate::message::types::{InboundKind, UserContentBlock, UserMessageBlock, UserSource};
+    use rustx_transcript::message::types::{
+        InboundKind, UserContentBlock, UserMessageBlock, UserSource,
+    };
     let (_root, mut catalog, _) = open_catalog();
     let session = catalog.list_page(None, 0, 1).unwrap().sessions[0]
         .id
         .clone();
     let (node, state) = catalog.lineage(&session, None).unwrap();
     let database = catalog.database_path(&session);
-    let store = SqliteConversationStore::open(node.conversation_id.clone(), &database).unwrap();
+    let store = Session::open(node.conversation_id.clone(), &database).unwrap();
     let before = MessageBlock::User(UserMessageBlock {
         id: MessageId::new("fork-before"),
         content: vec![UserContentBlock::Text(TextBlock {
@@ -191,7 +195,7 @@ fn wal_fork_installs_frozen_uncheckpointed_source_and_survives_source_removal() 
     store.append_canonical(&response).unwrap();
     let revision = store.load_head().unwrap().revision;
     let cut = store.read_lineage_cut(revision).unwrap();
-    let other = SqliteConversationStore::open(node.conversation_id.clone(), &database).unwrap();
+    let other = Session::open(node.conversation_id.clone(), &database).unwrap();
     other.append_canonical(&message("fork-after-cut")).unwrap();
     let (prepared, _) = catalog
         .prepare_fork_session(&state, &cut, response.id(), LineageSide::After)
@@ -206,7 +210,7 @@ fn wal_fork_installs_frozen_uncheckpointed_source_and_survives_source_removal() 
                 source_node: node.id,
                 source_surface_revision: revision,
                 source_message: response.id().clone(),
-                source_locator: crate::observation::content::CanonicalContentLocator::ByMessageId {
+                source_locator: rustx_observation::content::CanonicalContentLocator::ByMessageId {
                     message_id: response.id().clone(),
                 },
                 side: LineageSide::After,
@@ -216,8 +220,7 @@ fn wal_fork_installs_frozen_uncheckpointed_source_and_survives_source_removal() 
     drop((store, other, reader, cut));
     std::fs::remove_dir_all(database.parent().unwrap()).unwrap();
     let destination =
-        SqliteConversationStore::open_existing(prepared.conversation_id, &prepared.database_path)
-            .unwrap();
+        Session::open_existing(prepared.conversation_id, &prepared.database_path).unwrap();
     let mut copied = destination.load_canonical().unwrap();
     let [MessageBlock::User(user), MessageBlock::Assistant(assistant)] = copied.as_mut_slice()
     else {
@@ -239,13 +242,13 @@ fn wal_existing_management_does_not_convert_and_writer_transition_validates_iden
         .unwrap()
         .join("conversation.sqlite");
     let id = ConversationId::generate();
-    let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
+    let store = Session::open(id.clone(), &path).unwrap();
     store.initialize(&[]).unwrap();
     drop(store);
     let raw = rusqlite::Connection::open(&path).unwrap();
     raw.execute_batch("PRAGMA journal_mode=DELETE").unwrap();
     drop(raw);
-    assert!(SqliteConversationStore::open_existing(id.clone(), &path).is_err());
+    assert!(Session::open_existing(id.clone(), &path).is_err());
     assert_eq!(&std::fs::read(&path).unwrap()[18..20], &[1, 1]);
     let controller = std::sync::Arc::new(
         crate::runtime::local_storage::ProductController::acquire(root.path()).unwrap(),
@@ -256,21 +259,14 @@ fn wal_existing_management_does_not_convert_and_writer_transition_validates_iden
     )
     .unwrap();
     let access = std::sync::Arc::new(access);
-    assert!(
-        SqliteConversationStore::recover_existing(
-            ConversationId::generate(),
-            &path,
-            access.clone(),
-        )
-        .is_err()
-    );
+    assert!(Session::recover_existing(ConversationId::generate(), &path, access.clone(),).is_err());
     assert_eq!(&std::fs::read(&path).unwrap()[18..20], &[1, 1]);
-    let writer = SqliteConversationStore::recover_existing(id.clone(), &path, access).unwrap();
+    let writer = Session::recover_existing(id.clone(), &path, access).unwrap();
     assert_eq!(&std::fs::read(&path).unwrap()[18..20], &[2, 2]);
     writer
         .append_canonical(&message("recovered-writer"))
         .unwrap();
-    let management = SqliteConversationStore::open_existing(id, &path).unwrap();
+    let management = Session::open_existing(id, &path).unwrap();
     assert_eq!(management.load_head().unwrap(), writer.load_head().unwrap());
     assert!(
         management

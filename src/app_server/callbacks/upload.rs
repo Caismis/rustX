@@ -8,19 +8,21 @@ use crate::app_server::{
     },
     protocol::{RequestId, ServerRequestMethod},
 };
-use crate::message::content::{FileReference, TextBlock};
 use crate::tools::artifacts::{ArtifactStore, result_json};
-use crate::tools::{
-    ToolExecutionResult, ToolExecutionStatus, ToolResultContent,
-    limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES as PREVIEW_BYTES,
-    managed_import::Import,
-    types::{ManagedOutputContinuation, TruncationState},
-};
 use rustx_process_supervisor::output_text::{IncrementalUtf8Decoder, TextPreviewCapture};
+use rustx_transcript::message::content::{FileReference, TextBlock};
 use std::io::Write as _;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
+use {
+    crate::tools::managed_import::Import,
+    rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES as PREVIEW_BYTES,
+    rustx_transcript::tools::types::{
+        ManagedOutputContinuation, ToolExecutionResult, ToolExecutionStatus, ToolResultContent,
+        TruncationState,
+    },
+};
 
 pub(super) const MAX_ACTIVE: usize = 32;
 const MAX_PER_HOST: usize = 4;
@@ -171,7 +173,7 @@ pub(super) async fn complete_message(
     response: crate::app_server::protocol::HostToolResponse,
     execution: Option<crate::local_runtime::session_runtime_manager::SessionExecutionScope>,
     artifacts: &ArtifactStore,
-    cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+    cancellation: &rustx_transcript::runtime::cancellation::ExecutionCancellation,
     duration: impl FnOnce() -> u64,
 ) -> ToolExecutionResult {
     let total: usize = response

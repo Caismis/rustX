@@ -1,6 +1,8 @@
 use super::*;
-use crate::capabilities::selection::{SourceExposure, SourcePolicyDocument, SourceToolSelection};
 use crate::tools::mcp::fixture::{FixtureServer, serve_if_fixture_mode};
+use rustx_declarations::capabilities::selection::{
+    SourceExposure, SourcePolicyDocument, SourceToolSelection,
+};
 
 fn assert_helpers(snapshot: &CapabilitySnapshot, count: usize) {
     assert_eq!(

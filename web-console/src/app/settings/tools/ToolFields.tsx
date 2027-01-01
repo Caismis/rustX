@@ -1,4 +1,4 @@
-import type { SourceExposure, ToolSelectionDocument } from '../../../../../protocol/app-server/v108';
+import type { SourceExposure, ToolSelectionDocument } from '../../../../../protocol/app-server/v109';
 import { useTranslation } from '../../../locale/react';
 import { Choice } from '../primitives/aria';
 

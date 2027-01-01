@@ -1,10 +1,10 @@
-use super::{SelectedInputManifest, SelectedModelInput};
-use crate::message::content::TextBlock;
-use crate::message::types::{
+use rustx_identity::{ConversationId, MessageId};
+use rustx_model::input::ModelInputMessage;
+use rustx_model::selected_input::{SelectedInputManifest, SelectedModelInput};
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
     InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
 };
-use crate::model::ModelInputMessage;
-use rustx_identity::{ConversationId, MessageId};
 use std::sync::Arc;
 
 fn message(index: usize) -> ModelInputMessage {

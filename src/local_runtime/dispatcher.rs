@@ -70,17 +70,18 @@ use std::sync::{Arc, Mutex};
 
 use futures_util::future::BoxFuture;
 
-use crate::runtime::interaction::{
-    InteractionAdmissionError, InteractionPublicationPermit, InteractionRef,
-};
 use crate::runtime::subagent::activity::SubagentObservation;
 use crate::runtime::subagent::ipc::{
     ActivityFrame, ChildFrame, DelegationFrame, ParentFrame, ProcessUnitAnchorFrame,
     read_parent_frame, write_activity_frame, write_child_frame,
 };
-use crate::runtime::types::CancellationReason;
 use rustx_process_supervisor::identity::ProcessUnitId;
 use rustx_process_supervisor::nested_containment::{AnchorError, NestedAnchorAuthority};
+use rustx_transcript::runtime::types::CancellationReason;
+use {
+    crate::runtime::interaction::InteractionPublicationPermit,
+    rustx_events::runtime::interaction::{InteractionAdmissionError, InteractionRef},
+};
 
 /// The bound of the dispatcher's outbound queue.
 ///
@@ -105,8 +106,8 @@ pub(crate) enum ChildControlEvent {
     },
     InteractionRespond {
         response_id: u64,
-        interaction: crate::runtime::interaction::InteractionRef,
-        response: crate::runtime::interaction::InteractionControl,
+        interaction: rustx_events::runtime::interaction::InteractionRef,
+        response: rustx_events::runtime::interaction::InteractionControl,
     },
     InteractionProviderAvailable {
         available: bool,
@@ -114,7 +115,7 @@ pub(crate) enum ChildControlEvent {
     Guidance {
         guidance_id: u64,
         message: String,
-        attachments: Vec<crate::message::content::UploadedFileRef>,
+        attachments: Vec<rustx_transcript::message::content::UploadedFileRef>,
     },
     ProtocolViolation(String),
 }
@@ -139,7 +140,7 @@ struct DispatcherInner {
     pending: Mutex<HashMap<ProcessUnitId, tokio::sync::oneshot::Sender<Result<(), AnchorError>>>>,
     interaction_admissions: Mutex<HashMap<u64, InteractionAdmissionWaiter>>,
     next_interaction_admission_id: std::sync::atomic::AtomicU64,
-    input_cancel: crate::runtime::cancellation::CancellationSignal,
+    input_cancel: rustx_transcript::runtime::cancellation::CancellationSignal,
     parent_lost: tokio::sync::watch::Sender<bool>,
 }
 
@@ -279,7 +280,9 @@ impl ChildControlHandle {
         self.inner.activity.send_replace(frame);
     }
 
-    pub(crate) fn input_cancellation(&self) -> &crate::runtime::cancellation::CancellationSignal {
+    pub(crate) fn input_cancellation(
+        &self,
+    ) -> &rustx_transcript::runtime::cancellation::CancellationSignal {
         &self.inner.input_cancel
     }
 
@@ -465,7 +468,7 @@ impl ChildControlDispatcher {
             pending: Mutex::new(HashMap::new()),
             interaction_admissions: Mutex::new(HashMap::new()),
             next_interaction_admission_id: std::sync::atomic::AtomicU64::new(1),
-            input_cancel: crate::runtime::cancellation::CancellationSignal::new(),
+            input_cancel: rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             parent_lost: lost_tx,
         });
 

@@ -3,7 +3,7 @@ use super::app_server_conformance as conformance;
 use super::{Fixture, FixturePhase, bounded, input};
 use crate::app_server::connection::AppServerConnection;
 use crate::app_server::protocol::*;
-use crate::observation::content::CanonicalContentLocator;
+use rustx_observation::content::CanonicalContentLocator;
 
 mod admission;
 mod attachment;
@@ -104,7 +104,7 @@ impl crate::agent::PreToolPolicy for AskPolicy {
     fn evaluate<'a>(
         &'a self,
         _: &'a crate::agent::PreToolView<'a>,
-        _: &'a crate::runtime::cancellation::ExecutionCancellation,
+        _: &'a rustx_transcript::runtime::cancellation::ExecutionCancellation,
     ) -> futures_util::future::BoxFuture<
         'a,
         Result<crate::agent::PreToolDecision, crate::agent::LifecycleError>,
@@ -303,7 +303,7 @@ async fn materialize_source_fixture(
             assert!(object.insert(name, value).is_none());
         }
         projection.inline = Some(Box::new(
-            crate::observation::structural_json::decode(serde_json::Value::Object(object)).unwrap(),
+            rustx_observation::structural_json::decode(serde_json::Value::Object(object)).unwrap(),
         ));
     }
     MethodResult::SourceSettings { projection }
@@ -369,7 +369,7 @@ async fn materialize_configuration_fixture(
             assert!(object.insert(name, value).is_none());
         }
         projection.inline = Some(Box::new(
-            crate::observation::structural_json::decode(serde_json::Value::Object(object)).unwrap(),
+            rustx_observation::structural_json::decode(serde_json::Value::Object(object)).unwrap(),
         ));
     }
     MethodResult::EffectiveConfiguration { projection }
@@ -418,7 +418,7 @@ pub(super) async fn read_model_result(
         assert_eq!(chunk.offset, offset);
         assert_eq!(
             chunk.representation,
-            crate::runtime_client::checkpoint::CheckpointValueRepresentation::CanonicalJsonV1
+            crate::session_view::checkpoint::CheckpointValueRepresentation::CanonicalJsonV1
         );
         assert!(chunk.bytes_base64.len() <= 87_384);
         let part = base64::engine::general_purpose::STANDARD
@@ -444,19 +444,16 @@ pub(super) async fn read_model_result(
         }
     }
     Box::new(
-        crate::observation::structural_json::decode(serde_json::from_slice(&bytes).unwrap())
+        rustx_observation::structural_json::decode(serde_json::from_slice(&bytes).unwrap())
             .unwrap(),
     )
 }
 
-pub(super) async fn read_native_model_result(
-    client: &crate::runtime_client::RuntimeAttachment,
-    result: crate::runtime_client::RuntimeClientResult,
+pub(super) fn read_native_model_result(
+    client: &crate::session_view::RuntimeAttachment,
+    page: &crate::session_view::checkpoint::CheckpointPage,
 ) -> crate::model::session::SessionModelView {
     use base64::Engine as _;
-    let crate::runtime_client::RuntimeClientResult::DomainPage { page } = result else {
-        panic!("bounded native model page");
-    };
     assert_eq!(page.domain, "model");
     assert_eq!(page.items.len(), 1);
     assert_eq!(page.total, 1);
@@ -464,23 +461,16 @@ pub(super) async fn read_native_model_result(
     let mut offset = 0;
     let mut end = None;
     loop {
-        let response = client
-            .handle_request_async(
-                crate::runtime_client::RuntimeClientRequest::CheckpointValueRead {
-                    id: crate::runtime_client::RequestId::new(46_791),
-                    cut: page.read_cut.clone(),
-                    domain: page.domain.clone(),
-                    item_offset: page.items[0].offset,
-                    path: Vec::new(),
-                    offset,
-                    max_bytes: 65_536,
-                },
-            )
-            .await;
-        let Some(crate::runtime_client::RuntimeClientResult::CheckpointValueChunk { chunk }) =
-            response.result
-        else {
-            panic!("original selected model value: {:?}", response.error);
+        let response = client.checkpoint_value_read(
+            &page.read_cut,
+            &page.domain,
+            page.items[0].offset,
+            &Vec::new(),
+            offset,
+            65_536,
+        );
+        let Ok(chunk) = response else {
+            panic!("original selected model value: {:?}", response.err());
         };
         assert_eq!(chunk.cut, page.read_cut);
         assert_eq!(chunk.domain, page.domain);
@@ -489,7 +479,7 @@ pub(super) async fn read_native_model_result(
         assert_eq!(chunk.offset, offset);
         assert_eq!(
             chunk.representation,
-            crate::runtime_client::checkpoint::CheckpointValueRepresentation::CanonicalJsonV1
+            crate::session_view::checkpoint::CheckpointValueRepresentation::CanonicalJsonV1
         );
         assert!(chunk.bytes_base64.len() <= 87_384);
         let part = base64::engine::general_purpose::STANDARD
@@ -514,7 +504,7 @@ pub(super) async fn read_native_model_result(
             break;
         }
     }
-    crate::observation::structural_json::decode(serde_json::from_slice(&bytes).unwrap()).unwrap()
+    rustx_observation::structural_json::decode(serde_json::from_slice(&bytes).unwrap()).unwrap()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -526,15 +516,15 @@ pub(super) struct ModelCatalogObservation {
 #[derive(Debug, Clone, PartialEq, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct CatalogModelObservation {
-    pub model: crate::model::catalog::ModelRef,
-    pub protocol: crate::model::types::ModelProtocol,
+    pub model: rustx_declarations::model::catalog::ModelRef,
+    pub protocol: rustx_declarations::model::protocol::ModelProtocol,
     #[schemars(range(max = 9_007_199_254_740_991_u64))]
     pub context_window: u64,
     pub max_output_tokens: u32,
-    pub declared_capabilities: crate::model::catalog::ModelCapabilities,
-    pub effective_capabilities: crate::model::catalog::ModelCapabilities,
+    pub declared_capabilities: rustx_model::capabilities::ModelCapabilities,
+    pub effective_capabilities: rustx_model::capabilities::ModelCapabilities,
     pub profiles: Vec<crate::model::catalog::ModelProfileView>,
-    pub default_profile: Option<crate::model::catalog::ModelProfileId>,
+    pub default_profile: Option<rustx_declarations::model::catalog::ModelProfileId>,
     pub credential_source: crate::model::catalog::CredentialSourceView,
     pub profile_count: u64,
     pub profiles_deferred: bool,
@@ -578,7 +568,7 @@ pub(super) fn read_catalog_result(result: MethodResult) -> ModelCatalogObservati
         .items
         .into_iter()
         .map(|item| {
-            let model: CatalogModelObservation = crate::observation::structural_json::decode(
+            let model: CatalogModelObservation = rustx_observation::structural_json::decode(
                 item.value.expect("finite inline catalog fixture header"),
             )
             .expect("current typed catalog header");
@@ -606,11 +596,8 @@ pub(super) fn read_catalog_result(result: MethodResult) -> ModelCatalogObservati
 }
 
 pub(super) fn read_native_catalog_result(
-    result: crate::runtime_client::RuntimeClientResult,
+    page: crate::session_view::checkpoint::CheckpointPage,
 ) -> ModelCatalogObservation {
-    let crate::runtime_client::RuntimeClientResult::DomainPage { page } = result else {
-        panic!("native catalog page");
-    };
     read_catalog_result(MethodResult::DomainPage { page })
 }
 
@@ -650,7 +637,7 @@ async fn read_editor(
             }
             content.push(
                 crate::local_runtime::session::uploads::UserInputBlock::Text(
-                    crate::message::content::TextBlock {
+                    rustx_transcript::message::content::TextBlock {
                         text: String::from_utf8(std::mem::take(&mut bytes)).unwrap(),
                     },
                 ),
@@ -760,7 +747,7 @@ async fn write_profiles(
     use crate::local_runtime::configuration::settings::{
         ConfigMutation, SourceMutation, SourceTarget,
     };
-    use crate::model::catalog::ModelProfileId;
+    use rustx_declarations::model::catalog::ModelProfileId;
     let MethodResult::SourceSettings { projection, .. } = call(
         connection,
         id,
@@ -842,16 +829,16 @@ async fn refusal(connection: &AppServerConnection, id: i64, call: Method) -> Err
 }
 
 pub(super) fn wire_text(text: &str) -> Vec<UserInputBlock> {
-    vec![UserInputBlock::Text(crate::message::content::TextBlock {
-        text: text.into(),
-    })]
+    vec![UserInputBlock::Text(
+        rustx_transcript::message::content::TextBlock { text: text.into() },
+    )]
 }
 
 pub(super) struct AttemptCompletion {
-    runtime: crate::runtime::ConversationRuntime,
+    runtime: crate::runtime::SessionDriver,
     after: u64,
     target: AttachmentTarget,
-    host: std::sync::Weak<crate::runtime_client::host::ClientInner>,
+    host: std::sync::Weak<crate::session_view::host::ClientInner>,
 }
 
 struct AttemptCompletionDiagnostic<'a> {
@@ -859,7 +846,7 @@ struct AttemptCompletionDiagnostic<'a> {
     started: std::time::Instant,
     stage: &'static str,
     receipt_ordinal: Option<u64>,
-    last_cursor: Option<crate::runtime_client::RuntimeClientCursor>,
+    last_cursor: Option<crate::session_view::ViewCursor>,
     complete: bool,
 }
 
@@ -953,7 +940,7 @@ impl AttemptCompletion {
                 attempt.attempt_id.as_ref() == Some(&receipt.attempt_id)
                     && matches!(
                         attempt.phase,
-                        crate::runtime_client::snapshot::RuntimeClientAttemptPhase::Settled { .. }
+                        crate::session_view::snapshot::ViewAttemptPhase::Settled { .. }
                     )
             }) {
                 diagnostic.complete = true;

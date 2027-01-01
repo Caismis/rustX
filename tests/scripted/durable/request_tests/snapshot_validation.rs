@@ -1,107 +1,29 @@
-use crate::durable::sqlite::request::configuration;
+use rustx_session::sqlite::request::configuration;
 
-use crate::durable::model::snapshot::RequestSnapshot;
-use crate::durable::sqlite::journal::reference::*;
-use crate::durable::sqlite::request::snapshot::StoredRequestMetadata;
-use crate::durable::sqlite::request::snapshot::*;
-use crate::durable::sqlite::request::*;
-use crate::durable::sqlite::test_support::*;
-use crate::durable::sqlite::*;
-use crate::durable::{
-    CanonicalStore, JournalStore, ProjectionStore, PublicationStore, RequestStore,
-};
-use crate::durable::{ConversationStore, ConversationStoreError};
+use rustx_session::model::snapshot::RequestSnapshot;
+use rustx_session::sqlite::journal::reference::*;
+use rustx_session::sqlite::request::snapshot::*;
+use rustx_session::sqlite::request::*;
+use rustx_session::sqlite::test_support::*;
+use rustx_session::sqlite::*;
+
 use chrono::Utc;
-use rusqlite::{Transaction, params};
-use rustx_publication::{PublicationFrame, PublicationStreamStart};
-use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
-use rustx_types::message::content::TextBlock;
-use rustx_types::message::types::AssistantMessageBlock;
-use rustx_types::message::types::{AssistantContentBlock, ContentBlockIndex, MessageBlock};
-use rustx_types::model::finish::ModelFinishReason;
-use rustx_types::runtime::identity::{
-    AttemptId, ConversationId, EventId, PublicationStreamId, RequestId, TurnId,
-};
+use rusqlite::params;
+use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
+use rustx_identity::{AttemptId, PublicationStreamId, RequestId, TurnId};
+use rustx_session::StoreError;
+use rustx_session::stream::{PublicationFrame, PublicationStreamStart};
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::AssistantMessageBlock;
+use rustx_transcript::message::types::{AssistantContentBlock, ContentBlockIndex, MessageBlock};
+use rustx_transcript::model::finish::ModelFinishReason;
 
-pub(super) fn original_started_request(
-    transaction: &Transaction<'_>,
-    conversation: &ConversationId,
-    request: &RequestId,
-) -> Result<(StoredRequestMetadata, u64), ConversationStoreError> {
-    let Some((snapshot, sequence, _)) = read_request_snapshot_tx(transaction, request)? else {
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "request snapshot {request} does not exist"
-        )));
-    };
-    let Some(sequence) = sequence else {
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "request snapshot {request} has no durable start sequence"
-        )));
-    };
-    let Some(started) = find_request_start_event(transaction, request)? else {
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "request snapshot {request} has no durable request-start fact"
-        )));
-    };
-    if started.sequence != sequence {
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "request snapshot {request} start sequence disagrees with its request-start fact"
-        )));
-    }
-    if started.conversation_id != *conversation {
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "request-start fact for {request} belongs to a foreign conversation"
-        )));
-    }
-    validate_request_start_metadata(&snapshot, &started)?;
-    Ok((snapshot, sequence))
-}
-
-pub(super) fn original_provider_validation(
-    transaction: &Transaction<'_>,
-    event: &RuntimeEventEnvelope,
-) -> Result<(), ConversationStoreError> {
-    let (RuntimeEvent::ModelRequestCompleted {
-        request_id: request,
-        ..
-    }
-    | RuntimeEvent::ModelRequestFailed {
-        request_id: request,
-        ..
-    }) = &event.event
-    else {
-        panic!("provider outcome fixture");
-    };
-    let Some((snapshot, _, _)) = read_request_snapshot_tx(transaction, request)? else {
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "model request outcome references request {request}, which never started"
-        )));
-    };
-    original_started_request(transaction, &event.conversation_id, request)?;
-    if event.attempt_id.as_ref() != Some(&snapshot.identity.attempt_id)
-        || event.turn_id.as_ref() != Some(&snapshot.identity.turn)
-    {
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "model request outcome for {request} has a foreign attempt or turn envelope"
-        )));
-    }
-    if find_request_outcome_event(transaction, request)?.is_some() {
-        return Err(ConversationStoreError::TerminalViolation(format!(
-            "request {request} already has a durable provider outcome"
-        )));
-    }
-    Ok(())
-}
-
-pub(super) fn snapshot_fixture() -> (
-    SqliteConversationStore,
-    RequestSnapshot,
-    RuntimeEventEnvelope,
-) {
+pub(super) fn snapshot_fixture() -> (Session, RequestSnapshot, RuntimeEventEnvelope) {
     let store = store();
     store.initialize(&[]).unwrap();
     let mut snapshot = test_request_snapshot(store.load_head().unwrap().revision, invocation());
     snapshot.effective_system_prompt = "original frozen 水🙂 input".repeat(4096);
+    store.open_request_turn(&snapshot).unwrap();
     freeze_test_input(&store, &mut snapshot, &[]);
     store
         .commit_model_turn_start(&[], &snapshot, Utc::now())
@@ -111,7 +33,7 @@ pub(super) fn snapshot_fixture() -> (
         "provider-outcome-reuse",
         Some(snapshot.identity.attempt_id.clone()),
         RuntimeEvent::ModelRequestCompleted {
-            owner: crate::durable::model::snapshot::ModelRequestOwner::Agent {
+            owner: rustx_model::snapshot::ModelRequestOwner::Agent {
                 identity: snapshot.identity.clone(),
             },
             request_id: snapshot.request_id.clone(),
@@ -132,32 +54,25 @@ fn take_configuration_decodes() -> usize {
     configuration::CONFIGURATION_DECODES.with(|count| count.replace(0))
 }
 
-fn assert_snapshot_and_configuration_work(metadata_bytes: usize) {
-    assert_eq!(take_snapshot_work(), (1, metadata_bytes));
-    assert_eq!(take_configuration_decodes(), 1);
+fn assert_no_snapshot_decode() {
+    assert_eq!(take_snapshot_work(), (0, 0));
+    assert_eq!(take_configuration_decodes(), 0);
 }
 
 #[test]
-fn t14_t19_t20_provider_outcomes_decode_the_same_transaction_snapshot_once() {
+fn t14_t19_t20_provider_outcomes_validate_their_own_request_identity_without_snapshot_reads() {
     let (store, snapshot, mut event) = snapshot_fixture();
     let mut connection = store.lock().unwrap();
     let transaction = connection.transaction().unwrap();
-    let bytes: usize = transaction
-        .query_row(
-            "SELECT octet_length(content->'$.snapshot') FROM document_revisions WHERE kind='request' AND key=?1",
-            [snapshot.request_id.as_str()],
-            |row| row.get(0),
-        )
-        .unwrap();
     for failed in [false, true] {
         if failed {
             event.event = RuntimeEvent::ModelRequestFailed {
-                owner: crate::durable::model::snapshot::ModelRequestOwner::Agent {
+                owner: rustx_model::snapshot::ModelRequestOwner::Agent {
                     identity: snapshot.identity.clone(),
                 },
                 request_id: snapshot.request_id.clone(),
-                error: rustx_types::model::error::ModelError::timeout(
-                    rustx_types::model::deadline::ModelTimeoutPhase::ResponseStart,
+                error: rustx_model::error::ModelError::timeout(
+                    rustx_model::deadline::ModelTimeoutPhase::ResponseStart,
                 ),
                 usage: None,
                 generation: None,
@@ -165,56 +80,57 @@ fn t14_t19_t20_provider_outcomes_decode_the_same_transaction_snapshot_once() {
         }
         take_snapshot_work();
         take_configuration_decodes();
-        original_provider_validation(&transaction, &event).unwrap();
-        assert_eq!(take_snapshot_work(), (2, 2 * bytes));
-        assert_eq!(take_configuration_decodes(), 2);
         validate_event_reference(&transaction, &event).unwrap();
-        assert_snapshot_and_configuration_work(bytes);
+        for field in 0..3 {
+            let mut foreign = event.clone();
+            match field {
+                0 => foreign.attempt_id = Some(AttemptId::new("foreign")),
+                1 => foreign.turn_id = Some(TurnId::new("foreign")),
+                _ => {
+                    let (RuntimeEvent::ModelRequestCompleted {
+                        request_id: request,
+                        ..
+                    }
+                    | RuntimeEvent::ModelRequestFailed {
+                        request_id: request,
+                        ..
+                    }) = &mut foreign.event
+                    else {
+                        unreachable!()
+                    };
+                    *request = RequestId::new("different-request");
+                }
+            }
+            assert!(matches!(
+                validate_event_reference(&transaction, &foreign),
+                Err(StoreError::InvalidReference(_))
+            ));
+        }
+        assert_no_snapshot_decode();
     }
 }
 
 #[test]
-fn t14_t19_snapshot_reuse_preserves_original_provider_validation_errors_and_precedence() {
-    for corruption in [
-        "missing request",
-        "foreign attempt",
-        "foreign turn",
-        "duplicate outcome",
-        "UPDATE document_revisions SET position=position+1 WHERE kind='request'",
-        "UPDATE entries SET event_json=json_set(event_json,'$.sequence',wire_sequence+1)",
-        "UPDATE entries SET event_json=json_set(event_json,'$.event.type','attempt_started')",
-        "INSERT INTO entries(wire_sequence,event_id,conversation_id,wire_conversation_id,attempt_id,turn_id,event_json,event_timestamp,id,context,kind,at) SELECT wire_sequence+100,event_id||'-duplicate',conversation_id,wire_conversation_id,attempt_id,turn_id,json_set(event_json,'$.sequence',wire_sequence+100,'$.event_id',event_id||'-duplicate'),event_timestamp,(SELECT coalesce(max(position),0) FROM entries)+wire_sequence+100,0,'test_journal',0 FROM entries WHERE wire_sequence=1",
-        "UPDATE entries SET event_json=json_set(event_json,'$.conversation_id','foreign')",
-        "UPDATE entries SET event_json=json_set(event_json,'$.turn_id','foreign')",
-        "UPDATE document_revisions SET content=json_set(content,'$.snapshot.canonical_frontier',99) WHERE kind='request'",
-        "UPDATE document_revisions SET content=json_set(content,'$.snapshot.effective_system_prompt','tampered') WHERE kind='request'",
+fn t14_t19_lost_request_source_refuses_owner_and_snapshot_reads() {
+    for missing in [
+        "DELETE FROM entries WHERE event_kind='model_request_started'",
+        "DELETE FROM documents WHERE kind='request'",
     ] {
-        let (store, _, mut event) = snapshot_fixture();
-        if corruption == "duplicate outcome" {
-            store.append_event(event.clone()).unwrap();
-            event.event_id = EventId::new("second-provider-outcome");
-        }
-        let mut connection = store.lock().unwrap();
-        let transaction = connection.transaction().unwrap();
-        match corruption {
-            "missing request" => {
-                let RuntimeEvent::ModelRequestCompleted { request_id, .. } = &mut event.event
-                else {
-                    unreachable!()
-                };
-                *request_id = RequestId::new("request-never-started");
-            }
-            "foreign attempt" => event.attempt_id = Some(AttemptId::new("foreign")),
-            "foreign turn" => event.turn_id = Some(TurnId::new("foreign")),
-            "duplicate outcome" => {}
-            sql => transaction.execute_batch(sql).unwrap(),
-        }
-        let expected = original_provider_validation(&transaction, &event).unwrap_err();
-        let actual = validate_event_reference(&transaction, &event).unwrap_err();
-        assert_eq!(
-            format!("{actual:?}"),
-            format!("{expected:?}"),
-            "{corruption}"
+        let (store, snapshot, _) = snapshot_fixture();
+        store
+            .lock()
+            .unwrap()
+            .execute_batch(&format!(
+                "PRAGMA foreign_keys=OFF; {missing}; PRAGMA foreign_keys=ON;"
+            ))
+            .unwrap();
+        assert!(
+            store.load_request_owner(&snapshot.request_id).is_err(),
+            "{missing}"
+        );
+        assert!(
+            store.load_request_snapshot(&snapshot.request_id).is_err(),
+            "{missing}"
         );
     }
 }
@@ -233,18 +149,9 @@ pub(super) fn publication_start(snapshot: &RequestSnapshot) -> PublicationStream
 }
 
 #[test]
-fn t14_t19_t20_publication_reuses_validation_and_discard_needs_no_snapshot() {
+fn t14_t19_t20_live_output_and_settlement_do_not_read_the_request_snapshot() {
     for discard in [false, true] {
         let (store, snapshot, outcome) = snapshot_fixture();
-        let bytes: usize = store
-            .lock()
-            .unwrap()
-            .query_row(
-                "SELECT octet_length(content->'$.snapshot') FROM document_revisions WHERE kind='request' AND key=?1",
-                [snapshot.request_id.as_str()],
-                |row| row.get(0),
-            )
-            .unwrap();
         let start = publication_start(&snapshot);
         take_snapshot_work();
         take_configuration_decodes();
@@ -253,24 +160,18 @@ fn t14_t19_t20_publication_reuses_validation_and_discard_needs_no_snapshot() {
             stream_id: start.stream_id.clone(),
             message_id: start.message_id.clone(),
             sequence: 0,
-            payload: rustx_publication::PublicationPayload::TextSuffix {
+            payload: rustx_session::stream::PublicationPayload::TextSuffix {
                 block_index: ContentBlockIndex::new(0),
                 suffix: "original released output".into(),
             },
         };
         let before = store.presentation_frontier().unwrap();
-        assert!(matches!(
-            store.commit_publication_terminal(&start, std::slice::from_ref(&frame)),
-            Err(ConversationStoreError::PublicationViolation(message)) if message.contains("no durable provider outcome")
-        ));
-        assert_eq!(take_snapshot_work(), (2, 2 * bytes));
-        assert_eq!(take_configuration_decodes(), 1);
+        let (receipts, began) = store.hold_publication_frames(&start, vec![frame]).unwrap();
+        assert!(began);
+        assert_eq!(receipts.revision(), 1);
+        assert_eq!(take_snapshot_work(), (0, 0));
+        assert_eq!(take_configuration_decodes(), 0);
         assert_eq!(store.presentation_frontier().unwrap(), before);
-        store.append_event(outcome).unwrap();
-        assert_snapshot_and_configuration_work(bytes);
-        store.commit_publication_terminal(&start, &[frame]).unwrap();
-        assert_eq!(take_snapshot_work(), (2, 2 * bytes));
-        assert_eq!(take_configuration_decodes(), 1);
         if discard {
             store.abort_publication(&start, Utc::now()).unwrap();
             assert_eq!(take_snapshot_work(), (0, 0));
@@ -294,10 +195,24 @@ fn t14_t19_t20_publication_reuses_validation_and_discard_needs_no_snapshot() {
             );
             committed.turn_id = Some(start.turn_id.clone());
             store
-                .commit_canonical_publication(&start.stream_id, &message, committed)
+                .settle_model_turn(rustx_session::ModelTurnSettlement {
+                    start: &start,
+                    provider: outcome,
+                    assistant: &message,
+                    canonical: committed,
+                    frames: &[PublicationFrame {
+                        stream_id: start.stream_id.clone(),
+                        message_id: start.message_id.clone(),
+                        sequence: 1,
+                        payload: rustx_session::stream::PublicationPayload::TerminalOnly,
+                    }],
+                    start_tools: &[],
+                    batch: rustx_session::work::BatchPolicy::default(),
+                    stop_hooks: None,
+                })
                 .unwrap();
             assert_eq!(store.load_canonical().unwrap(), vec![message]);
-            assert_snapshot_and_configuration_work(bytes);
+            assert_no_snapshot_decode();
         }
         assert_eq!(
             store.load_request_snapshot(&snapshot.request_id).unwrap(),
@@ -306,7 +221,7 @@ fn t14_t19_t20_publication_reuses_validation_and_discard_needs_no_snapshot() {
     }
 }
 
-pub(super) fn selected_snapshot_fixture() -> (SqliteConversationStore, RequestSnapshot) {
+pub(super) fn selected_snapshot_fixture() -> (Session, RequestSnapshot) {
     let store = store();
     let messages: Vec<_> = (0..8)
         .map(|index| user_message(&format!("selected-{index}"), &"original 水".repeat(4096)))
@@ -314,6 +229,7 @@ pub(super) fn selected_snapshot_fixture() -> (SqliteConversationStore, RequestSn
     store.initialize(&messages).unwrap();
     let mut snapshot = test_request_snapshot(store.load_head().unwrap().revision, invocation());
     freeze_test_input(&store, &mut snapshot, &[]);
+    store.open_request_turn(&snapshot).unwrap();
     store
         .commit_model_turn_start(&[], &snapshot, Utc::now())
         .unwrap();
@@ -330,7 +246,7 @@ fn history_reconstructs_one_verified_snapshot_and_distinguishes_absence_from_cor
     assert_eq!(snapshots.len(), 2);
     let target = &snapshots[1];
     let expected = store.reconstruct_model_request(&target.request_id).unwrap();
-    let history = RequestHistory::new(store.clone());
+    let history = RequestHistory::new(&store);
     take_snapshot_work();
     assert_eq!(history.reconstruct(&target.identity).unwrap(), expected);
     assert_eq!(take_snapshot_work().0, 1);
@@ -342,11 +258,15 @@ fn history_reconstructs_one_verified_snapshot_and_distinguishes_absence_from_cor
         history.reconstruct(&missing),
         Err(RequestHistoryError::NotFound(missing))
     );
-    store.lock().unwrap().execute(
-        "UPDATE document_revisions SET content=json_set(content,'$.snapshot.identity.retry_number',99)
+    store
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE documents SET content=json_set(content,'$.snapshot.identity.retry_number',99)
          WHERE kind='request' AND key=?1",
-        [target.request_id.as_str()],
-    ).unwrap();
+            [target.request_id.as_str()],
+        )
+        .unwrap();
     assert!(matches!(
         history.reconstruct(&target.identity),
         Err(RequestHistoryError::Reconstruction(_))
@@ -374,13 +294,13 @@ fn normalized_request_metadata_publication_never_hydrates_selected_input_bodies(
         assert_eq!(metadata.identity, snapshot.identity);
     }
     store
-        .stage_publication_frames(
+        .hold_publication_frames(
             &publication_start(&snapshot),
-            &[PublicationFrame {
+            vec![PublicationFrame {
                 stream_id: publication_start(&snapshot).stream_id,
                 message_id: snapshot.provisional_message_id.clone(),
                 sequence: 0,
-                payload: rustx_publication::PublicationPayload::TextSuffix {
+                payload: rustx_session::stream::PublicationPayload::TextSuffix {
                     block_index: ContentBlockIndex::new(0),
                     suffix: "output".into(),
                 },
@@ -403,10 +323,10 @@ fn normalized_request_resource_budget_charges_metadata_and_the_exact_flat_input_
         normalized.len() - 2 + serde_json::to_vec(&snapshot.input).unwrap().len()
     );
     let cut = store.compaction_resource_cut().unwrap();
-    let mut limits = crate::durable::context_resources::ResourceLimits {
+    let mut limits = rustx_session::context_resources::ResourceLimits {
         record_bytes: bytes - 1,
         page_bytes: bytes - 1,
-        ..crate::durable::context_resources::ResourceLimits::default()
+        ..rustx_session::context_resources::ResourceLimits::default()
     };
     assert!(
         store
@@ -431,7 +351,7 @@ fn normalized_request_metadata_budget_rejects_before_returning_any_owned_json() 
     let connection = store.lock().unwrap();
     let stored_bytes: usize = connection
         .query_row(
-            "SELECT octet_length(content->'$.snapshot') FROM document_revisions WHERE kind='request' AND key=?1",
+            "SELECT octet_length(content->'$.snapshot') FROM documents WHERE kind='request' AND key=?1",
             [snapshot.request_id.as_str()],
             |row| row.get(0),
         )
@@ -470,11 +390,8 @@ fn normalized_request_metadata_budget_rejects_before_returning_any_owned_json() 
     assert_eq!(take_snapshot_work(), (1, stored_bytes));
 }
 
-pub(super) fn assert_manifest_digest_rejected<T>(result: &Result<T, ConversationStoreError>) {
-    assert!(matches!(
-        result,
-        Err(ConversationStoreError::InvalidReference(_))
-    ));
+pub(super) fn assert_manifest_digest_rejected<T>(result: &Result<T, StoreError>) {
+    assert!(matches!(result, Err(StoreError::InvalidReference(_))));
     assert_eq!(
         MANIFEST_DIGEST_READ_WORK.with(|work| work.replace((0, 0))),
         (1, 0)
@@ -491,7 +408,7 @@ fn normalized_request_digest_guards_every_reader_before_materializing_malformed_
         let transaction = connection.transaction().unwrap();
         let digest: String = transaction
             .query_row(
-                "SELECT content->>'$.manifest_digest' FROM document_revisions WHERE kind='request' AND key=?1",
+                "SELECT content->>'$.manifest_digest' FROM documents WHERE kind='request' AND key=?1",
                 [snapshot.request_id.as_str()],
                 |row| row.get(0),
             )
@@ -515,7 +432,7 @@ fn normalized_request_digest_guards_every_reader_before_materializing_malformed_
                 .unwrap();
             connection
                 .execute(
-                    "UPDATE document_revisions SET content=json_set(content,'$.manifest_digest',?2) WHERE kind='request' AND key=?1",
+                    "UPDATE documents SET content=json_set(content,'$.manifest_digest',?2) WHERE kind='request' AND key=?1",
                     params![snapshot.request_id.as_str(), invalid],
                 )
                 .unwrap();
@@ -532,18 +449,25 @@ fn normalized_request_digest_guards_every_reader_before_materializing_malformed_
             assert_manifest_digest_rejected(&reconstruct_request_start_reference(
                 &transaction,
                 &started,
-                None,
             ));
         }
         assert_manifest_digest_rejected(&store.load_request_snapshot(&snapshot.request_id));
-        assert_manifest_digest_rejected(&store.commit_model_turn_start(&[], &snapshot, Utc::now()));
+        assert!(
+            store
+                .commit_model_turn_start(&[], &snapshot, Utc::now())
+                .is_err()
+        );
+        assert_eq!(
+            MANIFEST_DIGEST_READ_WORK.with(|work| work.replace((0, 0))),
+            (0, 0)
+        );
         assert_eq!(store.presentation_frontier().unwrap(), before);
     }
     store
         .lock()
         .unwrap()
         .execute(
-            "UPDATE document_revisions SET content=json_set(content,'$.manifest_digest',?2) WHERE kind='request' AND key=?1",
+            "UPDATE documents SET content=json_set(content,'$.manifest_digest',?2) WHERE kind='request' AND key=?1",
             params![snapshot.request_id.as_str(), digest],
         )
         .unwrap();
@@ -555,9 +479,11 @@ fn normalized_request_digest_guards_every_reader_before_materializing_malformed_
         MANIFEST_DIGEST_READ_WORK.with(|work| work.replace((0, 0))),
         (1, 64)
     );
-    store
-        .commit_model_turn_start(&[], &snapshot, Utc::now())
-        .unwrap();
+    assert!(
+        store
+            .commit_model_turn_start(&[], &snapshot, Utc::now())
+            .is_err()
+    );
     assert_eq!(store.presentation_frontier().unwrap(), before);
 }
 

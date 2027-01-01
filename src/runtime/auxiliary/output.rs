@@ -1,10 +1,13 @@
-use crate::model::structured::{PreparedResponseSchema, ResponseSchema, StructuredOutputStrategy};
-use crate::model::{
-    AuxiliaryBusinessSource, ModelError, ModelErrorKind, ModelFinishReason, ModelRequest,
-};
 use crate::runtime::identity::CompactionOperationId;
+use rustx_model::structured::{PreparedResponseSchema, ResponseSchema, StructuredOutputStrategy};
+use {
+    rustx_model::auxiliary::AuxiliaryBusinessSource,
+    rustx_model::error::{ModelError, ModelErrorKind},
+    rustx_model::types::ModelRequest,
+    rustx_transcript::model::finish::ModelFinishReason,
+};
 
-use super::stream::{AuxiliaryTextOutput, local_error};
+use rustx_host::auxiliary::{AuxiliaryTextOutput, local_error};
 
 pub(crate) enum AuxiliaryOutputFormat {
     Text,
@@ -177,7 +180,7 @@ pub(super) fn authorize_prepared(
                 _ => None,
             });
     if let Some(operation_id) = operation {
-        crate::model::structured::authorize_prompt_fallback(request, operation_id);
+        rustx_host::structured::authorize_prompt_fallback(request, operation_id);
     }
     Ok(())
 }
@@ -190,10 +193,14 @@ mod tests {
         AuxiliaryOutput, AuxiliaryOutputFormat, accept_output, authorize_prepared,
         can_fallback_native_format, validate_prepared,
     };
-    use crate::model::structured::ResponseSchema;
-    use crate::model::{AuxiliaryBusinessSource, ModelErrorKind, ModelFinishReason, ModelProtocol};
-    use crate::runtime::auxiliary::stream::{AuxiliaryTextOutput, local_error};
     use crate::runtime::identity::CompactionOperationId;
+    use rustx_host::auxiliary::{AuxiliaryTextOutput, local_error};
+    use rustx_model::structured::ResponseSchema;
+    use {
+        rustx_declarations::model::protocol::ModelProtocol,
+        rustx_model::auxiliary::AuxiliaryBusinessSource, rustx_model::error::ModelErrorKind,
+        rustx_transcript::model::finish::ModelFinishReason,
+    };
 
     fn schema() -> ResponseSchema {
         ResponseSchema::new(
@@ -204,7 +211,7 @@ mod tests {
         .unwrap()
     }
 
-    fn request(native: bool) -> crate::model::ModelRequest {
+    fn request(native: bool) -> rustx_model::types::ModelRequest {
         let mut request = crate::scripted_suites::common::simple_request(
             ModelProtocol::OpenAiChatCompletions,
             "test",
@@ -240,11 +247,12 @@ mod tests {
             .unwrap();
         let fingerprint = fallback.semantic_input_fingerprint();
         let encoded = serde_json::to_value(&fallback).unwrap();
-        let mut decoded: crate::model::ModelRequest = serde_json::from_value(encoded).unwrap();
+        let mut decoded: rustx_model::types::ModelRequest =
+            serde_json::from_value(encoded).unwrap();
         assert_eq!(fallback, decoded);
         assert!(validate_prepared(&fallback, &source).is_ok());
         assert!(
-            crate::model::adapter::validation::validate_request(
+            rustx_host::adapter::validation::validate_request(
                 &fallback,
                 ModelProtocol::OpenAiChatCompletions,
             )
@@ -254,14 +262,14 @@ mod tests {
         authorize_prepared(&mut fallback, &source).unwrap();
         assert_eq!(fingerprint, fallback.semantic_input_fingerprint());
         assert!(
-            crate::model::adapter::validation::validate_request(
+            rustx_host::adapter::validation::validate_request(
                 &fallback,
                 ModelProtocol::OpenAiChatCompletions,
             )
             .is_ok()
         );
         assert!(
-            crate::model::adapter::validation::validate_request(
+            rustx_host::adapter::validation::validate_request(
                 &decoded,
                 ModelProtocol::OpenAiChatCompletions,
             )
@@ -270,7 +278,7 @@ mod tests {
         let mut tampered = fallback.clone();
         tampered.invocation.max_output_tokens -= 1;
         assert!(
-            crate::model::adapter::validation::validate_request(
+            rustx_host::adapter::validation::validate_request(
                 &tampered,
                 ModelProtocol::OpenAiChatCompletions,
             )
@@ -278,11 +286,11 @@ mod tests {
         );
         let mut wrong_operation = fallback.clone();
         wrong_operation.response_schema.as_mut().unwrap().strategy =
-            crate::model::structured::StructuredOutputStrategy::PromptFallback {
+            rustx_model::structured::StructuredOutputStrategy::PromptFallback {
                 operation_id: CompactionOperationId::new("other"),
             };
         assert!(
-            crate::model::adapter::validation::validate_request(
+            rustx_host::adapter::validation::validate_request(
                 &wrong_operation,
                 ModelProtocol::OpenAiChatCompletions,
             )
@@ -294,10 +302,10 @@ mod tests {
                 .get("prompt_fallback_authorization")
                 .is_none()
         );
-        let reloaded: crate::model::ModelRequest =
+        let reloaded: rustx_model::types::ModelRequest =
             serde_json::from_value(encoded_authorized).unwrap();
         assert!(
-            crate::model::adapter::validation::validate_request(
+            rustx_host::adapter::validation::validate_request(
                 &reloaded,
                 ModelProtocol::OpenAiChatCompletions,
             )
@@ -321,7 +329,7 @@ mod tests {
         decoded.effective_system_prompt.push_str(" altered");
         assert!(validate_prepared(&decoded, &source).is_err());
         assert!(
-            crate::model::adapter::validation::validate_request(
+            rustx_host::adapter::validation::validate_request(
                 &decoded,
                 ModelProtocol::OpenAiChatCompletions,
             )

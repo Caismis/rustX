@@ -4,21 +4,24 @@ use crate::context::compaction::{
     CompactionAttribution, CompactionExecutionError, execute_compaction_in_operation,
 };
 use crate::context::engine::{CompactionConstraints, EstimateCorrection};
-use crate::context::error::{ContextError, ContextErrorKind};
-use crate::events::types::{AttemptFailure, RuntimeEvent};
-use crate::message::types::MessageBlock;
-use crate::model::error::ModelError;
 use crate::runtime::identity::{MessageId, TurnId};
 use crate::runtime::inbound::FreshInboundTurn;
-use crate::runtime::types::RuntimeError;
+use rustx_events::types::{AttemptFailure, RuntimeEvent};
+use rustx_model::context::error::{ContextError, ContextErrorKind};
+use rustx_model::error::ModelError;
+use rustx_transcript::message::types::MessageBlock;
+use rustx_transcript::runtime::types::RuntimeError;
 
 pub(super) struct CompactionInput<'a> {
-    pub(super) request: &'a crate::model::ModelRequest,
+    pub(super) request: &'a rustx_model::types::ModelRequest,
     pub(super) estimated_input: u64,
 }
 
 impl CompactionInput<'_> {
-    fn replacement(&self, context: &crate::context::AcceptedContext) -> crate::model::ModelRequest {
+    fn replacement(
+        &self,
+        context: &crate::context::AcceptedContext,
+    ) -> rustx_model::types::ModelRequest {
         let mut request = self.request.clone();
         request.tools.clone_from(&context.tools);
         request.effective_system_prompt =
@@ -214,6 +217,13 @@ impl AgentExecution<'_> {
     fn compaction_installation_input(
         &self,
     ) -> Result<(crate::context::AcceptedContext, Vec<MessageBlock>), ContextError> {
+        self.prepare_compacted_context(false)
+    }
+
+    pub(super) fn prepare_compacted_context(
+        &self,
+        installed: bool,
+    ) -> Result<(crate::context::AcceptedContext, Vec<MessageBlock>), ContextError> {
         let mut context = self.logical_step.accepted_context.clone().ok_or_else(|| {
             ContextError::new(
                 ContextErrorKind::Internal,
@@ -230,14 +240,17 @@ impl AgentExecution<'_> {
             .map_err(|error| ContextError::new(ContextErrorKind::Internal, error.to_string()))?;
         context.code_mode = native
             .code_mode
-            .map(|initial| crate::durable::CodeModeState {
+            .map(|initial| rustx_session::CodeModeState {
                 communicated: initial.clone(),
                 initial,
             });
-        self.context_runtime
-            .assembly
-            .refresh_compacted_status(&mut context, &self.conversation)
-            .map_err(|error| ContextError::new(ContextErrorKind::CannotFit, error.to_string()))?;
+        let assembly = &self.context_runtime.assembly;
+        if installed {
+            assembly.restore_status(&mut context, self.conversation.snapshot())
+        } else {
+            assembly.refresh_compacted_status(&mut context, &self.conversation)
+        }
+        .map_err(|error| ContextError::new(ContextErrorKind::CannotFit, error.to_string()))?;
         let owner = crate::runtime::identity::ContextContributorIdentity::Native(
             crate::runtime::identity::NativeContextContributor::PermissionReminder,
         );
@@ -246,23 +259,20 @@ impl AgentExecution<'_> {
                 && entry
                     .message_id
                     .as_ref()
-                    .is_none_or(|id| !self.conversation.ledger().contains(id))
+                    .is_none_or(|id| !self.conversation.contains(id))
         });
         if !pending {
             context
-                .refresh_permission_reminder(&crate::runtime::permission::permission_reminder_text(
-                    self.permission_reminder.mode,
-                ))
+                .refresh_permission_reminder(
+                    &rustx_transcript::runtime::permission::reminder::permission_reminder_text(
+                        self.permission_reminder.mode,
+                    ),
+                )
                 .map_err(|error| {
                     ContextError::new(ContextErrorKind::CannotFit, error.to_string())
                 })?;
         }
-        let context_blocks = self.stage_accepted_context(&mut context).map_err(|error| {
-            ContextError::new(
-                ContextErrorKind::Internal,
-                format!("staged context cannot be committed: {error}"),
-            )
-        })?;
+        let context_blocks = self.stage_accepted_context(&mut context);
         let staged = self.staged_inbound_blocks().chain(context_blocks).collect();
         Ok((context, staged))
     }
@@ -286,7 +296,7 @@ impl AgentExecution<'_> {
             envelope.attempt_id = None;
             envelope.turn_id = None;
         }
-        self.emit_envelope(envelope);
+        self.record_step(self.store.advance_compaction(envelope));
     }
 
     pub(super) fn install_compaction_context(&mut self, context: crate::context::AcceptedContext) {
@@ -531,7 +541,7 @@ impl AgentExecution<'_> {
                     _ => None,
                 };
                 if completed.newly_committed {
-                    self.record_persisted_event(completed.persisted_event);
+                    self.record_persisted_event(&completed.persisted_event);
                     self.permission_reminder.mark_after_compaction();
                     self.install_compaction_context(activated_context);
                 }
@@ -603,7 +613,7 @@ impl AgentExecution<'_> {
             }
             Err(CompactionExecutionError::Committed { completed, error }) => {
                 if completed.newly_committed {
-                    self.record_persisted_event(completed.persisted_event);
+                    self.record_persisted_event(&completed.persisted_event);
                     self.permission_reminder.mark_after_compaction();
                     self.install_compaction_context(activated_context);
                 }
@@ -736,9 +746,9 @@ impl AgentExecution<'_> {
         self.emit_compaction(RuntimeEvent::CompactionStarted {
             operation_id: operation_id.clone(),
             mode: if overflow.is_some() {
-                crate::context::operation::CompactionMode::Overflow
+                rustx_events::context::operation::CompactionMode::Overflow
             } else {
-                crate::context::operation::CompactionMode::Blocking
+                rustx_events::context::operation::CompactionMode::Blocking
             },
         });
         if let Some(terminal) = self.durable_failure_terminal_from_state() {
@@ -859,7 +869,7 @@ impl AgentExecution<'_> {
     /// progress, fit-check, and commit.
     ///
     /// The **semantic commit / linearization point** of compaction is the
-    /// single `ConversationStore::commit_projection` transaction. Before it
+    /// single `rustx_session::Session::commit_projection` transaction. Before it
     /// canonical facts remain immutable. After a successful checkpoint/head
     /// transaction the current durable projection is installed and primary
     /// continuation is cleared. Core inputs retain their generation ownership.
@@ -878,20 +888,10 @@ impl AgentExecution<'_> {
         let operation_id = operation.budget().operation_id().clone();
         let cancellation = self.cancellation.signal();
         let observed = self.reusable_observation().cloned();
-        let progress_observer = self.observer;
+        let progress_observer = self.delivery;
         let attempt_id = self.request.attempt_id.clone();
-        let progress = move |envelope: crate::events::types::RuntimeEventEnvelope| {
-            if let Some(observer) = progress_observer {
-                observer.observe_event(
-                    &attempt_id,
-                    &envelope.event,
-                    envelope.sequence,
-                    envelope.tool_occurrence.as_ref(),
-                    envelope.observation.as_ref().and_then(|receipt| {
-                        receipt.get::<crate::durable::observation::NativeObservationBatch>()
-                    }),
-                );
-            }
+        let progress = move |envelope: rustx_events::types::RuntimeEventEnvelope| {
+            progress_observer.committed_event(&attempt_id, &envelope);
         };
         let compaction_attempt = self.compaction_attempt().cloned();
         let compaction_turn = compaction_attempt
@@ -936,7 +936,7 @@ impl AgentExecution<'_> {
         input: &CompactionInput<'_>,
         estimate_correction: Option<EstimateCorrection>,
         operation: &dyn crate::context::summarizer::SummaryOperation,
-        blocking_cancellation: &crate::runtime::cancellation::CancellationSignal,
+        blocking_cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
     ) -> Result<BlockingRun, ContextError> {
         use crate::context::asynchronous::{CompactionDelivery, CompactionDisposition};
         use crate::context::compaction::{
@@ -1025,24 +1025,14 @@ impl AgentExecution<'_> {
                     .map(BlockingRun::Completed);
             }
         };
-        let event_observer = self.observer;
+        let event_observer = self.delivery;
         let progress_store = store.clone();
         let progress_attempt = attempt_id.clone();
         let progress = move |envelope| -> Result<(), CompactionExecutionError> {
             let persisted = progress_store
-                .append_event(envelope)
+                .advance_compaction(envelope)
                 .map_err(|error| CompactionExecutionError::Durable(error.to_string()))?;
-            if let Some(observer) = event_observer {
-                observer.observe_event(
-                    &progress_attempt,
-                    &persisted.event,
-                    persisted.sequence,
-                    persisted.tool_occurrence.as_ref(),
-                    persisted.observation.as_ref().and_then(|receipt| {
-                        receipt.get::<crate::durable::observation::NativeObservationBatch>()
-                    }),
-                );
-            }
+            event_observer.committed_event(&progress_attempt, &persisted);
             Ok(())
         };
         let before_call = || Ok(());
@@ -1177,7 +1167,7 @@ impl AgentExecution<'_> {
             Err(CompactionExecutionError::Context(error)) => return Err(error),
             Err(CompactionExecutionError::Committed { completed, error }) => {
                 if completed.newly_committed {
-                    self.record_persisted_event(completed.persisted_event);
+                    self.record_persisted_event(&completed.persisted_event);
                     self.permission_reminder.mark_after_compaction();
                     self.install_compaction_context(activated_context);
                 }
@@ -1208,7 +1198,7 @@ impl AgentExecution<'_> {
             _ => None,
         };
         if completed.newly_committed {
-            self.record_persisted_event(completed.persisted_event);
+            self.record_persisted_event(&completed.persisted_event);
             self.permission_reminder.mark_after_compaction();
             self.install_compaction_context(activated_context);
         }
@@ -1309,7 +1299,7 @@ impl AgentExecution<'_> {
         }
     }
 
-    pub(super) fn compaction_budgets(&self) -> crate::context::CompactionBudgets {
+    pub(super) fn compaction_budgets(&self) -> rustx_model::context::engine::CompactionBudgets {
         self.context_runtime.compaction_budgets
     }
 }

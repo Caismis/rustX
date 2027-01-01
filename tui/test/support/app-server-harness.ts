@@ -12,7 +12,7 @@ import { CommandDispatcher } from "../../src/commands/dispatcher.ts";
 import type { DebugDiagnostics } from "../../src/commands/presentation.ts";
 import type {
   AttachmentTarget,
-  RuntimeClientSnapshot,
+  ViewSnapshot,
   SessionSettings,
 } from "../../src/protocol/app-server.ts";
 import { FakeTransport, resolveThreadMetadata } from "./app-server-peer.ts";
@@ -50,7 +50,7 @@ export interface Harness {
 }
 
 export async function harness(
-  initial: RuntimeClientSnapshot = defaultSnapshot(),
+  initial: ViewSnapshot = defaultSnapshot(),
   sessionId = "ses_84097828-fc31-78c8-9292-10df48901a85",
   previousHost?: AppServerHost,
   nodeId?: string,
@@ -69,7 +69,7 @@ export async function harness(
   if (previousHost) host.inheritModelSelectionUncertainty(previousHost);
 
   const target: AttachmentTarget = {
-    session_id: sessionId,
+    node_id: 'node_35971be6-e9bb-724a-8955-82fe0e42e048', session_id: sessionId,
     conversation_id: initial.conversation_id,
     runtime_incarnation: "1",
     attachment_id: "att-1",

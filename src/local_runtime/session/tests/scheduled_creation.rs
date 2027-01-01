@@ -7,7 +7,7 @@ use crate::local_runtime::{
     session_inputs::{SessionConfigContent, SessionResources},
     session_runtime_manager::{RuntimeResidencyPolicy, SessionRuntimeManager},
 };
-use crate::runtime::subagent::SubagentName;
+use rustx_events::runtime::subagent::SubagentName;
 
 #[test]
 fn scheduled_creation_retries_private_seed_and_reopens_original_root_after_branch() {
@@ -141,7 +141,7 @@ fn manager(root: &std::path::Path) -> SessionRuntimeManager {
 #[test]
 fn spawn_recovers_the_original_root_after_reply_loss_and_deletion() {
     use crate::local_runtime::{fleet::SpawnOrigin, session::SpawnSettings};
-    use crate::runtime::ApprovalMode;
+    use rustx_declarations::runtime::permission::mode::ExecutionPermissionMode as ApprovalMode;
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     let config = user_config(root);
@@ -194,9 +194,10 @@ fn spawn_recovers_the_original_root_after_reply_loss_and_deletion() {
     settings.profile = None;
     let (_, state, name) = settings.resolve(&workspace, capture).unwrap();
     let publish = |catalog: &mut SessionCatalog| {
-        let mut prepared = catalog.prepare_session(&state, &[]).unwrap();
-        prepared.spawn = Some(Box::new(origin.clone()));
-        prepared.name = Some(name.clone());
+        let prepared = catalog
+            .prepare_session(&state, &[])
+            .unwrap()
+            .with_spawn(Box::new(origin.clone()), name.clone());
         catalog.publish_session(&prepared, SessionNodeOrigin::New)
     };
     catalog.arm_write_fault_before_rename();

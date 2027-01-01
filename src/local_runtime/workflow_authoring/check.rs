@@ -2,15 +2,17 @@ use super::{UserConfigManager, WorkflowDiagnostic, bounded, file_path};
 use crate::local_runtime::configuration::SessionConfigInput;
 use crate::local_runtime::configuration::settings::{SettingsError, SourceTarget};
 use crate::runtime::workflow::inspection::WorkflowInspection;
-use crate::runtime::workflow::{
-    MAX_WORKFLOW_DIAGNOSTIC_BYTES, WorkflowAdmission, WorkflowAdmissionDiagnostic, WorkflowCatalog,
-    WorkflowId, WorkflowProgram,
-};
 use crate::workflow_file::WorkflowFileDocument;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use {
+    crate::runtime::workflow::{
+        WorkflowAdmission, WorkflowAdmissionDiagnostic, WorkflowCatalog, WorkflowProgram,
+    },
+    rustx_transcript::runtime::workflow::{MAX_WORKFLOW_DIAGNOSTIC_BYTES, WorkflowId},
+};
 
 /// Whether the native compiler admits the candidate's structure.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -58,7 +60,7 @@ pub struct WorkflowCheckReport {
     pub revision: Option<String>,
     pub structure: WorkflowStructure,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub profiles: Option<Vec<crate::runtime::subagent::SubagentName>>,
+    pub profiles: Option<Vec<rustx_events::runtime::subagent::SubagentName>>,
     pub agent_nodes: Vec<super::WorkflowAgentInspection>,
     pub dependencies: WorkflowDependencies,
     /// The redacted static explanation, when requested of a valid candidate.
@@ -187,7 +189,7 @@ impl UserConfigManager {
             &std::sync::Arc<crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint>,
         >,
         agent_nodes: &mut Vec<super::WorkflowAgentInspection>,
-        profiles: &mut Option<Vec<crate::runtime::subagent::SubagentName>>,
+        profiles: &mut Option<Vec<rustx_events::runtime::subagent::SubagentName>>,
     ) -> WorkflowDependencies {
         let unavailable = |workspace: PathBuf, reason: &str| WorkflowDependencies::Unavailable {
             context: workspace,
@@ -219,7 +221,7 @@ impl UserConfigManager {
                     crate::model::invocation::analyze_selection(
                         model,
                         &selection,
-                        crate::model::invocation::RequestParamsLayer::SessionOverrides,
+                        rustx_declarations::model::request_params::RequestParamsLayer::SessionOverrides,
                     )
                 });
             if let Err(error) = analyzed {

@@ -1,4 +1,4 @@
-import type { ModelRetryEntry, ModelStepKey, RuntimeClientTranscriptPage } from '../../../protocol/app-server/v108';
+import type { ModelRetryEntry, ModelStepKey, ViewTranscriptPage } from '../../../protocol/app-server/v109';
 
 const deadlines = new Map<string, number>();
 
@@ -6,7 +6,7 @@ function scheduleKey(step: ModelStepKey, entry: ModelRetryEntry) {
   return JSON.stringify([step.conversation_id, step.attempt_id, step.step_id, entry.scheduled_sequence]);
 }
 
-export function observeRetrySchedules(previous: RuntimeClientTranscriptPage, next: RuntimeClientTranscriptPage, receivedAt: number, journalThrough: bigint) {
+export function observeRetrySchedules(previous: ViewTranscriptPage, next: ViewTranscriptPage, receivedAt: number, journalThrough: bigint) {
   if (previous.model_recovery === next.model_recovery || !next.model_recovery) return;
   const existing = new Set<string>();
   for (const chain of previous.model_recovery?.chains ?? []) {

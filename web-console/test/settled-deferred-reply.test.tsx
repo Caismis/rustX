@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
-import type { ContentBinding, ContentRef, RuntimeClientSnapshot, TurnProcessView } from '../../protocol/app-server/v108';
+import type { ContentBinding, ContentRef, ViewSnapshot, TurnProcessView } from '../../protocol/app-server/v109';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { JournalSourceProvider } from '../src/app/agent/ObservationSource';
 import { Server, checkpoint, readCut, snapshot } from './fixture';
@@ -41,8 +41,8 @@ it.each(['live', 'child', 'history', 'evicted-inline'] as const)('%s reply survi
     });
     const source = mode === 'history' ? { client: server.client, sessionId: 'A', historyCut, cut: () => undefined, owned: () => true }
       : { client: server.client, target: server.target('A'), agentId: mode === 'child' ? 'worker' : undefined, cut: () => ({ ...checkpoint(snapshot()).read_cut, activation_id: mode === 'child' ? 'active' : null }), owned: () => true };
-    const settled: RuntimeClientSnapshot = { ...snapshot(), messages: [message], transcript: { entries: [{ cursor: '17', turn_process: owner, item: { type: 'message', message } }] } };
-    const running: RuntimeClientSnapshot = { ...snapshot(), messages: [], transcript: { entries: [] }, attempt: { attempt_id: 'attempt-A', phase: { type: 'running' }, turn: 1,
+    const settled: ViewSnapshot = { ...snapshot(), messages: [message], transcript: { entries: [{ cursor: '17', turn_process: owner, item: { type: 'message', message } }] } };
+    const running: ViewSnapshot = { ...snapshot(), messages: [], transcript: { entries: [] }, attempt: { attempt_id: 'attempt-A', phase: { type: 'running' }, turn: 1,
       in_flight: { message_id: message.id, blocks: [{ type: 'reasoning', block_index: 0, text: reasoning }, { type: 'text', block_index: 1, text: body }] } } };
     const view = (done: boolean) => <JournalSourceProvider source={source} content={done ? bindings : []} messages={done ? [message] : []} transcript={settled.transcript} history={mode === 'history' ? settled.transcript : undefined}>
       <AgentTranscript snapshot={done ? settled : running}/>

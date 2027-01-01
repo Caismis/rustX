@@ -1,3 +1,4 @@
+import { inputTarget } from '../../../protocol/app-server/attachment-identity';
 import { test as base, expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { startDogfood } from './dogfood-server';
@@ -29,7 +30,7 @@ const test = base.extend<{ seeded: Seeded }>({
         const attached = await remote.client.call('thread/resume', { threadId: (await remote.readSession(id)).active_conversation_id }, 'attached');
         const following = await followRoot(remote, attached.target);
         const terminal = following.nextSettlement();
-        await remote.client.call('inbound/queue', { inputId: crypto.randomUUID(), target: attached.target, content: [{ type: 'text', text: prompt }] }, 'inbound_accepted');
+        await remote.client.call('inbound/queue', { inputId: crypto.randomUUID(), target: inputTarget(attached.target), content: [{ type: 'text', text: prompt }] }, 'inbound_accepted');
         await terminal;
         following.stop();
         await remote.client.call('session/detach', { target: attached.target }, 'detached');

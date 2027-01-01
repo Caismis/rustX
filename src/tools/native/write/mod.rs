@@ -8,12 +8,15 @@
 
 mod input;
 
-use crate::tools::deadline::ToolProgressCapability;
-use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
 use crate::tools::native::registration::{NativeToolRegistration, native_definition};
 use crate::tools::native::support::{failed_result, success_text};
-use crate::tools::types::ToolInvocationPolicy;
-use crate::tools::types::{ToolExecutionResult, ToolInvocation};
+use rustx_transcript::tools::deadline::ToolProgressCapability;
+use rustx_transcript::tools::types::ToolInvocationPolicy;
+use rustx_transcript::tools::types::{ToolExecutionResult, ToolInvocation};
+use {
+    crate::tools::executor::{ToolExecutionContext, ToolExecutor},
+    rustx_host::tools::ToolExecutionHandle,
+};
 
 pub(super) use input::WriteInput;
 
@@ -23,7 +26,9 @@ pub const NAME: &str = "write";
 pub(crate) const TOOL_ID: &str = "tool-write";
 
 #[must_use]
-pub(super) fn definition(policy: ToolInvocationPolicy) -> crate::tools::types::ToolDefinition {
+pub(super) fn definition(
+    policy: ToolInvocationPolicy,
+) -> rustx_transcript::tools::types::ToolDefinition {
     native_definition::<WriteInput<'static>>(
         TOOL_ID,
         NAME,
@@ -46,7 +51,7 @@ pub(super) struct StagedWrite {
 pub(super) async fn stage(
     content: crate::tools::text_input::TextInput<&str>,
     artifacts: &crate::tools::ArtifactStore,
-    cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+    cancellation: &rustx_transcript::runtime::cancellation::ExecutionCancellation,
 ) -> std::io::Result<StagedWrite> {
     use crate::runtime::permission::review::LARGE_ARGUMENTS_BUDGET;
     use crate::tools::text_input::TextInput;

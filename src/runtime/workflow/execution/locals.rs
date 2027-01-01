@@ -15,7 +15,7 @@ pub(in crate::runtime::workflow) struct Local {
 #[cfg(test)]
 pub(in crate::runtime::workflow) fn test_variables(entries: Vec<(String, Value)>) -> Variables {
     let budgets = Arc::new(std::sync::Mutex::new(RunBudgets::reserved(
-        super::super::MAX_LOCAL_BYTES,
+        rustx_transcript::runtime::workflow::MAX_LOCAL_BYTES,
     )));
     entries
         .into_iter()
@@ -31,7 +31,9 @@ pub(in crate::runtime::workflow) fn test_variables(entries: Vec<(String, Value)>
 }
 
 pub(super) fn capacity() -> WorkflowRunError {
-    WorkflowRunError::LimitExceeded(super::super::WorkflowLimit::RetainedData)
+    WorkflowRunError::LimitExceeded(
+        rustx_transcript::runtime::workflow::WorkflowLimit::RetainedData,
+    )
 }
 
 #[derive(Debug)]

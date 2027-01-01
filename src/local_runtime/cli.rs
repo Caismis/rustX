@@ -10,7 +10,7 @@ use super::launch::LaunchRequest;
 #[derive(Debug)]
 pub enum Command {
     Workflow {
-        id: crate::runtime::workflow::WorkflowId,
+        id: rustx_transcript::runtime::workflow::WorkflowId,
         explain: bool,
         request: LaunchRequest,
         json: bool,
@@ -165,7 +165,7 @@ struct DoctorArgs {
 #[derive(Debug, Args)]
 struct WorkflowArgs {
     #[arg(value_parser = workflow_id)]
-    id: crate::runtime::workflow::WorkflowId,
+    id: rustx_transcript::runtime::workflow::WorkflowId,
     #[command(flatten)]
     selection: SelectionArgs,
     /// Render the native diagnostic report as JSON
@@ -186,7 +186,7 @@ struct InitArgs {
     template: TemplateArg,
     /// Explicit provider API protocol for the custom template
     #[arg(long, value_parser = model_protocol)]
-    protocol: Option<crate::model::ModelProtocol>,
+    protocol: Option<rustx_declarations::model::protocol::ModelProtocol>,
     #[arg(long, value_parser = NonEmptyStringValueParser::new())]
     provider: String,
     #[arg(long, value_parser = NonEmptyStringValueParser::new())]
@@ -208,7 +208,9 @@ struct InitArgs {
     #[arg(long)]
     json: bool,
 }
-fn model_protocol(value: &str) -> Result<crate::model::ModelProtocol, String> {
+fn model_protocol(
+    value: &str,
+) -> Result<rustx_declarations::model::protocol::ModelProtocol, String> {
     serde_json::from_value(serde_json::Value::String(value.to_owned())).map_err(|_| {
         "protocol must be openai_chat_completions, openai_responses, or anthropic_messages"
             .to_owned()
@@ -312,8 +314,8 @@ fn launch_text(value: &str) -> Result<String, ArgumentError> {
         Ok(value.into())
     }
 }
-fn workflow_id(value: &str) -> Result<crate::runtime::workflow::WorkflowId, String> {
-    crate::runtime::workflow::WorkflowId::parse(value)
+fn workflow_id(value: &str) -> Result<rustx_transcript::runtime::workflow::WorkflowId, String> {
+    rustx_transcript::runtime::workflow::WorkflowId::parse(value)
         .map_err(|_| "invalid workflow identity".into())
 }
 

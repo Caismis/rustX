@@ -86,8 +86,8 @@ impl CredentialSnapshot {
     #[must_use]
     pub fn capture() -> Self {
         #[cfg(test)]
-        crate::local_runtime::static_effects::observe(
-            crate::local_runtime::static_effects::Effect::Credentials,
+        rustx_transcript::static_effects::observe(
+            rustx_transcript::static_effects::Effect::Credentials,
         );
         Self::new(
             std::env::vars_os().filter_map(|(key, value)| {
@@ -108,8 +108,8 @@ impl CredentialEnvironment for CredentialSnapshot {
     }
     fn var(&self, name: &str) -> Option<String> {
         #[cfg(test)]
-        crate::local_runtime::static_effects::observe(
-            crate::local_runtime::static_effects::Effect::Credentials,
+        rustx_transcript::static_effects::observe(
+            rustx_transcript::static_effects::Effect::Credentials,
         );
         self.0.get(name).cloned()
     }

@@ -15,19 +15,27 @@ use super::{
     CapabilityCoordinator, CapabilityCoordinatorConfig, CapabilityResourceInputs,
     RuntimeCapabilityPublication,
 };
-use crate::capabilities::selected::{SelectedCapabilityPlan, SelectedSourceTool};
-use crate::capabilities::{AgentActivation, ToolSourceId};
-use crate::plugins::{
-    PluginBindingKey, PluginMcpTransport, PluginProvenance, PluginRef, PluginRelease,
-    PluginSourceId, PluginSourceScope,
-};
-use crate::runtime::CancellationSignal;
 use crate::runtime::identity::{ConversationId, McpServerId, ToolCallId};
-use crate::runtime::types::{CancellationReason, ConversationLifecycle};
 use crate::tools::environment::ToolEnvironment;
-use crate::tools::executor::{ProgressReporter, ToolExecutionContext, ToolRegistry};
 use crate::tools::mcp::{McpServerBinding, McpTransportConfig};
 use crate::tools::workspace::Workspace;
+use rustx_transcript::capabilities::selected::{SelectedCapabilityPlan, SelectedSourceTool};
+use rustx_transcript::runtime::cancellation::CancellationSignal;
+use rustx_transcript::runtime::types::{CancellationReason, ConversationLifecycle};
+use {
+    crate::capabilities::AgentActivation, rustx_declarations::capabilities::source::ToolSourceId,
+};
+use {
+    crate::plugins::PluginMcpTransport,
+    rustx_declarations::plugins::{
+        PluginBindingKey, PluginProvenance, PluginRef, PluginRelease, PluginSourceId,
+        PluginSourceScope,
+    },
+};
+use {
+    crate::tools::executor::{ToolExecutionContext, ToolRegistry},
+    rustx_host::tools::ProgressReporter,
+};
 
 const RAW_SERVER: &str = "tools";
 const RAW_TOOL: &str = "search";
@@ -213,7 +221,7 @@ fn native_binding(endpoint: &str) -> McpServerBinding {
             endpoint: endpoint.to_owned(),
             headers: BTreeMap::new(),
         },
-        policy: crate::tools::types::ToolInvocationPolicy::default(),
+        policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
         permissions: None,
         selection: None,
         resources: true,
@@ -237,7 +245,7 @@ fn inputs(
         .map(|(id, _)| {
             (
                 ToolSourceId::Mcp(id.clone()),
-                crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
+                rustx_declarations::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
             )
         })
         .collect();
@@ -282,7 +290,7 @@ fn build_coordinator(
     })
     .unwrap();
     let lifecycle = ConversationLifecycle::new();
-    let publication = coordinator.claim_conversation_runtime(&lifecycle).unwrap();
+    let publication = coordinator.claim_driver(&lifecycle).unwrap();
     assert!(lifecycle.activate());
     (coordinator, resource_inputs, publication)
 }
@@ -325,7 +333,7 @@ async fn plug641_p3_http_literal_preparation_and_direct_policy_refusal() {
         initial
             .availability()
             .get(&ToolSourceId::Mcp(workspace_id.clone())),
-        Some(crate::capabilities::CapabilitySourceState::Ready)
+        Some(rustx_declarations::capabilities::availability::CapabilitySourceState::Ready)
     ));
     let original = coordinator.commit_runtime(&publication, initial).unwrap();
     input
@@ -370,7 +378,7 @@ fn plugin_registrations(
         .filter(|entry| {
             matches!(
                 entry.definition.origin,
-                crate::tools::types::ToolOrigin::Mcp {
+                rustx_transcript::tools::types::ToolOrigin::Mcp {
                     plugin: Some(_),
                     ..
                 }
@@ -383,7 +391,7 @@ fn plugin_registrations(
 struct NoProgress;
 
 impl ProgressReporter for NoProgress {
-    fn report(&self, _progress: crate::tools::types::ToolProgress) {}
+    fn report(&self, _progress: rustx_transcript::tools::types::ToolProgress) {}
 }
 
 async fn call(
@@ -396,7 +404,7 @@ async fn call(
     let context = ToolExecutionContext::new(
         runtime.conversation_id(),
         None,
-        crate::runtime::ExecutionCancellation::detached(
+        rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
             CancellationSignal::new(),
             CancellationReason::UserRequested,
         ),
@@ -406,13 +414,13 @@ async fn call(
         runtime.tool_output(),
         runtime.environment(),
     );
-    let invocation = crate::tools::types::ToolInvocation {
-        id: crate::tools::types::ToolInvocationId::Agent {
+    let invocation = rustx_transcript::tools::types::ToolInvocation {
+        id: rustx_transcript::tools::types::ToolInvocationId::Agent {
             call_id: ToolCallId::new(call_id),
         },
         tool_id: definition.id.clone(),
         tool_name: definition.name.clone(),
-        mode: crate::tools::types::ToolInvocationMode::Foreground,
+        mode: rustx_transcript::tools::types::ToolInvocationMode::Foreground,
         arguments: serde_json::json!({}),
     };
     let result = registration
@@ -423,7 +431,7 @@ async fn call(
     assert!(
         matches!(
             result.status,
-            crate::tools::types::ToolExecutionStatus::Success
+            rustx_transcript::tools::types::ToolExecutionStatus::Success
         ),
         "the exposed alias must execute its raw remote tool: {result:?}"
     );
@@ -510,9 +518,9 @@ async fn plug641_p2_child_verifies_remote_contract_and_freezes_parent_alias() {
     );
     let frozen_alias = "mcp__cad__tools__search__0123456789".to_owned();
     let plan = SelectedCapabilityPlan {
-        terminal: crate::tools::types::TerminalPolicy::Off,
+        terminal: rustx_transcript::tools::types::TerminalPolicy::Off,
         resource_sources: std::collections::BTreeSet::new(),
-        routes: crate::capabilities::selection::ToolRouteProjection::default(),
+        routes: rustx_declarations::capabilities::selection::ToolRouteProjection::default(),
         source_tools: vec![SelectedSourceTool {
             source_id: ToolSourceId::Mcp(cad_id.clone()),
             raw_name: RAW_TOOL.to_owned(),
@@ -549,8 +557,8 @@ async fn plug641_p2_child_verifies_remote_contract_and_freezes_parent_alias() {
         .expect_err("a forged remote contract cannot materialize");
     assert!(matches!(
         error,
-        crate::capabilities::CapabilityPreparationError::SelectedMaterialization(
-            crate::capabilities::selected::SelectedMaterializationError::SourceIdentityMismatch { .. }
+        rustx_transcript::capabilities::error::CapabilityPreparationError::SelectedMaterialization(
+            rustx_transcript::capabilities::selected::SelectedMaterializationError::SourceIdentityMismatch { .. }
         )
     ));
 }

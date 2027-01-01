@@ -1,44 +1,55 @@
 #![allow(clippy::too_many_lines)]
 
 use crate::launch_fixture::LaunchFixture;
-use rustx::durable::{CanonicalStore, InboxStore, JournalStore, ProjectionStore, RequestStore};
+
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
 use chrono::{DateTime, TimeZone, Utc};
-use rustx::context::ContextGeneration;
-use rustx::durable::{
-    ConversationStore, ConversationStoreError, InboundDraft, SqliteConversationStore,
-    TRANSCRIPT_BOOTSTRAP_PAGE_LIMIT, TranscriptCursor, TranscriptItem,
-};
-use rustx::events::interaction::{
-    AnswerSpecification, InteractionRequester, InteractionSettlement, InteractionSubject,
-    OptionAnswer, OptionSpecification, QuestionSpecification, QuestionnaireAnswer,
-    QuestionnaireAnswerEntry, QuestionnaireResponse, QuestionnaireSpecification,
-    QuestionnaireSubmission, SingleChoiceSpecification,
-};
-use rustx::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use rustx::local_runtime::composition::{
-    HeadlessConversationRuntime, LocalConversationRuntime, LocalRuntimeDependencies,
-};
-use rustx::message::content::TextBlock;
-use rustx::message::types::{
-    AgentStatusGenerationMetadata, AgentStatusModuleId, AssistantContentBlock,
-    AssistantMessageBlock, ContextKind, InboundKind, MessageBlock, ToolMessageBlock,
-    UserContentBlock, UserMessageBlock, UserSource,
-};
-use rustx::model::catalog::{MapCredentialEnvironment, ModelCapabilities, ModelCompat};
-use rustx::model::{
-    ModelInvocationConfig, ModelProtocol, RequestIdentity, RequestParams, RequestSnapshot,
+    HeadlessSessionDriver, LocalRuntimeDependencies, LocalSessionDriver,
 };
 use rustx::runtime::identity::{
     AttemptId, CapabilityRevision, ConversationId, EventId, InteractionId, MessageId, ToolCallId,
     ToolId, TurnId,
 };
-use rustx::runtime::{InteractionRef, InteractionResponse, RuntimeResourceRevision};
-use rustx::runtime_client::{RUNTIME_CLIENT_PROTOCOL_VERSION, RuntimeClientResult};
-use rustx::tools::types::{ToolCall, ToolExecutionResult, ToolExecutionStatus, ToolResultContent};
+use rustx_events::interaction::{
+    AnswerSpecification, InteractionRequester, InteractionSettlement, InteractionSubject,
+    OptionAnswer, OptionSpecification, QuestionSpecification, QuestionnaireAnswer,
+    QuestionnaireAnswerEntry, QuestionnaireResponse, QuestionnaireSpecification,
+    QuestionnaireSubmission, SingleChoiceSpecification,
+};
+use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
+use rustx_transcript::context::assembly::ContextGeneration;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
+    AgentStatusGenerationMetadata, AgentStatusModuleId, AssistantContentBlock,
+    AssistantMessageBlock, ContextKind, InboundKind, MessageBlock, ToolMessageBlock,
+    UserContentBlock, UserMessageBlock, UserSource,
+};
+use rustx_transcript::tools::types::{
+    ToolCall, ToolExecutionResult, ToolExecutionStatus, ToolResultContent,
+};
+use {
+    rustx::model::RequestSnapshot, rustx_declarations::model::protocol::ModelProtocol,
+    rustx_declarations::model::request_params::RequestParams,
+    rustx_model::invocation_config::ModelInvocationConfig, rustx_model::snapshot::RequestIdentity,
+};
+use {
+    rustx::model::catalog::MapCredentialEnvironment,
+    rustx_model::capabilities::{ModelCapabilities, ModelCompat},
+};
+use {
+    rustx::runtime::RuntimeResourceRevision,
+    rustx_events::runtime::interaction::{InteractionRef, InteractionResponse},
+};
+use {
+    rustx_session::{
+        InboundDraft, Session, StoreError, TRANSCRIPT_BOOTSTRAP_PAGE_LIMIT, TranscriptItem,
+    },
+    rustx_transcript::durable::canonical::TranscriptCursor,
+};
 
 const CONVERSATION: &str = "conv_d3f0725b-99d3-7819-91cf-1c74fdc6ef33";
 
@@ -88,9 +99,9 @@ fn assistant_with_call(message_id: &str, call: ToolCall) -> MessageBlock {
 
 fn tool_result(message_id: &str, call_id: &str, body: &str) -> MessageBlock {
     MessageBlock::Tool(ToolMessageBlock {
-        occurrence: rustx::message::types::ToolCallOccurrenceRef::new(
+        occurrence: rustx_transcript::message::types::ToolCallOccurrenceRef::new(
             rustx::runtime::identity::MessageId::new("assistant-read"),
-            rustx::message::types::ContentBlockIndex::new(0),
+            rustx_transcript::message::types::ContentBlockIndex::new(0),
         ),
         id: MessageId::new(message_id),
         tool_call_id: ToolCallId::new(call_id),
@@ -108,7 +119,7 @@ fn tool_result(message_id: &str, call_id: &str, body: &str) -> MessageBlock {
             truncation: None,
             workflow: None,
             managed_output: Some(Box::new(
-                rustx::tools::types::ManagedOutputContinuation::Complete {
+                rustx_transcript::tools::types::ManagedOutputContinuation::Complete {
                     locator: "/tmp/rx-0000000000000001/r-0000000000000001.txt".into(),
                 },
             )),
@@ -138,7 +149,7 @@ fn message_id(message: &MessageBlock) -> &MessageId {
     }
 }
 
-fn page_message_ids(page: &rustx::durable::TranscriptPage) -> Vec<String> {
+fn page_message_ids(page: &rustx_session::TranscriptPage) -> Vec<String> {
     page.entries
         .iter()
         .filter_map(|entry| match &entry.item {
@@ -154,29 +165,19 @@ fn page_message_ids(page: &rustx::durable::TranscriptPage) -> Vec<String> {
 }
 
 fn client_page_message_ids(
-    page: &rustx::observation::transcript::RuntimeClientTranscriptPage,
+    page: &rustx::observation::transcript::ViewTranscriptPage,
 ) -> Vec<String> {
     page.entries
         .iter()
         .filter_map(|entry| match &entry.item {
-            rustx::observation::transcript::RuntimeClientTranscriptItem::Message { message } => {
+            rustx::observation::transcript::ViewTranscriptItem::Message { message } => {
                 Some(message_id(message).as_str().to_owned())
             }
-            rustx::observation::transcript::RuntimeClientTranscriptItem::InteractionRequested {
-                ..
-            }
-            | rustx::observation::transcript::RuntimeClientTranscriptItem::InteractionSettled {
-                ..
-            }
-            | rustx::observation::transcript::RuntimeClientTranscriptItem::ConfigurationApplied {
-                ..
-            }
-            | rustx::observation::transcript::RuntimeClientTranscriptItem::WorkflowDelivery {
-                ..
-            }
-            | rustx::observation::transcript::RuntimeClientTranscriptItem::AttemptTerminal {
-                ..
-            } => None,
+            rustx::observation::transcript::ViewTranscriptItem::InteractionRequested { .. }
+            | rustx::observation::transcript::ViewTranscriptItem::InteractionSettled { .. }
+            | rustx::observation::transcript::ViewTranscriptItem::ConfigurationApplied { .. }
+            | rustx::observation::transcript::ViewTranscriptItem::WorkflowDelivery { .. }
+            | rustx::observation::transcript::ViewTranscriptItem::AttemptTerminal { .. } => None,
         })
         .collect()
 }
@@ -202,13 +203,13 @@ fn requested_interaction(interaction_id: &InteractionId) -> RuntimeEventEnvelope
         RuntimeEvent::InteractionRequested {
             interaction_id: interaction_id.clone(),
             subject: InteractionSubject::Questionnaire {
-                invocation_id: rustx::tools::types::ToolInvocationId::Agent {
+                invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                     call_id: rustx::runtime::identity::ToolCallId::new("questionnaire-call"),
                 },
                 requester: InteractionRequester {
                     tool_id: rustx::runtime::identity::ToolId::new("tool-ask-user"),
                     tool_name: "ask_user_question".to_owned(),
-                    origin: rustx::tools::types::ToolOrigin::Builtin,
+                    origin: rustx_transcript::tools::types::ToolOrigin::Builtin,
                 },
                 questionnaire: QuestionnaireSpecification {
                     questions: vec![QuestionSpecification {
@@ -258,14 +259,14 @@ fn settled_interaction(interaction_id: &InteractionId) -> RuntimeEventEnvelope {
 
 #[test]
 fn requirement_01_adoption_is_the_transcript_visibility_frontier() {
-    let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
+    let store = Session::in_memory(conversation_id()).expect("store");
     store.initialize(&[]).expect("initialize");
     assert_eq!(
         store
             .load_transcript_page(None, 10)
             .expect("empty page")
             .entries,
-        [] as [rustx::durable::TranscriptEntry; 0]
+        [] as [rustx_session::TranscriptEntry; 0]
     );
 
     let accepted = store
@@ -274,7 +275,7 @@ fn requirement_01_adoption_is_the_transcript_visibility_frontier() {
     let page = store
         .load_transcript_page(None, 10)
         .expect("page after acceptance");
-    assert_eq!(page.entries, [] as [rustx::durable::TranscriptEntry; 0]);
+    assert_eq!(page.entries, [] as [rustx_session::TranscriptEntry; 0]);
     assert_eq!(store.load_pending().expect("pending").len(), 1);
     store
         .adopt_pending_batch(accepted.sequence, None)
@@ -284,10 +285,7 @@ fn requirement_01_adoption_is_the_transcript_visibility_frontier() {
         content: Vec::new(),
         ..inbound_draft("user-rejected", "never visible")
     });
-    assert!(matches!(
-        rejected,
-        Err(ConversationStoreError::EmptyContent)
-    ));
+    assert!(matches!(rejected, Err(StoreError::EmptyContent)));
     assert_eq!(
         page_message_ids(&store.load_transcript_page(None, 10).expect("page")),
         vec!["user-1".to_owned()]
@@ -296,7 +294,7 @@ fn requirement_01_adoption_is_the_transcript_visibility_frontier() {
 
 #[test]
 fn requirement_02_projection_compaction_preserves_every_canonical_transcript_entry() {
-    let store = SqliteConversationStore::in_memory(conversation_id()).unwrap();
+    let store = Session::in_memory(conversation_id()).unwrap();
     let original = vec![user_message("user-a", "a"), user_message("user-b", "b")];
     store.initialize(&original).unwrap();
     let receipt = super::checkpoint(&store, "P1", 2, "summary");
@@ -310,7 +308,7 @@ fn requirement_02_projection_compaction_preserves_every_canonical_transcript_ent
     );
     assert!(matches!(
         store.projected_history().unwrap().messages[0],
-        rustx::model::ModelInputMessage::Derived(_)
+        rustx_model::input::ModelInputMessage::Derived(_)
     ));
     assert_eq!(
         page_message_ids(&store.load_transcript_page(None, 10).unwrap()),
@@ -321,7 +319,7 @@ fn requirement_02_projection_compaction_preserves_every_canonical_transcript_ent
 
 #[test]
 fn requirement_03_bootstrap_page_is_bounded() {
-    let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
+    let store = Session::in_memory(conversation_id()).expect("store");
     let messages = (0..(TRANSCRIPT_BOOTSTRAP_PAGE_LIMIT + 6))
         .map(|index| user_message(&format!("user-{index:02}"), "history"))
         .collect::<Vec<_>>();
@@ -338,7 +336,7 @@ fn requirement_03_bootstrap_page_is_bounded() {
 
 #[test]
 fn requirement_04_older_pages_have_stable_order_without_duplicates_or_gaps() {
-    let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
+    let store = Session::in_memory(conversation_id()).expect("store");
     let messages = (0..9)
         .map(|index| user_message(&format!("user-{index}"), "history"))
         .collect::<Vec<_>>();
@@ -430,7 +428,7 @@ fn session_database(
 }
 
 async fn seed_composed_store(paths: &mut LaunchFixture, messages: &[MessageBlock]) {
-    let runtime = LocalConversationRuntime::compose(&paths.resolve(), &dependencies())
+    let runtime = LocalSessionDriver::compose(&paths.resolve(), &dependencies())
         .await
         .unwrap();
     runtime.shutdown().await.unwrap();
@@ -438,7 +436,7 @@ async fn seed_composed_store(paths: &mut LaunchFixture, messages: &[MessageBlock
         .unwrap()
         .unwrap();
     let session = catalog.persisted_session_ids()[0].clone();
-    let store = SqliteConversationStore::open(
+    let store = Session::open(
         runtime.runtime().conversation_id().clone(),
         &session_database(paths, &session),
     )
@@ -451,13 +449,13 @@ async fn seed_composed_store(paths: &mut LaunchFixture, messages: &[MessageBlock
         node: None,
     };
 }
-fn composed_store(paths: &LaunchFixture) -> SqliteConversationStore {
+fn composed_store(paths: &LaunchFixture) -> Session {
     let catalog = rustx::local_runtime::session::SessionCatalog::open_existing(&paths.runtime_root)
         .unwrap()
         .unwrap();
     let session = catalog.persisted_session_ids()[0].clone();
     let id = catalog.lineage(&session, None).unwrap().0.conversation_id;
-    SqliteConversationStore::open(id, &session_database(paths, &session)).unwrap()
+    Session::open(id, &session_database(paths, &session)).unwrap()
 }
 fn selected_dependencies(paths: &LaunchFixture) -> LocalRuntimeDependencies {
     LocalRuntimeDependencies {
@@ -466,13 +464,7 @@ fn selected_dependencies(paths: &LaunchFixture) -> LocalRuntimeDependencies {
     }
 }
 
-fn initialized_snapshot(
-    result: &RuntimeClientResult,
-    host: &rustx::runtime_client::RuntimeClientHost,
-) -> rustx::runtime_client::RuntimeClientSnapshot {
-    let RuntimeClientResult::Initialized { .. } = result else {
-        panic!("expected initialized result, got {result:?}");
-    };
+fn initialized_snapshot(host: &rustx::session_view::ViewHost) -> rustx::session_view::ViewSnapshot {
     host.checkpoint()
         .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
         .expect("explicit native read cut")
@@ -484,22 +476,15 @@ async fn requirement_05_detach_and_reattach_reads_the_same_durable_transcript() 
     let root = tempfile::tempdir().expect("root");
     let mut paths = startup(root.path());
     seed_composed_store(&mut paths, &[user_message("seed-user", "persisted")]).await;
-    let runtime =
-        LocalConversationRuntime::compose(&(paths).resolve(), &selected_dependencies(&paths))
-            .await
-            .expect("interactive composition");
+    let runtime = LocalSessionDriver::compose(&(paths).resolve(), &selected_dependencies(&paths))
+        .await
+        .expect("interactive composition");
 
-    let (first, first_result) = runtime
-        .host()
-        .attach(RUNTIME_CLIENT_PROTOCOL_VERSION)
-        .expect("first attach");
-    let first_snapshot = initialized_snapshot(&first_result, runtime.host());
+    let first = runtime.host().attach().expect("first attach");
+    let first_snapshot = initialized_snapshot(runtime.host());
     runtime.host().detach(first.attachment_id());
-    let (_second, second_result) = runtime
-        .host()
-        .attach(RUNTIME_CLIENT_PROTOCOL_VERSION)
-        .expect("reattach");
-    let second_snapshot = initialized_snapshot(&second_result, runtime.host());
+    let _second = runtime.host().attach().expect("reattach");
+    let second_snapshot = initialized_snapshot(runtime.host());
     assert_eq!(first_snapshot.transcript, second_snapshot.transcript);
     assert_eq!(
         page_message_ids(
@@ -522,13 +507,11 @@ async fn requirement_06_headless_history_is_available_to_a_later_client() {
     let mut paths = startup(root.path());
     seed_composed_store(&mut paths, &[]).await;
     let headless_ids = {
-        let headless = HeadlessConversationRuntime::compose(
-            &(paths).resolve(),
-            &selected_dependencies(&paths),
-        )
-        .await
-        .expect("headless composition");
-        assert!(!headless.tool_runtime().is_runtime_client_bound());
+        let headless =
+            HeadlessSessionDriver::compose(&(paths).resolve(), &selected_dependencies(&paths))
+                .await
+                .expect("headless composition");
+        assert!(!headless.tool_runtime().is_session_view_bound());
         let settled = headless.runtime().settlement_signal().notified();
         tokio::pin!(settled);
         settled.as_mut().enable();
@@ -557,15 +540,12 @@ async fn requirement_06_headless_history_is_available_to_a_later_client() {
     };
 
     let interactive =
-        LocalConversationRuntime::compose(&(paths).resolve(), &selected_dependencies(&paths))
+        LocalSessionDriver::compose(&(paths).resolve(), &selected_dependencies(&paths))
             .await
             .expect("interactive reopen");
-    let (_, result) = interactive
-        .host()
-        .attach(RUNTIME_CLIENT_PROTOCOL_VERSION)
-        .expect("later attach");
+    let _ = interactive.host().attach().expect("later attach");
     assert_eq!(
-        client_page_message_ids(&initialized_snapshot(&result, interactive.host()).transcript),
+        client_page_message_ids(&initialized_snapshot(interactive.host()).transcript),
         headless_ids
     );
     interactive
@@ -576,7 +556,7 @@ async fn requirement_06_headless_history_is_available_to_a_later_client() {
 
 #[test]
 fn requirement_07_agent_status_is_excluded_from_normal_transcript() {
-    let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
+    let store = Session::in_memory(conversation_id()).expect("store");
     store.initialize(&[]).expect("initialize");
     let accepted_context = store
         .accept_inbound(InboundDraft {
@@ -603,7 +583,7 @@ fn requirement_07_agent_status_is_excluded_from_normal_transcript() {
             .load_transcript_page(None, 10)
             .expect("page before status adoption")
             .entries,
-        [] as [rustx::durable::TranscriptEntry; 0]
+        [] as [rustx_session::TranscriptEntry; 0]
     );
     store
         .adopt_pending_batch(accepted_context.sequence, None)
@@ -629,7 +609,7 @@ async fn requirement_11_interaction_audits_page_without_recovering_a_waiter() {
     let mut paths = startup(root.path());
     seed_composed_store(&mut paths, &[]).await;
     let store = composed_store(&paths);
-    let interaction_id = InteractionId::for_attempt(&attempt(), 1);
+    let interaction_id = super::audit_id(&attempt(), 1);
     let mut requested = requested_interaction(&interaction_id);
     requested.conversation_id = store.conversation_id().clone();
     store
@@ -643,22 +623,21 @@ async fn requirement_11_interaction_audits_page_without_recovering_a_waiter() {
 
     drop(store);
 
-    let runtime =
-        LocalConversationRuntime::compose(&(paths).resolve(), &selected_dependencies(&paths))
-            .await
-            .expect("cold reopen");
-    let (attachment, result) = runtime
+    let runtime = LocalSessionDriver::compose(&(paths).resolve(), &selected_dependencies(&paths))
+        .await
+        .expect("cold reopen");
+    let attachment = runtime
         .host()
-        .attach(RUNTIME_CLIENT_PROTOCOL_VERSION)
+        .attach()
         .expect("attach after audit recovery");
-    let snapshot = initialized_snapshot(&result, runtime.host());
+    let snapshot = initialized_snapshot(runtime.host());
     assert_eq!(
         snapshot.pending_interactions,
-        [] as [rustx::observation::interaction::RuntimeClientInteractionHeader; 0]
+        [] as [rustx::observation::interaction::ViewInteractionHeader; 0]
     );
     assert_eq!(
         snapshot.inbound.pending,
-        [] as [rustx::runtime_client::InboundItemView; 0]
+        [] as [rustx::session_view::InboundItemView; 0]
     );
     let page = runtime
         .host()
@@ -666,11 +645,11 @@ async fn requirement_11_interaction_audits_page_without_recovering_a_waiter() {
         .expect("historical audit page");
     assert!(matches!(
         page.entries[0].item,
-        rustx::observation::transcript::RuntimeClientTranscriptItem::InteractionRequested { .. }
+        rustx::observation::transcript::ViewTranscriptItem::InteractionRequested { .. }
     ));
     assert!(matches!(
         page.entries[1].item,
-        rustx::observation::transcript::RuntimeClientTranscriptItem::InteractionSettled { .. }
+        rustx::observation::transcript::ViewTranscriptItem::InteractionSettled { .. }
     ));
     assert!(matches!(
         runtime
@@ -690,36 +669,36 @@ async fn requirement_11_interaction_audits_page_without_recovering_a_waiter() {
                 },
             )
             .await,
-        Err(rustx::runtime_client::RuntimeClientError::InteractionNotPending { .. })
+        Err(rustx::session_view::ViewError::InteractionNotPending { .. })
     ));
     drop(attachment);
 }
 
 #[test]
 fn interaction_audit_transition_is_the_only_cursor_returning_interaction_path() {
-    let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
+    let store = Session::in_memory(conversation_id()).expect("store");
     store.initialize(&[]).expect("initialize");
-    let interaction_id = InteractionId::for_attempt(&attempt(), 1);
+    let interaction_id = super::audit_id(&attempt(), 1);
     let requested = requested_interaction(&interaction_id);
     let requested_event_id = requested.event_id.clone();
 
     assert!(matches!(
-        store.append_event(requested.clone()),
-        Err(ConversationStoreError::InvalidReference(_))
+        store.append_fixture_event(requested.clone()),
+        Err(StoreError::InvalidReference(_))
     ));
     assert_eq!(
         store
             .read_events(None, 10)
             .expect("Journal after rejected request")
             .events,
-        [] as [rustx::events::RuntimeEventEnvelope; 0]
+        [] as [rustx_events::types::RuntimeEventEnvelope; 0]
     );
     assert_eq!(
         store
             .load_transcript_page(None, 10)
             .expect("transcript after rejected request")
             .entries,
-        [] as [rustx::durable::TranscriptEntry; 0]
+        [] as [rustx_session::TranscriptEntry; 0]
     );
 
     let (persisted_requested, requested_cursor) = store
@@ -738,8 +717,8 @@ fn interaction_audit_transition_is_the_only_cursor_returning_interaction_path() 
 
     let settled = settled_interaction(&interaction_id);
     assert!(matches!(
-        store.append_event(settled.clone()),
-        Err(ConversationStoreError::InvalidReference(_))
+        store.append_fixture_event(settled.clone()),
+        Err(StoreError::InvalidReference(_))
     ));
     assert_eq!(
         store
@@ -780,11 +759,11 @@ fn interaction_audit_transition_is_the_only_cursor_returning_interaction_path() 
 
     assert!(matches!(
         store.append_interaction_audit(requested_interaction(&interaction_id)),
-        Err(ConversationStoreError::TerminalViolation(_))
+        Err(StoreError::TerminalViolation(_))
     ));
     assert!(matches!(
         store.append_interaction_audit(settled_interaction(&interaction_id)),
-        Err(ConversationStoreError::TerminalViolation(_))
+        Err(StoreError::TerminalViolation(_))
     ));
     assert_eq!(
         store
@@ -798,7 +777,7 @@ fn interaction_audit_transition_is_the_only_cursor_returning_interaction_path() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn requirement_12_transcript_paging_preserves_runtime_client_cursor_invariants() {
+async fn requirement_12_transcript_paging_preserves_session_view_cursor_invariants() {
     let root = tempfile::tempdir().expect("root");
     let mut paths = startup(root.path());
     seed_composed_store(
@@ -810,14 +789,10 @@ async fn requirement_12_transcript_paging_preserves_runtime_client_cursor_invari
         ],
     )
     .await;
-    let runtime =
-        LocalConversationRuntime::compose(&(paths).resolve(), &selected_dependencies(&paths))
-            .await
-            .expect("interactive composition");
-    let (attachment, _result) = runtime
-        .host()
-        .attach(RUNTIME_CLIENT_PROTOCOL_VERSION)
-        .expect("attach");
+    let runtime = LocalSessionDriver::compose(&(paths).resolve(), &selected_dependencies(&paths))
+        .await
+        .expect("interactive composition");
+    let attachment = runtime.host().attach().expect("attach");
     let live_before = runtime
         .host()
         .checkpoint()
@@ -861,10 +836,9 @@ async fn requirement_14_cold_reopen_keeps_history_and_refreshes_resources() {
     )
     .expect("first skill");
     seed_composed_store(&mut paths, &[user_message("cold-user", "history")]).await;
-    let first =
-        LocalConversationRuntime::compose(&(paths).resolve(), &selected_dependencies(&paths))
-            .await
-            .expect("first composition");
+    let first = LocalSessionDriver::compose(&(paths).resolve(), &selected_dependencies(&paths))
+        .await
+        .expect("first composition");
     let first_page = first.host().transcript_page(None, 64).expect("first page");
     first
         .shutdown()
@@ -877,10 +851,9 @@ async fn requirement_14_cold_reopen_keeps_history_and_refreshes_resources() {
         "---\nname: reopened\ndescription: second\n---\nsecond\n",
     )
     .expect("updated skill");
-    let second =
-        LocalConversationRuntime::compose(&(paths).resolve(), &selected_dependencies(&paths))
-            .await
-            .expect("cold reopen");
+    let second = LocalSessionDriver::compose(&(paths).resolve(), &selected_dependencies(&paths))
+        .await
+        .expect("cold reopen");
     let second_page = second
         .host()
         .transcript_page(None, 64)
@@ -898,19 +871,19 @@ async fn requirement_14_cold_reopen_keeps_history_and_refreshes_resources() {
 
 #[test]
 fn requirement_15_old_request_snapshot_reconstructs_old_system_bytes() {
-    let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
+    let store = Session::in_memory(conversation_id()).expect("store");
     store
         .initialize(&[user_message("snapshot-user", "history")])
         .expect("initialize");
     let head = store.load_head().expect("head");
     let mut snapshot = RequestSnapshot::new(
-        rustx::runtime::types::ApprovalMode::FullAccess,
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
         RequestIdentity {
             attempt_id: attempt(),
-            turn: TurnId::new("old-request"),
+            turn: TurnId::new("1"),
             retry_number: 0,
         },
-        rustx::context::resources::LedgerFrontier((head.revision).get()),
+        rustx_model::context::resources::LedgerFrontier((head.revision).get()),
         "old frozen System bytes".to_owned(),
         Vec::new(),
         RuntimeResourceRevision::new(1),
@@ -935,6 +908,7 @@ fn requirement_15_old_request_snapshot_reconstructs_old_system_bytes() {
         Vec::new(),
     );
     crate::freeze_request(&store, &mut snapshot);
+    store.open_request_turn(&snapshot).unwrap();
     store
         .commit_model_turn_start(&[], &snapshot, fixed_time())
         .expect("old request start");
@@ -969,7 +943,7 @@ fn requirement_16_read_tool_result_is_pageable_after_source_disappears() {
     std::fs::create_dir_all(skill.parent().expect("skill parent")).expect("skill directory");
     std::fs::write(&skill, "old skill body").expect("skill body");
 
-    let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
+    let store = Session::in_memory(conversation_id()).expect("store");
     store.initialize(&[]).expect("initialize");
     store
         .append_canonical(&assistant_with_call(

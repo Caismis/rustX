@@ -7,15 +7,15 @@ use crate::local_runtime::{
     fleet::SpawnOrigin,
     session_inputs::SessionConfigContent,
 };
-use crate::model::{
-    catalog::{ModelProfileId, ModelRef},
-    session::SessionModelConfig,
-};
-use crate::runtime::ApprovalMode;
+use rustx_declarations::runtime::permission::mode::ExecutionPermissionMode as ApprovalMode;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use uuid::Uuid;
+use {
+    crate::model::session::SessionModelConfig,
+    rustx_declarations::model::catalog::{ModelProfileId, ModelRef},
+};
 
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -121,7 +121,7 @@ impl SessionCatalog {
 
 impl super::PreparedLineage {
     pub(crate) fn with_spawn(mut self, origin: Box<SpawnOrigin>, name: String) -> Self {
-        self.spawn = Some(origin);
+        self.creation = Some(super::lineage::Creation::Spawn(origin));
         self.name = Some(name);
         self
     }

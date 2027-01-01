@@ -1,15 +1,21 @@
 //! Canonical TOML model catalog authoring. Provider-native request parameters
 //! cross exactly one JSON-string source boundary
 //! ([`AuthoredRequestParams`]); provider translation remains adapter-owned.
-use super::ModelProtocol;
-use super::catalog::{
-    ChatMaxTokensField, ChatReasoningReplay, ChatStreamUsage, ChatToolProtocol, CredentialSource,
-    Modality, ModelCapabilities, ModelCatalogDocument, ModelDocument, ModelProfileDocument,
-    ModelProfileId, ProviderDocument, ResponsesStorageMode,
-};
 use crate::toml_authoring::AuthoredRequestParams;
+use rustx_declarations::model::protocol::ModelProtocol;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use {
+    super::catalog::{
+        CredentialSource, ModelCatalogDocument, ModelDocument, ModelProfileDocument,
+        ProviderDocument,
+    },
+    rustx_declarations::model::catalog::ModelProfileId,
+    rustx_model::capabilities::{
+        ChatMaxTokensField, ChatReasoningReplay, ChatStreamUsage, ChatToolProtocol, Modality,
+        ModelCapabilities, ResponsesStorageMode,
+    },
+};
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -68,7 +74,7 @@ pub struct Model {
 pub struct Capabilities {
     /// Per-request limits for this provider and model, after PNG conversion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image_budget: Option<super::images::ImageRequestBudget>,
+    pub image_budget: Option<rustx_model::images::ImageRequestBudget>,
     pub input_modalities: BTreeSet<Modality>,
     pub output_modalities: BTreeSet<Modality>,
     /// Verified native JSON Schema enforcement; never inferred from a model name.
@@ -167,14 +173,18 @@ impl From<Model> for ModelDocument {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::catalog::{
-        MapCredentialEnvironment, ModelCatalog, ModelCatalogError, ModelRef,
-    };
-    use crate::model::invocation::{ModelBindingRegistry, ModelSelection};
     use crate::model::session::{
         AuxiliaryModelPolicy, AuxiliaryProfileSelection, SessionModelConfig, SessionModelState,
     };
     use serde_json::json;
+    use {
+        crate::model::catalog::{MapCredentialEnvironment, ModelCatalog},
+        rustx_declarations::model::catalog::{ModelCatalogError, ModelRef},
+    };
+    use {
+        crate::model::invocation::ModelBindingRegistry,
+        rustx_declarations::model::session::ModelSelection,
+    };
 
     const CATALOG: &str = r#"
 [providers.p]

@@ -1,22 +1,22 @@
-use crate::durable::LineageSeed;
-use crate::durable::sqlite::test_support::*;
-use crate::durable::sqlite::*;
-use crate::durable::{CanonicalStore, JournalStore, ObservationStore, ProjectionStore};
-use rustx_types::runtime::identity::{AttemptId, ConversationId, MessageId};
+use rustx_session::LineageSeed;
+use rustx_session::sqlite::test_support::*;
+use rustx_session::sqlite::*;
+
+use rustx_identity::{AttemptId, ConversationId, MessageId};
 use std::sync::atomic::Ordering;
 
-use crate::runtime_client::RuntimeClientError;
+use crate::session_view::ViewError;
 
 pub fn occupancy_origin_read_model(
-    store: &SqliteConversationStore,
-    cut: &crate::durable::observation::cut::ViewSources,
+    store: &Session,
+    cut: &rustx_session::observation::cut::ViewSources,
     domain: &str,
 ) -> String {
     use base64::Engine as _;
     let mut bytes = Vec::new();
     let mut offset = 0;
     loop {
-        let chunk = crate::runtime_client::occupancy::value_read(
+        let chunk = crate::session_view::occupancy::value_read(
             store,
             cut,
             domain,
@@ -33,7 +33,7 @@ pub fn occupancy_origin_read_model(
         assert_eq!(chunk.offset, offset);
         assert_eq!(
             chunk.representation,
-            crate::runtime_client::checkpoint::CheckpointValueRepresentation::CanonicalJsonV1
+            crate::session_view::checkpoint::CheckpointValueRepresentation::CanonicalJsonV1
         );
         let original = base64::engine::general_purpose::STANDARD
             .decode(chunk.bytes_base64)
@@ -50,7 +50,7 @@ pub fn occupancy_origin_read_model(
         bytes.extend(original);
         let Some(next) = chunk.next_offset else {
             assert_eq!(bytes.len() as u64, chunk.readable_end);
-            let eof = crate::runtime_client::occupancy::value_read(
+            let eof = crate::session_view::occupancy::value_read(
                 store,
                 cut,
                 domain,
@@ -63,7 +63,7 @@ pub fn occupancy_origin_read_model(
             assert_eq!(eof.bytes_base64, "");
             assert!(eof.next_offset.is_none());
             assert!(
-                crate::runtime_client::occupancy::value_read(
+                crate::session_view::occupancy::value_read(
                     store,
                     cut,
                     domain,
@@ -155,32 +155,32 @@ pub fn t08_t12_t14_t19_compaction_occupancy_model_keeps_its_original_journal_ori
         message_reads
     );
     let read = |cut, domain, item, path: &[String]| {
-        crate::runtime_client::occupancy::value_read(&store, cut, domain, item, path, 0, 64)
+        crate::session_view::occupancy::value_read(&store, cut, domain, item, path, 0, 64)
     };
     assert!(read(&first_cut, current.model_source.as_deref().unwrap(), 0, &[]).is_err());
     assert!(matches!(
         read(&first_cut, domain, 1, &[]),
-        Err(RuntimeClientError::InvalidRequest { .. })
+        Err(ViewError::InvalidRequest { .. })
     ));
     assert!(matches!(
         read(&first_cut, domain, 0, &["model".into()]),
-        Err(RuntimeClientError::InvalidRequest { .. })
+        Err(ViewError::InvalidRequest { .. })
     ));
     assert!(matches!(
         read(&first_cut, "context.occupancy.latest.model", 0, &[]),
-        Err(RuntimeClientError::InvalidRequest { .. })
+        Err(ViewError::InvalidRequest { .. })
     ));
     let mut missing = first_cut.clone();
     missing.source_cut = None;
     assert!(matches!(
         read(&missing, domain, 0, &[]),
-        Err(RuntimeClientError::ReadCutExpired)
+        Err(ViewError::ReadCutExpired)
     ));
     let mut foreign = first_cut.clone();
     foreign.conversation_id = ConversationId::generate();
     assert!(matches!(
         read(&foreign, domain, 0, &[]),
-        Err(RuntimeClientError::ReadCutExpired)
+        Err(ViewError::ReadCutExpired)
     ));
     assert!(
         store
@@ -216,7 +216,7 @@ pub fn t08_t12_t14_t19_compaction_occupancy_model_keeps_its_original_journal_ori
 
 #[test]
 fn t08_t14_t19_inherited_occupancy_model_remains_immutable_after_local_compaction() {
-    use crate::durable::reading::{
+    use rustx_session::reading::{
         ConversationTurnId, InheritedTurnOutcome, TurnExecution, TurnReadingProvenance,
     };
     let store = store();
@@ -333,7 +333,15 @@ fn t10_t14_t19_compaction_witness_write_fault_preserves_original_native_transact
         .initialize(&[user_message("witness-fault-input", "original")])
         .unwrap();
     let before = store.load_head().unwrap().revision;
-    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER refuse_compaction_witness BEFORE UPDATE OF observation_witness ON entries BEGIN SELECT RAISE(ABORT,'derived witness unavailable'); END;").unwrap();
+    store
+        .lock()
+        .unwrap()
+        .execute_batch(
+            "CREATE TEMP TRIGGER refuse_compaction_display BEFORE UPDATE OF record ON entries
+         WHEN NEW.context=3 AND NEW.record->'$.observation_header' IS NOT NULL
+         BEGIN SELECT RAISE(ABORT,'derived projection unavailable'); END;",
+        )
+        .unwrap();
     let event = occupancy_origin_compact(
         &store,
         "witness-fault-input",
@@ -348,20 +356,11 @@ fn t10_t14_t19_compaction_witness_write_fault_preserves_original_native_transact
     assert!(store.projection_head().unwrap().is_some());
     let retained = store.read_events(Some(event.sequence - 1), 1).unwrap();
     assert_eq!(retained.events[0].event, event.event);
-    assert!(
-        store
-            .observation_event_witness(event.sequence, event.sequence)
-            .unwrap()
-            .is_none()
-    );
-    let unavailable: bool = store
-        .lock()
+    let witness = store
+        .observation_event_witness(event.sequence, event.sequence)
         .unwrap()
-        .query_row(
-            "SELECT observation_unavailable FROM entries WHERE wire_sequence=?1",
-            [event.sequence],
-            |row| row.get(0),
-        )
         .unwrap();
-    assert!(unavailable);
+    assert!(witness.source_unavailable);
+    assert!(witness.occupancy.is_none());
+    assert_eq!(witness.sequence, event.sequence);
 }

@@ -1,5 +1,5 @@
 import { useEffect, useState, useImperativeHandle, useRef, type Ref, useSyncExternalStore } from 'react';
-import type { RuntimeClientAgent, TraceToolLocator } from '../../../../protocol/app-server/v108';
+import type { ViewAgent, TraceToolLocator } from '../../../../protocol/app-server/v109';
 import type { AppServerClient } from '../../client/app-server';
 import type { Observation } from '../../client/session-lifecycle/port';
 import { AgentTraceReader } from '../../client/agent-trace';
@@ -12,7 +12,7 @@ import { StateDot } from '../../presentation/primitives/StateDot';
 const noSubscription = () => () => {};
 const noop = () => {};
 export interface SubagentTraceHandle { locate: (locator: TraceToolLocator) => Promise<boolean> }
-export function SubagentTrajectory({ agent, client, sessionId, visible, ref, observationRevision }: { agent: RuntimeClientAgent; client: AppServerClient; sessionId: string; visible: boolean; observationRevision?: string; ref?: Ref<SubagentTraceHandle> }) {
+export function SubagentTrajectory({ agent, client, sessionId, visible, ref, observationRevision }: { agent: ViewAgent; client: AppServerClient; sessionId: string; visible: boolean; observationRevision?: string; ref?: Ref<SubagentTraceHandle> }) {
   const tx = useTranslation();
   const proof = useSyncExternalStore(client.subscribe, () => client.getSnapshot().views[sessionId]?.attachmentObservation);
   const connected = useSyncExternalStore(client.subscribe, () => client.getSnapshot().connection === 'connected');

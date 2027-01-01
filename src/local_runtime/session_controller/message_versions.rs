@@ -6,8 +6,9 @@ use super::super::session::{
     },
 };
 use super::{SessionController, SessionError, SessionId, SessionNodeId, SessionReadAccess};
-use crate::durable::{SqliteConversationStore, sqlite::canonical::OrdinaryHumanBoundary};
-use crate::observation::content::CanonicalContentLocator;
+use rustx_observation::content::CanonicalContentLocator;
+use rustx_session::SessionReader;
+use rustx_session::sqlite::canonical::OrdinaryHumanBoundary;
 use std::collections::BTreeMap;
 
 type VersionKey = (SessionNodeId, u64);
@@ -15,6 +16,7 @@ type Cuts = BTreeMap<SessionNodeId, MessageVersionCut>;
 type Families = BTreeMap<VersionKey, Vec<(VersionKey, SessionMessageVersion)>>;
 
 impl SessionController {
+    #[cfg(test)]
     pub(crate) async fn message_boundary(
         &self,
         session: &SessionId,
@@ -160,16 +162,16 @@ fn owner<'a>(cuts: &'a Cuts, node: &'a SessionNodeId, position: u64) -> &'a Sess
     owner
 }
 
-fn open(access: &SessionReadAccess) -> Result<SqliteConversationStore, SessionError> {
-    SqliteConversationStore::open_existing(access.conversation_id.clone(), &access.database_path)
-        .map(|store| store.with_lifecycle(access.allocation.clone()))
+fn open(access: &SessionReadAccess) -> Result<SessionReader, SessionError> {
+    SessionReader::open(access.conversation_id.clone(), &access.database_path)
+        .map(|store| store.with_allocation(access.allocation.clone()))
         .map_err(SessionError::Store)
 }
 
 fn open_version_store(
     access: &SessionReadAccess,
     cut: Option<&MessageVersionCut>,
-) -> Result<SqliteConversationStore, SessionError> {
+) -> Result<SessionReader, SessionError> {
     let store = open(access)?;
     if let Some(cut) = cut {
         store

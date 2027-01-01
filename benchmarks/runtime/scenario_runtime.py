@@ -124,7 +124,7 @@ async def start(client, workspace):
 async def turn(client, target, text, identifier):
     ack = await client.call(
         "turn/start",
-        {"target": target, "inputId": identifier, "content": [{"type": "text", "text": text}]},
+        {"target": CAPACITY["input_target"](target), "inputId": identifier, "content": [{"type": "text", "text": text}]},
     )
     progress = await client.wait_for_turn(target["conversation_id"], ack["turnId"], "settled", 180)
     assert progress["outcome"]["type"] == "completed", progress

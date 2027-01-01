@@ -1,5 +1,5 @@
 use super::{SkillDiscovery, SkillPackage};
-use crate::runtime::CancellationSignal;
+use rustx_transcript::runtime::cancellation::CancellationSignal;
 use std::io::Write;
 use std::path::Path;
 
@@ -117,9 +117,9 @@ fn sparse_gigabytes_and_thousands_of_assets_cost_only_bounded_header_io() {
         std::fs::write(nested.join(format!("{index}.bin")), []).unwrap();
     }
     std::os::unix::fs::symlink("/nonexistent/runtime-only", package.join("references")).unwrap();
-    crate::package_io::OPENED_FILES.with(|v| v.borrow_mut().clear());
-    crate::package_io::DIRECTORY_LISTS.with(|v| v.set(0));
-    super::frontmatter::READ_BYTES.with(|v| v.set(0));
+    rustx_packages::package_io::OPENED_FILES.with(|v| v.borrow_mut().clear());
+    rustx_packages::package_io::DIRECTORY_LISTS.with(|v| v.set(0));
+    rustx_packages::skills::frontmatter::READ_BYTES.with(|v| v.set(0));
     for _ in 0..2 {
         let discovered = SkillDiscovery::user_root(root.clone()).discover();
         assert!(
@@ -129,10 +129,10 @@ fn sparse_gigabytes_and_thousands_of_assets_cost_only_bounded_header_io() {
         );
         assert_eq!(discovered.packages[0].version_id(), first.version_id());
     }
-    crate::package_io::OPENED_FILES
+    rustx_packages::package_io::OPENED_FILES
         .with(|v| assert_eq!(*v.borrow(), vec![Path::new("SKILL.md"); 4]));
-    crate::package_io::DIRECTORY_LISTS.with(|v| assert_eq!(v.get(), 0));
-    super::frontmatter::READ_BYTES.with(|v| assert_eq!(v.get(), 4 * 4096));
+    rustx_packages::package_io::DIRECTORY_LISTS.with(|v| assert_eq!(v.get(), 0));
+    rustx_packages::skills::frontmatter::READ_BYTES.with(|v| assert_eq!(v.get(), 4 * 4096));
 }
 
 #[test]
@@ -166,13 +166,13 @@ fn malformed_prefixes_are_diagnosed_and_large_definitions_are_loaded() {
     );
     let signal = CancellationSignal::new();
     signal.cancel();
-    super::frontmatter::READ_BYTES.with(|v| v.set(0));
+    rustx_packages::skills::frontmatter::READ_BYTES.with(|v| v.set(0));
     assert!(
-        super::frontmatter::read(&root.join("guide/SKILL.md"), &signal)
+        rustx_packages::skills::frontmatter::read(&root.join("guide/SKILL.md"), &signal)
             .unwrap_err()
             .contains("cancelled")
     );
-    super::frontmatter::READ_BYTES.with(|v| assert_eq!(v.get(), 0));
+    rustx_packages::skills::frontmatter::READ_BYTES.with(|v| assert_eq!(v.get(), 0));
 }
 
 #[test]
@@ -182,11 +182,12 @@ fn unterminated_frontmatter_stops_at_the_prefix_budget() {
     let mut file = std::fs::File::create(&path).unwrap();
     file.write_all(b"---\nname: guide\ndescription: ").unwrap();
     file.set_len(64 * 1024 * 1024).unwrap();
-    super::frontmatter::READ_BYTES.with(|count| count.set(0));
-    let error = super::frontmatter::read(&path, &CancellationSignal::new()).unwrap_err();
+    rustx_packages::skills::frontmatter::READ_BYTES.with(|count| count.set(0));
+    let error =
+        rustx_packages::skills::frontmatter::read(&path, &CancellationSignal::new()).unwrap_err();
     assert!(error.contains("frontmatter exceeds"), "{error}");
-    super::frontmatter::READ_BYTES.with(|count| {
-        let limit = super::frontmatter::MAX_FRONTMATTER_BYTES as u64;
+    rustx_packages::skills::frontmatter::READ_BYTES.with(|count| {
+        let limit = rustx_packages::skills::frontmatter::MAX_FRONTMATTER_BYTES as u64;
         assert!((limit..=limit + 4096).contains(&count.get()));
     });
 }
@@ -198,7 +199,7 @@ fn prefix_cancellation_and_definition_replacement_use_deterministic_io_hooks() {
     skill(&root, HEADER);
     let path = root.join("guide/SKILL.md");
     let replacement = path.clone();
-    super::frontmatter::AFTER_PREFIX.with(|hook| {
+    rustx_packages::skills::frontmatter::AFTER_PREFIX.with(|hook| {
         *hook.borrow_mut() = Some(Box::new(move || {
             std::fs::write(
                 replacement.with_extension("next"),
@@ -209,22 +210,25 @@ fn prefix_cancellation_and_definition_replacement_use_deterministic_io_hooks() {
         }));
     });
     assert!(
-        super::frontmatter::read(&root.join("guide/SKILL.md"), &CancellationSignal::new())
-            .unwrap_err()
-            .contains("changed during")
+        rustx_packages::skills::frontmatter::read(
+            &root.join("guide/SKILL.md"),
+            &CancellationSignal::new()
+        )
+        .unwrap_err()
+        .contains("changed during")
     );
     let mut file = std::fs::File::create(path).unwrap();
     file.write_all(b"---\nname: guide\ndescription: ").unwrap();
     file.set_len(4 * 1024 * 1024 * 1024).unwrap();
     let signal = CancellationSignal::new();
     let cancel = signal.clone();
-    super::frontmatter::ON_CHUNK
+    rustx_packages::skills::frontmatter::ON_CHUNK
         .with(|hook| *hook.borrow_mut() = Some(Box::new(move || cancel.cancel())));
-    super::frontmatter::READ_BYTES.with(|count| count.set(0));
+    rustx_packages::skills::frontmatter::READ_BYTES.with(|count| count.set(0));
     assert!(
-        super::frontmatter::read(&root.join("guide/SKILL.md"), &signal)
+        rustx_packages::skills::frontmatter::read(&root.join("guide/SKILL.md"), &signal)
             .unwrap_err()
             .contains("cancelled")
     );
-    super::frontmatter::READ_BYTES.with(|count| assert_eq!(count.get(), 4096));
+    rustx_packages::skills::frontmatter::READ_BYTES.with(|count| assert_eq!(count.get(), 4096));
 }

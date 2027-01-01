@@ -98,6 +98,6 @@ it("CFG275 redacted native causes match the TypeScript wire unions", () => {
     }
   ]
 };
-  const fixture = JSON.parse(readFileSync(new URL("../../tests/fixtures/runtime-client/redacted-diagnostics-v34.json", import.meta.url), "utf8"));
+  const fixture = JSON.parse(readFileSync(new URL("../../tests/fixtures/session-view/redacted-diagnostics-v34.json", import.meta.url), "utf8"));
   assert.deepEqual(fixture, expected);
 });

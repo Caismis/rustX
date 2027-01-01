@@ -7,9 +7,9 @@ use rustx_execution_protocol::{FileStamp, MAX_DIRECTORY_PAGE_ENTRIES};
 use sha2::{Digest, Sha256};
 
 use crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint;
-use crate::runtime::CancellationSignal;
+use rustx_transcript::runtime::cancellation::CancellationSignal;
 
-pub(super) use rustx_types::skills::tree::{Entry, Native, SkillTree};
+use rustx_packages::skills::tree::{Entry, SkillTree};
 
 pub(crate) type ObservedSkillDirectories =
     std::collections::BTreeMap<PathBuf, Option<std::collections::BTreeSet<std::ffi::OsString>>>;
@@ -62,7 +62,7 @@ impl<'a> Client<'a> {
 
     pub(super) fn finish(self, complete: bool) -> io::Result<Arc<ObservedSkillDirectories>> {
         if complete && let Some(capture) = self.capture {
-            crate::package_io::check_cancelled(self.signal)?;
+            rustx_packages::package_io::check_cancelled(self.signal)?;
             capture.publish(self.endpoint)?;
         }
         Ok(Arc::new(self.observations.into_inner()))
@@ -80,7 +80,7 @@ impl SkillTree for Client<'_> {
     }
 
     fn entry(&self, path: &Path) -> io::Result<Option<Entry>> {
-        crate::package_io::check_cancelled(self.signal)?;
+        rustx_packages::package_io::check_cancelled(self.signal)?;
         if let Some((listed, kind)) = self.listed.take()
             && listed == path
         {
@@ -134,7 +134,7 @@ impl SkillTree for Client<'_> {
         let mut after = None::<String>;
         let mut revision = None::<String>;
         loop {
-            crate::package_io::check_cancelled(self.signal)?;
+            rustx_packages::package_io::check_cancelled(self.signal)?;
             let deadline = self.read_deadline();
             let page =
                 self.endpoint
@@ -173,7 +173,7 @@ impl SkillTree for Client<'_> {
             .read_workspace_source(path, deadline, |channel, relative| {
                 channel
                     .read_bounded_file(relative, bound, deadline, || {
-                        crate::package_io::check_cancelled(self.signal)
+                        rustx_packages::package_io::check_cancelled(self.signal)
                     })
                     .map(|(bytes, _stamp)| bytes)
             })
@@ -193,8 +193,9 @@ impl SkillTree for Client<'_> {
             digest: Sha256::new(),
             prefix_bytes: 0,
         };
-        let mut reader = BufReader::with_capacity(super::frontmatter::BUFFER_BYTES, reader);
-        let result = super::frontmatter::prefix(&mut reader, signal);
+        let mut reader =
+            BufReader::with_capacity(rustx_packages::skills::frontmatter::BUFFER_BYTES, reader);
+        let result = rustx_packages::skills::frontmatter::prefix(&mut reader, signal);
         let read = reader.into_inner();
         *revision = read
             .stamp
@@ -239,8 +240,12 @@ impl Read for ClientFile<'_> {
         let Some(offset) = self.offset else {
             return Ok(0);
         };
-        let count = u32::try_from(buffer.len().min(super::frontmatter::BUFFER_BYTES))
-            .expect("bounded read-ahead");
+        let count = u32::try_from(
+            buffer
+                .len()
+                .min(rustx_packages::skills::frontmatter::BUFFER_BYTES),
+        )
+        .expect("bounded read-ahead");
         if count == 0 {
             return Ok(0);
         }
@@ -256,7 +261,7 @@ impl Read for ClientFile<'_> {
                     count,
                     revision,
                     deadline,
-                    || crate::package_io::check_cancelled(self.source.signal),
+                    || rustx_packages::package_io::check_cancelled(self.source.signal),
                     || (),
                 )
             })

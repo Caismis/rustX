@@ -1,3 +1,4 @@
+import {inputTarget} from '../../protocol/app-server/attachment-identity.ts';
 import {streamRef} from '../../protocol/app-server/test-support/stream.ts';
 import {summaryFor} from '../../protocol/app-server/testing.ts';
 import {threadFor} from '../../protocol/app-server/testing.ts';
@@ -92,7 +93,7 @@ it('streams selected binary content to a new file and removes partial exports on
   const { tmpdir } = await import('node:os');
   const dir = await mkdtemp(`${tmpdir()}/original-`);
   const h = await harness();
-  const ref: import('../../protocol/app-server/v108.ts').ContentRef = {
+  const ref: import('../../protocol/app-server/v109.ts').ContentRef = {
     conversation_id: h.session.state.conversationId,
     source: { type: 'canonical_message_block', component: 'payload', locator:{type:'by_message_id',message_id:'binary-source'}, block_index: 0 },
     representation: 'binary_bytes', content_revision: 1, readable_end: 65537,
@@ -123,7 +124,7 @@ it('streams selected binary content to a new file and removes partial exports on
 
 it("T19 bounded binary content remains exact bytes with an explicit Base64 view", async () => {
   const h = await harness();
-  const ref: import("../../protocol/app-server/v108.ts").ContentRef = {
+  const ref: import("../../protocol/app-server/v109.ts").ContentRef = {
     conversation_id: h.session.state.conversationId,
     source: { type: "canonical_message_block", component: "payload", locator:{type:"by_message_id",message_id:"binary-source"}, block_index: 0 },
     representation: "binary_bytes", content_revision: 1, readable_end: 3,
@@ -396,7 +397,7 @@ describe("CommandDispatcher", () => {
     const start = await nextRequest(h, "turn/start");
     const params = paramsOf(start, "turn/start");
 
-    assert.deepEqual(params.target, h.target);
+    assert.deepEqual(params.target, inputTarget(h.target));
     assert.deepEqual(params.content, [{ type: "text", text: "hello runtime" }]);
 
     h.transport.respond(start.id, {
@@ -911,7 +912,14 @@ describe("CommandDispatcher", () => {
       block_count: String(blocks.length), content: [], collections: [],
     });
     const fork = await nextRequest(h, "thread/fork");
-    h.transport.respond(fork.id, {
+    const {session_id, correlation, numbered_title} = paramsOf(fork, "thread/fork");
+    assert.equal(numbered_title, false);
+    assert.match(correlation, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    h.transport.respondError(fork.id, {code: -32000, message: "unknown", data: {kind: "outcome_unknown"}});
+    const readback = await nextRequest(h, "session/forkReceipt");
+    assert.deepEqual(paramsOf(readback, "session/forkReceipt"), {session_id, correlation});
+    assert.equal(h.transport.log.count("thread/fork"), 1);
+    h.transport.respond(readback.id, {
       type: "session_transition", thread: threadFor(child), session: child, editor: h.transport.editor(child, blocks),
     });
 

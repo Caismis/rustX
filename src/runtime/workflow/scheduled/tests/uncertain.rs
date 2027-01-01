@@ -20,7 +20,7 @@ impl ToolExecutor for LostResponse {
             Box::pin(async move {
                 self.started.send_replace(true);
                 let _ = self.response.lock().await.take().unwrap().await;
-                crate::tools::invocation::terminal(ToolExecutionStatus::OutcomeUnknown {
+                rustx_host::tools::terminal(ToolExecutionStatus::OutcomeUnknown {
                     detail: "dispatched remote response channel closed".into(),
                 })
             }),
@@ -31,12 +31,12 @@ impl ToolExecutor for LostResponse {
             }),
         )
     }
-    fn progress_capability(&self) -> crate::tools::deadline::ToolProgressCapability {
-        crate::tools::deadline::ToolProgressCapability::None
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::None
     }
 }
 struct WallClock(chrono::DateTime<chrono::Utc>);
-impl crate::runtime::types::RuntimeClock for WallClock {
+impl rustx_transcript::runtime::types::RuntimeClock for WallClock {
     fn now(&self) -> chrono::DateTime<chrono::Utc> {
         self.0
     }
@@ -45,7 +45,7 @@ impl crate::runtime::types::RuntimeClock for WallClock {
 pub(super) fn native_context(
     current: &ScheduledWorkflowPreparation,
     start: &ScheduledWorkflowHead,
-    clock: Arc<crate::runtime::ManualMonotonicClock>,
+    clock: Arc<rustx_transcript::runtime::monotonic::ManualMonotonicClock>,
 ) -> crate::runtime::workflow::WorkflowExecutionContext {
     let snapshot = current.resources.capability();
     let capability = crate::capabilities::CapabilityCoordinator::new(
@@ -88,18 +88,18 @@ pub(super) fn native_context(
         .unwrap(),
         clock,
         leaf_policy: current.policy.tool_deadline,
-        execution: crate::runtime::interaction::InteractionExecution::Scheduled {
+        execution: rustx_events::runtime::interaction::InteractionExecution::Scheduled {
             run: start.run_id.clone(),
         },
-        descendants: crate::tools::invocation::NativeChildScope::default(),
+        descendants: rustx_host::tools::NativeChildScope::default(),
     });
     crate::runtime::workflow::WorkflowExecutionContext::new(agent, services)
 }
 
 pub(super) fn native_runtime(
     current: &ScheduledWorkflowPreparation,
-    store: &Arc<crate::durable::SqliteConversationStore>,
-    clock: Arc<crate::runtime::ManualMonotonicClock>,
+    store: &Arc<rustx_session::Session>,
+    clock: Arc<rustx_transcript::runtime::monotonic::ManualMonotonicClock>,
 ) -> crate::runtime::workflow::WorkflowRuntime {
     let workspace = current
         .resources
@@ -110,8 +110,10 @@ pub(super) fn native_runtime(
         crate::runtime::subagent::SubagentRegistryConfig {
             conversation_id: current.binding.conversation_id.clone(),
             agent_id: crate::runtime::identity::AgentId::new("scheduled-parent"),
-            mailbox: crate::runtime::inbound::ConversationInboundMailbox::over_store(store.clone()),
-            clock: Arc::new(crate::runtime::types::SystemClock),
+            mailbox: crate::runtime::inbound::ConversationInboundMailbox::for_session(
+                store.clone(),
+            ),
+            clock: Arc::new(rustx_transcript::runtime::types::SystemClock),
             monotonic_clock: clock,
             spawn: crate::runtime::subagent::SubagentSpawnPlan {
                 session_id: current.binding.session_id.clone(),
@@ -153,8 +155,7 @@ async fn assert_uncertain_capacity(guard_expiry: bool) {
         probe.clone(),
     );
     let store = Arc::new(
-        crate::durable::SqliteConversationStore::in_memory(current.binding.conversation_id.clone())
-            .unwrap(),
+        rustx_session::Session::in_memory(current.binding.conversation_id.clone()).unwrap(),
     );
     let now = WallClock(
         chrono::DateTime::parse_from_rfc3339("2026-10-24T06:00:00Z")
@@ -174,13 +175,13 @@ async fn assert_uncertain_capacity(guard_expiry: bool) {
         .scheduled_workflow_claim(&start.id, prepared.contract(), "native-test-owner", due.0)
         .unwrap()
         .unwrap();
-    let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
+    let clock = Arc::new(rustx_transcript::runtime::monotonic::ManualMonotonicClock::new());
     let mut context = native_context(&current, &start, clock.clone());
     let runtime = native_runtime(&current, &store, clock.clone());
-    let signal = crate::runtime::cancellation::CancellationSignal::new();
-    let cancellation = crate::runtime::cancellation::ExecutionCancellation::detached(
+    let signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
+    let cancellation = rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
         signal.clone(),
-        crate::runtime::types::CancellationReason::UserRequested,
+        rustx_transcript::runtime::types::CancellationReason::UserRequested,
     );
     let cancellation = context.start_timer(
         &cancellation,
@@ -199,7 +200,7 @@ async fn assert_uncertain_capacity(guard_expiry: bool) {
         signal.cancel();
         cancelled.wait_for(|cancelled| *cancelled).await.unwrap();
         clock.advance(
-            crate::tools::deadline::TOOL_SETTLEMENT_CONTROL_GUARD
+            rustx_transcript::tools::deadline::TOOL_SETTLEMENT_CONTROL_GUARD
                 .as_millis()
                 .try_into()
                 .unwrap(),

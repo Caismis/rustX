@@ -12,13 +12,13 @@ import {
 } from 'react';
 import type {
   ViewSources,
-  RuntimeClientInteractionHeader,
+  ViewInteractionHeader,
   TraceFieldSource,
   WorkflowNodeInstance,
   WorkflowRunView,
   WorkflowRunId,
   WorkflowTraceNode,
-} from '../../../../../protocol/app-server/v108';
+} from '../../../../../protocol/app-server/v109';
 import { RunTime } from '../RunTime';
 import { workflowKey } from '../../../bindings/workflow-children';
 import { traceSourceKey, viewSourcesKey } from '../../../../../protocol/app-server/content-identity';
@@ -297,7 +297,7 @@ export function WorkflowRunCanvas({
   target: WorkflowRunCanvasTarget;
   liveRun?: WorkflowRunView;
   liveRuns?: readonly WorkflowRunView[];
-  pendingInteractions?: readonly RuntimeClientInteractionHeader[];
+  pendingInteractions?: readonly ViewInteractionHeader[];
   resolvedTrace?: ResolvedWorkflowTraceContext | null;
   traceStatus?: TraceContextStatus;
   traceError?: string;

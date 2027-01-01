@@ -1,20 +1,18 @@
-use crate::durable::sqlite::test_support::occupancy_origin_compact;
-use crate::durable::sqlite::test_support::occupancy_origin_native;
-use crate::durable::sqlite::test_support::*;
-use crate::durable::sqlite::*;
-use crate::durable::{
-    CanonicalStore, JournalStore, ObservationStore, ProjectionStore, RequestStore,
-};
-use crate::durable::{ConversationStore, ConversationStoreError};
+use rustx_session::sqlite::test_support::occupancy_origin_compact;
+use rustx_session::sqlite::test_support::occupancy_origin_native;
+use rustx_session::sqlite::test_support::*;
+use rustx_session::sqlite::*;
+
 use chrono::TimeZone;
 use chrono::Utc;
-use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
-use rustx_types::message::types::MessageBlock;
-use rustx_types::model::finish::ModelFinishReason;
-use rustx_types::runtime::identity::{AttemptId, ConversationId, MessageId};
+use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
+use rustx_identity::{AttemptId, ConversationId, MessageId};
+use rustx_session::StoreError;
+use rustx_transcript::message::types::MessageBlock;
+use rustx_transcript::model::finish::ModelFinishReason;
 
 pub(super) struct StatisticsBodyFixture {
-    store: SqliteConversationStore,
+    store: Session,
     attempt_start: RuntimeEventEnvelope,
     request_start: RuntimeEventEnvelope,
     terminal: RuntimeEventEnvelope,
@@ -27,7 +25,7 @@ pub(super) fn statistics_body_fixture() -> StatisticsBodyFixture {
     let base = Utc.with_ymd_and_hms(2026, 8, 7, 12, 0, 0).unwrap();
     let attempt = AttemptId::new("stats-source-attempt");
     let started = store
-        .append_event(envelope(
+        .append_fixture_event(envelope(
             store.conversation_id(),
             "stats-start",
             Some(attempt.clone()),
@@ -46,6 +44,14 @@ pub(super) fn statistics_body_fixture() -> StatisticsBodyFixture {
     snapshot.effective_system_prompt = "native growing prompt".repeat(130_000);
     snapshot.invocation.model = "original model🙂水".repeat(150_000);
     freeze_test_input(&store, &mut snapshot, &[]);
+    let mut turn = envelope(
+        store.conversation_id(),
+        "stats-turn",
+        Some(attempt.clone()),
+        RuntimeEvent::TurnStarted,
+    );
+    turn.turn_id = Some(snapshot.identity.turn.clone());
+    store.append_fixture_event(turn).unwrap();
     let request = store
         .commit_model_turn_start(&[], &snapshot, base + chrono::Duration::seconds(1))
         .unwrap();
@@ -54,7 +60,7 @@ pub(super) fn statistics_body_fixture() -> StatisticsBodyFixture {
         "stats-request-done",
         Some(attempt.clone()),
         RuntimeEvent::ModelRequestCompleted {
-            owner: crate::durable::model::snapshot::ModelRequestOwner::Agent {
+            owner: rustx_model::snapshot::ModelRequestOwner::Agent {
                 identity: snapshot.identity.clone(),
             },
             request_id: snapshot.request_id.clone(),
@@ -67,7 +73,7 @@ pub(super) fn statistics_body_fixture() -> StatisticsBodyFixture {
     );
     completed.turn_id = Some(snapshot.identity.turn.clone());
     completed.timestamp = base + chrono::Duration::seconds(4);
-    store.append_event(completed).unwrap();
+    store.append_fixture_event(completed).unwrap();
     let mut terminal = envelope(
         store.conversation_id(),
         "stats-terminal",
@@ -80,7 +86,7 @@ pub(super) fn statistics_body_fixture() -> StatisticsBodyFixture {
         },
     );
     terminal.timestamp = base + chrono::Duration::seconds(5);
-    let terminal = store.append_event(terminal).unwrap();
+    let terminal = store.append_fixture_event(terminal).unwrap();
     StatisticsBodyFixture {
         store,
         attempt_start: started,
@@ -90,7 +96,7 @@ pub(super) fn statistics_body_fixture() -> StatisticsBodyFixture {
 }
 #[test]
 fn t08_t14_t19_agent_statistics_fold_native_facts_with_giant_original_bodies() {
-    use crate::durable::observation::statistics::StatisticsFold;
+    use rustx_session::observation::statistics::StatisticsFold;
     let StatisticsBodyFixture {
         store,
         attempt_start: started,
@@ -140,7 +146,7 @@ fn t10_t14_t19_statistics_detects_invalid_terminal_evidence_at_the_selected_cut(
     let store = store();
     let attempt = AttemptId::new("statistics-header-fault");
     let start = store
-        .append_event(envelope(
+        .append_fixture_event(envelope(
             store.conversation_id(),
             "statistics-header-start",
             Some(attempt.clone()),
@@ -151,7 +157,7 @@ fn t10_t14_t19_statistics_detects_invalid_terminal_evidence_at_the_selected_cut(
         .unwrap();
     let before = store.observation_agent_statistics(start.sequence).unwrap();
     let terminal = store
-        .append_event(envelope(
+        .append_fixture_event(envelope(
             store.conversation_id(),
             "statistics-header-terminal",
             Some(attempt.clone()),
@@ -168,13 +174,13 @@ fn t10_t14_t19_statistics_detects_invalid_terminal_evidence_at_the_selected_cut(
         .lock()
         .unwrap()
         .execute(
-            "UPDATE entries SET event_json_digest=zeroblob(32) WHERE wire_sequence=?1",
+            "UPDATE entries SET event_json=json_set(event_json,'$.timestamp','not-a-time') WHERE wire_sequence=?1",
             [terminal.sequence],
         )
         .unwrap();
     assert!(matches!(
         store.observation_agent_statistics(terminal.sequence),
-        Err(ConversationStoreError::Storage(_))
+        Err(StoreError::Storage(_))
     ));
     assert_eq!(
         store.observation_agent_statistics(start.sequence).unwrap(),
@@ -191,7 +197,7 @@ fn t14_t19_local_agent_statistics_exclude_inherited_aggregates() {
     assert_eq!(store.observation_statistics(0).unwrap().model_requests, 9);
     assert_eq!(
         store.observation_agent_statistics(0).unwrap(),
-        crate::durable::observation::statistics::AgentStatistics::default()
+        rustx_session::observation::statistics::AgentStatistics::default()
     );
 }
 
@@ -231,7 +237,7 @@ fn t10_t14_t19_statistics_reports_inherited_source_corruption() {
     let store = store();
     assert_eq!(
         store.observation_statistics(0).unwrap(),
-        crate::durable::observation::statistics::ConversationStatistics::default()
+        rustx_session::observation::statistics::ConversationStatistics::default()
     );
     store
         .initialize_lineage(&statistics_inherited_seed())
@@ -261,22 +267,22 @@ fn t10_t14_t19_statistics_reports_inherited_source_corruption() {
             .unwrap()
     );
     store.lock().unwrap().execute(
-        "UPDATE document_revisions SET content=json_set(content,'$.digest','damaged') WHERE kind='turn_provenance'",
+        "UPDATE documents SET content=json_set(content,'$.digest','damaged') WHERE kind='turn_provenance'",
         [],
     ).unwrap();
     assert!(matches!(
         store.observation_statistics(0),
-        Err(ConversationStoreError::Storage(_))
+        Err(StoreError::Storage(_))
     ));
     assert!(matches!(
         store.observation_agent_statistics(0),
-        Err(ConversationStoreError::Storage(_))
+        Err(StoreError::Storage(_))
     ));
-    let empty = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+    let empty = Session::in_memory(ConversationId::generate()).unwrap();
     empty.initialize(&[]).unwrap();
     assert_eq!(
         empty.observation_statistics(0).unwrap(),
-        crate::durable::observation::statistics::ConversationStatistics::default()
+        rustx_session::observation::statistics::ConversationStatistics::default()
     );
 }
 
@@ -286,7 +292,7 @@ fn t08_t14_t19_giant_attempt_clock_keeps_counts_times_and_original_journal_ident
     store.initialize(&[]).unwrap();
     let attempt = AttemptId::new("native-attempt🙂水".repeat(70_000));
     let started = store
-        .append_event(envelope(
+        .append_fixture_event(envelope(
             store.conversation_id(),
             "giant-clock-start",
             Some(attempt.clone()),
@@ -295,7 +301,7 @@ fn t08_t14_t19_giant_attempt_clock_keeps_counts_times_and_original_journal_ident
             },
         ))
         .unwrap();
-    let cut = crate::runtime_client::trace_observation::history_cut(&store).unwrap();
+    let cut = crate::session_view::trace_observation::history_cut(&store).unwrap();
     let reading = store.observation_statistics(started.sequence).unwrap();
     let clock = reading.latest_turn.as_ref().unwrap();
     assert_eq!(reading.turns, 1);
@@ -322,7 +328,7 @@ fn t08_t14_t19_giant_attempt_clock_keeps_counts_times_and_original_journal_ident
     );
     let domain = format!("journal.{}", source.sequence);
     assert!(
-        crate::runtime_client::journal_observation::value_read(
+        crate::session_view::journal_observation::value_read(
             &store,
             &cut,
             &domain,
@@ -342,7 +348,7 @@ fn t08_t14_t19_giant_attempt_clock_keeps_counts_times_and_original_journal_ident
         },
     );
     terminal.timestamp = started.timestamp + chrono::Duration::seconds(3);
-    let terminal = store.append_event(terminal).unwrap();
+    let terminal = store.append_fixture_event(terminal).unwrap();
     let after = store.observation_statistics(terminal.sequence).unwrap();
     assert_eq!(after.turns, 1);
     assert_eq!(
@@ -368,16 +374,16 @@ fn t08_t14_t19_giant_attempt_clock_keeps_counts_times_and_original_journal_ident
 }
 
 pub(super) fn statistics_read_attempt_identity(
-    store: &SqliteConversationStore,
-    cut: &crate::durable::observation::cut::ViewSources,
-    source: &crate::durable::observation::tool::JournalFieldRef,
+    store: &Session,
+    cut: &rustx_session::observation::cut::ViewSources,
+    source: &rustx_session::observation::tool::JournalFieldRef,
 ) -> String {
     use base64::Engine;
     let domain = format!("journal.{}", source.sequence);
     let mut bytes = Vec::new();
     let mut offset = 0;
     loop {
-        let chunk = crate::runtime_client::journal_observation::value_read(
+        let chunk = crate::session_view::journal_observation::value_read(
             store,
             cut,
             &domain,
@@ -405,15 +411,15 @@ pub(super) fn statistics_read_attempt_identity(
 
 #[test]
 fn compact_statistics_preserve_every_historical_cut_and_lineage_after_reopen() {
-    use crate::durable::observation::statistics::StatisticsFold;
-    use crate::durable::sqlite::test_support::{
+    use rustx_session::observation::statistics::StatisticsFold;
+    use rustx_session::sqlite::test_support::{
         response_complete, response_message, response_start,
     };
     for inherited in [false, true] {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("compact-statistics.sqlite");
         let conversation = ConversationId::generate();
-        let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+        let store = Session::open(conversation.clone(), &path).unwrap();
         if inherited {
             store
                 .initialize_lineage(&statistics_inherited_seed())
@@ -426,7 +432,7 @@ fn compact_statistics_preserve_every_historical_cut_and_lineage_after_reopen() {
         response_complete(&store, &first);
         let second = response_start(&store, "compact-statistics-second");
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 store.conversation_id(),
                 "compact-statistics-timeout",
                 Some(second.clone()),
@@ -457,7 +463,7 @@ fn compact_statistics_preserve_every_historical_cut_and_lineage_after_reopen() {
             })
             .collect();
         drop(store);
-        let reopened = SqliteConversationStore::open(conversation, &path).unwrap();
+        let reopened = Session::open(conversation, &path).unwrap();
         for (sequence, local, whole) in expected {
             assert_eq!(
                 reopened.observation_agent_statistics(sequence).unwrap(),

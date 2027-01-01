@@ -56,171 +56,33 @@
 //! to own fields such as `thinking`, `reasoning`, `temperature`, or
 //! `output_config`.
 
-pub use rustx_types::model::session::ModelSelection;
+use rustx_declarations::model::session::ModelSelection;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::adapter::ModelAdapter;
 #[cfg(test)]
 use crate::model::catalog::ResolvedProvider;
-use crate::model::catalog::{
-    Modality, ModelCapabilities, ModelCatalogView, ModelCompat, ModelDefinition, ModelProfileId,
-    ModelRef, ProviderId, ResolvedModelCatalog,
-};
-use crate::model::error::{ModelError, ModelErrorKind};
-use crate::model::generation::GenerationSafetyPolicy;
-use crate::model::types::ModelProtocol;
-
-pub use rustx_types::model::request_params::{
-    InexactNumber, RequestParams, RequestParamsLayer, exact_json_number, numbers_are_exact,
-    overlay_shallow, validate_request_params_numbers,
+use rustx_declarations::model::protocol::ModelProtocol;
+use rustx_host::adapter::ModelAdapter;
+use rustx_model::error::ModelError;
+use rustx_model::generation::GenerationSafetyPolicy;
+use {
+    crate::model::catalog::{ModelCatalogView, ModelDefinition, ResolvedModelCatalog},
+    rustx_declarations::model::catalog::{ModelProfileId, ModelRef, ProviderId},
+    rustx_model::capabilities::{Modality, ModelCapabilities, ModelCompat},
 };
 
-/// One configured collision with a runtime-owned protected wire key.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProtectedKeyCollision {
-    /// The protocol whose protected set was violated.
-    pub protocol: ModelProtocol,
-    /// The colliding top-level key.
-    pub key: String,
-    /// The configuration layer that declared it.
-    pub layer: RequestParamsLayer,
-}
+use rustx_declarations::model::request_params::{
+    InexactNumber, RequestParams, RequestParamsLayer, overlay_shallow,
+    validate_request_params_numbers,
+};
 
-impl fmt::Display for ProtectedKeyCollision {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} declares runtime-owned protected wire key {:?} of protocol {}",
-            self.layer,
-            self.key,
-            protocol_name(self.protocol)
-        )
-    }
-}
-
-impl std::error::Error for ProtectedKeyCollision {}
-
-/// The runtime-owned protected wire keys of one protocol.
-///
-/// These are derived from what the adapters actually construct:
-///
-/// - **Chat Completions**: `model`, `messages`, `tools`, `stream`,
-///   `stream_options`, and *both* max-token spellings (`max_tokens` and
-///   `max_completion_tokens`), so a second contradictory maximum can never
-///   be injected next to the one the compat metadata selected.
-/// - **Responses**: `model`, `input`, `instructions`, `tools`, `stream`,
-///   `max_output_tokens`, plus the continuation-semantics trio `store`,
-///   `previous_response_id`, and `include` (the encrypted-reasoning
-///   `include` value is what makes stateless replay possible).
-/// - **Anthropic Messages**: `model`, `messages`, `system`, `tools`,
-///   `stream`, `max_tokens`.
-#[must_use]
-pub const fn protected_keys(protocol: ModelProtocol) -> &'static [&'static str] {
-    match protocol {
-        ModelProtocol::OpenAiChatCompletions => &[
-            "max_completion_tokens",
-            "max_tokens",
-            "messages",
-            "model",
-            "stream",
-            "stream_options",
-            "tools",
-        ],
-        ModelProtocol::OpenAiResponses => &[
-            "include",
-            "input",
-            "instructions",
-            "max_output_tokens",
-            "model",
-            "previous_response_id",
-            "store",
-            "stream",
-            "tools",
-        ],
-        ModelProtocol::AnthropicMessages => &[
-            "max_tokens",
-            "messages",
-            "model",
-            "stream",
-            "system",
-            "tools",
-        ],
-    }
-}
-
-/// Validates that one configuration layer declares no protected wire key.
-///
-/// # Errors
-///
-/// Returns the first [`ProtectedKeyCollision`] in deterministic key order.
-pub fn validate_request_params_layer(
-    params: &RequestParams,
-    protocol: ModelProtocol,
-    layer: RequestParamsLayer,
-) -> Result<(), ProtectedKeyCollision> {
-    let protected = protected_keys(protocol);
-    for key in params.keys() {
-        if protected.contains(&key.as_str()) {
-            return Err(ProtectedKeyCollision {
-                protocol,
-                key: key.clone(),
-                layer,
-            });
-        }
-    }
-    Ok(())
-}
-
-/// Overlays the effective request parameters onto a final provider request
-/// body.
-///
-/// This is the last defence of the protected-key contract: it runs after the
-/// adapter has placed every runtime-owned structural field, so an invalid
-/// internal state cannot silently overwrite one.
-///
-/// # Errors
-///
-/// Returns [`ModelErrorKind::InvalidRequest`] when the translated request is
-/// not a JSON object or when the effective parameters declare a protected
-/// key.
-pub fn finalize_provider_request(
-    request: serde_json::Value,
-    params: &RequestParams,
-    protocol: ModelProtocol,
-) -> Result<serde_json::Value, ModelError> {
-    let serde_json::Value::Object(mut object) = request else {
-        return Err(ModelError {
-            kind: ModelErrorKind::InvalidRequest,
-            message: "a translated provider request must be a JSON object".to_owned(),
-            retry_disposition: crate::model::error::ModelRetryDisposition::Never,
-            retry_after_ms: None,
-            provider_code: None,
-            context_overflow: None,
-            malformed_tool_proposal: None,
-            timeout_phase: None,
-            generation: None,
-        });
-    };
-    validate_request_params_layer(params, protocol, RequestParamsLayer::EffectiveRequest).map_err(
-        |collision| ModelError {
-            kind: ModelErrorKind::InvalidRequest,
-            message: collision.to_string(),
-            retry_disposition: crate::model::error::ModelRetryDisposition::Never,
-            retry_after_ms: None,
-            provider_code: None,
-            context_overflow: None,
-            malformed_tool_proposal: None,
-            timeout_phase: None,
-            generation: None,
-        },
-    )?;
-    overlay_shallow(&mut object, params);
-    Ok(serde_json::Value::Object(object))
-}
+use rustx_host::request::{ProtectedKeyCollision, validate_request_params_layer};
+#[cfg(test)]
+use rustx_host::request::{finalize_provider_request, protected_keys};
 
 /// The capabilities one protocol adapter can actually represent today.
 ///
@@ -263,10 +125,10 @@ pub fn effective_capabilities(
 ///
 /// **This is not a token count and must never be described as one.** The
 /// provider-neutral output limit of a request is
-/// [`ModelRequest::max_output_tokens`](crate::model::types::ModelRequest::max_output_tokens);
+/// [`ModelRequest::max_output_tokens`](rustx_model::types::ModelRequest::max_output_tokens);
 /// it is resolved before the adapter boundary and the provider is expected to
 /// enforce it, reporting exhaustion as
-/// [`ModelFinishReason::Length`](crate::model::finish::ModelFinishReason::Length).
+/// [`ModelFinishReason::Length`](rustx_transcript::model::finish::ModelFinishReason::Length).
 /// The runtime safeguard exists only because a self-hosted backend may ignore
 /// its own request limit, so it is deliberately generous: no honest
 /// generation reaches thirty-two bytes of normalized output per permitted
@@ -330,7 +192,7 @@ pub fn runtime_fallback_generation_safety_policy(max_output_tokens: u32) -> Gene
     }
 }
 
-pub use rustx_types::model::invocation_config::ModelInvocationConfig;
+use rustx_model::invocation_config::ModelInvocationConfig;
 
 /// The immutable resolved model invocation of one attempt (or one explicit
 /// summary model).
@@ -453,7 +315,7 @@ impl ResolvedModelInvocation {
     ///
     /// This is the **policy-resolution seam**: it decides what the runtime's
     /// provider-independent safety bounds are, and
-    /// [`GenerationGuard`](crate::model::generation::GenerationGuard) only
+    /// [`GenerationGuard`](rustx_model::generation::GenerationGuard) only
     /// enforces the result. The two bounds are independent dimensions of the
     /// resolved policy, so no ratio between them is embedded in the
     /// accounting code that enforces them.
@@ -530,7 +392,7 @@ impl ResolvedModelInvocation {
     ) -> Self {
         Self {
             provider: frozen.binding.provider.clone(),
-            replay_binding: super::replay::binding_id(
+            replay_binding: rustx_transcript::model::replay::binding_id(
                 frozen.binding.provider.as_str(),
                 &frozen.binding.base_url,
             ),
@@ -606,8 +468,11 @@ pub(crate) fn reasoning_output_minimum(
 
 #[cfg(test)]
 mod reasoning_minimum_tests {
-    use super::{ModelProtocol, RequestParams, reasoning_output_minimum};
     use serde_json::json;
+    use {
+        super::reasoning_output_minimum, rustx_declarations::model::protocol::ModelProtocol,
+        rustx_declarations::model::request_params::RequestParams,
+    };
 
     #[test]
     fn only_explicit_valid_anthropic_enabled_budget_is_a_minimum() {
@@ -729,7 +594,7 @@ impl fmt::Debug for RequestKey {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModelInvocationError {
     /// The catalog could not resolve the reference or its credential.
-    Catalog(crate::model::catalog::ModelCatalogError),
+    Catalog(rustx_declarations::model::catalog::ModelCatalogError),
     /// The selected Model Profile is not declared by the model.
     UnknownProfile {
         /// The model.
@@ -793,7 +658,7 @@ pub enum ModelInvocationError {
 
 impl ModelInvocationError {
     /// The authored location and fixed category of this failure; native
-    /// constants only, like [`crate::model::catalog::ModelCatalogError::classification`].
+    /// constants only, like [`rustx_declarations::model::catalog::ModelCatalogError::classification`].
     #[must_use]
     pub fn classification(&self) -> (&'static str, &'static str) {
         let overrides = |layer: RequestParamsLayer| match layer {
@@ -898,8 +763,8 @@ impl fmt::Display for ModelInvocationError {
 
 impl std::error::Error for ModelInvocationError {}
 
-impl From<crate::model::catalog::ModelCatalogError> for ModelInvocationError {
-    fn from(error: crate::model::catalog::ModelCatalogError) -> Self {
+impl From<rustx_declarations::model::catalog::ModelCatalogError> for ModelInvocationError {
+    fn from(error: rustx_declarations::model::catalog::ModelCatalogError) -> Self {
         Self::Catalog(error)
     }
 }
@@ -933,27 +798,30 @@ pub(crate) fn build_protocol_adapter(
     base_url: &str,
 ) -> Arc<dyn ModelAdapter> {
     #[cfg(test)]
-    crate::local_runtime::static_effects::observe(
-        crate::local_runtime::static_effects::Effect::Provider,
-    );
+    rustx_transcript::static_effects::observe(rustx_transcript::static_effects::Effect::Provider);
     let inner: Arc<dyn ModelAdapter> = match protocol {
         ModelProtocol::OpenAiChatCompletions => {
-            use crate::model::adapter::openai::{
-                OpenAiAdapterConfig, OpenAiChatCompletionsAdapter,
+            use {
+                rustx_host::adapter::openai::OpenAiChatCompletionsAdapter,
+                rustx_provider::openai::config::OpenAiAdapterConfig,
             };
             Arc::new(OpenAiChatCompletionsAdapter::new(OpenAiAdapterConfig::new(
                 credential, base_url,
             )))
         }
         ModelProtocol::OpenAiResponses => {
-            use crate::model::adapter::openai::{OpenAiAdapterConfig, OpenAiResponsesAdapter};
+            use {
+                rustx_host::adapter::openai::OpenAiResponsesAdapter,
+                rustx_provider::openai::config::OpenAiAdapterConfig,
+            };
             Arc::new(OpenAiResponsesAdapter::new(OpenAiAdapterConfig::new(
                 credential, base_url,
             )))
         }
         ModelProtocol::AnthropicMessages => {
-            use crate::model::adapter::anthropic::{
-                AnthropicAdapterConfig, AnthropicMessagesAdapter,
+            use {
+                rustx_host::adapter::anthropic::AnthropicMessagesAdapter,
+                rustx_provider::anthropic::config::AnthropicAdapterConfig,
             };
             Arc::new(AnthropicMessagesAdapter::new(AnthropicAdapterConfig::new(
                 credential, base_url,
@@ -974,13 +842,13 @@ struct CredentialRedactingAdapter {
 impl CredentialRedactingAdapter {
     fn redact_stream(
         &self,
-        stream: crate::model::adapter::ModelStream,
-    ) -> crate::model::adapter::ModelStream {
+        stream: rustx_model::stream::ModelStream,
+    ) -> rustx_model::stream::ModelStream {
         use futures_util::StreamExt;
         let credential = self.credential.clone();
         Box::pin(stream.map(move |mut item| {
-            if let crate::model::adapter::ModelStreamItem::Event(
-                crate::model::event::ModelEvent::Failed { error },
+            if let rustx_model::stream::ModelStreamItem::Event(
+                rustx_model::event::ModelEvent::Failed { error },
             ) = &mut item
             {
                 redact_provider_error(error, &credential);
@@ -1009,17 +877,34 @@ impl ModelAdapter for CredentialRedactingAdapter {
 
     fn stream(
         &self,
-        request: crate::model::types::ModelRequest,
-        cancellation: crate::runtime::cancellation::CancellationSignal,
-    ) -> crate::model::adapter::ModelStream {
+        request: rustx_model::types::ModelRequest,
+        cancellation: rustx_transcript::runtime::cancellation::CancellationSignal,
+    ) -> rustx_model::stream::ModelStream {
         self.redact_stream(self.inner.stream(request, cancellation))
+    }
+
+    fn fetch_deferred(
+        &self,
+        handle: &rustx_model::stream::DeferredHandle,
+        cancellation: rustx_transcript::runtime::cancellation::CancellationSignal,
+    ) -> Option<rustx_model::stream::ModelStream> {
+        self.inner
+            .fetch_deferred(handle, cancellation)
+            .map(|stream| self.redact_stream(stream))
+    }
+
+    fn cancel_deferred(
+        &self,
+        handle: &rustx_model::stream::DeferredHandle,
+    ) -> Option<futures_util::future::BoxFuture<'static, ()>> {
+        self.inner.cancel_deferred(handle)
     }
 
     fn stream_prepared(
         &self,
-        request: crate::model::adapter::validation::PreparedModelRequest,
-        cancellation: crate::runtime::cancellation::CancellationSignal,
-    ) -> crate::model::adapter::ModelStream {
+        request: rustx_host::adapter::validation::PreparedModelRequest,
+        cancellation: rustx_transcript::runtime::cancellation::CancellationSignal,
+    ) -> rustx_model::stream::ModelStream {
         self.redact_stream(self.inner.stream_prepared(request, cancellation))
     }
 }
@@ -1116,7 +1001,10 @@ impl ModelBindingRegistry {
 
         Ok(ResolvedModelInvocation {
             provider: provider.id().clone(),
-            replay_binding: super::replay::binding_id(provider.id().as_str(), provider.base_url()),
+            replay_binding: rustx_transcript::model::replay::binding_id(
+                provider.id().as_str(),
+                provider.base_url(),
+            ),
             model_ref: analyzed.model,
             wire_model: model.id.as_str().to_owned(),
             adapter,
@@ -1188,7 +1076,7 @@ impl ModelBindingRegistry {
         })
     }
 
-    /// The safe public catalog view served to Runtime Clients.
+    /// The safe public catalog view served to session views.
     #[must_use]
     pub fn catalog_view(&self) -> ModelCatalogView {
         self.catalog.catalog().view()
@@ -1331,37 +1219,7 @@ fn select_profile<'a>(
     Ok((Some(requested.clone()), Some(profile)))
 }
 
-fn protocol_name(protocol: ModelProtocol) -> String {
-    serde_json::to_value(protocol)
-        .ok()
-        .and_then(|value| value.as_str().map(ToOwned::to_owned))
-        .unwrap_or_else(|| format!("{protocol:?}"))
-}
-
-pub(crate) fn validate_required_modalities(
-    required: &[Modality],
-    capabilities: &ModelCapabilities,
-) -> Result<(), ModelError> {
-    for modality in required {
-        if !capabilities.input_modalities.contains(modality) {
-            return Err(ModelError {
-                kind: ModelErrorKind::Unsupported,
-                message: format!(
-                    "the effective model capabilities do not support {modality:?} input; \
-                     the request is rejected before any provider request"
-                ),
-                retry_disposition: crate::model::error::ModelRetryDisposition::Never,
-                retry_after_ms: None,
-                provider_code: None,
-                context_overflow: None,
-                malformed_tool_proposal: None,
-                timeout_phase: None,
-                generation: None,
-            });
-        }
-    }
-    Ok(())
-}
+use rustx_host::request::protocol_name;
 
 #[cfg(test)]
 mod tests {
@@ -1371,15 +1229,20 @@ mod tests {
 
         use futures_util::StreamExt;
 
-        use crate::model::adapter::validation::{
+        use crate::model::catalog::ResolvedCredential;
+        use rustx_host::adapter::validation::{
             PreparedModelRequest, prepare_request, take_preparation_work,
         };
-        use crate::model::adapter::{ModelAdapter, ModelStream, model_stream_of_failure};
-        use crate::model::catalog::ResolvedCredential;
-        use crate::model::deadline::ModelTimeoutPhase;
-        use crate::model::error::ModelError;
-        use crate::model::types::{ModelProtocol, ModelRequest};
-        use crate::runtime::cancellation::CancellationSignal;
+        use rustx_model::deadline::ModelTimeoutPhase;
+        use rustx_model::error::ModelError;
+        use rustx_transcript::runtime::cancellation::CancellationSignal;
+        use {
+            rustx_declarations::model::protocol::ModelProtocol, rustx_model::types::ModelRequest,
+        };
+        use {
+            rustx_host::adapter::ModelAdapter,
+            rustx_model::stream::{ModelStream, model_stream_of_failure},
+        };
 
         struct ProbeAdapter {
             protocol: ModelProtocol,
@@ -1410,7 +1273,7 @@ mod tests {
             ModelProtocol::OpenAiResponses,
             ModelProtocol::AnthropicMessages,
         ] {
-            take_preparation_work();
+            let _ = take_preparation_work();
             let input = crate::scripted_suites::common::simple_request(protocol, "model", "input");
             let request = prepare_request(input, protocol).unwrap();
             let adapter = super::CredentialRedactingAdapter {
@@ -1422,8 +1285,8 @@ mod tests {
             };
             let mut stream = adapter.stream_prepared(request, CancellationSignal::new());
             assert_eq!(take_preparation_work(), (1, 1));
-            let Some(crate::model::adapter::ModelStreamItem::Event(
-                crate::model::event::ModelEvent::Failed { error },
+            let Some(rustx_model::stream::ModelStreamItem::Event(
+                rustx_model::event::ModelEvent::Failed { error },
             )) = stream.next().await
             else {
                 panic!("expected provider failure");
@@ -1437,13 +1300,13 @@ mod tests {
     #[test]
     fn unattributed_invocation_is_readable_but_cannot_authorize_native_replay() {
         let config = crate::scripted_suites::common::simple_request(
-            crate::model::ModelProtocol::OpenAiResponses,
+            rustx_declarations::model::protocol::ModelProtocol::OpenAiResponses,
             "model",
             "prompt",
         )
         .invocation;
         let origin = config.replay_origin();
-        let reasoning = crate::message::types::ReasoningBlock {
+        let reasoning = rustx_transcript::message::types::ReasoningBlock {
             origin: origin.clone(),
             text: None,
             provider_state: None,
@@ -1451,16 +1314,17 @@ mod tests {
         assert!(reasoning.belongs_to(origin.as_ref()));
         let mut data = serde_json::to_value(&config).unwrap();
         data.as_object_mut().unwrap().remove("replay_binding");
-        let unattributed: super::ModelInvocationConfig = serde_json::from_value(data).unwrap();
+        let unattributed: rustx_model::invocation_config::ModelInvocationConfig =
+            serde_json::from_value(data).unwrap();
         assert!(unattributed.replay_origin().is_none());
         assert!(!reasoning.belongs_to(unattributed.replay_origin().as_ref()));
-        let unknown = crate::message::types::ReasoningBlock {
+        let unknown = rustx_transcript::message::types::ReasoningBlock {
             origin: None,
             ..reasoning
         };
         assert!(!unknown.belongs_to(None));
         assert_eq!(
-            serde_json::from_value::<super::ModelInvocationConfig>(
+            serde_json::from_value::<rustx_model::invocation_config::ModelInvocationConfig>(
                 serde_json::to_value(config.clone()).unwrap()
             )
             .unwrap(),
@@ -1469,8 +1333,9 @@ mod tests {
     }
     #[test]
     fn cfg233_provider_error_redaction_preserves_failure_semantics() {
-        use crate::model::{
-            catalog::ResolvedCredential, deadline::ModelTimeoutPhase, error::ModelError,
+        use {
+            crate::model::catalog::ResolvedCredential, rustx_model::deadline::ModelTimeoutPhase,
+            rustx_model::error::ModelError,
         };
         let sentinel = "CFG233_PROVIDER_ERROR_SENTINEL_8571";
         let mut error = ModelError::timeout(ModelTimeoutPhase::ResponseStart);
@@ -1485,14 +1350,17 @@ mod tests {
         assert!(!serde_json::to_string(&error).unwrap().contains(sentinel));
         assert!(error.message.contains("<redacted>"));
     }
-    use super::{
-        DEFAULT_RUNTIME_REASONING_BYTE_SHARE_DENOMINATOR,
-        DEFAULT_RUNTIME_REASONING_BYTE_SHARE_NUMERATOR, ModelInvocationError,
-        RUNTIME_GENERATED_BYTES_PER_OUTPUT_TOKEN, RUNTIME_MIN_GENERATED_BYTES, RequestParams,
-        RequestParamsLayer, finalize_provider_request, overlay_shallow, protected_keys,
-        runtime_fallback_generation_safety_policy, validate_request_params_layer,
+    use rustx_declarations::model::protocol::ModelProtocol;
+    use {
+        super::{
+            DEFAULT_RUNTIME_REASONING_BYTE_SHARE_DENOMINATOR,
+            DEFAULT_RUNTIME_REASONING_BYTE_SHARE_NUMERATOR, ModelInvocationError,
+            RUNTIME_GENERATED_BYTES_PER_OUTPUT_TOKEN, RUNTIME_MIN_GENERATED_BYTES,
+            RequestParamsLayer, finalize_provider_request, overlay_shallow, protected_keys,
+            runtime_fallback_generation_safety_policy, validate_request_params_layer,
+        },
+        rustx_declarations::model::request_params::RequestParams,
     };
-    use crate::model::types::ModelProtocol;
 
     #[test]
     fn the_runtime_fallback_policy_is_resolved_from_the_output_budget() {
@@ -1622,7 +1490,7 @@ mod tests {
         .expect_err("protected key");
         assert_eq!(
             rejected.kind,
-            crate::model::error::ModelErrorKind::InvalidRequest
+            rustx_model::error::ModelErrorKind::InvalidRequest
         );
         assert!(rejected.message.contains("messages"));
     }
@@ -1637,7 +1505,7 @@ mod tests {
         .expect_err("must fail");
         assert_eq!(
             error.kind,
-            crate::model::error::ModelErrorKind::InvalidRequest
+            rustx_model::error::ModelErrorKind::InvalidRequest
         );
     }
 

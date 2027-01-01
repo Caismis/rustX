@@ -1,4 +1,4 @@
-import type { ForegroundToolExecution, ToolExecutionStatus } from '../../../protocol/app-server/v108';
+import type { ForegroundToolExecution, ToolExecutionStatus } from '../../../protocol/app-server/v109';
 import type { ToolCardView } from '../presentation/agent/ToolCard';
 import { json } from './projection';
 import { bashOutput, launchResult, type BackgroundLaunch } from './jobs';

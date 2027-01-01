@@ -693,7 +693,7 @@ impl HttpFixture {
                 endpoint: self.endpoint.clone(),
                 headers,
             },
-            policy: crate::tools::types::ToolInvocationPolicy::default(),
+            policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
             selection: None,
             resources: true,

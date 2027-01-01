@@ -1,12 +1,12 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import type { Request, RuntimeClientTranscriptEntry } from '../../protocol/app-server/v108';
+import type { Request, ViewTranscriptEntry } from '../../protocol/app-server/v109';
 import { Server, checkpoint, interaction, snapshot, traceReceipt, traceRefreshed } from './fixture';
 import { tracePage, traceRecord, requestDetail } from './trace-fixture';
 const servers: Server[] = [];
 afterEach(() => { servers.forEach(s => s.client.disconnect()); vi.restoreAllMocks(); });
 const view = (s: Server) => s.client.getSnapshot().views.A;
 const count = (s: Server, method: Request['method']) => s.requests.filter(r => r.request.method === method).length;
-const entry = (n: number): RuntimeClientTranscriptEntry => ({ cursor: String(n), item: { type: 'message', message: { id: `m${n}`, role: 'assistant', content: [{ type: 'text', text: String(n) }] } } });
+const entry = (n: number): ViewTranscriptEntry => ({ cursor: String(n), item: { type: 'message', message: { id: `m${n}`, role: 'assistant', content: [{ type: 'text', text: String(n) }] } } });
 async function setup() {
   const s = new Server(); servers.push(s);
   s.snapshots.set('A', { ...snapshot(), transcript: { entries: [entry(10)], next_cursor: '10' }, trace: { records: [traceRecord(10)], next_cursor: 'trace:10' } });

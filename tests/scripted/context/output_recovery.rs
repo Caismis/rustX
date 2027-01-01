@@ -1,22 +1,33 @@
 use std::sync::{Arc, Mutex};
 
 use super::super::support;
-use rustx::context::{CompactionConstraints, ContextRuntime, DefaultTokenEstimator};
-use rustx::durable::{CanonicalStore, JournalStore, ProjectionStore, SqliteConversationStore};
-use rustx::message::content::TextBlock;
-use rustx::message::types::{
+use rustx::model::session::{AuxiliaryModelPolicy, SessionModelConfig, SessionModelState};
+use rustx::runtime::identity::{ConversationId, MessageId};
+use rustx_model::structured::StructuredOutputStrategy;
+use rustx_session::Session;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
     ContentBlockIndex, InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
 };
-use rustx::model::catalog::{MapCredentialEnvironment, ModelCatalog, ModelRef};
-use rustx::model::session::{AuxiliaryModelPolicy, SessionModelConfig, SessionModelState};
-use rustx::model::structured::StructuredOutputStrategy;
-use rustx::model::{
-    ModelAdapter, ModelEvent, ModelFinishReason, ModelProtocol, ModelRequest, ModelStream,
-    ModelStreamItem, RequestParams,
-};
-use rustx::runtime::CancellationSignal;
-use rustx::runtime::identity::{ConversationId, MessageId};
+use rustx_transcript::runtime::cancellation::CancellationSignal;
 use support::model::{FixtureModel, ScriptedAdapterFactory, fixture_catalog_document};
+use {
+    rustx::context::{CompactionConstraints, ContextRuntime},
+    rustx_host::tokens::DefaultTokenEstimator,
+};
+use {
+    rustx::model::catalog::{MapCredentialEnvironment, ModelCatalog},
+    rustx_declarations::model::catalog::ModelRef,
+};
+use {
+    rustx_declarations::model::protocol::ModelProtocol,
+    rustx_declarations::model::request_params::RequestParams,
+    rustx_host::adapter::ModelAdapter,
+    rustx_model::event::ModelEvent,
+    rustx_model::stream::{ModelStream, ModelStreamItem},
+    rustx_model::types::ModelRequest,
+    rustx_transcript::model::finish::ModelFinishReason,
+};
 
 #[derive(Default)]
 struct ReasoningModel {
@@ -127,12 +138,12 @@ async fn reasoning_output_growth(output_cap: Option<u32>) {
         Arc::new(DefaultTokenEstimator),
         None,
         &snapshot,
-        rustx::model::ModelTimeoutPolicy::default(),
+        rustx_model::deadline::ModelTimeoutPolicy::default(),
         clock.clone(),
     )
     .unwrap();
     let conversation_id = ConversationId::generate();
-    let store = Arc::new(SqliteConversationStore::in_memory(conversation_id.clone()).unwrap());
+    let store = Arc::new(Session::in_memory(conversation_id.clone()).unwrap());
     let history = vec![
         user("old", "historical ".repeat(50_000)),
         user("fresh", "Continue".into()),
@@ -146,7 +157,7 @@ async fn reasoning_output_growth(output_cap: Option<u32>) {
         0,
     );
     let head = store.load_head().unwrap();
-    let mut state = rustx::conversation::ConversationState::from_durable_head(
+    let mut state = rustx_session::working_set::WorkingSet::from_durable_head(
         history.clone(),
         head.active_message_ids,
         head.revision,
@@ -176,7 +187,7 @@ async fn reasoning_output_growth(output_cap: Option<u32>) {
         let error = result.expect_err("Length cannot recover beyond the frozen Auxiliary cap");
         assert!(matches!(error,
             crate::context::compaction::CompactionExecutionError::Context(ref error)
-                if error.kind == rustx::context::ContextErrorKind::SummaryOutputExhausted));
+                if error.kind == rustx_model::context::error::ContextErrorKind::SummaryOutputExhausted));
         let requests = adapter.requests.lock().unwrap();
         assert!(!requests.is_empty());
         assert_eq!(requests[0].max_output_tokens(), 3_550);
@@ -202,15 +213,18 @@ async fn reasoning_output_growth(output_cap: Option<u32>) {
         );
         assert_eq!(
             store
-                .projection_timeline(rustx::context::checkpoint::ProjectionActivationId(0), 64)
+                .projection_timeline(
+                    rustx_model::context::checkpoint::ProjectionActivationId(0),
+                    64
+                )
                 .unwrap(),
-            [] as [crate::durable::projection::ProjectionRecord; 0]
+            [] as [rustx_session::projection::ProjectionRecord; 0]
         );
         let events = store.read_events(None, 128).unwrap().events;
         assert!(!events.iter().any(|event| matches!(
             event.event,
-            rustx::events::types::RuntimeEvent::CompactionCompleted { .. }
-                | rustx::events::types::RuntimeEvent::CompactionChunkAccepted { .. }
+            rustx_events::types::RuntimeEvent::CompactionCompleted { .. }
+                | rustx_events::types::RuntimeEvent::CompactionChunkAccepted { .. }
         )));
         return;
     }
@@ -254,21 +268,21 @@ async fn reasoning_output_growth(output_cap: Option<u32>) {
             .iter()
             .filter(|event| matches!(
                 event.event,
-                rustx::events::types::RuntimeEvent::CompactionCompleted { .. }
+                rustx_events::types::RuntimeEvent::CompactionCompleted { .. }
             ))
             .count(),
         1
     );
     assert!(!events.iter().any(|event| matches!(
         event.event,
-        rustx::events::types::RuntimeEvent::CompactionFailed { .. }
-            | rustx::events::types::RuntimeEvent::CompactionCancelled { .. }
-            | rustx::events::types::RuntimeEvent::CompactionSkipped { .. }
+        rustx_events::types::RuntimeEvent::CompactionFailed { .. }
+            | rustx_events::types::RuntimeEvent::CompactionCancelled { .. }
+            | rustx_events::types::RuntimeEvent::CompactionSkipped { .. }
     )));
     let ranges: Vec<_> = events
         .iter()
         .filter_map(|event| match &event.event {
-            rustx::events::types::RuntimeEvent::CompactionChunkAccepted {
+            rustx_events::types::RuntimeEvent::CompactionChunkAccepted {
                 source_manifest, ..
             } => {
                 assert_eq!(source_manifest.first, source_manifest.last);
@@ -287,7 +301,7 @@ async fn reasoning_output_growth(output_cap: Option<u32>) {
     }
     let rendered = context
         .engine
-        .rendered_input(&rustx::model::input::canonical_input(&history).into())
+        .rendered_input(&rustx_model::input::canonical_input(&history).into())
         .unwrap();
     let mut original = String::new();
     crate::context::summarizer::append_summary_message(&rendered[0], Some(1), &mut original);
@@ -298,7 +312,10 @@ async fn reasoning_output_growth(output_cap: Option<u32>) {
     );
     assert_eq!(
         store
-            .projection_timeline(rustx::context::checkpoint::ProjectionActivationId(0), 64)
+            .projection_timeline(
+                rustx_model::context::checkpoint::ProjectionActivationId(0),
+                64
+            )
             .unwrap()
             .len(),
         1
@@ -377,15 +394,15 @@ impl ModelAdapter for ReductionModel {
 
 struct RollingCapacityEstimator;
 
-impl rustx::context::TokenEstimator for RollingCapacityEstimator {
+impl rustx_host::tokens::TokenEstimator for RollingCapacityEstimator {
     fn estimate_input(
         &self,
-        messages: &[rustx::model::ModelInputMessage],
+        messages: &[rustx_model::input::ModelInputMessage],
         prompt: &str,
-        tools: &[rustx::tools::types::ModelToolDefinition],
+        tools: &[rustx_transcript::tools::types::ModelToolDefinition],
     ) -> u64 {
         let wire = serde_json::to_string(messages).unwrap();
-        let base = rustx::context::TokenEstimator::estimate_input(
+        let base = rustx_host::tokens::TokenEstimator::estimate_input(
             &DefaultTokenEstimator,
             messages,
             prompt,
@@ -402,28 +419,28 @@ impl rustx::context::TokenEstimator for RollingCapacityEstimator {
     }
 
     fn estimate_conversation_input(&self, messages: &[MessageBlock]) -> u64 {
-        rustx::context::TokenEstimator::estimate_conversation_input(
+        rustx_host::tokens::TokenEstimator::estimate_conversation_input(
             &DefaultTokenEstimator,
             messages,
         )
     }
 
-    fn supports_monotone_compaction(&self, _: &[rustx::model::ModelInputMessage]) -> bool {
+    fn supports_monotone_compaction(&self, _: &[rustx_model::input::ModelInputMessage]) -> bool {
         true
     }
 }
 
 struct TightReductionEstimator;
 
-impl rustx::context::TokenEstimator for TightReductionEstimator {
+impl rustx_host::tokens::TokenEstimator for TightReductionEstimator {
     fn estimate_input(
         &self,
-        messages: &[rustx::model::ModelInputMessage],
+        messages: &[rustx_model::input::ModelInputMessage],
         prompt: &str,
-        tools: &[rustx::tools::types::ModelToolDefinition],
+        tools: &[rustx_transcript::tools::types::ModelToolDefinition],
     ) -> u64 {
         let wire = serde_json::to_string(messages).unwrap();
-        let base = rustx::context::TokenEstimator::estimate_input(
+        let base = rustx_host::tokens::TokenEstimator::estimate_input(
             &DefaultTokenEstimator,
             messages,
             prompt,
@@ -437,13 +454,13 @@ impl rustx::context::TokenEstimator for TightReductionEstimator {
     }
 
     fn estimate_conversation_input(&self, messages: &[MessageBlock]) -> u64 {
-        rustx::context::TokenEstimator::estimate_conversation_input(
+        rustx_host::tokens::TokenEstimator::estimate_conversation_input(
             &DefaultTokenEstimator,
             messages,
         )
     }
 
-    fn supports_monotone_compaction(&self, _: &[rustx::model::ModelInputMessage]) -> bool {
+    fn supports_monotone_compaction(&self, _: &[rustx_model::input::ModelInputMessage]) -> bool {
         true
     }
 }
@@ -512,7 +529,7 @@ async fn reduction_recovers_reasoning_length(path: ReductionPath, learn_before_r
         .unwrap()
         .snapshot()
         .unwrap();
-    let estimator: Arc<dyn rustx::context::TokenEstimator> = match path {
+    let estimator: Arc<dyn rustx_host::tokens::TokenEstimator> = match path {
         ReductionPath::FinalFit => Arc::new(DefaultTokenEstimator),
         ReductionPath::Rolling => Arc::new(RollingCapacityEstimator),
         ReductionPath::TightReduction => Arc::new(TightReductionEstimator),
@@ -522,12 +539,12 @@ async fn reduction_recovers_reasoning_length(path: ReductionPath, learn_before_r
         estimator.clone(),
         None,
         &snapshot,
-        rustx::model::ModelTimeoutPolicy::default(),
+        rustx_model::deadline::ModelTimeoutPolicy::default(),
         clock.clone(),
     )
     .unwrap();
     let conversation_id = ConversationId::generate();
-    let store = Arc::new(SqliteConversationStore::in_memory(conversation_id.clone()).unwrap());
+    let store = Arc::new(Session::in_memory(conversation_id.clone()).unwrap());
     let (old, fresh_text) = match path {
         ReductionPath::FinalFit | ReductionPath::TightReduction => (
             "h".repeat(20_000),
@@ -545,7 +562,7 @@ async fn reduction_recovers_reasoning_length(path: ReductionPath, learn_before_r
         0,
     );
     let head = store.load_head().unwrap();
-    let mut state = rustx::conversation::ConversationState::from_durable_head(
+    let mut state = rustx_session::working_set::WorkingSet::from_durable_head(
         history.clone(),
         head.active_message_ids,
         head.revision,
@@ -575,7 +592,7 @@ async fn reduction_recovers_reasoning_length(path: ReductionPath, learn_before_r
         let error = result.expect_err("repriced reduction cannot fit");
         assert!(matches!(error,
             crate::context::compaction::CompactionExecutionError::Context(ref error)
-                if error.kind == rustx::context::ContextErrorKind::CannotFit));
+                if error.kind == rustx_model::context::error::ContextErrorKind::CannotFit));
         let requests = adapter.requests.lock().unwrap();
         assert_eq!(requests.len(), 2, "no unpriced retry is sent");
         assert_eq!(requests[1].max_output_tokens(), 3_550);
@@ -583,7 +600,10 @@ async fn reduction_recovers_reasoning_length(path: ReductionPath, learn_before_r
         assert!(estimator.estimate_frozen_request(&requests[1]) + 7_100 > 128_000 - 6_400);
         assert_eq!(
             store
-                .projection_timeline(rustx::context::checkpoint::ProjectionActivationId(0), 64)
+                .projection_timeline(
+                    rustx_model::context::checkpoint::ProjectionActivationId(0),
+                    64
+                )
                 .unwrap()
                 .len(),
             0
@@ -687,21 +707,21 @@ async fn reduction_recovers_reasoning_length(path: ReductionPath, learn_before_r
             .iter()
             .filter(|event| matches!(
                 event.event,
-                rustx::events::types::RuntimeEvent::CompactionCompleted { .. }
+                rustx_events::types::RuntimeEvent::CompactionCompleted { .. }
             ))
             .count(),
         1
     );
     assert!(!events.iter().any(|event| matches!(
         event.event,
-        rustx::events::types::RuntimeEvent::CompactionFailed { .. }
-            | rustx::events::types::RuntimeEvent::CompactionCancelled { .. }
-            | rustx::events::types::RuntimeEvent::CompactionSkipped { .. }
+        rustx_events::types::RuntimeEvent::CompactionFailed { .. }
+            | rustx_events::types::RuntimeEvent::CompactionCancelled { .. }
+            | rustx_events::types::RuntimeEvent::CompactionSkipped { .. }
     )));
     let ranges: Vec<_> = events
         .iter()
         .filter_map(|event| match &event.event {
-            rustx::events::types::RuntimeEvent::CompactionChunkAccepted {
+            rustx_events::types::RuntimeEvent::CompactionChunkAccepted {
                 source_manifest, ..
             } => {
                 assert_eq!(source_manifest.first, source_manifest.last);
@@ -724,7 +744,7 @@ async fn reduction_recovers_reasoning_length(path: ReductionPath, learn_before_r
     }
     let rendered = context
         .engine
-        .rendered_input(&rustx::model::input::canonical_input(&history).into())
+        .rendered_input(&rustx_model::input::canonical_input(&history).into())
         .unwrap();
     let mut original = String::new();
     crate::context::summarizer::append_summary_message(&rendered[0], Some(1), &mut original);
@@ -735,7 +755,10 @@ async fn reduction_recovers_reasoning_length(path: ReductionPath, learn_before_r
     );
     assert_eq!(
         store
-            .projection_timeline(rustx::context::checkpoint::ProjectionActivationId(0), 64)
+            .projection_timeline(
+                rustx_model::context::checkpoint::ProjectionActivationId(0),
+                64
+            )
             .unwrap()
             .len(),
         1

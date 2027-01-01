@@ -131,7 +131,7 @@ function savedRequests(root: Scope) {
   try {
     const requests = db.prepare(`SELECT json_type(content,'$.input') AS kind,
       octet_length(content->'$.input') AS input_bytes, octet_length(content) AS request_bytes
-      FROM document_revisions WHERE kind='request' ORDER BY document_id`).all();
+      FROM documents WHERE kind='request' ORDER BY rowid`).all();
     assert.equal(requests.length, 5);
     record({requests});
   } finally {
@@ -465,7 +465,7 @@ async function webOpen(browser: import('@playwright/test').Browser, url: string,
       if (error && !(req.method === 'session/history' && error.data?.kind === 'stale_runtime')) {
         errors.push(req.method + ' ' + JSON.stringify(error).slice(0, 200));
       }
-      if (req.method === 'session/read' && idleHistory === undefined) idleHistory = result?.idle_history === true;
+      if (req.method === 'session/read' && idleHistory === undefined) idleHistory = typeof result?.idle_history_generation === 'string';
       if (req.method === 'thread/fork') child = result?.thread;
       if (req.method === 'session/branch') branch = result?.thread;
     });

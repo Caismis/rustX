@@ -21,9 +21,6 @@ pub use manifest::{PluginAuthor, PluginManifest};
 pub use mcp::{PluginMcp, PluginMcpTransport};
 pub(crate) use reader::read_retained_descriptor;
 pub use refresh::{PluginRefreshState, force_local_plugin_refresh};
-pub use rustx_types::plugins::{
-    PluginBindingKey, PluginProvenance, PluginRef, PluginRelease, PluginSourceId, PluginSourceScope,
-};
 
 pub(crate) fn valid_refresh(value: &str) -> bool {
     value.len() == 32

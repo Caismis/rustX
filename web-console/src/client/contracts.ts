@@ -4,8 +4,8 @@ import type { TraceCache } from './trace';
 import type { TranscriptCache } from './transcript';
 import type {
   AttachmentTarget, ConfigRepairReceipt, ConfigurationApplication, InteractionRef, MethodResult, ObservedTurnPage, PendingMutationOutcome,
-  Request1, RuntimeClientCursor, RuntimeClientSnapshot, ServerCapabilities, SessionModelConfig, SessionPersistentState, SessionSummary as NativeSessionSummary, ThreadStatusEntry, SourceTarget, UserInputBlock,
-} from '../../../protocol/app-server/v108';
+  Request1, ViewCursor, ViewSnapshot, ServerCapabilities, SessionModelConfig, SessionPersistentState, SessionSummary as NativeSessionSummary, ThreadStatusEntry, SourceTarget, UserInputBlock,
+} from '../../../protocol/app-server/v109';
 
 /** Optional only in the replaceable local view before a native status read. */
 export type SessionSummary = Omit<NativeSessionSummary, 'thread_id'> & {thread_id?:string;thread_status?:ThreadStatusEntry|null};
@@ -47,20 +47,20 @@ export interface SessionView extends Omit<LifecycleFacts, 'error' | 'attachmentI
   threadStatus?:ThreadStatusEntry;
   closed?: boolean;
   background?: 'idle' | 'running' | 'unread';
-  snapshot?: RuntimeClientSnapshot;
+  snapshot?: ViewSnapshot;
   /** Monotonic display rows, separate from the native checkpoint used for deltas. */
-  jobPreview?: RuntimeClientSnapshot['jobs'];
-  checkpoint?: import('../../../protocol/app-server/v108').RuntimeClientCheckpoint;
+  jobPreview?: ViewSnapshot['jobs'];
+  checkpoint?: import('../../../protocol/app-server/v109').ViewCheckpoint;
   observationState?: import('../../../protocol/app-server/observation').ObservationPhase;
   selectedInteraction?: InteractionRef;
   questionnaireDraftKeys?: ReadonlyMap<string, InteractionRef>;
   trace?: TraceCache;
-  cursor?: RuntimeClientCursor;
+  cursor?: ViewCursor;
   history?: TranscriptCache;
   readingBookmark?: { conversationId: string; message?: string; trace?: string };
   /** Read-only durable history, never an execution snapshot or control claim. */
-  preview?: { conversationId: string; history: TranscriptCache; statuses?: RuntimeClientSnapshot['statuses']; tail?: TranscriptCache['page'] };
-  statisticsPreview?: { conversationId: string; nodeId?: string; cut: import('../../../protocol/app-server/v108').ViewSources; statistics: import('../../../protocol/app-server/v108').ConversationStatistics; occupancy?: import('../../../protocol/app-server/v108').RuntimeClientContextOccupancy | null };
+  preview?: { conversationId: string; history: TranscriptCache; statuses?: ViewSnapshot['statuses']; tail?: TranscriptCache['page'] };
+  statisticsPreview?: { conversationId: string; nodeId?: string; cut: import('../../../protocol/app-server/v109').ViewSources; statistics: import('../../../protocol/app-server/v109').ConversationStatistics; occupancy?: import('../../../protocol/app-server/v109').ViewContextOccupancy | null };
   tracePreview?: { conversationId: string; cache: TraceCache };
   turnOutline?: { paging: OutlinePagingIntent; page?: ObservedTurnPage; tail?: ObservedTurnPage; loading?: boolean; error?: string };
   turnNavigation?: { intent: number; pending?: string; error?: string };
@@ -97,12 +97,15 @@ export type GoalControlOutcome =
   | { status: 'uncertain' }
   | { status: 'obsolete' };
 export interface UncertainOperation {
+  branchCorrelation?: string;
+  forkCorrelation?: string;
   /** Known lineage commit with uncertain durability, distinct from a lost ACK. */
   committedNode?: { sessionId: string; nodeId: string };
   diagnostic?: string;
   uploadOperationId?: string;
   compactionRequestId?: string;
   inputId?: string;
+  inputNodeId?: string;
   conversationId?: string;
   id: string;
   method: Request1['method'];

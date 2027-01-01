@@ -1,21 +1,24 @@
 use super::{BashTestControl, FixtureBashTool, NAME};
-use crate::runtime::cancellation::CancellationSignal;
 use crate::runtime::identity::{ConversationId, ToolCallId, ToolId};
-use crate::runtime::types::CancellationReason;
 use crate::tools::artifacts::ArtifactStore;
 use crate::tools::environment::ToolEnvironment;
-use crate::tools::executor::{ProgressReporter, ToolExecutionContext, ToolExecutor};
 use crate::tools::managed_output::ManagedToolOutput;
-use crate::tools::types::{
-    ToolExecutionResult, ToolExecutionStatus, ToolInvocation, ToolInvocationMode, ToolProgress,
-};
 use crate::tools::workspace::Workspace;
 use rustx_process_supervisor::process_runner::{
     MSG_ALL_CHILDREN_REAPED, SupervisorEvent, SupervisorEventReader,
 };
+use rustx_transcript::runtime::cancellation::CancellationSignal;
+use rustx_transcript::runtime::types::CancellationReason;
+use rustx_transcript::tools::types::{
+    ToolExecutionResult, ToolExecutionStatus, ToolInvocation, ToolInvocationMode, ToolProgress,
+};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
+use {
+    crate::tools::executor::{ToolExecutionContext, ToolExecutor},
+    rustx_host::tools::ProgressReporter,
+};
 
 struct NoopProgress;
 
@@ -48,7 +51,7 @@ fn fixture() -> (
 
 fn invocation(command: &str) -> ToolInvocation {
     ToolInvocation {
-        id: crate::tools::types::ToolInvocationId::Agent {
+        id: rustx_transcript::tools::types::ToolInvocationId::Agent {
             call_id: ToolCallId::new("call-1"),
         },
         tool_id: ToolId::new("tool-bash"),
@@ -61,16 +64,16 @@ fn invocation(command: &str) -> ToolInvocation {
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn foreground_wait_hands_the_running_shell_and_its_log_to_one_job() {
-    use crate::tools::background::BackgroundLifecycle;
-    use crate::tools::invocation::ForegroundHandoff;
-    use crate::tools::runtime::{ConversationRuntimeConfig, ConversationToolRuntime};
-    use crate::tools::types::ToolResultContent;
+    use crate::tools::runtime::{ConversationToolRuntime, ToolRuntimeConfig};
+    use rustx_host::tools::ForegroundHandoff;
+    use rustx_transcript::tools::background::BackgroundLifecycle;
+    use rustx_transcript::tools::types::ToolResultContent;
 
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("workspace");
     std::fs::create_dir(&root).unwrap();
     let execution = crate::session_execution_support::ExecutionFixture::new(&root);
-    let mut config = ConversationRuntimeConfig::new(&root, dir.path().join("artifacts"));
+    let mut config = ToolRuntimeConfig::new(&root, dir.path().join("artifacts"));
     config.execution_scope = Some(execution.scope.clone());
     let runtime = ConversationToolRuntime::from_config(
         ConversationId::new("conv_f32a0bb9-e93c-71a0-9960-9337f986c1e5"),
@@ -85,7 +88,7 @@ async fn foreground_wait_hands_the_running_shell_and_its_log_to_one_job() {
         )
         .unwrap();
     let signal = CancellationSignal::new();
-    let cancellation = crate::runtime::ExecutionCancellation::detached(
+    let cancellation = rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
         signal.clone(),
         CancellationReason::UserRequested,
     );
@@ -162,9 +165,9 @@ async fn foreground_wait_hands_the_running_shell_and_its_log_to_one_job() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn programmatic_bash_returns_a_mebibyte_of_head_and_tail_and_a_complete_log() {
-    use crate::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
     use crate::runtime::identity::{AttemptId, MessageId};
-    use crate::tools::types::{ToolInvocationId, ToolResultContent};
+    use rustx_transcript::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
+    use rustx_transcript::tools::types::{ToolInvocationId, ToolResultContent};
 
     let (_dir, artifacts, tool_output, mut workspace) = fixture();
     let execution = crate::session_execution_support::ExecutionFixture::new(workspace.root());
@@ -174,7 +177,7 @@ async fn programmatic_bash_returns_a_mebibyte_of_head_and_tail_and_a_complete_lo
         let context = ToolExecutionContext::new(
             artifacts.conversation_id(),
             None,
-            crate::runtime::ExecutionCancellation::detached(
+            rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
                 CancellationSignal::new(),
                 CancellationReason::UserRequested,
             ),
@@ -258,7 +261,7 @@ async fn read_and_grep_disclose_partial_capture_after_client_shutdown() {
         let context = ToolExecutionContext::new(
             artifacts.conversation_id(),
             None,
-            crate::runtime::ExecutionCancellation::detached(
+            rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
                 CancellationSignal::new(),
                 CancellationReason::UserRequested,
             ),
@@ -291,14 +294,14 @@ async fn read_and_grep_disclose_partial_capture_after_client_shutdown() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn thirty_three_sealed_bash_outputs_survive_client_shutdown() {
-    use crate::tools::types::ManagedOutputContinuation;
+    use rustx_transcript::tools::types::ManagedOutputContinuation;
     use std::io::Read as _;
 
     let (_dir, artifacts, tool_output, mut workspace) = fixture();
     let execution = crate::session_execution_support::ExecutionFixture::new(workspace.root());
     workspace.bind_execution_scope(Some(execution.scope.clone()));
     let environment = ToolEnvironment::new();
-    let cancellation = crate::runtime::ExecutionCancellation::detached(
+    let cancellation = rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
         CancellationSignal::new(),
         CancellationReason::UserRequested,
     );
@@ -403,7 +406,7 @@ async fn failed_session_promotion_preserves_the_command_verdict_without_a_locato
     let context = ToolExecutionContext::new(
         artifacts.conversation_id(),
         None,
-        crate::runtime::ExecutionCancellation::detached(
+        rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
             CancellationSignal::new(),
             CancellationReason::UserRequested,
         ),
@@ -420,9 +423,10 @@ async fn failed_session_promotion_preserves_the_command_verdict_without_a_locato
     assert_eq!(result.status, ToolExecutionStatus::Success);
     assert!(matches!(
         result.managed_output.as_deref(),
-        Some(crate::tools::types::ManagedOutputContinuation::Unavailable { .. })
+        Some(rustx_transcript::tools::types::ManagedOutputContinuation::Unavailable { .. })
     ));
-    let [crate::tools::types::ToolResultContent::Json { value }] = &result.content[..] else {
+    let [rustx_transcript::tools::types::ToolResultContent::Json { value }] = &result.content[..]
+    else {
         panic!("known command result")
     };
     assert_eq!(value["status"], "completed");
@@ -435,7 +439,7 @@ async fn failed_session_promotion_preserves_the_command_verdict_without_a_locato
 
 fn invocation_with_timeout(command: &str, timeout_seconds: u64) -> ToolInvocation {
     ToolInvocation {
-        id: crate::tools::types::ToolInvocationId::Agent {
+        id: rustx_transcript::tools::types::ToolInvocationId::Agent {
             call_id: ToolCallId::new("call-1"),
         },
         tool_id: ToolId::new("tool-bash"),
@@ -489,7 +493,7 @@ async fn run_with_control(
         schedule: None,
         conversation_id: &ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
         execution_id: None,
-        cancellation: crate::runtime::cancellation::ExecutionCancellation::detached(
+        cancellation: rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
             cancellation,
             CancellationReason::UserRequested,
         ),
@@ -509,7 +513,7 @@ async fn run_with_control(
         directory: None,
         code_mode: None,
         programmatic_output: None,
-        bash_route: crate::capabilities::selection::SourceExposure::Disabled,
+        bash_route: rustx_declarations::capabilities::selection::SourceExposure::Disabled,
         bound_mutation: None,
     };
     let invocation = match timeout_seconds {
@@ -699,7 +703,7 @@ async fn a_replaced_namespace_rotates_without_losing_foreground_output() {
     )
     .await;
     assert!(matches!(result.status, ToolExecutionStatus::Success));
-    let Some(crate::tools::types::ManagedOutputContinuation::Complete { locator }) =
+    let Some(rustx_transcript::tools::types::ManagedOutputContinuation::Complete { locator }) =
         result.managed_output.as_deref()
     else {
         panic!(
@@ -742,7 +746,7 @@ async fn spill_allocation_failure_fails_the_invocation_explicitly() {
         unreachable!()
     };
     assert!(error.contains("cannot allocate the foreground result spill"));
-    let Some(crate::tools::types::ManagedOutputContinuation::Unavailable { diagnostic }) =
+    let Some(rustx_transcript::tools::types::ManagedOutputContinuation::Unavailable { diagnostic }) =
         result.managed_output.as_deref()
     else {
         panic!("allocation did not succeed")
@@ -779,7 +783,7 @@ async fn spill_write_failure_after_allocation_fails_the_invocation_explicitly() 
             "no complete-output locator is advertised: {text}"
         );
     }
-    let Some(crate::tools::types::ManagedOutputContinuation::Partial {
+    let Some(rustx_transcript::tools::types::ManagedOutputContinuation::Partial {
         locator,
         diagnostic,
     }) = result.managed_output.as_deref()
@@ -851,7 +855,9 @@ async fn cancellation_owns_the_outcome_and_a_failed_spill_is_never_advertised() 
         .content
         .iter()
         .find_map(|block| match block {
-            crate::tools::types::ToolResultContent::Json { value } => Some(value.clone()),
+            rustx_transcript::tools::types::ToolResultContent::Json { value } => {
+                Some(value.clone())
+            }
             _ => None,
         })
         .expect("json content");
@@ -859,7 +865,7 @@ async fn cancellation_owns_the_outcome_and_a_failed_spill_is_never_advertised() 
         content.get("full_output").is_none() && content.get("note").is_none(),
         "no magic continuation keys exist in tool-owned JSON: {content}"
     );
-    let Some(crate::tools::types::ManagedOutputContinuation::Partial {
+    let Some(rustx_transcript::tools::types::ManagedOutputContinuation::Partial {
         locator,
         diagnostic,
     }) = result.managed_output.as_deref()
@@ -987,7 +993,7 @@ async fn confirmed_timeout_is_timed_out_with_bounded_model_facing_feedback() {
         "the feedback states the proven terminal settlement: {text}"
     );
     assert!(
-        projection.byte_len() <= crate::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES,
+        projection.byte_len() <= rustx_transcript::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES,
         "the projection stays inside the model-facing bound"
     );
     let _ = dir;
@@ -1293,7 +1299,9 @@ async fn natural_success_requires_terminal_child_ownership() {
         .content
         .iter()
         .find_map(|content| match content {
-            crate::tools::types::ToolResultContent::Json { value } => value["exit_code"].as_i64(),
+            rustx_transcript::tools::types::ToolResultContent::Json { value } => {
+                value["exit_code"].as_i64()
+            }
             _ => None,
         })
         .expect("exit code in the JSON result");
@@ -1795,7 +1803,8 @@ async fn fallback_containment_does_not_kill_unrelated_processes() {
         "process-control failure must survive cancellation and physical settlement: {:?}",
         result.status
     );
-    let crate::tools::types::ToolResultContent::Json { value } = &result.content[0] else {
+    let rustx_transcript::tools::types::ToolResultContent::Json { value } = &result.content[0]
+    else {
         panic!("Bash must return its captured output");
     };
     assert_eq!(value["stdout"], "fallback-output");
@@ -3108,7 +3117,7 @@ mod macos_exit_trap_tests {
         let result = run_with(&command, &artifacts, &tool_output, &workspace).await;
         assert_eq!(
             result.status,
-            crate::tools::types::ToolExecutionStatus::Success,
+            rustx_transcript::tools::types::ToolExecutionStatus::Success,
             "the shell exited 0, so the invocation settles as Success"
         );
         let child_pid = read_pid(&child_pid_file);
@@ -3144,11 +3153,11 @@ mod macos_exit_trap_tests {
 #[cfg(target_os = "macos")]
 mod macos_escape_boundary_tests {
     use super::{fixture, process_alive, run_with_control};
-    use crate::runtime::cancellation::CancellationSignal;
     use crate::tools::native::bash::BashTestControl;
-    use crate::tools::types::ToolExecutionStatus;
     use nix::sys::signal::{Signal, kill};
     use nix::unistd::Pid;
+    use rustx_transcript::runtime::cancellation::CancellationSignal;
+    use rustx_transcript::tools::types::ToolExecutionStatus;
     use std::path::Path;
     use std::time::Duration;
 
@@ -3428,7 +3437,7 @@ async fn ordinary_workspace_file_with_log_syntax_stays_readable_and_writable() {
         .join("rx-aaaaaaaaaaaaaaaa/e-bbbbbbbbbbbbbbbb.output");
     std::fs::create_dir(path.parent().unwrap()).unwrap();
     std::fs::write(&path, "ordinary file\n").unwrap();
-    let cancel = crate::runtime::ExecutionCancellation::detached(
+    let cancel = rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
         CancellationSignal::new(),
         CancellationReason::UserRequested,
     );
@@ -3476,7 +3485,7 @@ async fn ordinary_workspace_file_with_log_syntax_stays_readable_and_writable() {
         );
     }
     let target = super::super::support::bind_invocation_mutation_target(
-        &crate::tools::types::ToolOrigin::Builtin,
+        &rustx_transcript::tools::types::ToolOrigin::Builtin,
         "write",
         &serde_json::json!({"path":path,"content":"updated"}),
         &workspace,
@@ -3523,7 +3532,7 @@ async fn delegated_log_lookup_cancels_while_queued_and_releases_the_slot() {
         ),
     ] {
         let run = |signal| {
-            let cancel = crate::runtime::ExecutionCancellation::detached(
+            let cancel = rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
                 signal,
                 CancellationReason::UserRequested,
             );

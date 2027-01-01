@@ -41,9 +41,9 @@ import { invocationLabel } from "../../presentation/invocation.ts";
 import type {
   AnswerSpecification,
   InteractionRef,
-  RuntimeClientJob,
-  RuntimeClientAgent,
-  RuntimeClientAgentActivity,
+  ViewJob,
+  ViewAgent,
+  ViewAgentActivity,
 } from "../../protocol/app-server.ts";
 import type { PresentationState } from "../../presentation/state.ts";
 import { interactionRefLabel } from "../../presentation/interaction-focus.ts";
@@ -120,7 +120,7 @@ export function renderBackgroundSection(
 
 /** One background execution card, driven entirely by the runtime lifecycle. */
 export function renderBackground(
-  execution: RuntimeClientJob,
+  execution: ViewJob,
   preferences: PresentationPreferences,
 ): string {
   const terminal = isBackgroundTerminal(execution.state);
@@ -238,7 +238,7 @@ export function renderSubagentSection(
  * second conversation client here would make this TUI an owner of semantics it
  * is a client of.
  */
-export function renderSubagentDetail(subagent: RuntimeClientAgent): string {
+export function renderSubagentDetail(subagent: ViewAgent): string {
   const workspace = subagent.workspace;
   const observation = subagent.observation;
   const profile = subagent.execution_profile;
@@ -285,7 +285,7 @@ export function renderSubagentDetail(subagent: RuntimeClientAgent): string {
 }
 
 function renderSubagent(
-  subagent: RuntimeClientAgent,
+  subagent: ViewAgent,
   _preferences: PresentationPreferences,
   now: Date,
   selected: boolean,
@@ -325,7 +325,7 @@ function renderSubagent(
   return lines.join("\n");
 }
 
-function activityLine(activity: RuntimeClientAgentActivity): string {
+function activityLine(activity: ViewAgentActivity): string {
   switch (activity.type) {
     case "awaiting_activity":
       return "awaiting activity";

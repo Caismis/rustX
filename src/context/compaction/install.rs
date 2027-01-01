@@ -3,16 +3,16 @@ use std::cmp::Ordering;
 use super::{
     AttemptId, CancellationSignal, CheckpointCandidate, CheckpointItem, CheckpointMessage,
     CheckpointSourceRef, CompactionConstraints, CompactionExecutionError, ContextError,
-    ContextErrorKind, ContextRuntime, ConversationState, ConversationStore, ExecutedCompaction,
-    GeneratedCompaction, TurnId, Utc, commit_compaction, resource_failure,
+    ContextErrorKind, ContextRuntime, ExecutedCompaction, GeneratedCompaction, TurnId, Utc,
+    WorkingSet, commit_compaction, resource_failure,
 };
 use crate::context::resources::{CompactionResources, ResourceLimits};
-use crate::runtime::types::{TokenMeasurement, TokenMeasurementSource};
+use rustx_transcript::runtime::types::{TokenMeasurement, TokenMeasurementSource};
 
 pub(crate) struct CurrentInstallation<'a> {
     pub context: &'a ContextRuntime,
     /// The exact current request semantics, including fixed prompt and tools.
-    pub request: &'a crate::model::ModelRequest,
+    pub request: &'a rustx_model::types::ModelRequest,
     pub constraints: &'a CompactionConstraints<'a>,
     pub attempt_id: Option<&'a AttemptId>,
     pub turn_id: Option<TurnId>,
@@ -38,15 +38,15 @@ pub(crate) struct PreparedInstallation {
     candidate: CheckpointCandidate,
     proof: super::super::coverage::VerifiedPrefixCoverage,
     after: u64,
-    carryover_level: Option<crate::model::CarryoverDetailLevel>,
+    carryover_level: Option<rustx_model::input::CarryoverDetailLevel>,
     tokens_before: TokenMeasurement,
-    occupancy: super::super::occupancy::ContextOccupancy,
+    occupancy: rustx_transcript::context::occupancy::ContextOccupancy,
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(crate) fn preview_generated(
     generated: &GeneratedCompaction,
-    store: &dyn ConversationStore,
+    store: &rustx_session::Session,
     current: &CurrentInstallation<'_>,
 ) -> Result<ActivationPreview, CompactionExecutionError> {
     let proof = super::super::coverage::seal(generated, false)?;
@@ -85,7 +85,7 @@ pub(crate) fn preview_generated(
     }
     let checkpoint_id =
         crate::runtime::identity::CheckpointId::new(uuid::Uuid::now_v7().to_string());
-    let mut items = crate::context::checkpoint::CheckpointItems::default();
+    let mut items = rustx_model::context::checkpoint::CheckpointItems::default();
     items
         .push(CheckpointItem {
             message: CheckpointMessage::Derived(Box::new(generated.generated_summary().clone())),
@@ -125,22 +125,24 @@ pub(crate) fn preview_generated(
     };
     let resources = CompactionResources::at_cut(store, cut, ResourceLimits::default())
         .map_err(resource_failure)?;
-    let compiled =
-        match super::super::checkpoint::compile_checkpoint(&candidate, |source, body_required| {
+    let compiled = match rustx_model::context::checkpoint::compile_checkpoint(
+        &candidate,
+        |source, body_required| {
             resources
                 .dependency(source, body_required)
                 .map_err(resource_failure)
-        }) {
-            Ok(compiled) => compiled,
-            Err(CompactionExecutionError::Context(error))
-                if error.kind == ContextErrorKind::CannotFit =>
-            {
-                return Ok(ActivationPreview::Inadmissible(error));
-            }
-            Err(error) => return Err(error),
-        };
+        },
+    ) {
+        Ok(compiled) => compiled,
+        Err(CompactionExecutionError::Context(error))
+            if error.kind == ContextErrorKind::CannotFit =>
+        {
+            return Ok(ActivationPreview::Inadmissible(error));
+        }
+        Err(error) => return Err(error),
+    };
     let retained = compiled.messages;
-    let count_original = |input: &crate::model::SelectedModelInput,
+    let count_original = |input: &rustx_model::selected_input::SelectedModelInput,
                           id: &crate::runtime::identity::MessageId| {
         input
             .canonical_ids()
@@ -243,8 +245,8 @@ pub(crate) fn preview_generated(
 
 pub(crate) fn activate_generated(
     generated: &GeneratedCompaction,
-    conversation: &mut ConversationState,
-    store: &dyn ConversationStore,
+    conversation: &mut WorkingSet,
+    store: &rustx_session::Session,
     operation_cancellation: &CancellationSignal,
     current: &CurrentInstallation<'_>,
 ) -> Result<ActivationOutcome, CompactionExecutionError> {
@@ -275,8 +277,8 @@ pub(crate) fn activate_generated(
                 "compaction installation cancelled",
             )
         })?;
-        let input = crate::durable::projection::ProjectionCommitInput {
-            direct: crate::durable::DirectDeclarations {
+        let input = rustx_session::projection::ProjectionCommitInput {
+            direct: rustx_session::DirectDeclarations {
                 mode: current.context.native_system.tool_mode,
                 tools: current.request.tools.clone(),
             },

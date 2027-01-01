@@ -2,17 +2,24 @@
 //! discovery, source materialization, host policy, or physical launch authority.
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::capabilities::selection::{
-    self, BUILTIN_TOOL_NAMES, RouteStatus, SourceExposure, ToolOwner, ToolRoute,
-    ToolRouteProjection, ToolSelectionDocument, ToolSelectionError,
-};
-use crate::capabilities::{AvailableToolCatalog, CapabilityAvailability};
 use crate::extensions::NativeAgentExtensions;
 use crate::model::session::SessionModelConfig;
-use crate::runtime::subagent::SubagentName;
-use crate::runtime::workflow::WorkflowId;
 use crate::skills::SkillSnapshot;
-use crate::tools::types::{TerminalPolicy, ToolDefinition, ToolOrigin};
+use rustx_events::runtime::subagent::SubagentName;
+use rustx_transcript::runtime::workflow::WorkflowId;
+use rustx_transcript::tools::types::{TerminalPolicy, ToolDefinition, ToolOrigin};
+use {
+    crate::capabilities::AvailableToolCatalog,
+    rustx_declarations::capabilities::availability::CapabilityAvailability,
+};
+use {
+    crate::capabilities::selection,
+    crate::capabilities::selection::ToolSelectionError,
+    rustx_declarations::capabilities::selection::{
+        BUILTIN_TOOL_NAMES, RouteStatus, SourceExposure, ToolOwner, ToolRoute, ToolRouteProjection,
+        ToolSelectionDocument,
+    },
+};
 
 /// Prompt visibility within a frozen Skill catalog; never filesystem authority.
 #[derive(
@@ -72,7 +79,8 @@ pub struct AgentProfile {
     pub hooks: BTreeMap<String, String>,
     pub inherit_project_instructions: bool,
     /// Source-default three-mode permission object for Agent control tools.
-    pub permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
+    pub permissions:
+        Option<rustx_declarations::runtime::permission::resource::ResourcePermissionSet>,
 }
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum AgentScope {
@@ -86,7 +94,8 @@ pub struct AgentProfileAuthority<'a> {
     pub tools: &'a AvailableToolCatalog,
     pub availability: &'a CapabilityAvailability,
     pub skills: &'a SkillSnapshot,
-    pub workflows: &'a BTreeMap<WorkflowId, selection::ToolExposure>,
+    pub workflows:
+        &'a BTreeMap<WorkflowId, rustx_declarations::capabilities::selection::ToolExposure>,
     pub scope: AgentScope,
 }
 
@@ -99,7 +108,7 @@ pub enum AgentProfileDiagnostic {
     HostToolSuppressed {
         id: crate::runtime::identity::ToolId,
         name: String,
-        source: Option<crate::capabilities::ToolSourceId>,
+        source: Option<rustx_declarations::capabilities::source::ToolSourceId>,
     },
     Tool(ToolSelectionError),
     SkillUnavailable {
@@ -169,7 +178,7 @@ pub struct ResolvedAgentProfile {
     pub tools: Vec<ToolDefinition>,
     /// Source-wide Resources authority intersected with validated capability
     /// facts. Exact Tool selection never grants this independent authority.
-    pub resource_sources: BTreeSet<crate::capabilities::ToolSourceId>,
+    pub resource_sources: BTreeSet<rustx_declarations::capabilities::source::ToolSourceId>,
     /// Frozen typed selection intent, including ready sources publishing no Tools.
     pub tool_selection: ToolSelectionDocument,
     pub routes: ToolRouteProjection,
@@ -262,7 +271,7 @@ pub(crate) fn is_profile_composed(definition: &ToolDefinition) -> bool {
             || definition
                 .id
                 .as_str()
-                .starts_with(crate::runtime::workflow::WORKFLOW_TOOL_ID_PREFIX))
+                .starts_with(rustx_transcript::runtime::workflow::WORKFLOW_TOOL_ID_PREFIX))
 }
 
 fn select_skills(
@@ -535,7 +544,9 @@ pub fn resolve_agent_profile(
             let route = ToolRoute::project(
                 ToolOwner::Workflow,
                 Some(exposure.into()),
-                if profile.tools.mode == selection::CodeMode::Direct {
+                if profile.tools.mode
+                    == rustx_declarations::capabilities::selection::CodeMode::Direct
+                {
                     exposure.into()
                 } else {
                     SourceExposure::CodeMode
@@ -590,12 +601,18 @@ pub fn resolve_agent_profile(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capabilities::selection::{
-        CodeMode, SourcePolicyDocument, SourceResolutionFailure, SourceToolSelection,
-    };
-    use crate::capabilities::{CapabilitySourceState, ToolSourceId};
     use crate::local_runtime::config::AgentProfileDocument;
     use crate::runtime::identity::{McpServerId, ToolId};
+    use {
+        crate::capabilities::selection::SourceResolutionFailure,
+        rustx_declarations::capabilities::selection::{
+            CodeMode, SourcePolicyDocument, SourceToolSelection,
+        },
+    };
+    use {
+        rustx_declarations::capabilities::availability::CapabilitySourceState,
+        rustx_declarations::capabilities::source::ToolSourceId,
+    };
 
     #[test]
     fn resource_authority_requires_source_wide_selection_and_an_execution_binding() {
@@ -737,7 +754,7 @@ mod tests {
     }
     #[test]
     fn terminal_policy_tracks_role_and_never_infers_admission_from_retained_controls() {
-        use crate::tools::types::TerminalPolicy::{Background, Foreground, Off};
+        use rustx_transcript::tools::types::TerminalPolicy::{Background, Foreground, Off};
         let tools = available();
         for (scope, names, expected) in [
             (AgentScope::Root, &["bash"][..], Background),
@@ -790,7 +807,7 @@ mod tests {
             .insert("todo".into(), SourceExposure::Direct);
         child.extensions = NativeAgentExtensions::resolve(
             &child.tools,
-            &crate::extensions::AgentContextDocument::default(),
+            &rustx_declarations::capabilities::selection::AgentContextDocument::default(),
         );
         let root = resolve(
             &root,
@@ -911,7 +928,7 @@ mod tests {
             let resolved = resolve(&profile, &available(), &availability, AgentScope::Root);
             assert_eq!(
                 resolved.tools,
-                [] as [crate::tools::types::ToolDefinition; 0]
+                [] as [rustx_transcript::tools::types::ToolDefinition; 0]
             );
             assert!(
                 matches!(&resolved.diagnostics[0], AgentProfileDiagnostic::Tool(ToolSelectionError::SourceUnavailable { reason, .. }) if *reason == expected)
@@ -932,7 +949,7 @@ mod tests {
     }
     #[test]
     fn withdrawn_launchers_retain_only_supervision_for_existing_work() {
-        use crate::capabilities::selection::CodeMode;
+        use rustx_declarations::capabilities::selection::CodeMode;
         for mode in [CodeMode::Direct, CodeMode::Hybrid, CodeMode::CodeOnly] {
             let mut root = profile(&[]);
             root.tools.mode = mode;
@@ -1015,7 +1032,7 @@ mod tests {
         ]);
         root.extensions = NativeAgentExtensions::resolve(
             &root.tools,
-            &crate::extensions::AgentContextDocument::default(),
+            &rustx_declarations::capabilities::selection::AgentContextDocument::default(),
         );
         let source = ToolSourceId::Mcp(McpServerId::new("files"));
         root.tools
@@ -1072,7 +1089,7 @@ mod tests {
         ]);
         profile.extensions = NativeAgentExtensions::resolve(
             &profile.tools,
-            &crate::extensions::AgentContextDocument::default(),
+            &rustx_declarations::capabilities::selection::AgentContextDocument::default(),
         );
         let root = resolve(
             &profile,
@@ -1159,7 +1176,7 @@ mod tests {
         assert_ne!(first.tools, later.tools);
         assert_eq!(
             first.tools[0].execution_policy,
-            crate::tools::types::ToolExecutionPolicy::ForegroundOnly
+            rustx_transcript::tools::types::ToolExecutionPolicy::ForegroundOnly
         );
     }
 }
@@ -1238,7 +1255,7 @@ mod composition_tests {
             );
             assert_eq!(
                 resolved.routes.native[name].script,
-                crate::capabilities::selection::RouteStatus::Allowed
+                rustx_declarations::capabilities::selection::RouteStatus::Allowed
             );
         }
         assert!(selected.iter().any(|tool| tool.name == "read"));
@@ -1252,11 +1269,11 @@ mod composition_tests {
                 .filter(|tool| tool.name == "read")
                 .map(|tool| (*tool).clone())
                 .collect::<Vec<_>>(),
-            rustx_types::tools::types::TerminalPolicy::Background,
+            rustx_transcript::tools::types::TerminalPolicy::Background,
         )
         .unwrap();
         assert!(matches!(
-            root_registry.preflight(&crate::tools::types::ToolCall {
+            root_registry.preflight(&rustx_transcript::tools::types::ToolCall {
                 id: crate::runtime::identity::ToolCallId::new("root-cannot-call-child-tool"),
                 tool_id: crate::runtime::identity::ToolId::new("tool-grep"),
                 name: "grep".into(),
@@ -1279,7 +1296,10 @@ mod composition_tests {
         let workspace = crate::tools::workspace::Workspace::new(directory.path()).unwrap();
         let discovered =
             crate::skills::SkillDiscovery::with_config(crate::skills::SkillDiscoveryConfig {
-                automatic: crate::skills::automatic_skill_roots(None, workspace.root()),
+                automatic: rustx_packages::skills::source::automatic_skill_roots(
+                    None,
+                    workspace.root(),
+                ),
             })
             .discover();
         let skills = SkillSnapshot::from_discovery(discovered);
@@ -1346,7 +1366,7 @@ mod composition_tests {
         let workspace = crate::tools::workspace::Workspace::new(&workspace_root).unwrap();
         let discovered =
             crate::skills::SkillDiscovery::with_config(crate::skills::SkillDiscoveryConfig {
-                automatic: crate::skills::automatic_skill_roots(
+                automatic: rustx_packages::skills::source::automatic_skill_roots(
                     Some(&directory.path().join("home")),
                     workspace.root(),
                 ),
@@ -1419,9 +1439,9 @@ mod composition_tests {
             }]
         );
 
-        let rendered = crate::skills::render_skill_catalog(
+        let rendered = rustx_transcript::context::code_mode::render_skill_catalog(
             skills.catalog_entries(),
-            crate::skills::SkillReadTool::Read,
+            rustx_transcript::context::code_mode::SkillReadTool::Read,
         );
         for projection in [
             rendered.clone(),
@@ -1490,7 +1510,7 @@ mod composition_tests {
         );
         assert_eq!(
             resolved.tools,
-            [] as [crate::tools::types::ToolDefinition; 0]
+            [] as [rustx_transcript::tools::types::ToolDefinition; 0]
         );
         assert_eq!(
             resolved.diagnostics,

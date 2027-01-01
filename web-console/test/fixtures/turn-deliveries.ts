@@ -1,8 +1,8 @@
 import { type Server } from '../fixture';
-import type { RuntimeClientSnapshot } from '../../../protocol/app-server/v108';
+import type { ViewSnapshot } from '../../../protocol/app-server/v109';
 import { deliveryConversation } from '../turn-deliveries-fixture';
 
-export function turnDeliveriesFixture(server: Server, current: RuntimeClientSnapshot) {
+export function turnDeliveriesFixture(server: Server, current: ViewSnapshot) {
   const completed = deliveryConversation(new URLSearchParams(location.search).has('deferred'));
   completed.attempt = null;
   Object.assign(current, structuredClone(completed));

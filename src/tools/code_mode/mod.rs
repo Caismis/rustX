@@ -2,22 +2,27 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 use rustx_code_mode_protocol::{Reply, Request};
-use rustx_types::tools::invocation::{ProgrammaticInvocationResult, ProgrammaticResultContent};
+use rustx_transcript::tools::invocation::{
+    ProgrammaticInvocationResult, ProgrammaticResultContent,
+};
 use serde_json::{Value, json};
 
 use crate::runtime::identity::ToolId;
-use crate::tools::deadline::ForegroundPolicy;
-use crate::tools::executor::{
-    ToolExecutionContext, ToolExecutionHandle, ToolExecutor, ToolRegistration,
-};
-use crate::tools::invocation::{
-    InvocationControlFailure, LeafInvocationError, NativeInvocationFact,
-    ProgrammaticInvocationScope,
-};
 use crate::tools::native::support::failed_result;
-use crate::tools::types::{
+use rustx_transcript::tools::deadline::ForegroundPolicy;
+use rustx_transcript::tools::types::{
     ToolCancellationPhase, ToolDefinition, ToolExecutionPolicy, ToolExecutionStatus,
     ToolInvocation, ToolInvocationId, ToolOrigin, ToolReplayPolicy, ToolResultContent,
+};
+use {
+    crate::tools::executor::{ToolExecutionContext, ToolExecutor, ToolRegistration},
+    rustx_host::tools::ToolExecutionHandle,
+};
+use {
+    crate::tools::invocation::{
+        InvocationControlFailure, LeafInvocationError, ProgrammaticInvocationScope,
+    },
+    rustx_transcript::tools::invocation::NativeInvocationFact,
 };
 
 mod bridge;
@@ -38,7 +43,7 @@ pub(crate) use directory::Directory;
 use directory::diagnostic;
 
 pub(crate) const NAME: &str = "codemode";
-pub(crate) use rustx_types::tools::types::CODE_MODE_TOOL_ID as TOOL_ID;
+use rustx_transcript::tools::types::CODE_MODE_TOOL_ID as TOOL_ID;
 
 pub(crate) fn native_receipts(
     content: &[ToolResultContent],
@@ -66,7 +71,8 @@ pub(crate) type FactSink<'a> = dyn Fn(&ToolInvocationId, &ToolId, NativeInvocati
 pub(crate) struct InvocationContext<'a> {
     pub store: store::Invocation<'a>,
     pub options: rustx_code_mode_protocol::ScriptOptions,
-    pub journal: &'a Arc<dyn crate::durable::ConversationStore>,
+    pub journal: &'a Arc<rustx_session::Session>,
+    pub principal: &'a rustx_identity::AgentId,
     pub turn: u32,
     pub directory: &'a Directory,
     pub capability: &'a crate::capabilities::AttemptCapabilityLease,
@@ -102,8 +108,8 @@ pub(crate) fn registration() -> ToolRegistration {
 struct Executor;
 
 impl ToolExecutor for Executor {
-    fn progress_capability(&self) -> crate::tools::deadline::ToolProgressCapability {
-        crate::tools::deadline::ToolProgressCapability::None
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::None
     }
 
     fn start<'a>(
@@ -161,6 +167,7 @@ impl ToolExecutor for Executor {
                 }
                 let program =
                     program.with_script_deadline(bridge::Controller::deadline(&controller));
+                let pending = controller.verify_pending();
                 let controller = &controller;
                 let program = &program;
                 let control = &control_failure;
@@ -170,7 +177,7 @@ impl ToolExecutor for Executor {
                     )) as futures_util::future::BoxFuture<'_, _>
                 };
                 let stop_children = |cause| program.stop(cause);
-                let terminal = match controller.verify_pending() {
+                let terminal = match pending {
                     Err(stop) => stop,
                     Ok(()) => {
                         Run {
@@ -216,7 +223,7 @@ async fn finish_script(
     terminal: Stop,
     output: projection::Projection,
     started: std::time::Instant,
-) -> crate::tools::types::ToolExecutionResult {
+) -> rustx_transcript::tools::types::ToolExecutionResult {
     let control_failure = |reason: &str| {
         let _ = authority.control_failure.set(reason.to_owned());
     };
@@ -244,7 +251,7 @@ async fn finish_script(
             ToolExecutionStatus::Failed { error: reason }
         }
     };
-    let mut result = crate::tools::invocation::terminal(status);
+    let mut result = rustx_host::tools::terminal(status);
     result.deliveries = program.take_deliveries();
     output.finish(context, &mut result).await;
     if result.status == ToolExecutionStatus::Success
@@ -258,21 +265,14 @@ async fn finish_script(
     } else if result.status == ToolExecutionStatus::Success {
         String::new()
     } else {
-        let summary = match controller.summary() {
-            Ok(text) => text,
-            Err(Stop::Control(reason)) => {
-                control_failure(&reason);
-                String::new()
-            }
-            Err(_) => String::new(),
-        };
+        let summary = controller.summary();
         format!("Script failed. Store changes were discarded.\n{summary}")
     };
     let elapsed = started.elapsed();
     result.duration_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
     result.content.insert(
         0,
-        ToolResultContent::Text(crate::message::content::TextBlock {
+        ToolResultContent::Text(rustx_transcript::message::content::TextBlock {
             text: format!(
                 "{header}Wall time: {:.3} seconds\nOutput:",
                 elapsed.as_secs_f64()
@@ -289,9 +289,9 @@ async fn finish_script(
 }
 
 fn cancellation_status(
-    cause: crate::tools::deadline::ToolCancellationCause,
+    cause: rustx_transcript::tools::deadline::ToolCancellationCause,
 ) -> ToolExecutionStatus {
-    use crate::tools::deadline::ToolCancellationCause;
+    use rustx_transcript::tools::deadline::ToolCancellationCause;
     match cause {
         ToolCancellationCause::Attempt(reason) => ToolExecutionStatus::Cancelled {
             reason,
@@ -357,12 +357,7 @@ async fn handle_request(
             },
             other => other,
         };
-        if controller.reattaching(sequence)
-            && matches!(
-                fact,
-                NativeInvocationFact::Started | NativeInvocationFact::Prepared { .. }
-            )
-        {
+        if controller.already_emitted(sequence, &fact) {
             return Ok(());
         }
         controller.native(sequence, &registration.definition, &fact)?;

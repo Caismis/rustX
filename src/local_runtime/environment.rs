@@ -1,7 +1,7 @@
 //! Instance-owned logical environment authorization. The Client owns descriptors.
 pub mod files;
 pub(crate) mod workspaces;
-use crate::runtime::CancellationSignal;
+use rustx_transcript::runtime::cancellation::CancellationSignal;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;

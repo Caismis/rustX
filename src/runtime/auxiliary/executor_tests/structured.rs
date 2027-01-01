@@ -1,11 +1,14 @@
 use super::*;
-use crate::model::catalog::{MapCredentialEnvironment, ModelCatalog, ModelRef};
 use crate::model::invocation::ModelBindingRegistry;
 use crate::model::session::{SessionModelConfig, SessionModelState};
-use crate::model::structured::ResponseSchema;
 use crate::runtime::auxiliary::output::{AuxiliaryOutput, AuxiliaryOutputFormat};
 use crate::scripted_suites::support::model::{
     FixtureModel, ScriptedAdapterFactory, fixture_catalog_document,
+};
+use rustx_model::structured::ResponseSchema;
+use {
+    crate::model::catalog::{MapCredentialEnvironment, ModelCatalog},
+    rustx_declarations::model::catalog::ModelRef,
 };
 
 #[path = "summary_capture.rs"]
@@ -166,11 +169,11 @@ async fn permission_review_reaches_provider_and_settles_after_completion_or_canc
         );
         let conversation_id = ConversationId::generate();
         let attempt_id = crate::runtime::identity::AttemptId::new("review-attempt");
-        let invocation_id = crate::tools::types::ToolInvocationId::Agent {
+        let invocation_id = rustx_transcript::tools::types::ToolInvocationId::Agent {
             call_id: crate::runtime::identity::ToolCallId::new("review-call"),
         };
         let tool_id = crate::runtime::identity::ToolId::new("write");
-        let origin = crate::tools::types::ToolOrigin::Builtin;
+        let origin = rustx_transcript::tools::types::ToolOrigin::Builtin;
         let content = format!("{}END OF FILE", "水\n\"".repeat(5_000));
         let arguments = serde_json::json!({"path": "notes.txt", "content": content});
         let audit_preview = serde_json::json!({"content": "preview"});
@@ -191,7 +194,7 @@ async fn permission_review_reaches_provider_and_settles_after_completion_or_canc
             bash_analysis: None,
             task: Some(&task),
             conversation_id: &conversation_id,
-            execution: crate::runtime::interaction::InteractionExecution::Attempt {
+            execution: rustx_events::runtime::interaction::InteractionExecution::Attempt {
                 attempt_id,
                 turn: 1,
             },
@@ -199,12 +202,13 @@ async fn permission_review_reaches_provider_and_settles_after_completion_or_canc
             tool_id: &tool_id,
             tool_name: "write",
             origin: &origin,
-            mode: crate::tools::types::ToolInvocationMode::Foreground,
+            mode: rustx_transcript::tools::types::ToolInvocationMode::Foreground,
             arguments: &oversized,
             audit_arguments: &audit_preview,
             workspace_root: Some(std::path::Path::new("/workspace")),
             mutation_target: Some(std::path::Path::new("/workspace/notes.txt")),
-            resource_permission: crate::runtime::permission::ResourcePermissionValue::Default,
+            resource_permission:
+                rustx_declarations::runtime::permission::resource::ResourcePermissionValue::Default,
         };
         let rejected = tokio::time::timeout(
             std::time::Duration::from_secs(10),
@@ -224,7 +228,7 @@ async fn permission_review_reaches_provider_and_settles_after_completion_or_canc
         {
             let requests = adapter.requests.lock().unwrap();
             let ModelInputMessage::RequestOnly(
-                crate::model::RequestOnlyModelContext::AuxiliaryQuestion { text },
+                rustx_model::input::RequestOnlyModelContext::AuxiliaryQuestion { text },
             ) = &requests[0].messages[0]
             else {
                 panic!("expected the frozen review question")
@@ -264,7 +268,7 @@ struct CallbackConsumer {
     attempts: AtomicUsize,
     stopped: AtomicUsize,
     text: Mutex<String>,
-    accepted: Mutex<Option<Result<AuxiliaryOutput, crate::model::ModelError>>>,
+    accepted: Mutex<Option<Result<AuxiliaryOutput, rustx_model::error::ModelError>>>,
 }
 
 impl CallbackConsumer {
@@ -277,6 +281,12 @@ impl CallbackConsumer {
             text: Mutex::default(),
             accepted: Mutex::default(),
         }
+    }
+}
+
+impl rustx_host::auxiliary::TextConsumer for CallbackConsumer {
+    fn text(&self, _: &RequestId, text: &str) {
+        self.text.lock().unwrap().push_str(text);
     }
 }
 
@@ -295,9 +305,6 @@ impl AuxiliaryConsumer for CallbackConsumer {
     }
     fn attempt(&self, _: &RequestId, _: u32) {
         self.attempts.fetch_add(1, Ordering::SeqCst);
-    }
-    fn text(&self, _: &RequestId, text: &str) {
-        self.text.lock().unwrap().push_str(text);
     }
     fn settled(&self, result: &Result<ConfirmedExecution, ContextError>) {
         *self.accepted.lock().unwrap() = Some(result.as_ref().unwrap().output.clone());
@@ -455,7 +462,7 @@ async fn malformed_or_mismatched_json_is_a_domain_failure_after_completed_settle
             assert_eq!(error.kind, expected, "{text}");
             assert_eq!(
                 error.retry_disposition,
-                crate::model::ModelRetryDisposition::Never
+                rustx_model::error::ModelRetryDisposition::Never
             );
             assert_structured_completed(&fixture.store, &call_id);
             assert_eq!(adapter.requests.lock().unwrap().len(), 1);
@@ -506,7 +513,7 @@ async fn structured_refusal_reasoning_only_truncation_and_output_budget_are_neve
 
 #[tokio::test(flavor = "current_thread")]
 async fn native_provider_rejection_cannot_create_a_prompt_fallback_request() {
-    let failure = super::super::super::stream::local_error(
+    let failure = rustx_host::auxiliary::local_error(
         ModelErrorKind::Unsupported,
         "native schema unavailable",
     );
@@ -536,8 +543,8 @@ async fn native_provider_rejection_cannot_create_a_prompt_fallback_request() {
 async fn structured_retry_freezes_schema_prompt_capability_parameters_and_resource_revision() {
     for native in [false, true] {
         let mut error =
-            super::super::super::stream::local_error(ModelErrorKind::Transport, "connection reset");
-        error.retry_disposition = crate::model::ModelRetryDisposition::Transient;
+            rustx_host::auxiliary::local_error(ModelErrorKind::Transport, "connection reset");
+        error.retry_disposition = rustx_model::error::ModelRetryDisposition::Transient;
         let failure = event(ModelEvent::Failed { error });
         let (fixture, adapter, mut entries, mut session) = structured_fixture(
             native,
@@ -655,7 +662,7 @@ async fn structured_preflight_rejects_oversized_prepared_context_and_modified_pr
         assert!(adapter.requests.lock().unwrap().is_empty());
         assert_eq!(
             fixture.store.read_events(None, 32).unwrap().events,
-            [] as [crate::events::types::RuntimeEventEnvelope; 0]
+            [] as [rustx_events::types::RuntimeEventEnvelope; 0]
         );
     }
 }
@@ -728,7 +735,7 @@ async fn text_preparation_is_identical_with_either_schema_capability() {
     }
 }
 
-fn assert_structured_completed(store: &SqliteConversationStore, call_id: &AuxiliaryCallId) {
+fn assert_structured_completed(store: &Session, call_id: &AuxiliaryCallId) {
     let cut = store.auxiliary_audit_cut().unwrap();
     let call = store.load_auxiliary_call(call_id, cut).unwrap().unwrap();
     assert_eq!(call.outcome, Some(AuxiliaryCallOutcome::Completed));
@@ -738,12 +745,12 @@ fn assert_structured_completed(store: &SqliteConversationStore, call_id: &Auxili
     assert_eq!(requests.len(), 1);
     assert_eq!(
         requests[0].local_terminal,
-        Some(crate::model::AuxiliaryRequestTerminal::Completed)
+        Some(rustx_model::auxiliary::AuxiliaryRequestTerminal::Completed)
     );
     assert_eq!(requests[0].usage, Some(usage(7)));
     assert_eq!(store.read_events(None, 32).unwrap().events.len(), 4);
     assert_eq!(
         store.load_canonical().unwrap(),
-        [] as [crate::message::types::MessageBlock; 0]
+        [] as [rustx_transcript::message::types::MessageBlock; 0]
     );
 }

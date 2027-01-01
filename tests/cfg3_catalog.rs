@@ -1,7 +1,13 @@
 use rustx::local_runtime::launch::{HostEnvironment, LaunchRequest, analyze};
-use rustx::model::catalog::{MapCredentialEnvironment, ModelCatalog, ModelRef};
-use rustx::model::invocation::{ModelBindingRegistry, ModelSelection};
 use std::path::Path;
+use {
+    rustx::model::catalog::{MapCredentialEnvironment, ModelCatalog},
+    rustx_declarations::model::catalog::ModelRef,
+};
+use {
+    rustx::model::invocation::ModelBindingRegistry,
+    rustx_declarations::model::session::ModelSelection,
+};
 
 const PROVIDER: &str = r#"
 [providers.transport]
@@ -109,7 +115,7 @@ fn workflow_shadowing_preserves_the_complete_winning_identity_and_native_origin(
             .as_ref()
             .unwrap()
             .workflows
-            .contains(&rustx::runtime::workflow::WorkflowId::parse("helper").unwrap()),
+            .contains(&rustx_transcript::runtime::workflow::WorkflowId::parse("helper").unwrap()),
         "a malformed Workspace Workflow cannot expose the valid User program"
     );
     std::fs::remove_file(&user).unwrap();
@@ -253,7 +259,7 @@ fn source_fixture_uses_canonical_bindings_through_a_parent_alias() {
 
 #[tokio::test]
 async fn unused_invalid_resource_collections_warn_without_blocking_unrelated_startup() {
-    use rustx::local_runtime::{LocalConversationRuntime, LocalRuntimeDependencies};
+    use rustx::local_runtime::{LocalRuntimeDependencies, LocalSessionDriver};
     for family in ["agents", "workflows", "tools", "skills"] {
         let root = tempfile::tempdir().unwrap();
         let (host, request) = sources(
@@ -272,10 +278,9 @@ async fn unused_invalid_resource_collections_warn_without_blocking_unrelated_sta
             .unwrap()
             .admit(rustx::credentials::CredentialSnapshot::default)
             .unwrap();
-        let product =
-            LocalConversationRuntime::compose(&captured, &LocalRuntimeDependencies::default())
-                .await
-                .unwrap();
+        let product = LocalSessionDriver::compose(&captured, &LocalRuntimeDependencies::default())
+            .await
+            .unwrap();
         let resources = product.runtime().runtime_resources();
         let inspection = resources.inspection();
         assert!(
@@ -301,7 +306,8 @@ async fn unused_invalid_resource_collections_warn_without_blocking_unrelated_sta
                 .available_tools()
                 .tools()
                 .iter()
-                .all(|tool| tool.definition.origin == rustx::tools::ToolOrigin::Builtin)
+                .all(|tool| tool.definition.origin
+                    == rustx_transcript::tools::types::ToolOrigin::Builtin)
         );
         product.shutdown().await.unwrap();
     }
@@ -651,7 +657,7 @@ fn provider_secrets_are_not_read_back_and_cannot_be_retained_from_lower_scope() 
                     display_name: None,
                     hidden: false,
                     icon: None,
-                    protocol: rustx::model::ModelProtocol::OpenAiResponses,
+                    protocol: rustx_declarations::model::protocol::ModelProtocol::OpenAiResponses,
                     base_url: "https://higher.invalid/v1".into(),
                     credential: CredentialEdit::Retain,
                 }),
@@ -742,12 +748,12 @@ fn malformed_workspace_skill_reserves_the_user_identity_until_deleted() {
     std::fs::write(workspace.join("SKILL.md"), "invalid manifest").unwrap();
     let outcome = rustx::skills::SkillDiscovery::with_config(rustx::skills::SkillDiscoveryConfig {
         automatic: vec![
-            rustx::skills::AutomaticSkillRoot {
-                source: rustx::skills::SkillSource::User,
+            rustx_packages::skills::source::AutomaticSkillRoot {
+                source: rustx_packages::skills::source::SkillSource::User,
                 root: user.parent().unwrap().to_owned(),
             },
-            rustx::skills::AutomaticSkillRoot {
-                source: rustx::skills::SkillSource::Workspace,
+            rustx_packages::skills::source::AutomaticSkillRoot {
+                source: rustx_packages::skills::source::SkillSource::Workspace,
                 root: workspace.parent().unwrap().to_owned(),
             },
         ],
@@ -773,13 +779,15 @@ fn malformed_workspace_skill_reserves_the_user_identity_until_deleted() {
     std::fs::remove_dir_all(&workspace).unwrap();
     assert_eq!(
         analyze(&request, &host).unwrap().skill_provenance()[0].source,
-        rustx::skills::SkillSource::User
+        rustx_packages::skills::source::SkillSource::User
     );
 }
 
 #[test]
 fn skill_prompt_exposes_escaped_instruction_paths() {
-    use rustx::skills::{SkillCatalogEntry, SkillReadTool, render_skill_catalog};
+    use rustx_transcript::context::code_mode::{
+        SkillCatalogEntry, SkillReadTool, render_skill_catalog,
+    };
     let prompt = render_skill_catalog(
         &[SkillCatalogEntry {
             name: "review".into(),
@@ -893,7 +901,7 @@ async fn headless_composition_binds_conversation_in_session_store() {
         .conversation_id()
         .clone();
     let store = session.join("store.sqlite");
-    rustx::durable::SqliteConversationStore::open_existing(conversation, &store)
+    rustx_session::Session::open_existing(conversation, &store)
         .expect("the headless Conversation is already bound in the Session store");
     core.runtime().activate();
     core.shutdown().await.unwrap();
@@ -970,7 +978,7 @@ fn named_agent_save_validates_complete_definition_before_committing() {
     let before = owner
         .read_source_settings(&rustx_target(&input.cwd))
         .unwrap();
-    let name = rustx::runtime::subagent::SubagentName::parse("reviewer").unwrap();
+    let name = rustx_events::runtime::subagent::SubagentName::parse("reviewer").unwrap();
     let mut profile = rustx::local_runtime::config::NamedAgentProfileDocument {
         description: "Review changes".into(),
         instructions: "x".repeat(64 * 1024 + 1),
@@ -1035,7 +1043,7 @@ fn agent_permission_projection_uses_native_resolution_and_source_cas() {
     use rustx::local_runtime::configuration::settings::{
         ConfigMutation, SettingsError, SourceMutation,
     };
-    use rustx::runtime::ApprovalMode;
+    use rustx_declarations::runtime::permission::mode::ExecutionPermissionMode as ApprovalMode;
     let root = tempfile::tempdir().unwrap();
     let (host, request) = sources(
         root.path(),
@@ -1098,7 +1106,7 @@ fn agent_permission_projection_uses_native_resolution_and_source_cas() {
 #[test]
 fn named_agent_capabilities_round_trip_through_native_authoring() {
     use rustx::local_runtime::configuration::settings::{SettingsError, SourceMutation};
-    use rustx::runtime::subagent::SubagentName;
+    use rustx_events::runtime::subagent::SubagentName;
     let root = tempfile::tempdir().unwrap();
     let (host, request) = sources(root.path(), &format!("{PROVIDER}{MODEL}{ROOT}"), "");
     let (owner, input) = request.session_input(&host).unwrap();
@@ -1180,7 +1188,7 @@ fn effective_workflow_is_discovered_across_scopes() {
             .as_ref()
             .unwrap()
             .workflows
-            .contains(&rustx::runtime::workflow::WorkflowId::parse("helper").unwrap())
+            .contains(&rustx_transcript::runtime::workflow::WorkflowId::parse("helper").unwrap())
     };
     assert!(enabled());
     std::fs::remove_file(&workspace).unwrap();
@@ -1216,7 +1224,8 @@ fn provider_display_metadata_round_trips_without_changing_model_resolution_or_ex
                             display_name: name.map(str::to_owned),
                             hidden: false,
                             icon: icon.map(str::to_owned),
-                            protocol: rustx::model::ModelProtocol::OpenAiResponses,
+                            protocol:
+                                rustx_declarations::model::protocol::ModelProtocol::OpenAiResponses,
                             base_url: "https://workspace.invalid/v1".into(),
                             credential: CredentialEdit::Literal {
                                 value: "private-icon-fixture".into(),
@@ -1266,7 +1275,8 @@ fn provider_display_metadata_round_trips_without_changing_model_resolution_or_ex
                         display_name: name.map(str::to_owned),
                         hidden: false,
                         icon: icon.map(str::to_owned),
-                        protocol: rustx::model::ModelProtocol::OpenAiResponses,
+                        protocol:
+                            rustx_declarations::model::protocol::ModelProtocol::OpenAiResponses,
                         base_url: "https://workspace.invalid/v1".into(),
                         credential: CredentialEdit::Retain,
                     }),

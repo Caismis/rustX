@@ -15,19 +15,7 @@ pub(crate) use leaf::{
     NativeInvocationScope, WorkflowBashIo, invoke_fixed_leaf,
 };
 pub(crate) use programmatic::ProgrammaticInvocationScope;
-pub(crate) use programmatic::{ProgrammaticOutput, ProgrammaticResultContent};
-
-use crate::runtime::MonotonicClock;
-use crate::tools::deadline::{
-    TOOL_SETTLEMENT_CONTROL_GUARD, ToolCancellationCause, ToolDeadlineKind,
-    ToolExecutionDeadlinePolicy, ToolProgressCapability, ToolSettlementCertainty, deadline_after,
-};
-use crate::tools::executor::{
-    ProgressReporter, ToolExecutionContext, ToolExecutor, ToolSettlement,
-};
-use crate::tools::types::{
-    ToolCancellationPhase, ToolExecutionResult, ToolExecutionStatus, ToolInvocation, ToolProgress,
-};
+pub(crate) use programmatic::ProgrammaticOutput;
 
 #[derive(Clone)]
 pub(crate) struct NativeInvocationServices {
@@ -36,48 +24,8 @@ pub(crate) struct NativeInvocationServices {
     pub runtime: crate::tools::runtime::ConversationToolRuntime,
     pub clock: std::sync::Arc<dyn MonotonicClock>,
     pub leaf_policy: ToolExecutionDeadlinePolicy,
-    pub execution: crate::runtime::interaction::InteractionExecution,
+    pub execution: rustx_events::runtime::interaction::InteractionExecution,
     pub descendants: NativeChildScope,
-}
-
-#[derive(Clone)]
-pub(crate) struct NativeChildScope(tokio::sync::watch::Sender<usize>);
-
-impl Default for NativeChildScope {
-    fn default() -> Self {
-        Self(tokio::sync::watch::Sender::new(0))
-    }
-}
-
-impl NativeChildScope {
-    #[cfg(test)]
-    pub(crate) fn active_for_test(&self) -> usize {
-        *self.0.borrow()
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn drained_for_test(&self) {
-        self.drained().await;
-    }
-    pub(crate) fn enter(&self) -> NativeChildLease {
-        self.0.send_modify(|active| *active += 1);
-        NativeChildLease(self.clone())
-    }
-
-    async fn drained(&self) {
-        let mut receiver = self.0.subscribe();
-        receiver
-            .wait_for(|active| *active == 0)
-            .await
-            .expect("scope owns sender");
-    }
-}
-
-pub(crate) struct NativeChildLease(NativeChildScope);
-impl Drop for NativeChildLease {
-    fn drop(&mut self) {
-        self.0.0.send_modify(|active| *active -= 1);
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,12 +39,88 @@ pub(crate) enum Authorization {
     Stopped(ToolExecutionResult),
 }
 
+use crate::runtime::wait::NativeWait;
+use crate::tools::native::support::failed_result;
+use std::sync::Arc;
+
+pub(crate) enum ApprovalOwner<'a> {
+    Direct {
+        store: &'a Arc<rustx_session::Session>,
+        attempt: &'a rustx_identity::AttemptId,
+        occurrence: &'a rustx_transcript::message::types::ToolCallOccurrenceRef,
+        previous: Option<Arc<rustx_session::wait::ApprovalWait>>,
+    },
+    Child(NativeWait),
+}
+
+pub(crate) struct Approval<'a> {
+    pub principal: &'a rustx_identity::AgentId,
+    pub turn: u32,
+    pub prepared: &'a crate::tools::executor::PreparedInvocation,
+    pub owner: ApprovalOwner<'a>,
+}
+
+impl Approval<'_> {
+    fn pending(&self) -> bool {
+        match &self.owner {
+            ApprovalOwner::Direct { previous, .. } => previous.is_some(),
+            ApprovalOwner::Child(wait) => wait.previous_approval.is_some(),
+        }
+    }
+
+    fn bind(
+        self,
+        permission: rustx_declarations::runtime::permission::resource::ResourcePermissionValue,
+    ) -> Option<NativeWait> {
+        let mut wait = match self.owner {
+            ApprovalOwner::Direct {
+                store,
+                attempt,
+                occurrence,
+                previous,
+            } => {
+                let mut wait = NativeWait::direct(
+                    store.clone(),
+                    attempt.clone(),
+                    self.prepared.invocation.id.clone(),
+                    occurrence,
+                );
+                wait.previous_approval = previous;
+                wait
+            }
+            ApprovalOwner::Child(wait) => wait,
+        };
+        let intent = rustx_session::wait::ApprovalIntent {
+            permission,
+            tool: rustx_session::work::ToolIntent {
+                principal: self.principal.clone(),
+                turn: self.turn,
+                invocation: self.prepared.invocation.clone(),
+            },
+            target: self
+                .prepared
+                .mutation_target
+                .as_ref()
+                .map(|t| (t.path().to_owned(), t.original())),
+        };
+        if wait
+            .previous_approval
+            .as_ref()
+            .is_some_and(|old| old.intent != intent)
+        {
+            return None;
+        }
+        wait.approval = Some(Arc::new(intent));
+        Some(wait)
+    }
+}
+
 pub(crate) fn resource_permission(
     prepared: &crate::tools::executor::PreparedInvocation,
     subagent: Option<&crate::runtime::subagent::NativeExecutionContext>,
-    mode: crate::runtime::permission::ExecutionPermissionMode,
-) -> crate::runtime::permission::ResourcePermissionValue {
-    use crate::runtime::permission::ResourcePermissionValue::{Ask, Deny};
+    mode: rustx_declarations::runtime::permission::mode::ExecutionPermissionMode,
+) -> rustx_declarations::runtime::permission::resource::ResourcePermissionValue {
+    use rustx_declarations::runtime::permission::resource::ResourcePermissionValue::{Ask, Deny};
     let mut permission_arguments = std::borrow::Cow::Borrowed(&prepared.invocation.arguments);
     if prepared.invocation.tool_name == crate::tools::native::SUBAGENT_TOOL_NAME
         && let Some(object) = permission_arguments.to_mut().as_object_mut()
@@ -112,12 +136,13 @@ pub(crate) fn resource_permission(
     {
         object.insert("profile".into(), serde_json::Value::String(name));
     }
-    let resource = crate::runtime::permission::effective_invocation_resource_permission(
-        prepared.resource_permissions,
-        &prepared.resource_permission_targets,
-        &permission_arguments,
-        mode,
-    );
+    let resource =
+        rustx_declarations::runtime::permission::resource::effective_invocation_resource_permission(
+            prepared.resource_permissions,
+            &prepared.resource_permission_targets,
+            &permission_arguments,
+            mode,
+        );
     if prepared.invocation.tool_id.as_str() == crate::tools::native::fleet::MANAGE_ID
         && resource != Deny
     {
@@ -129,10 +154,40 @@ pub(crate) fn resource_permission(
 pub(crate) async fn authorize(
     lifecycle: &crate::agent::lifecycle::AttemptLifecycle,
     view: &crate::agent::lifecycle::PreToolView<'_>,
-    cancellation: &crate::runtime::cancellation::ExecutionCancellation,
-) -> Result<Authorization, crate::runtime::interaction::InteractionFailure> {
+    cancellation: &rustx_transcript::runtime::cancellation::ExecutionCancellation,
+    approval: Option<Approval<'_>>,
+) -> Result<Authorization, rustx_events::runtime::interaction::InteractionFailure> {
+    match approval {
+        Some(resume) if resume.pending() => {
+            let Some(wait) = resume.bind(view.resource_permission) else {
+                return Ok(Authorization::Stopped(failed_result(
+                    "the invocation or target changed while awaiting approval",
+                )));
+            };
+            match wait
+                .scope(evaluate(lifecycle, view, cancellation, None))
+                .await?
+            {
+                Authorization::Granted(Review::ModeCleared) => Ok(Authorization::Stopped(
+                    failed_result("pending approval requires a fresh human decision"),
+                )),
+                outcome => Ok(outcome),
+            }
+        }
+        fresh => evaluate(lifecycle, view, cancellation, fresh).await,
+    }
+}
+
+async fn evaluate(
+    lifecycle: &crate::agent::lifecycle::AttemptLifecycle,
+    view: &crate::agent::lifecycle::PreToolView<'_>,
+    cancellation: &rustx_transcript::runtime::cancellation::ExecutionCancellation,
+    approval: Option<Approval<'_>>,
+) -> Result<Authorization, rustx_events::runtime::interaction::InteractionFailure> {
     use crate::agent::lifecycle::PreToolDecision;
-    use crate::runtime::interaction::{ApprovalDecision, InteractionOutcome, InteractionResponse};
+    use rustx_events::runtime::interaction::{
+        ApprovalDecision, InteractionOutcome, InteractionResponse,
+    };
     let cancelled = || terminal(cancellation.native_status(ToolCancellationPhase::BeforeStart));
     if cancellation.is_cancelled() {
         return Ok(Authorization::Stopped(cancelled()));
@@ -153,13 +208,21 @@ pub(crate) async fn authorize(
         PreToolDecision::Allow => return Ok(Authorization::Granted(Review::ModeCleared)),
         PreToolDecision::Deny { reason } => reason,
         PreToolDecision::Ask { reason } => {
-            let response = lifecycle
-                .request_approval(
-                    view.execution.clone(),
-                    view.approval_facts(lifecycle.approval_mode(), reason),
-                    cancellation.clone(),
-                )
-                .await;
+            let request = lifecycle.request_approval(
+                view.execution.clone(),
+                view.approval_facts(lifecycle.approval_mode(), reason),
+                cancellation.clone(),
+            );
+            let response = match approval {
+                Some(fresh) => {
+                    fresh
+                        .bind(view.resource_permission)
+                        .expect("new question")
+                        .scope(request)
+                        .await
+                }
+                None => request.await,
+            };
             if cancellation.is_cancelled() {
                 return Ok(Authorization::Stopped(cancelled()));
             }
@@ -204,27 +267,10 @@ pub(crate) async fn authorize(
     )))
 }
 
-pub(crate) fn terminal(status: ToolExecutionStatus) -> ToolExecutionResult {
-    ToolExecutionResult {
-        todo_effects: Vec::new(),
-        deliveries: Vec::new(),
-        status,
-        content: Vec::new(),
-        duration_ms: 0,
-        exit_code: None,
-        artifacts: Vec::new(),
-        truncation: None,
-        workflow: None,
-        managed_output: None,
-    }
-}
-
-pub use rustx_types::tools::invocation::{InvocationFact, NativeInvocationFact};
-
 pub(crate) struct ForegroundInvocation<'a> {
     pub clock: &'a dyn MonotonicClock,
     pub policy: ToolExecutionDeadlinePolicy,
-    pub registration: crate::tools::deadline::ForegroundPolicy,
+    pub registration: rustx_transcript::tools::deadline::ForegroundPolicy,
     pub handoff: Option<&'a ForegroundHandoff>,
     pub on_control_failure: Option<&'a (dyn Fn(&str) + Send + Sync)>,
     #[cfg(test)]
@@ -235,61 +281,16 @@ pub(crate) struct ForegroundInvocation<'a> {
     pub completion_won: Option<&'a (dyn Fn() + Send + Sync)>,
 }
 
-pub(crate) struct ForegroundHandoff {
-    pub budget: std::time::Duration,
-    transferred: std::sync::atomic::AtomicBool,
-}
-
-impl ForegroundHandoff {
-    pub(crate) fn new(budget: std::time::Duration) -> Self {
-        Self {
-            budget,
-            transferred: std::sync::atomic::AtomicBool::new(false),
-        }
-    }
-
-    pub(crate) fn record_transfer(&self) {
-        self.transferred
-            .store(true, std::sync::atomic::Ordering::Release);
-    }
-
-    fn transferred(&self) -> bool {
-        self.transferred.load(std::sync::atomic::Ordering::Acquire)
-    }
-}
-
-pub(crate) struct InvocationOutcome {
-    pub result: ToolExecutionResult,
-    pub facts: Vec<InvocationFact>,
-    pub physical_settlement: Option<ToolSettlementCertainty>,
-    pub control_failure: Option<String>,
-}
-
-enum Winner {
-    Cancellation(ToolCancellationCause),
-    Deadline(ToolDeadlineKind),
-    Physical(ToolExecutionResult),
-}
-
-struct Progress<'a> {
-    downstream: &'a dyn ProgressReporter,
-    clock: &'a dyn MonotonicClock,
-    liveness: Option<tokio::sync::watch::Sender<u64>>,
-}
-
-impl ProgressReporter for Progress<'_> {
-    fn report(&self, progress: ToolProgress) {
-        // Stamp genuine executor evidence before any observer can delay it.
-        if let Some(sender) = &self.liveness {
-            sender.send_replace(self.clock.now_millis());
-        }
-        self.downstream
-            .report(crate::tools::limits::bound_tool_progress(progress));
-    }
-}
-
+use crate::tools::executor::{ToolExecutionContext, ToolExecutor};
+use rustx_host::tools::{
+    ForegroundHandoff, ForegroundRun, InvocationOutcome, NativeChildScope, terminal,
+};
+use rustx_transcript::runtime::monotonic::MonotonicClock;
+use rustx_transcript::tools::deadline::{ToolExecutionDeadlinePolicy, ToolProgressCapability};
+use rustx_transcript::tools::types::{
+    ToolCancellationPhase, ToolExecutionResult, ToolExecutionStatus, ToolInvocation,
+};
 impl ForegroundInvocation<'_> {
-    #[allow(clippy::too_many_lines)]
     pub(crate) async fn execute(
         &self,
         executor: &dyn ToolExecutor,
@@ -303,208 +304,34 @@ impl ForegroundInvocation<'_> {
             .native
             .as_ref()
             .map(|services| services.descendants.clone());
-        let ingress = tokio::time::Instant::now();
-        let started = self.clock.now_millis();
-        let policy = self.registration.resolve(self.policy);
-        let hard_deadline = ((self.handoff.is_none() || policy.explicit_cap().is_some())
-            && context.code_mode.is_none())
-        .then(|| policy.hard_deadline_millis(started));
+
+        let run = ForegroundRun::arm(
+            self.clock,
+            self.policy,
+            self.registration,
+            self.handoff,
+            self.on_control_failure,
+            progress_capability,
+            context.progress,
+            context.cancellation.clone(),
+            context.code_mode.is_some(),
+        );
         #[cfg(test)]
-        if let (Some(armed), Some(hard_deadline)) = (self.deadline_armed, hard_deadline) {
-            armed(hard_deadline);
-        }
-        let idle = policy.effective_idle_liveness(progress_capability);
-        let (sender, mut receiver) = tokio::sync::watch::channel(started);
-        let progress = Progress {
-            downstream: context.progress,
-            clock: self.clock,
-            liveness: idle.map(|_| sender),
-        };
-        let ancestor = context.cancellation.clone();
-        let (trigger, mut cancellation) = ancestor.child_execution();
-        if let Some(deadline) = hard_deadline {
-            cancellation = cancellation.with_hard_deadline(
-                ingress + std::time::Duration::from_millis(deadline.saturating_sub(started)),
-            );
-        }
-        let context = context.reborrow(cancellation, &progress);
+        let run = run.with_observers(
+            self.deadline_armed,
+            self.cancellation_won,
+            self.completion_won,
+        );
+        let context = context.reborrow(run.cancellation(), run.progress());
         let handle = crate::tools::executor::start_tool_execution(executor, invocation, context);
-        let completion = handle.completion;
-        let settlement = handle.settlement;
-        tokio::pin!(completion);
-        tokio::pin!(settlement);
-        let hard_wait = async {
-            match hard_deadline {
-                Some(deadline) => self.clock.wait_until_millis(deadline).await,
-                None => std::future::pending::<()>().await,
-            }
-        };
-        let idle_wait = async {
-            let Some(idle) = idle else {
-                return std::future::pending::<()>().await;
-            };
-            let mut observed = *receiver.borrow_and_update();
-            loop {
-                tokio::select! {
-                    biased;
-                    () = self.clock.wait_until_millis(deadline_after(observed, idle)) => {
-                        let latest = *receiver.borrow_and_update();
-                        if latest == observed { break; }
-                        observed = latest;
-                    },
-                    changed = receiver.changed() => {
-                        if changed.is_err() { std::future::pending::<()>().await; }
-                        observed = *receiver.borrow_and_update();
-                    },
-                }
-            }
-        };
-        let winner = tokio::select! {
-            biased;
-            () = ancestor.cancelled() => {
-                let reason = ancestor.native_cause();
-                #[cfg(test)]
-                if let Some(hook) = self.cancellation_won { hook(); }
-                Winner::Cancellation(reason)
-            },
-            () = hard_wait => Winner::Deadline(ToolDeadlineKind::Hard),
-            () = idle_wait => {
-                let kind = if hard_deadline.is_some_and(|deadline| self.clock.now_millis() >= deadline) {
-                    ToolDeadlineKind::Hard
-                } else {
-                    ToolDeadlineKind::Idle
-                };
-                Winner::Deadline(kind)
-            },
-            result = completion.as_mut() => {
-                #[cfg(test)]
-                if let Some(hook) = self.completion_won { hook(); }
-                Winner::Physical(result)
-            },
-        };
-        let mut facts = Vec::new();
-        let cause = match winner {
-            Winner::Physical(mut result) => {
-                if let Some(reason) = code_control.and_then(std::sync::OnceLock::get)
-                    .or_else(|| programmatic.and_then(crate::tools::invocation::programmatic::ProgrammaticOutput::terminality_failure)) {
-                    return failed_control(facts, reason.clone());
-                }
-                if let ToolExecutionStatus::Cancelled { phase, .. } = &mut result.status {
-                    *phase = ToolCancellationPhase::DuringExecution;
-                }
-                let physical_settlement =
-                    (!self.handoff.is_some_and(ForegroundHandoff::transferred)).then_some({
-                        if matches!(result.status, ToolExecutionStatus::OutcomeUnknown { .. }) {
-                            ToolSettlementCertainty::Unconfirmed
-                        } else {
-                            ToolSettlementCertainty::Confirmed
-                        }
-                    });
-                return InvocationOutcome {
-                    result,
-                    facts,
-                    physical_settlement,
-                    control_failure: None,
-                };
-            }
-            Winner::Cancellation(cause) => cause,
-            Winner::Deadline(kind) => {
-                facts.push(InvocationFact::Deadline { kind });
-                ToolCancellationCause::Deadline(kind)
-            }
-        };
-        trigger.cancel(cause);
-        facts.push(InvocationFact::CancellationRequested { cause });
-        let guard = deadline_after(self.clock.now_millis(), TOOL_SETTLEMENT_CONTROL_GUARD);
-        let guard_wait = async {
-            if self.registration.is_composite() {
-                if let Some(scope) = descendants {
-                    scope.drained().await;
-                }
-                self.clock
-                    .wait_until_millis(deadline_after(
-                        self.clock.now_millis(),
-                        TOOL_SETTLEMENT_CONTROL_GUARD,
-                    ))
-                    .await;
-            } else {
-                self.clock.wait_until_millis(guard).await;
-            }
-        };
-        let evidence = tokio::select! {
-            biased;
-            evidence = settlement.as_mut() => Some(evidence),
-            () = guard_wait => None,
-        };
-        if let Some(reason) = code_control.and_then(std::sync::OnceLock::get).or_else(|| {
-            programmatic.and_then(
-                crate::tools::invocation::programmatic::ProgrammaticOutput::terminality_failure,
-            )
-        }) {
-            return failed_control(facts, reason.clone());
-        }
-        let (result, physical_settlement) = match evidence {
-            Some(ToolSettlement::Confirmed(result))
-                if self.handoff.is_some_and(ForegroundHandoff::transferred) =>
-            {
-                return InvocationOutcome {
-                    result,
-                    facts: Vec::new(),
-                    physical_settlement: None,
-                    control_failure: None,
-                };
-            }
-            Some(ToolSettlement::Confirmed(mut result)) => {
-                facts.push(InvocationFact::SettlementObserved {
-                    certainty: ToolSettlementCertainty::Confirmed,
-                });
-                if matches!(result.status, ToolExecutionStatus::Cancelled { .. }) {
-                    result.status = match cause {
-                        ToolCancellationCause::Attempt(reason) => ToolExecutionStatus::Cancelled {
-                            reason,
-                            phase: ToolCancellationPhase::DuringExecution,
-                        },
-                        ToolCancellationCause::Deadline(_) => ToolExecutionStatus::TimedOut,
-                    };
-                }
-                (result, ToolSettlementCertainty::Confirmed)
-            }
-            Some(ToolSettlement::Unconfirmed { detail }) => {
-                facts.push(InvocationFact::SettlementObserved {
-                    certainty: ToolSettlementCertainty::Unconfirmed,
-                });
-                (unknown(detail), ToolSettlementCertainty::Unconfirmed)
-            }
-            None => {
-                let reason = "the executor's settlement control plane did not return within the guard window after the cancellation request; this is an executor settlement-contract violation, not proof about the physical operation".to_owned();
-                if let Some(failed) = self.on_control_failure {
-                    failed(&reason);
-                    let _ = settlement.as_mut().await;
-                }
-                return failed_control(facts, reason);
-            }
-        };
-        InvocationOutcome {
-            result,
-            facts,
-            physical_settlement: Some(physical_settlement),
-            control_failure: None,
-        }
+        run.settle(handle, descendants, || {
+            code_control
+                .and_then(std::sync::OnceLock::get)
+                .or_else(|| {
+                    programmatic.and_then(programmatic::ProgrammaticOutput::terminality_failure)
+                })
+                .cloned()
+        })
+        .await
     }
-}
-
-fn failed_control(mut facts: Vec<InvocationFact>, reason: String) -> InvocationOutcome {
-    facts.push(InvocationFact::SettlementControlFailed {
-        reason: reason.clone(),
-    });
-    InvocationOutcome {
-        result: unknown(reason.clone()),
-        facts,
-        physical_settlement: None,
-        control_failure: Some(reason),
-    }
-}
-
-fn unknown(detail: String) -> ToolExecutionResult {
-    terminal(ToolExecutionStatus::OutcomeUnknown { detail })
 }

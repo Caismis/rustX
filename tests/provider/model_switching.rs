@@ -1,14 +1,17 @@
 use crate::common::{collect_events, simple_request, sse_fixture};
-use rustx::message::TextBlock;
-use rustx::message::types::{
+use rustx::runtime::identity::{MessageId, ToolCallId, ToolId};
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
     AssistantContentBlock, AssistantMessageBlock, ContentBlockIndex, MessageBlock, ReasoningBlock,
     ToolCallOccurrenceRef, ToolMessageBlock,
 };
-use rustx::model::{ModelAdapter, ModelEvent, ModelProtocol};
-use rustx::runtime::continuation::{
+use rustx_transcript::runtime::continuation::{
     AnthropicContinuation, OpenAiResponsesContinuation, ProviderContinuationState,
 };
-use rustx::runtime::identity::{MessageId, ToolCallId, ToolId};
+use {
+    rustx_declarations::model::protocol::ModelProtocol, rustx_host::adapter::ModelAdapter,
+    rustx_model::event::ModelEvent,
+};
 
 const PROTOCOLS: [ModelProtocol; 3] = [
     ModelProtocol::OpenAiChatCompletions,
@@ -27,7 +30,7 @@ pub(crate) fn tool_history(
         .collect::<Vec<_>>();
     let call_block = u32::try_from(content.len()).unwrap();
     content.push(AssistantContentBlock::ToolCall(
-        rustx::tools::types::ToolCall {
+        rustx_transcript::tools::types::ToolCall {
             id: ToolCallId::new(call_id),
             tool_id: ToolId::new("read-tool"),
             name: "read".into(),
@@ -49,11 +52,13 @@ pub(crate) fn tool_history(
             ),
             tool_call_id: ToolCallId::new(call_id),
             tool_id: ToolId::new("read-tool"),
-            result: rustx::tools::types::ToolExecutionResult {
-                status: rustx::tools::types::ToolExecutionStatus::Success,
-                content: vec![rustx::tools::types::ToolResultContent::Text(TextBlock {
-                    text: format!("{id} tool result"),
-                })],
+            result: rustx_transcript::tools::types::ToolExecutionResult {
+                status: rustx_transcript::tools::types::ToolExecutionStatus::Success,
+                content: vec![rustx_transcript::tools::types::ToolResultContent::Text(
+                    TextBlock {
+                        text: format!("{id} tool result"),
+                    },
+                )],
                 workflow: None,
                 duration_ms: 0,
                 exit_code: None,
@@ -153,14 +158,21 @@ async fn active_continuation_cannot_borrow_another_binding_or_model() {
                     provider_state: Some(state.clone()),
                 })],
             });
-            request.continuation_source = Some(rustx::runtime::continuation::AcceptedOutputContinuationSource::from_accepted_output(
-                rustx::runtime::identity::RequestId::new("source"), &rustx::runtime::identity::ConversationId::generate(), rustx::model::SelectedModelInput::default().semantic_fingerprint(), &output,
-            ).unwrap());
+            request.continuation_source = Some(
+                rustx_model::accepted::AcceptedOutputContinuationSource::from_accepted_output(
+                    rustx::runtime::identity::RequestId::new("source"),
+                    &rustx::runtime::identity::ConversationId::generate(),
+                    rustx_model::selected_input::SelectedModelInput::default()
+                        .semantic_fingerprint(),
+                    &output,
+                )
+                .unwrap(),
+            );
             request.messages.insert(0, output.into());
             request.continuation = Some(state);
             let events = collect_events(adapter(&server, protocol).as_ref(), request).await;
             assert!(
-                matches!(events.as_slice(), [ModelEvent::Failed {error}] if error.kind == rustx::model::ModelErrorKind::InvalidRequest),
+                matches!(events.as_slice(), [ModelEvent::Failed {error}] if error.kind == rustx_model::error::ModelErrorKind::InvalidRequest),
                 "{events:?}"
             );
             assert_eq!(server.attempt_count(), 0);
@@ -173,17 +185,30 @@ fn adapter(
     protocol: ModelProtocol,
 ) -> Box<dyn ModelAdapter> {
     match protocol {
-        ModelProtocol::OpenAiChatCompletions => {
-            Box::new(rustx::model::OpenAiChatCompletionsAdapter::new(
-                rustx::model::OpenAiAdapterConfig::new("test-key", server.url("/v1")),
+        ModelProtocol::OpenAiChatCompletions => Box::new(
+            rustx_host::adapter::openai::OpenAiChatCompletionsAdapter::new(
+                rustx_provider::openai::config::OpenAiAdapterConfig::new(
+                    "test-key",
+                    server.url("/v1"),
+                ),
+            ),
+        ),
+        ModelProtocol::OpenAiResponses => {
+            Box::new(rustx_host::adapter::openai::OpenAiResponsesAdapter::new(
+                rustx_provider::openai::config::OpenAiAdapterConfig::new(
+                    "test-key",
+                    server.url("/v1"),
+                ),
             ))
         }
-        ModelProtocol::OpenAiResponses => Box::new(rustx::model::OpenAiResponsesAdapter::new(
-            rustx::model::OpenAiAdapterConfig::new("test-key", server.url("/v1")),
-        )),
-        ModelProtocol::AnthropicMessages => Box::new(rustx::model::AnthropicMessagesAdapter::new(
-            rustx::model::AnthropicAdapterConfig::new("test-key", server.url("")),
-        )),
+        ModelProtocol::AnthropicMessages => Box::new(
+            rustx_host::adapter::anthropic::AnthropicMessagesAdapter::new(
+                rustx_provider::anthropic::config::AnthropicAdapterConfig::new(
+                    "test-key",
+                    server.url(""),
+                ),
+            ),
+        ),
     }
 }
 
@@ -252,7 +277,7 @@ async fn every_protocol_pair_scopes_reasoning_and_preserves_tool_pairs() {
                 let mut request = simple_request(target, "same-model", "follow up");
                 if target == ModelProtocol::OpenAiChatCompletions {
                     request.invocation.compat.chat_reasoning_replay =
-                        Some(rustx::model::ChatReasoningReplay::ReasoningContent);
+                        Some(rustx_model::capabilities::ChatReasoningReplay::ReasoningContent);
                 }
                 let mut origin = request.invocation.replay_origin().unwrap();
                 origin.protocol = source;
@@ -306,13 +331,15 @@ async fn every_protocol_pair_scopes_reasoning_and_preserves_tool_pairs() {
                             AssistantContentBlock::Text(TextBlock {
                                 text: "previous answer".into(),
                             }),
-                            AssistantContentBlock::ToolCall(rustx::tools::types::ToolCall {
-                                id: ToolCallId::new(&id),
-                                tool_id: ToolId::new("read-tool"),
-                                name: "read".into(),
-                                arguments: serde_json::json!({}),
-                                arguments_error: None,
-                            }),
+                            AssistantContentBlock::ToolCall(
+                                rustx_transcript::tools::types::ToolCall {
+                                    id: ToolCallId::new(&id),
+                                    tool_id: ToolId::new("read-tool"),
+                                    name: "read".into(),
+                                    arguments: serde_json::json!({}),
+                                    arguments_error: None,
+                                },
+                            ),
                         ],
                     })
                     .into(),
@@ -327,9 +354,9 @@ async fn every_protocol_pair_scopes_reasoning_and_preserves_tool_pairs() {
                         ),
                         tool_call_id: ToolCallId::new(&id),
                         tool_id: ToolId::new("read-tool"),
-                        result: rustx::tools::types::ToolExecutionResult {
-                            status: rustx::tools::types::ToolExecutionStatus::Success,
-                            content: vec![rustx::tools::types::ToolResultContent::Text(
+                        result: rustx_transcript::tools::types::ToolExecutionResult {
+                            status: rustx_transcript::tools::types::ToolExecutionStatus::Success,
+                            content: vec![rustx_transcript::tools::types::ToolResultContent::Text(
                                 TextBlock {
                                     text: "actual tool result".into(),
                                 },
@@ -413,7 +440,7 @@ async fn foreign_redacted_thinking_leaves_no_empty_assistant_and_refusal_is_read
                 aborted: false,
                 id: MessageId::new("prior-refusal"),
                 content: vec![AssistantContentBlock::Refusal(
-                    rustx::message::types::RefusalBlock {
+                    rustx_transcript::message::types::RefusalBlock {
                         text: "previous refusal".into(),
                     },
                 )],

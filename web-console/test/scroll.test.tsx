@@ -4,7 +4,7 @@ import { TurnNavigator } from '../src/app/agent/TurnNavigator';
 import { ConversationLive } from '../src/app/agent/ConversationLive';
 import { Server, snapshot } from './fixture';
 import { turnAnchor } from '../src/client/transcript';
-import type { RuntimeClientTranscriptEntry, TurnProcessView } from '../../protocol/app-server/v108';
+import type { ViewTranscriptEntry, TurnProcessView } from '../../protocol/app-server/v109';
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ChatViewport } from '../src/presentation/layout/ChatViewport';
@@ -229,7 +229,7 @@ for (const outcome of ['completed', 'timed_out'] as const) it(`native ${outcome}
     outcome, message_count: 2, tool_call_count: 0, final_message_locator:null,final_message_id_deferred:false,final_message_id_source:null,final_message_id: `${attempt}-body`,
   });
   const a = owner('A', '1'), b = owner('B', '3');
-  const entry = (cursor: string, id: string, turn_process: TurnProcessView): RuntimeClientTranscriptEntry => ({
+  const entry = (cursor: string, id: string, turn_process: TurnProcessView): ViewTranscriptEntry => ({
     cursor, turn_process, item: { type: 'message', message: { role: 'assistant', id, content: [{ type: 'text', text: id }] } },
   });
   const entries = [entry('1', 'A-start', a), entry('2', 'A-body', a), entry('3', 'B-start', b), entry('4', 'B-body', b)];
@@ -302,7 +302,7 @@ async function clippedReading(outcome: 'completed' | 'timed_out', later = true) 
     outcome, message_count: 2, tool_call_count: 1, final_message_locator:null,final_message_id_deferred:false,final_message_id_source:null,final_message_id: `${attempt}-body`,
   });
   const a = owner('A', '90'), b = owner('B', '120');
-  const row = (cursor: string, id: string, turn_process: TurnProcessView): RuntimeClientTranscriptEntry => ({
+  const row = (cursor: string, id: string, turn_process: TurnProcessView): ViewTranscriptEntry => ({
     cursor, turn_process, item: { type: 'message', message: { role: 'assistant', id, content: [{ type: 'text', text: id }] } },
   });
   const entries = [row('100', 'A-prefix', a), row('101', 'A-body', a), ...(later ? [row('120', 'B-start', b), row('121', 'B-body', b)] : [])];

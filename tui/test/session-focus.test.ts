@@ -28,7 +28,7 @@ const CAPABILITIES = {
 
 function targetFor(session: string, index: number): AttachmentTarget {
   return {
-    session_id: session,
+    node_id: "node_35971be6-e9bb-724a-8955-82fe0e42e048", session_id: session,
     conversation_id: `conv_01900000-0000-7000-8000-${String(index).padStart(12, "0")}`,
     runtime_incarnation: String(index),
     attachment_id: `attach-${index}`,

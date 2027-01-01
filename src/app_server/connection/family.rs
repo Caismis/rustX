@@ -85,10 +85,6 @@ impl Family<'_> {
             | Method::ConversationWorkflowRunSnapshotChunk { target, .. }
             | Method::ConversationWorkflowTraceNode { target, .. }
             | Method::SessionSubscribe { target, .. }
-            | Method::TurnStart { target, .. }
-            | Method::TurnSteer { target, .. }
-            | Method::InboundQueue { target, .. }
-            | Method::InboundSubmissionLookup { target, .. }
             | Method::InboundEdit { target, .. }
             | Method::InboundRemove { target, .. }
             | Method::InboundSteer { target, .. }
@@ -119,7 +115,6 @@ impl Family<'_> {
             | Method::DeliveryRead { .. }
             | Method::DeliveryLocate { .. } => Family::Delivery,
             Method::SessionAttach { .. }
-            | Method::SessionSubmissionIntent { .. }
             | Method::SessionRetryInitialization { .. }
             | Method::SessionDetach { .. }
             | Method::SessionAttachmentStatus { .. } => Family::Attachment,
@@ -157,6 +152,13 @@ impl Family<'_> {
             | Method::SessionTree { .. }
             | Method::SessionFork { .. }
             | Method::SessionForkProjection { .. }
+            | Method::TurnStart { .. }
+            | Method::TurnSteer { .. }
+            | Method::InboundQueue { .. }
+            | Method::InboundSubmissionLookup { .. }
+            | Method::SessionSubmitBranch { .. }
+            | Method::SessionForkReceipt { .. }
+            | Method::SessionBranchReceipt { .. }
             | Method::SessionBranch { .. }
             | Method::SessionSwitchNode { .. }
             | Method::SessionDeletePreview { .. }
@@ -164,7 +166,6 @@ impl Family<'_> {
             | Method::SessionRecoverDeletion { .. } => Family::Catalog,
             Method::SessionHistory { .. }
             | Method::ConversationTurns { .. }
-            | Method::SessionMessageBoundary { .. }
             | Method::SessionMessageVersions { .. }
             | Method::SessionNodeOriginHistory { .. }
             | Method::SessionTraceHistory { .. }

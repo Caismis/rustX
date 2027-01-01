@@ -5,7 +5,7 @@ import { incrementalAgent } from './incremental-agent-fixture';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Server } from './fixture';
 import { tracePage, traceRecord } from './trace-fixture';
-import type { RuntimeClientTranscriptEntry } from '../../protocol/app-server/v108';
+import type { ViewTranscriptEntry } from '../../protocol/app-server/v109';
 import { deliveryHead, deliveryItemKey } from '../../protocol/app-server/delivery-observation';
 import { sameCanonicalLocator } from '../../protocol/app-server/projection';
 const servers: Server[] = [];
@@ -30,7 +30,7 @@ it('publishes a scheduled workflow delivery once through the live transcript wit
       } } },
       head: { domain, total: '1', items: [item] },
     },
-  } satisfies RuntimeClientTranscriptEntry;
+  } satisfies ViewTranscriptEntry;
   const view = checkpoint({...snapshot(), transcript:{entries:[entry]}},'1');
   view.read_cut.through = '7';
   s.socket.view(s.target('A'), view);

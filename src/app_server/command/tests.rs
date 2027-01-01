@@ -25,7 +25,7 @@ fn admitted_command_does_not_wait_for_revision_writer() {
             },
             process_id: "admitted".into(),
             endpoint,
-            cancellation: crate::runtime::CancellationSignal::new(),
+            cancellation: rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             reconciled: std::sync::atomic::AtomicBool::new(false),
             next_input: tokio::sync::Mutex::new(1),
         }),

@@ -163,8 +163,7 @@ it('an explicit native unknown acceptance retains the original input and acknowl
  server.held.add('inbound/queue');await act(async()=>fireEvent.keyDown(f.editor(),{key:'Enter'}));
  const sent=await server.waitFor('inbound/queue',1),ticket=submit.mock.results[0].value!;server.commit(sent);
  await act(async()=>server.socket.deliver({jsonrpc:'2.0',id:sent.id,error:{code:-32000,message:'Acceptance unknown',data:{kind:'outcome_unknown'}}}));
- expect(ticket.outcome).toBe('uncertain');expect(server.client.getSnapshot().uncertain).toHaveLength(1);
- await act(async()=>{await server.client.disconnect();await server.connect();await server.client.attach('A');});
+ expect(server.requests.filter(row=>row.request.method==='inbound/submissionLookup')).toHaveLength(1);
  await waitFor(()=>expect(ticket.outcome).toBe('accepted'));expect(f.editor().value).toBe('');
  expect(server.requests.filter(row=>row.request.method==='inbound/queue')).toHaveLength(1);
 });
@@ -180,4 +179,41 @@ it('keeps the draft when exact Steer is refused and a successor Attempt starts',
   expect(f.editor().value).toBe(f.text);
   expect(server.requests.filter(({ request }) => ['turn/start', 'turn/steer', 'inbound/queue'].includes(request.method)))
     .toMatchObject([{ request: { method: 'turn/steer', params: { expectedTurnId: 'active-A' } } }]);
+});
+
+it.each([[false, 'rejected'], [true, 'rejected'], [false, 'unconsumed'], [true, 'unconsumed']] as const)('repaired rejection retains the draft and settles uncertainty (attachment=%s, gate=%s)', async (attachment, status) => {
+  const f = await fixture(), submit = vi.spyOn(ComposerDraft.prototype, 'submit');
+  if (attachment) await act(async () => f.intake.add([{file: new File(['original'], 'original.txt')}], server.client.getSnapshot().capabilities!.upload_policy));
+  server.held.add('inbound/queue');
+  server.handlers.set('inbound/submissionLookup', () => ({ type: 'inbound_submission', acceptance: null, gate: status === 'rejected' ? { status, reason: 'Rejected by hook' } : { status } }));
+  await act(async () => fireEvent.keyDown(f.editor(), {key: 'Enter'}));
+  await server.waitFor('inbound/queue', 1);
+  const ticket = submit.mock.results[0].value!;
+  await act(async () => { await server.client.disconnect(); await server.connect(); await server.client.attach('A'); });
+  await waitFor(() => expect(server.client.getSnapshot().uncertain).toEqual([]));
+  expect(f.editor().value).toBe(f.text);
+  expect(server.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(1);
+  expect(ticket.outcome).toBe('rejected');
+  if (attachment) expect(firstSubmissions(server.client).draft('0')?.phase).toBe('failed');
+});
+
+it('dismissing a diagnostic leaves the already requested receipt owned by its submitted draft', async () => {
+  const f = await fixture(), submit = vi.spyOn(ComposerDraft.prototype, 'submit');
+  server.held.add('inbound/queue');
+  server.held.add('inbound/submissionLookup');
+  await act(async () => fireEvent.keyDown(f.editor(), {key:'Enter'}));
+  server.commit(await server.waitFor('inbound/queue', 1));
+  const ticket = submit.mock.results[0].value!;
+  await act(async () => { await server.client.disconnect(); await server.connect(); await server.client.attach('A'); });
+  const read = await server.waitFor('inbound/submissionLookup', 1);
+  const operation = server.client.getSnapshot().uncertain.find(item => item.method === 'inbound/queue')!;
+  await act(async () => server.client.acknowledgeDiagnostic(operation.id));
+  expect(server.client.getSnapshot().uncertain).toEqual([]);
+  expect(ticket.outcome).toBe('uncertain');
+  expect(f.editor().value).toBe(f.text);
+  await act(async () => server.reply(read));
+  expect(ticket.outcome).toBe('accepted');
+  expect(f.editor().value).toBe('');
+  expect(server.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(1);
+  expect(server.requests.filter(row => row.request.method === 'inbound/submissionLookup')).toHaveLength(1);
 });

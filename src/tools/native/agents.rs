@@ -1,26 +1,29 @@
 use super::input::decode;
 use super::registration::{NativeToolRegistration, input_schema};
 use super::support::{failed_result, success_json};
-use crate::durable::wait::{DeliveryState, Observation};
-use crate::runtime::cancellation::ExecutionCancellation;
 use crate::runtime::identity::{AgentId, SubagentId};
 use crate::runtime::subagent::{
     AgentControlError, AgentOperation, AgentState, BoundAgentTarget, SubagentRegistry,
     SubagentSnapshot, SubagentState,
 };
-use crate::runtime::types::CancellationReason;
 use crate::runtime::wait::NativeWait;
-use crate::tools::deadline::ToolProgressCapability;
-use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
-use crate::tools::types::{
+use rustx_events::runtime::subagent::{AgentDelivery, ReportMode};
+use rustx_session::wait::{DeliveryState, Observation};
+use rustx_transcript::runtime::cancellation::ExecutionCancellation;
+use rustx_transcript::runtime::types::CancellationReason;
+use rustx_transcript::tools::deadline::ToolProgressCapability;
+use rustx_transcript::tools::types::{
     ToolDefinition, ToolExecutionPolicy, ToolExecutionResult, ToolInvocation, ToolOrigin,
     ToolReplayPolicy,
 };
-use rustx_types::runtime::subagent::{AgentDelivery, ReportMode};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
+use {
+    crate::tools::executor::{ToolExecutionContext, ToolExecutor},
+    rustx_host::tools::ToolExecutionHandle,
+};
 
 pub(crate) const NAMES: [&str; 4] = ["agent__list", "agent__send", "agent__answer", "agent__stop"];
 
@@ -245,7 +248,7 @@ pub(super) async fn accepted(
             }
             guard.0 = None;
             route = match wait.store.observation_wait(&wait.owner) {
-                Ok(Some(crate::durable::wait::ObservationWait {
+                Ok(Some(rustx_session::wait::ObservationWait {
                     subject: Observation::Delegation { delivery, .. },
                     ..
                 })) => delivery,
@@ -266,7 +269,7 @@ pub(super) async fn accepted(
     };
     if matches!(
         snapshot.origin,
-        crate::runtime::subagent::AgentActivationOrigin::MessageTool { .. }
+        rustx_events::runtime::subagent::AgentActivationOrigin::MessageTool { .. }
     ) {
         value["activation_started"] = true.into();
     }
@@ -433,17 +436,18 @@ impl ToolExecutor for AgentExecutor {
                         caller.approval_mode(),
                         caller.resources(),
                     );
-                    let origin = crate::runtime::subagent::AgentActivationOrigin::MessageTool {
-                        invocation_id: invocation.id,
-                        delivery: delivery(
-                            wait.as_ref(),
-                            if input.wait {
-                                ReportMode::Wait
-                            } else {
-                                ReportMode::Inbox
-                            },
-                        ),
-                    };
+                    let origin =
+                        rustx_events::runtime::subagent::AgentActivationOrigin::MessageTool {
+                            invocation_id: invocation.id,
+                            delivery: delivery(
+                                wait.as_ref(),
+                                if input.wait {
+                                    ReportMode::Wait
+                                } else {
+                                    ReportMode::Inbox
+                                },
+                            ),
+                        };
                     let sent = self
                         .0
                         .send_guarded(
@@ -520,7 +524,7 @@ pub(crate) fn list_agents(registry: &SubagentRegistry, arguments: &Value) -> Res
     Ok(value)
 }
 
-fn message_error(error: &AgentControlError) -> crate::tools::types::ToolExecutionResult {
+fn message_error(error: &AgentControlError) -> rustx_transcript::tools::types::ToolExecutionResult {
     let delivery = match error {
         AgentControlError::NotDelivered => Some("not_delivered"),
         AgentControlError::DeliveryUnknown => Some("unknown"),
@@ -533,7 +537,7 @@ fn message_error(error: &AgentControlError) -> crate::tools::types::ToolExecutio
     if let Some(delivery) = delivery {
         result
             .content
-            .push(crate::tools::types::ToolResultContent::Json {
+            .push(rustx_transcript::tools::types::ToolResultContent::Json {
                 value: serde_json::json!({ "delivery": delivery }),
             });
     }
@@ -553,10 +557,10 @@ mod tests {
             let result = message_error(&error);
             assert!(matches!(
                 result.status,
-                crate::tools::types::ToolExecutionStatus::Failed { .. }
+                rustx_transcript::tools::types::ToolExecutionStatus::Failed { .. }
             ));
             assert!(
-                matches!(&result.content[..], [crate::tools::types::ToolResultContent::Json { value }] if value["delivery"] == delivery)
+                matches!(&result.content[..], [rustx_transcript::tools::types::ToolResultContent::Json { value }] if value["delivery"] == delivery)
             );
         }
     }
@@ -566,8 +570,8 @@ pub(crate) use wait_tests::wait_outcome;
 #[cfg(test)]
 mod wait_tests {
     use super::*;
-    use crate::durable::wait::PendingAgentReport;
     use crate::runtime::subagent::AgentWaitEvent;
+    use rustx_session::wait::PendingAgentReport;
     fn agent_ref(registry: &SubagentRegistry, id: &AgentId) -> Value {
         registry
             .agent_task_name(id)
@@ -658,7 +662,9 @@ mod wait_tests {
             value["summary"] = "The child-authored preview remains in the inbox.".into();
         } else if let Some((activation, PendingAgentReport::Inline(report))) = report {
             value["report"] = report.into();
-            if value.to_string().len() <= crate::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES {
+            if value.to_string().len()
+                <= rustx_transcript::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES
+            {
                 return (success_json(value), Some(activation));
             }
             value

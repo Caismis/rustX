@@ -29,7 +29,7 @@ use crate::protocol::manifest::SkillBinding;
 use crate::skills::diagnostics::{SkillDiagnostic, SkillProvenance};
 use crate::skills::package::{SkillDiscoveryOutcome, SkillPackage};
 
-pub use rustx_types::context::code_mode::{SkillCatalogEntry, SkillReadTool, render_skill_catalog};
+use rustx_transcript::context::code_mode::SkillCatalogEntry;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct SkillCatalog {
@@ -64,7 +64,7 @@ impl SkillCatalog {
 /// model.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct SkillSnapshot {
-    roots: Vec<crate::skills::AutomaticSkillRoot>,
+    roots: Vec<rustx_packages::skills::source::AutomaticSkillRoot>,
     packages: Vec<Arc<SkillPackage>>,
     catalog: Arc<SkillCatalog>,
     bindings: Vec<SkillBinding>,
@@ -75,7 +75,7 @@ pub struct SkillSnapshot {
 impl SkillSnapshot {
     pub(crate) fn from_frozen(
         mut entries: Vec<(SkillCatalogEntry, SkillBinding, SkillProvenance)>,
-        roots: Vec<crate::skills::AutomaticSkillRoot>,
+        roots: Vec<rustx_packages::skills::source::AutomaticSkillRoot>,
     ) -> Self {
         entries.sort_by(|left, right| left.0.name.cmp(&right.0.name));
         let (entries, bindings, provenance): (Vec<_>, Vec<_>, Vec<_>) =
@@ -170,7 +170,7 @@ impl SkillSnapshot {
 
     /// Collection roots frozen with this generation.
     #[must_use]
-    pub fn roots(&self) -> &[crate::skills::AutomaticSkillRoot] {
+    pub fn roots(&self) -> &[rustx_packages::skills::source::AutomaticSkillRoot] {
         &self.roots
     }
 
@@ -268,7 +268,7 @@ mod tests {
     use super::SkillSnapshot;
     use crate::skills::diagnostics::{ShadowedSkill, SkillDiagnostic, SkillProvenance};
     use crate::skills::package::{SkillDiscoveryOutcome, SkillPackageError};
-    use crate::skills::source::SkillSource;
+    use rustx_packages::skills::source::SkillSource;
 
     fn snapshot(
         provenance: Vec<SkillProvenance>,

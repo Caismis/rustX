@@ -30,26 +30,33 @@ use support::context_runtime as runtime;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustx::agent::{AgentCancellation, AgentExecution, AgentExecutionRequest};
-use rustx::events::types::{AttemptFailure, AttemptOutcome, RuntimeEvent};
-use rustx::message::content::TextBlock;
-use rustx::message::types::{
+use rustx::runtime::identity::{AgentId, AttemptId, ConversationId, MessageId};
+use rustx::tools::executor::ToolRegistry;
+use rustx_events::types::{AttemptFailure, AttemptOutcome, RuntimeEvent};
+use rustx_model::event::ModelEvent;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
     ContentBlockIndex, InboundKind, MessageBlock, ToolMessageBlock, UserContentBlock,
     UserMessageBlock, UserSource,
 };
-use rustx::model::event::ModelEvent;
-use rustx::model::finish::ModelFinishReason;
-use rustx::model::{
-    GenerationBudgetKind, GenerationChannel, GenerationFailure, GenerationSafetyPolicy,
-    MalformedToolProposalSource, ModelError, ModelErrorKind, ModelRetryDisposition,
-};
-use rustx::runtime::identity::{AgentId, AttemptId, ConversationId, MessageId};
-use rustx::runtime::types::CancellationReason;
-use rustx::tools::executor::ToolRegistry;
-use rustx::tools::types::{ToolExecutionPolicy, ToolExecutionStatus};
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::runtime::types::CancellationReason;
+use rustx_transcript::tools::types::{ToolExecutionPolicy, ToolExecutionStatus};
 use support::audit::{assert_outcome, assert_single_terminal};
 use support::fake::{
     FakeModel, FakeStep, FakeTool, ScriptedCall, fake_model, success_result, tool_call_events,
+};
+use {
+    rustx::agent::{AgentExecution, AgentExecutionRequest},
+    rustx_host::cancellation::AgentCancellation,
+};
+use {
+    rustx_model::error::{
+        MalformedToolProposalSource, ModelError, ModelErrorKind, ModelRetryDisposition,
+    },
+    rustx_model::generation::{
+        GenerationBudgetKind, GenerationChannel, GenerationFailure, GenerationSafetyPolicy,
+    },
 };
 
 const CONVERSATION: &str = "conv_5cdad274-a06f-7a35-8b6c-e0beb9470e1f";
@@ -63,7 +70,7 @@ fn request(model: &Arc<FakeModel>) -> AgentExecutionRequest {
         agent_id: AgentId::new("agent-203"),
         conversation_id: ConversationId::new(CONVERSATION),
         attempt_id: AttemptId::new("attempt-203"),
-        conversation: rustx::conversation::ConversationState::from_messages(vec![
+        conversation: rustx_session::working_set::WorkingSet::from_messages(vec![
             MessageBlock::User(UserMessageBlock {
                 id: MessageId::new("msg-user-1"),
                 content: vec![UserContentBlock::Text(TextBlock {
@@ -288,7 +295,7 @@ fn tool_generation(call: &ScriptedCall) -> Vec<FakeStep> {
     steps
 }
 
-fn write_tool_definition() -> rustx::tools::types::ToolDefinition {
+fn write_tool_definition() -> rustx_transcript::tools::types::ToolDefinition {
     common::tool_policies(
         "write_file",
         "tool-write",
@@ -488,7 +495,7 @@ async fn reasoning_degeneration_is_attributed_to_the_reasoning_channel() {
     ));
     assert_eq!(assistant_texts(&audit)[1], "answered without looping");
     assert!(!model.requests()[1].messages.iter().any(|message| matches!(message,
-        rustx::model::ModelInputMessage::Canonical(message) if message.is_aborted_assistant()
+        rustx_model::input::ModelInputMessage::Canonical(message) if message.is_aborted_assistant()
     )));
 }
 

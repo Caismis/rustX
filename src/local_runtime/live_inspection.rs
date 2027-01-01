@@ -1,11 +1,9 @@
 //! The child-owned live read-only inspection endpoint.
 //!
-//! A running subagent child owns its Runtime Client projection in the child
+//! A running subagent child owns its session view projection in the child
 //! process. This module binds the bounded local IPC seam through which a
 //! read-only attachment reads that projection: a Unix socket at the
-//! identity-derived path, serving strict Runtime Client JSONL through
-//! [`RuntimeClientEndpoint::new_read_only`], so every mutation is refused
-//! before dispatch and no attachment can activate the child or start a turn.
+//! identity-derived path. The socket accepts only bounded read queries.
 //! Closing a connection detaches it without cancelling child work, and child
 //! shutdown stops the accept loop, settles every connection task and removes
 //! the socket. The socket pathname and the locked liveness sidecar are process
@@ -23,9 +21,9 @@ use nix::fcntl::{Flock, FlockArg};
 use tokio::net::UnixListener;
 use tokio::task::JoinSet;
 
-use crate::runtime_client::endpoint::RuntimeClientEndpoint;
-use crate::runtime_client::host::RuntimeClientHost;
-use crate::runtime_client::transport::stdio::serve_stdio_jsonl_with_io;
+use crate::session_view::host::ViewHost;
+use crate::session_view::inspection::Inspection;
+use crate::session_view::inspection::socket::serve_inspection;
 
 pub(crate) const TEST_FAIL_BIND_ENV: &str = "RUSTX_TEST_LIVE_INSPECTION_BIND_FAILURE";
 
@@ -145,7 +143,7 @@ impl LiveConversationInspectionServer {
     /// socket and retry the bind.
     pub(crate) fn bind(
         path: PathBuf,
-        host: RuntimeClientHost,
+        host: ViewHost,
         activation_id: crate::runtime::identity::SubagentId,
     ) -> std::io::Result<Self> {
         if host.inner.observation_activation_id() != Some(activation_id) {
@@ -279,13 +277,13 @@ impl<T: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for InspectionIo<T>
 
 async fn run_listener(
     listener: UnixListener,
-    host: RuntimeClientHost,
+    host: ViewHost,
     stop: tokio_util::sync::CancellationToken,
     #[cfg(test)] workset: tokio::sync::watch::Sender<usize>,
 ) -> Result<(), InspectionShutdownFailure> {
     let mut connections = JoinSet::new();
     let mut connection_failure = None;
-    let mut endpoints: Vec<crate::runtime_client::endpoint::EndpointRetirement> = Vec::new();
+    let mut endpoints: Vec<crate::session_view::inspection::InspectionRetirement> = Vec::new();
     loop {
         tokio::select! {
             biased;
@@ -294,7 +292,7 @@ async fn run_listener(
                 if let Some(result) = joined {
                     record_connection_failure(&mut connection_failure, result);
                 }
-                endpoints.retain(crate::runtime_client::endpoint::EndpointRetirement::is_alive);
+                endpoints.retain(crate::session_view::inspection::InspectionRetirement::is_alive);
                 #[cfg(test)]
                 workset.send_replace(connections.len());
             },
@@ -308,12 +306,12 @@ async fn run_listener(
                     drop(stream);
                     continue;
                 }
-                let endpoint = RuntimeClientEndpoint::new_read_only(&host);
+                let Ok(endpoint) = Inspection::open(&host) else {continue};
                 endpoints.push(endpoint.retirement());
                 let socket_stop = stop.clone();
                 connections.spawn(async move {
                     let (reader, writer) = stream.into_split();
-                    let _ = serve_stdio_jsonl_with_io(endpoint, InspectionIo::new(reader,socket_stop.clone()), InspectionIo::new(writer,socket_stop)).await;
+                    let _ = serve_inspection(endpoint, InspectionIo::new(reader,socket_stop.clone()), InspectionIo::new(writer,socket_stop)).await;
                 });
                 #[cfg(test)]
                 workset.send_replace(connections.len());

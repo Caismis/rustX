@@ -1,9 +1,4 @@
-fn cold_statistics_compaction(
-    store: &crate::durable::SqliteConversationStore,
-    before: &str,
-    id: &str,
-    model: &str,
-) {
+fn cold_statistics_compaction(store: &rustx_session::Session, before: &str, id: &str, model: &str) {
     let _ = before;
     let history = store.projected_history().unwrap();
     let candidate = crate::scripted_suites::support::context::checkpoint_fixture(
@@ -14,17 +9,17 @@ fn cold_statistics_compaction(
     );
     let mut input =
         crate::scripted_suites::support::context::checkpoint_commit_fixture(store, candidate, None);
-    input.tokens_before = crate::runtime::TokenMeasurement {
+    input.tokens_before = rustx_transcript::runtime::types::TokenMeasurement {
         input_tokens: 400,
-        source: crate::runtime::TokenMeasurementSource::Estimated,
+        source: rustx_transcript::runtime::types::TokenMeasurementSource::Estimated,
     };
     input.estimated_tokens_after = 200;
-    input.occupancy = Some(crate::context::occupancy::ContextOccupancy {
+    input.occupancy = Some(rustx_transcript::context::occupancy::ContextOccupancy {
         estimated: true,
         input_tokens: 200,
         context_window_tokens: 8192,
         model: model.into(),
-        breakdown: crate::context::occupancy::ContextBreakdown {
+        breakdown: rustx_transcript::context::occupancy::ContextBreakdown {
             system_tokens: 7,
             tool_tokens: 11,
             message_tokens: 182,
@@ -47,18 +42,16 @@ async fn t08_t12_t14_t19_cold_statistics_model_reads_keep_the_original_cut_witho
         .acquire_session(&session.id, Some(&session.active_node))
         .await
         .unwrap();
-    let store = crate::durable::SqliteConversationStore::open(
-        access.node.conversation_id.clone(),
-        &access.database_path,
-    )
-    .unwrap()
-    .with_lifecycle(access.allocation);
+    let store =
+        rustx_session::Session::open(access.node.conversation_id.clone(), &access.database_path)
+            .unwrap()
+            .with_lifecycle(access.allocation);
     store.append_canonical(&user("cold-stats-input")).unwrap();
     let original = "\u{feff}original🙂水".repeat(20_000);
     cold_statistics_compaction(&store, "cold-stats-input", "cold-stats-summary", &original);
     std::fs::write(root.path().join("rustx.toml"), "malformed = [").unwrap();
     let reading = controller
-        .read_statistics(&session.id, Some(&session.active_node))
+        .read_statistics(rustx_session::sqlite::HistoryReader::default(),&session.id, Some(&session.active_node))
         .await
         .unwrap()
         .unwrap();
@@ -86,7 +79,7 @@ async fn t08_t12_t14_t19_cold_statistics_model_reads_keep_the_original_cut_witho
     );
     assert_eq!(
         controller
-            .read_statistics(&session.id, None)
+            .read_statistics(rustx_session::sqlite::HistoryReader::default(),&session.id, None)
             .await
             .unwrap()
             .unwrap()
@@ -105,12 +98,12 @@ async fn t08_t12_t14_t19_cold_statistics_model_reads_keep_the_original_cut_witho
         )
         .unwrap();
     let missing = controller
-        .read_statistics(&session.id, Some(&session.active_node))
+        .read_statistics(rustx_session::sqlite::HistoryReader::default(),&session.id, Some(&session.active_node))
         .await
         .unwrap();
     assert!(matches!(
         missing,
-        Err(crate::runtime_client::RuntimeClientError::ObservationUnavailable { .. })
+        Err(crate::session_view::ViewError::ObservationUnavailable { .. })
     ));
     assert!(controller.runtime_owner.get().is_none());
 }
@@ -122,7 +115,7 @@ async fn cold_statistics_read_model(
     domain: &str,
 ) -> String {
     use base64::Engine;
-    let reader = crate::durable::sqlite::TraceReader::default();
+    let reader = rustx_session::sqlite::HistoryReader::default();
     let mut bytes = Vec::new();
     let mut offset = 0;
     loop {
@@ -133,9 +126,9 @@ async fn cold_statistics_read_model(
                 reader.clone(),
                 &session.id,
                 Some(&session.active_node),
-                crate::runtime_client::trace_observation::needs_predecessor(domain),
+                crate::session_view::trace_observation::needs_predecessor(domain),
                 move |store| {
-                    crate::runtime_client::trace_observation::history_value_read(
+                    crate::session_view::trace_observation::history_value_read(
                         store,
                         &source_cut,
                         &selected,

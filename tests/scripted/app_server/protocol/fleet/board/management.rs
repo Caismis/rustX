@@ -1,9 +1,9 @@
 use super::collaboration::{offers, turn};
 use super::*;
-use crate::runtime::ApprovalMode;
-use crate::runtime::conversation_runtime::NativeAttemptOutcome;
-use crate::runtime::interaction::{ApprovalDecision, InteractionKind, InteractionResponse};
+use crate::runtime::driver::NativeAttemptOutcome;
 use crate::tools::native::fleet::NAMES;
+use rustx_declarations::runtime::permission::mode::ExecutionPermissionMode as ApprovalMode;
+use rustx_events::runtime::interaction::{ApprovalDecision, InteractionKind, InteractionResponse};
 use serde_json::{Value, json};
 
 fn tool_result(f: &Fixture, id: &str) -> String {
@@ -202,7 +202,7 @@ async fn propose(mode: ApprovalMode, action: Action, decision: Decision) {
     };
     assert_eq!(tool_name, "fleet_manage");
     assert!(
-        matches!(invocation_id, crate::tools::types::ToolInvocationId::Programmatic { attempt_id, .. }
+        matches!(invocation_id, rustx_transcript::tools::types::ToolInvocationId::Programmatic { attempt_id, .. }
         if Some(&attempt_id) == pending.execution.attempt_id())
     );
     assert_eq!(approval_mode, mode);
@@ -466,7 +466,7 @@ async fn fleet_spawn_reviews_elevation_and_extra_edges_before_rechecking_revisio
         let pending = owner.pending_snapshot().remove(0);
         let InteractionKind::Approval { invocation_id, tool_name, arguments, .. } = pending.kind else {panic!("expected approval")};
         assert_eq!(tool_name,"fleet_spawn");
-        assert!(matches!(invocation_id, crate::tools::types::ToolInvocationId::Programmatic { .. }));
+        assert!(matches!(invocation_id, rustx_transcript::tools::types::ToolInvocationId::Programmatic { .. }));
         assert_eq!(arguments["review"]["target_mode"],"full_access");
         assert_eq!(arguments["review"]["outgoing"],args["outgoing"]);
         assert_eq!(team(&f).await,fleet);

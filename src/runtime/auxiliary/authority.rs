@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::context::{ContextError, ContextErrorKind};
-use crate::durable::auxiliary::{AuxiliaryRequestStartCommit, AuxiliaryWriteFailure};
-use crate::runtime::cancellation::CancellationSignal;
 use crate::runtime::identity::RequestId;
-use crate::runtime::monotonic::MonotonicClock;
+use rustx_model::context::error::{ContextError, ContextErrorKind};
+use rustx_session::auxiliary::{AuxiliaryRequestStartCommit, AuxiliaryWriteFailure};
+use rustx_transcript::runtime::cancellation::CancellationSignal;
+use rustx_transcript::runtime::monotonic::MonotonicClock;
 
 pub(crate) const CALL_DEADLINE_MILLIS: u64 = 300_000;
 pub(crate) const CALL_START_LIMIT: u8 = 3;
@@ -16,7 +16,7 @@ struct Authority {
     clock: Arc<dyn MonotonicClock>,
     limits: Mutex<Limits>,
     starts: Mutex<BTreeMap<RequestId, bool>>,
-    evidence: Mutex<BTreeMap<RequestId, crate::model::AuxiliaryRequestEvidence>>,
+    evidence: Mutex<BTreeMap<RequestId, rustx_model::auxiliary::AuxiliaryRequestEvidence>>,
     recovery_observer: OnceLock<RecoveryObserver>,
     dispatch_check: OnceLock<RecoveryObserver>,
 }
@@ -179,8 +179,11 @@ impl AuxiliaryAuthority {
     }
 
     pub(crate) fn admit_work(&self, bound: usize) -> Result<(), ContextError> {
-        use crate::context::compaction_budget::{
-            COMPACTION_MAX_DEADLINE_MILLIS, COMPACTION_PER_START_MILLIS, COMPACTION_RECOVERY_LIMIT,
+        use {
+            crate::context::compaction_budget::{
+                COMPACTION_MAX_DEADLINE_MILLIS, COMPACTION_PER_START_MILLIS,
+            },
+            rustx_events::context::operation::COMPACTION_RECOVERY_LIMIT,
         };
         if bound == 0 || bound.checked_add(COMPACTION_RECOVERY_LIMIT).is_none() {
             return Err(ContextError::new(
@@ -241,7 +244,7 @@ impl AuxiliaryAuthority {
         let Some(work) = &mut limits.planned else {
             return Ok(());
         };
-        if work.recoveries >= crate::context::compaction_budget::COMPACTION_RECOVERY_LIMIT {
+        if work.recoveries >= rustx_events::context::operation::COMPACTION_RECOVERY_LIMIT {
             return Err(ContextError::new(
                 ContextErrorKind::CompactionBudgetExceeded,
                 "compaction exhausted its bounded recovery allowance",
@@ -364,7 +367,7 @@ impl AuxiliaryAuthority {
         })
     }
 
-    pub(crate) fn observe(&self, evidence: &crate::model::AuxiliaryRequestEvidence) {
+    pub(crate) fn observe(&self, evidence: &rustx_model::auxiliary::AuxiliaryRequestEvidence) {
         let starts = self.0.starts.lock().expect("auxiliary allowance lock");
         if starts.get(&evidence.request_id) == Some(&true) {
             self.0
@@ -377,11 +380,11 @@ impl AuxiliaryAuthority {
     }
 
     pub(crate) fn usage_report(&self) -> ObservedAuxiliaryUsage {
-        use crate::model::AuxiliaryUsageCompleteness;
+        use rustx_model::auxiliary::AuxiliaryUsageCompleteness;
         let starts = self.0.starts.lock().expect("auxiliary allowance lock");
         let evidence = self.0.evidence.lock().expect("auxiliary usage lock");
         let reports: Vec<_> = evidence.values().collect();
-        let sum = |select: fn(&crate::model::ModelUsage) -> Option<u64>| {
+        let sum = |select: fn(&rustx_model::types::ModelUsage) -> Option<u64>| {
             let values: Vec<_> = reports
                 .iter()
                 .map(|report| report.usage.as_ref().and_then(select))
@@ -518,10 +521,11 @@ impl RequestStartReservation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{
-        AuxiliaryRequestEvidence, AuxiliaryUsageCompleteness, ModelUsage, UsageDetails,
+    use rustx_transcript::runtime::monotonic::ManualMonotonicClock;
+    use {
+        rustx_model::auxiliary::{AuxiliaryRequestEvidence, AuxiliaryUsageCompleteness},
+        rustx_model::types::{ModelUsage, UsageDetails},
     };
-    use crate::runtime::monotonic::ManualMonotonicClock;
 
     #[test]
     fn asynchronous_recovery_notifies_once_after_charge_without_holding_limits() {
@@ -581,7 +585,7 @@ mod tests {
         let authority = AuxiliaryAuthority::new_planned(clock.clone());
         let child = authority.clone();
         let cancel = CancellationSignal::new();
-        for _ in 0..crate::context::compaction_budget::COMPACTION_RECOVERY_LIMIT {
+        for _ in 0..rustx_events::context::operation::COMPACTION_RECOVERY_LIMIT {
             child.charge_recovery(&cancel).unwrap();
         }
         assert!(authority.charge_recovery(&cancel).is_err());
@@ -595,7 +599,7 @@ mod tests {
         authority.admit_work(2).unwrap();
         assert_eq!(
             authority.remaining_starts(),
-            2 + crate::context::compaction_budget::COMPACTION_RECOVERY_LIMIT
+            2 + rustx_events::context::operation::COMPACTION_RECOVERY_LIMIT
         );
         assert_eq!(
             authority.deadline_millis(),
@@ -604,10 +608,10 @@ mod tests {
         child.admit_work(2).unwrap();
         assert_eq!(
             child.remaining_starts(),
-            2 + crate::context::compaction_budget::COMPACTION_RECOVERY_LIMIT
+            2 + rustx_events::context::operation::COMPACTION_RECOVERY_LIMIT
         );
         assert!(child.charge_recovery(&cancel).is_err());
-        for index in 0..(2 + crate::context::compaction_budget::COMPACTION_RECOVERY_LIMIT) {
+        for index in 0..(2 + rustx_events::context::operation::COMPACTION_RECOVERY_LIMIT) {
             drop(
                 child
                     .reserve_start(RequestId::new(format!("start-{index}")), &cancel)

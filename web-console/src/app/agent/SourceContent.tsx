@@ -1,6 +1,6 @@
 import { Fragment, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useReadSnapshot } from '../useReadSnapshot';
-import type { AttachmentTarget, ContentBinding, ContentChunk, ContentRef } from '../../../../protocol/app-server/v108';
+import type { AttachmentTarget, ContentBinding, ContentChunk, ContentRef } from '../../../../protocol/app-server/v109';
 import { ContentCache } from '../../../../protocol/app-server/content-cache';
 import { extendsLiveText, isLiveText, LiveText } from '../../../../protocol/app-server/live-text';
 import { contentRefKey, contentSourceKey } from '../../../../protocol/app-server/content-identity';

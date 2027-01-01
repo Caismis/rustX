@@ -3,7 +3,7 @@ use super::super::fleet::{
     InterruptStatus, Interruption,
 };
 use super::{Entry, SessionRuntimeManager};
-use crate::runtime::{conversation_runtime::CancelAttemptError, local_storage::ProductRoot};
+use crate::runtime::{driver::CancelAttemptError, local_storage::ProductRoot};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, Weak},
@@ -220,7 +220,7 @@ impl super::FleetManager {
         member: &FleetMember,
         checks: Vec<(String, String)>,
     ) -> Result<bool, String> {
-        use crate::durable::{InboxStore, SqliteConversationStore};
+        use rustx_session::Session;
         let access = self
             .catalog
             .lock()
@@ -231,16 +231,13 @@ impl super::FleetManager {
             return Err("Fleet target changed".into());
         }
         tokio::task::spawn_blocking(move || {
-            let store = SqliteConversationStore::open_existing(
-                access.conversation_id,
-                &access.database_path,
-            )?
-            .with_lifecycle(access.allocation);
+            let store = Session::open_existing(access.conversation_id, &access.database_path)?
+                .with_lifecycle(access.allocation);
             let mut complete = true;
             for (key, text) in checks {
                 complete &= store.lookup_fleet(&key, &text)?.is_some();
             }
-            Ok::<_, crate::durable::ConversationStoreError>(complete)
+            Ok::<_, rustx_session::StoreError>(complete)
         })
         .await
         .map_err(|e| e.to_string())?
@@ -334,7 +331,7 @@ impl SessionRuntimeManager {
         }
         let mut active = std::collections::HashSet::new();
         let through = fleet::head(root)?;
-        while !stop.is_cancelled() {
+        while after < through && !stop.is_cancelled() {
             let page = fleet::pending(root, after, through)?;
             if page.is_empty() {
                 break;

@@ -1,25 +1,29 @@
 use std::sync::Arc;
 
 use super::authority::RequestStartReservation;
-use crate::context::{ContextError, ContextErrorKind};
-use crate::durable::auxiliary::{
-    AuxiliarySettlementCommit, AuxiliaryWriteFailure, auxiliary_settlement_envelope,
-};
-use crate::events::types::RuntimeEvent;
-use crate::model::adapter::validation::{PreparedModelRequest, prepare_request_with_limit};
-use crate::model::auxiliary::{
+use rustx_events::types::RuntimeEvent;
+use rustx_host::adapter::validation::{PreparedModelRequest, prepare_request_with_limit};
+use rustx_model::auxiliary::{
     AuxiliaryBusinessSource, AuxiliaryCallOutcome, AuxiliaryRequestEvidence,
     AuxiliaryUsageCompleteness,
 };
-use crate::model::{
-    AuxiliaryCallStart, ModelError, ModelErrorKind, ModelRequest, ModelRequestOwner,
-    ModelTimeoutPolicy, ResolvedModelInvocation,
+use rustx_model::context::error::{ContextError, ContextErrorKind};
+use rustx_session::auxiliary::{
+    AuxiliarySettlementCommit, AuxiliaryWriteFailure, auxiliary_settlement_envelope,
+};
+use {
+    crate::model::ResolvedModelInvocation,
+    rustx_model::auxiliary::AuxiliaryCallStart,
+    rustx_model::deadline::ModelTimeoutPolicy,
+    rustx_model::error::{ModelError, ModelErrorKind},
+    rustx_model::snapshot::ModelRequestOwner,
+    rustx_model::types::ModelRequest,
 };
 
-use super::capacity::CallPermit;
 use super::executor::{CallExit, CallRecord, ConfirmedExecution, FrozenCall};
-use super::stream::{AuxiliaryStreamFold, SealedExecution, local_error, poll_stream_owned};
 use super::writer::{AuxiliaryWriter, AuxiliaryWriterClient, RequiredReceipt, RequiredWrite};
+use rustx_host::auxiliary::{AuxiliaryStreamFold, SealedExecution, local_error, poll_stream_owned};
+use rustx_transcript::runtime::auxiliary::capacity::CallPermit;
 
 struct Execution {
     record: Arc<CallRecord>,
@@ -30,11 +34,11 @@ struct Execution {
     request_id: crate::runtime::identity::RequestId,
     ordinal: u32,
     dispatch_check: Option<Arc<dyn super::executor::AuxiliaryDispatchCheck>>,
-    title_source: Option<crate::durable::auxiliary::AuxiliaryTitleSourceBinding>,
-    summary_ranges: Arc<[crate::model::auxiliary::AuxiliarySourceRange]>,
+    title_source: Option<rustx_session::auxiliary::AuxiliaryTitleSourceBinding>,
+    summary_ranges: Arc<[rustx_model::auxiliary::AuxiliarySourceRange]>,
     invocation: ResolvedModelInvocation,
     timeout: ModelTimeoutPolicy,
-    generation_safety: crate::model::GenerationSafetyPolicy,
+    generation_safety: rustx_model::generation::GenerationSafetyPolicy,
     resource_revision: u64,
     call_started: bool,
     request_started: bool,
@@ -165,7 +169,7 @@ impl Execution {
         authority.check(&self.record.cancellation)?;
         if !self.timeout.is_positive()
             || request.model().is_empty()
-            || request.model().len() > crate::model::AUXILIARY_REQUEST_MODEL_BYTES_MAX
+            || request.model().len() > rustx_model::auxiliary::AUXILIARY_REQUEST_MODEL_BYTES_MAX
             || request.model().chars().any(char::is_control)
         {
             return Err(not_started(
@@ -191,19 +195,19 @@ impl Execution {
         }
         super::output::validate_prepared(&request, &self.start.business_source)
             .map_err(|error| not_started(&error.message))?;
-        if let Some(crate::model::structured::PreparedResponseSchema {
+        if let Some(rustx_model::structured::PreparedResponseSchema {
             strategy:
-                crate::model::structured::StructuredOutputStrategy::PromptFallback { operation_id },
+                rustx_model::structured::StructuredOutputStrategy::PromptFallback { operation_id },
             ..
         }) = &request.response_schema
             && (self.record.scope.compaction_operation.as_ref() != Some(operation_id)
-                || !matches!(&self.start.input, crate::model::AuxiliaryInputEvidence::Compaction { output_strategy: crate::model::structured::StructuredOutputStrategy::PromptFallback { operation_id: evidence_id }, .. } if evidence_id == operation_id))
+                || !matches!(&self.start.input, rustx_model::auxiliary::AuxiliaryInputEvidence::Compaction { output_strategy: rustx_model::structured::StructuredOutputStrategy::PromptFallback { operation_id: evidence_id }, .. } if evidence_id == operation_id))
         {
             return Err(not_started(
                 "Summary fallback is not owned by the admitted Compaction scope",
             ));
         }
-        if let crate::model::AuxiliaryInputEvidence::Compaction {
+        if let rustx_model::auxiliary::AuxiliaryInputEvidence::Compaction {
             output_strategy, ..
         } = &self.start.input
             && request
@@ -216,21 +220,20 @@ impl Execution {
                 "Summary strategy evidence disagrees with its frozen request",
             ));
         }
-        request.response_byte_limit =
-            Some(crate::model::adapter::response_budget::auxiliary_limit(
-                self.generation_safety.max_generated_bytes,
-                self.invocation.max_output_tokens(),
-            ));
+        request.response_byte_limit = Some(rustx_provider::response_budget::auxiliary_limit(
+            self.generation_safety.max_generated_bytes,
+            self.invocation.max_output_tokens(),
+        ));
         super::output::authorize_prepared(&mut request, &self.start.business_source)
             .map_err(|error| not_started(&error.message))?;
         if request.response_schema.is_some() {
-            use crate::context::tokens::{DefaultTokenEstimator, TokenEstimator};
+            use rustx_host::tokens::{DefaultTokenEstimator, TokenEstimator};
             let input = DefaultTokenEstimator.estimate_frozen_request(&request);
             let image_tokens = crate::model::media::image_cost_input(&request.messages, |id| {
                 request
                     .images
                     .get(id)
-                    .and_then(crate::model::images::FrozenImage::input_tokens)
+                    .and_then(rustx_model::images::FrozenImage::input_tokens)
             });
             if input
                 .saturating_add(image_tokens)
@@ -293,12 +296,12 @@ impl Execution {
                 .authority
                 .check(&self.record.cancellation)?;
             self.check_dispatch().await?;
-            let request_start = crate::model::AuxiliaryRequestStart {
+            let request_start = rustx_model::auxiliary::AuxiliaryRequestStart {
                 call_id: self.record.call_id.clone(),
                 ordinal: self.ordinal,
                 request_id: self.request_id.clone(),
                 model: self.invocation.invocation_config().model,
-                invocation: crate::model::auxiliary::AuxiliaryInvocationIdentity {
+                invocation: rustx_model::auxiliary::AuxiliaryInvocationIdentity {
                     provider: self.invocation.provider().clone(),
                     model_ref: self.invocation.model_ref().clone(),
                     profile: self.invocation.profile().cloned(),
@@ -404,7 +407,9 @@ impl Execution {
             self.generation_safety,
         )
         .with_visible_limit(self.record.output_limit())
-        .with_consumer(streaming_consumer);
+        .with_consumer(
+            streaming_consumer.map(|sink| sink as Arc<dyn rustx_host::auxiliary::TextConsumer>),
+        );
         if let Some(schema) = &prepared.input().response_schema {
             fold.limit_text_bytes(schema.max_output_bytes());
         }
@@ -618,8 +623,8 @@ impl Execution {
             || uncertain
             || matches!(
                 failure.error(),
-                crate::durable::ConversationStoreError::Storage(_)
-                    | crate::durable::ConversationStoreError::TransactionInvalid(_)
+                rustx_session::StoreError::Storage(_)
+                    | rustx_session::StoreError::TransactionInvalid(_)
             );
         self.settlement_blocked |= !start || uncertain;
         let error = ContextError::new(
@@ -627,7 +632,7 @@ impl Execution {
                 ContextErrorKind::AuxiliaryDurabilityFailed
             } else if matches!(
                 failure.error(),
-                crate::durable::ConversationStoreError::OperationCancelled
+                rustx_session::StoreError::OperationCancelled
             ) {
                 ContextErrorKind::Cancelled
             } else {
@@ -744,8 +749,8 @@ impl Execution {
                     owner,
                     request_id: self.request_id.clone(),
                     finish_reason: match &output.finish_reason {
-                        crate::model::ModelFinishReason::Other { .. } => {
-                            crate::model::ModelFinishReason::Other {
+                        rustx_transcript::model::finish::ModelFinishReason::Other { .. } => {
+                            rustx_transcript::model::finish::ModelFinishReason::Other {
                                 reason: "other".into(),
                             }
                         }
@@ -812,7 +817,7 @@ impl Execution {
 
 fn retry_delay(error: &ModelError, ordinal: u32, observed_at: u64, deadline: u64) -> Option<u64> {
     if ordinal + 1 >= u32::from(super::authority::CALL_START_LIMIT)
-        || error.retry_disposition != crate::model::ModelRetryDisposition::Transient
+        || error.retry_disposition != rustx_model::error::ModelRetryDisposition::Transient
         || !matches!(
             error.kind,
             ModelErrorKind::RateLimit
@@ -877,7 +882,7 @@ mod retry_policy_tests {
         ModelError {
             kind,
             message: "temporary".into(),
-            retry_disposition: crate::model::ModelRetryDisposition::Transient,
+            retry_disposition: rustx_model::error::ModelRetryDisposition::Transient,
             retry_after_ms: None,
             provider_code: None,
             context_overflow: None,

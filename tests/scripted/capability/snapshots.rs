@@ -7,25 +7,27 @@
 
 use std::sync::{Arc, Mutex};
 
-use rustx::capabilities::{
-    CapabilityCoordinator, CapabilityCoordinatorConfig, CapabilityPreparationError,
-};
 use rustx::runtime::identity::{ConversationId, ToolCallId, ToolExecutionId, ToolId};
 use rustx::runtime::inbound::ConversationInboundMailbox;
-use rustx::tools::ToolProgressCapability;
 use rustx::tools::artifacts::ArtifactStore;
 use rustx::tools::background::{
     BackgroundDispatchOutcome, BackgroundResources, ConversationBackgroundRegistry,
 };
 use rustx::tools::environment::ToolEnvironment;
-use rustx::tools::executor::{
-    ToolExecutionContext, ToolExecutionHandle, ToolExecutor, ToolRegistry,
-};
-use rustx::tools::types::{
-    ToolExecutionResult, ToolExecutionStatus, ToolInvocation, ToolInvocationMode,
-};
 use rustx::tools::workspace::Workspace;
 use rustx::tools::{NativeToolPolicies, NativeToolResources, register_native_tools};
+use rustx_transcript::tools::deadline::ToolProgressCapability;
+use rustx_transcript::tools::types::{
+    ToolExecutionResult, ToolExecutionStatus, ToolInvocation, ToolInvocationMode,
+};
+use {
+    rustx::capabilities::{CapabilityCoordinator, CapabilityCoordinatorConfig},
+    rustx_transcript::capabilities::error::CapabilityPreparationError,
+};
+use {
+    rustx::tools::executor::{ToolExecutionContext, ToolExecutor, ToolRegistry},
+    rustx_host::tools::ToolExecutionHandle,
+};
 
 use super::super::{common, support};
 
@@ -89,7 +91,7 @@ fn fixture_activation() -> rustx::capabilities::AgentActivation {
     let mut selection = rustx::capabilities::AgentActivation::default();
     selection.profile.tools.native = [(
         "read".into(),
-        rustx::capabilities::selection::SourceExposure::Direct,
+        rustx_declarations::capabilities::selection::SourceExposure::Direct,
     )]
     .into();
     selection
@@ -130,8 +132,7 @@ fn conversation_with(
                 dir.path().join("artifacts/tool-output"),
             )
             .expect("managed tool output"),
-            clock: Arc::new(rustx::runtime::SystemClock),
-            event_sink: None,
+            clock: Arc::new(rustx_transcript::runtime::types::SystemClock),
         },
     );
     let mut base_tool_registry = ToolRegistry::new();
@@ -233,9 +234,9 @@ async fn hidden_skills_keep_attempt_provenance_but_not_model_visibility() {
         .collect::<Vec<_>>();
     assert_eq!(manifest_names, vec!["runtime-only", "visible"]);
 
-    let client_view = crate::runtime_client::projection::views::capability_view(
+    let client_view = crate::session_view::projection::views::capability_view(
         &snapshot,
-        &crate::capabilities::CapabilityAvailability::new(),
+        &rustx_declarations::capabilities::availability::CapabilityAvailability::new(),
     );
     assert_eq!(
         client_view
@@ -244,16 +245,16 @@ async fn hidden_skills_keep_attempt_provenance_but_not_model_visibility() {
             .map(|skill| skill.name.as_str())
             .collect::<Vec<_>>(),
         vec!["visible"],
-        "Runtime Client Skills are the model-visible projection"
+        "session view Skills are the model-visible projection"
     );
     assert_eq!(client_view.skills[0].location, visible_location);
 }
 
 #[tokio::test]
 async fn skill_prompt_uses_the_available_reader() {
-    use rustx::capabilities::selection::{
-        CodeMode,
-        SourceExposure::{CodeMode as Script, Direct},
+    use {
+        rustx_declarations::capabilities::selection::CodeMode,
+        rustx_declarations::capabilities::selection::SourceExposure::{CodeMode as Script, Direct},
     };
     let discovery = Some("Use tool_search to find an available file reader");
     for (mode, tools, hint) in [
@@ -314,7 +315,10 @@ fn conversation_with_sources(
     let conversation = conversation_with(activation, |root, workspace| {
         home = root.join(home_name);
         rustx::skills::SkillDiscoveryConfig {
-            automatic: rustx::skills::automatic_skill_roots(Some(&home), workspace.root()),
+            automatic: rustx_packages::skills::source::automatic_skill_roots(
+                Some(&home),
+                workspace.root(),
+            ),
         }
     });
     (conversation, home.join("rustx"))
@@ -365,7 +369,10 @@ async fn cfg280_the_committed_generation_owns_sources_merge_and_root_visibility(
         .iter()
         .find(|package| package.name() == "shared")
         .expect("shared package");
-    assert_eq!(shared.source(), rustx::skills::SkillSource::Workspace);
+    assert_eq!(
+        shared.source(),
+        rustx_packages::skills::source::SkillSource::Workspace
+    );
     assert_eq!(shared.description(), "Workspace shared guidance.");
     let provenance = snapshot
         .skills()
@@ -376,7 +383,7 @@ async fn cfg280_the_committed_generation_owns_sources_merge_and_root_visibility(
     assert_eq!(provenance.shadowed.len(), 1);
     assert_eq!(
         provenance.shadowed[0].source,
-        rustx::skills::SkillSource::User
+        rustx_packages::skills::source::SkillSource::User
     );
     let rendered = snapshot.skill_catalog().expect("catalog");
     assert!(!rendered.contains("<name>shadow</name>"));
@@ -597,10 +604,13 @@ async fn cfg280_generation_scoped_skill_facts_are_published_not_collapsed() {
             assert_eq!(second.skills().provenance(), first.skills().provenance());
         } else {
             let provenance = &second.skills().provenance()[0];
-            assert_eq!(provenance.source, rustx::skills::SkillSource::Workspace);
+            assert_eq!(
+                provenance.source,
+                rustx_packages::skills::source::SkillSource::Workspace
+            );
             assert_eq!(
                 provenance.shadowed[0].source,
-                rustx::skills::SkillSource::User
+                rustx_packages::skills::source::SkillSource::User
             );
             assert!(
                 second
@@ -621,9 +631,9 @@ async fn cfg280_generation_scoped_skill_facts_are_published_not_collapsed() {
         let rendered = second.skill_catalog().expect("catalog");
         assert!(!rendered.contains("<name>broken</name>"), "{change}");
         assert!(!rendered.contains("<name>shadow</name>"), "{change}");
-        let view = crate::runtime_client::projection::views::capability_view(
+        let view = crate::session_view::projection::views::capability_view(
             &second,
-            &crate::capabilities::CapabilityAvailability::new(),
+            &rustx_declarations::capabilities::availability::CapabilityAvailability::new(),
         );
         assert_eq!(
             view.skills
@@ -822,7 +832,10 @@ async fn commit_is_busy_while_a_lease_is_active_then_commits_atomically() {
         .coordinator
         .commit(candidate)
         .expect_err("busy");
-    assert_eq!(error, rustx::capabilities::CapabilityCommitError::Busy);
+    assert_eq!(
+        error,
+        rustx_transcript::capabilities::error::CapabilityCommitError::Busy
+    );
     assert_eq!(
         conversation.coordinator.current_snapshot().revision(),
         revision_n,
@@ -1020,7 +1033,7 @@ async fn stale_candidate_cannot_overwrite_a_newer_revision() {
         .expect_err("stale");
     assert!(matches!(
         error,
-        rustx::capabilities::CapabilityCommitError::StaleCandidate { .. }
+        rustx_transcript::capabilities::error::CapabilityCommitError::StaleCandidate { .. }
     ));
 }
 
@@ -1174,7 +1187,7 @@ impl ToolExecutor for RecordingParkingExecutor {
 
 fn background_invocation() -> ToolInvocation {
     ToolInvocation {
-        id: rustx::tools::types::ToolInvocationId::Agent {
+        id: rustx_transcript::tools::types::ToolInvocationId::Agent {
             call_id: ToolCallId::new("call-1"),
         },
         tool_id: ToolId::new("tool-bg"),
@@ -1211,7 +1224,10 @@ async fn background_execution_retains_its_dispatching_environment() {
         .expect("prepare");
     let outcome = conversation
         .background
-        .commit_dispatch(prepared, &rustx::runtime::CancellationSignal::new())
+        .commit_dispatch(
+            prepared,
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+        )
         .expect("dispatch commits");
     let BackgroundDispatchOutcome::Accepted { execution_id, .. } = outcome else {
         panic!("accepted");
@@ -1272,7 +1288,10 @@ async fn background_execution_retains_its_dispatching_environment() {
         .expect("prepare");
     let outcome2 = conversation
         .background
-        .commit_dispatch(prepared2, &rustx::runtime::CancellationSignal::new())
+        .commit_dispatch(
+            prepared2,
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+        )
         .expect("dispatch commits");
     let BackgroundDispatchOutcome::Accepted {
         execution_id: id2, ..
@@ -1374,27 +1393,27 @@ async fn every_turn_uses_the_attempts_immutable_catalog_and_environment() {
         arguments: serde_json::json!({"path":"read.txt"}),
     };
     let mut first = vec![support::fake::FakeStep::Emit(
-        rustx::model::ModelEvent::Started,
+        rustx_model::event::ModelEvent::Started,
     )];
     for event in support::fake::tool_call_events(0, &call) {
         first.push(support::fake::FakeStep::Emit(event));
     }
     first.push(support::fake::FakeStep::Emit(
-        rustx::model::ModelEvent::Completed {
-            finish_reason: rustx::model::ModelFinishReason::ToolCalls,
+        rustx_model::event::ModelEvent::Completed {
+            finish_reason: rustx_transcript::model::finish::ModelFinishReason::ToolCalls,
             usage: None,
         },
     ));
     let model = support::fake::fake_model(vec![
         first,
         vec![
-            support::fake::FakeStep::Emit(rustx::model::ModelEvent::Started),
-            support::fake::FakeStep::Emit(rustx::model::ModelEvent::TextDelta {
-                block_index: rustx::message::types::ContentBlockIndex::new(0),
+            support::fake::FakeStep::Emit(rustx_model::event::ModelEvent::Started),
+            support::fake::FakeStep::Emit(rustx_model::event::ModelEvent::TextDelta {
+                block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
                 text: "done".to_owned(),
             }),
-            support::fake::FakeStep::Emit(rustx::model::ModelEvent::Completed {
-                finish_reason: rustx::model::ModelFinishReason::Stop,
+            support::fake::FakeStep::Emit(rustx_model::event::ModelEvent::Completed {
+                finish_reason: rustx_transcript::model::finish::ModelFinishReason::Stop,
                 usage: None,
             }),
         ],
@@ -1405,8 +1424,8 @@ async fn every_turn_uses_the_attempts_immutable_catalog_and_environment() {
         conversation.dir.path().join("agent-artifacts"),
     )
     .expect("tool runtime");
-    let cancellation = rustx::agent::AgentCancellation::new(
-        rustx::runtime::types::CancellationReason::UserRequested,
+    let cancellation = rustx_host::cancellation::AgentCancellation::new(
+        rustx_transcript::runtime::types::CancellationReason::UserRequested,
     );
     let request = rustx::agent::AgentExecutionRequest {
         agent_id: rustx::runtime::identity::AgentId::new("agent-1"),
@@ -1414,7 +1433,7 @@ async fn every_turn_uses_the_attempts_immutable_catalog_and_environment() {
             "conv_6c966d7f-bdde-792f-8692-51542a5c1834",
         ),
         attempt_id: rustx::runtime::identity::AttemptId::new("attempt-1"),
-        conversation: rustx::conversation::ConversationState::new(),
+        conversation: rustx_session::working_set::WorkingSet::new(),
         initial_turn_trigger: rustx::agent::InitialTurnTrigger::Continuation,
         model: support::attempt_model(model.clone(), "fake-model"),
     };
@@ -1427,10 +1446,10 @@ async fn every_turn_uses_the_attempts_immutable_catalog_and_environment() {
     );
     let generation_facts = serde_json::to_value(resources.inspection()).unwrap();
     let runtime = rustx::context::ContextRuntime::for_attempt(
-        Arc::new(rustx::context::DefaultTokenEstimator),
+        Arc::new(rustx_host::tokens::DefaultTokenEstimator),
         Some(rustx::context::AgentStatusEngine::default()),
         &request.model,
-        rustx::model::ModelTimeoutPolicy::default(),
+        rustx_model::deadline::ModelTimeoutPolicy::default(),
         support::default_monotonic_clock(),
     )
     .expect("context runtime")
@@ -1449,7 +1468,7 @@ async fn every_turn_uses_the_attempts_immutable_catalog_and_environment() {
     .await;
     assert!(matches!(
         result.outcome,
-        rustx::events::types::AttemptOutcome::Completed { .. }
+        rustx_events::types::AttemptOutcome::Completed { .. }
     ));
     let requests = model.requests();
     assert_eq!(requests.len(), 2, "two model turns");
@@ -1460,7 +1479,7 @@ async fn every_turn_uses_the_attempts_immutable_catalog_and_environment() {
     );
     let expected_base = format!(
         "{}\n\nCurrent working directory: {}\n\n{catalog}\nCode Mode\n",
-        rustx::context::DEFAULT_SYSTEM_PROMPT,
+        rustx_model::context::system_prompt::DEFAULT_SYSTEM_PROMPT,
         conversation.workspace.root().display()
     );
     assert_eq!(

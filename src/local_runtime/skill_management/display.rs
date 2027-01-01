@@ -13,9 +13,9 @@ use crate::local_runtime::configuration::{
 use crate::local_runtime::plugin_management::directory;
 use crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint;
 use crate::local_runtime::settings::{SourceDirectory, revision};
-use crate::package_io::PackageDirectory;
 use crate::runtime::resources::SourceScope;
-use crate::skills::{SkillPackage, package::SKILL_MARKDOWN_FILE};
+use rustx_packages::package_io::PackageDirectory;
+use {crate::skills::SkillPackage, rustx_packages::skills::package::SKILL_MARKDOWN_FILE};
 
 const MAX_METADATA_BYTES: u64 = 16 * 1024;
 const MAX_ICON_BYTES: u64 = 32 * 1024;
@@ -371,7 +371,7 @@ pub(super) fn read_bound_display(
     let collection = endpoint
         .workspace()
         .join(".agents")
-        .join(crate::skills::SKILLS_ROOT);
+        .join(rustx_packages::skills::source::SKILLS_ROOT);
     let root = bound_root(package, &collection)?;
     let file = bound_file(endpoint, &root.join(SIDECAR), MAX_METADATA_BYTES).ok()?;
     project_display(
@@ -398,7 +398,7 @@ pub(super) fn write_bound_display(
     let collection = endpoint
         .workspace()
         .join(".agents")
-        .join(crate::skills::SKILLS_ROOT);
+        .join(rustx_packages::skills::source::SKILLS_ROOT);
     let root = bound_root(package, &collection).ok_or(SettingsError::Invalid)?;
     let sidecar = root.join(SIDECAR);
     let original =
@@ -460,16 +460,20 @@ impl UserConfigManager {
                 package.name() == name
                     && matches!(
                         (package.source(), target.scope()),
-                        (crate::skills::SkillSource::User, SourceScope::User)
-                            | (
-                                crate::skills::SkillSource::Workspace,
-                                SourceScope::Workspace
-                            )
+                        (
+                            rustx_packages::skills::source::SkillSource::User,
+                            SourceScope::User
+                        ) | (
+                            rustx_packages::skills::source::SkillSource::Workspace,
+                            SourceScope::Workspace
+                        )
                     )
             })
             .ok_or(SettingsError::Invalid)?;
         let root = package_root(package).ok_or(SettingsError::Invalid)?;
-        let collection = self.resource_root(target).join(crate::skills::SKILLS_ROOT);
+        let collection = self
+            .resource_root(target)
+            .join(rustx_packages::skills::source::SKILLS_ROOT);
         if !editable_root(package, &root, &collection) {
             return Err(SettingsError::Invalid);
         }

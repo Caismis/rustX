@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { useReadSnapshot } from '../useReadSnapshot';
-import type { AssistantContentBlock, CanonicalContentLocator, MessageBlock, RuntimeClientMessageDescriptor, RuntimeClientTranscriptPage, UserContentBlock } from '../../../../protocol/app-server/v108';
+import type { AssistantContentBlock, CanonicalContentLocator, MessageBlock, ViewMessageDescriptor, ViewTranscriptPage, UserContentBlock } from '../../../../protocol/app-server/v109';
 import { messageDescriptor } from '../../../../protocol/app-server/message-descriptor';
 import { canonicalLocatorKey, messageSource } from '../../../../protocol/app-server/content-identity';
 import { STRUCTURED_BYTES } from '../../client/content-text';
@@ -145,7 +145,7 @@ export function useMessageBlocks(requests: readonly Request[]) {
   });
   return { pages, blocks: (request: Request) => loaded[requestKey(selected(request))]?.blocks, errors, retry: () => { setFailure(undefined); setRetry(value => value + 1); } };
 }
-export function messageContinuation(message: MessageBlock, descriptors: readonly RuntimeClientMessageDescriptor[], page: RuntimeClientTranscriptPage): Request | undefined {
+export function messageContinuation(message: MessageBlock, descriptors: readonly ViewMessageDescriptor[], page: ViewTranscriptPage): Request | undefined {
   if (message.role === 'tool') return;
   const descriptor = descriptors.find(descriptor => descriptor.identity === message.id);
   const count = message.content.length;

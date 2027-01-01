@@ -1,10 +1,10 @@
-import type { RuntimeClientSnapshot as Snapshot, ForegroundToolExecution, ContentBinding, CanonicalContentLocator, RuntimeClientCheckpoint } from './v108.ts';
+import type { ViewSnapshot as Snapshot, ForegroundToolExecution, ContentBinding, CanonicalContentLocator, ViewCheckpoint } from './v109.ts';
 import { canonicalLocatorKey } from './content-identity.ts';
 
-const views = new WeakMap<Snapshot, {view:RuntimeClientCheckpoint; bindings?:ContentBinding[]}>();
+const views = new WeakMap<Snapshot, {view:ViewCheckpoint; bindings?:ContentBinding[]}>();
 const empty: ContentBinding[] = [];
 
-export function checkpointSnapshot(view: RuntimeClientCheckpoint, previous?: Snapshot): Snapshot {
+export function checkpointSnapshot(view: ViewCheckpoint, previous?: Snapshot): Snapshot {
   const {snapshot} = view;
   const prior = previous && views.get(previous);
   const bindings = prior?.view.content === view.content && previous?.messages === snapshot.messages
@@ -33,7 +33,7 @@ export function contentBindings(snapshot: Snapshot): ContentBinding[] {
   return content;
 }
 
-export function observationCheckpoint(snapshot: Snapshot): RuntimeClientCheckpoint | undefined {
+export function observationCheckpoint(snapshot: Snapshot): ViewCheckpoint | undefined {
   return views.get(snapshot)?.view;
 }
 

@@ -11,14 +11,13 @@ use super::{
 };
 use crate::tools::mcp::catalog::{CatalogKind, CatalogPage, InventoryError, tools_inventory};
 use crate::tools::mcp::catalog_store::{self, CatalogKey, CatalogPublication, ManagementCatalog};
-use crate::{
-    runtime::{CancellationSignal, identity::McpServerId},
-    tools::{
-        mcp::{McpInvalidationState, McpServerRuntime, McpTransportConfig, OwnedConnect},
-        workspace::Workspace,
-    },
-};
 use std::{collections::BTreeMap, future::Future, sync::Arc};
+use {
+    crate::runtime::identity::McpServerId,
+    crate::tools::mcp::{McpInvalidationState, McpServerRuntime, McpTransportConfig, OwnedConnect},
+    crate::tools::workspace::Workspace,
+    rustx_transcript::runtime::cancellation::CancellationSignal,
+};
 
 const PROBE_CAPACITY: usize = 4;
 
@@ -462,7 +461,7 @@ async fn probe_query(
         let _request_owner = request_owner;
         let deadline = tokio::time::Instant::now()
             + match query {
-                Some(_) => crate::tools::deadline::DEFAULT_TOOL_HARD_DEADLINE,
+                Some(_) => rustx_transcript::tools::deadline::DEFAULT_TOOL_HARD_DEADLINE,
                 None => PROBE_TIMEOUT,
             };
         let (mut binding, workspace, resolve_scope) = capture_for_probe(
@@ -1441,7 +1440,10 @@ mod tests {
                     );
                 } else {
                     tokio::time::pause();
-                    tokio::time::advance(crate::tools::deadline::DEFAULT_TOOL_HARD_DEADLINE).await;
+                    tokio::time::advance(
+                        rustx_transcript::tools::deadline::DEFAULT_TOOL_HARD_DEADLINE,
+                    )
+                    .await;
                     tokio::time::resume();
                 }
                 close.release();

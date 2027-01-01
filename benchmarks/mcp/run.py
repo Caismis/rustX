@@ -56,7 +56,8 @@ def identity(binary, source):
 class Client:
     """Sequential RPC and current session views over the authenticated carrier."""
 
-    def __init__(self, connection, timeout):
+    def __init__(self, connection, timeout, version):
+        self.version = version
         self.connection = connection
         self.timeout = timeout
         self.sequence = 0
@@ -163,7 +164,7 @@ async def connection(endpoint, version, timeout):
     async with websockets.connect(endpoint, compression=None, max_size=1024 * 1024, max_queue=32,
                                   open_timeout=timeout, close_timeout=1,
                                   subprotocols=[f"rustx.app-server.v{version}", f"rustx-token.{bearer}"]) as ws:
-        client = Client(ws, timeout)
+        client = Client(ws, timeout, version)
         initialized = await client.call("initialize", {
             "protocol_version": version, "client": {"name": "mcp-benchmark", "version": "1"},
             "presentation": {"images": False, "questionnaires": False, "reviews": False}})
@@ -311,7 +312,9 @@ async def phase(client, journal, collected, workspace, label, task, mode, thread
     checkpoint = (await client.call("session/checkpoint", {"target": target, "trace_records": []}))["checkpoint"]
     await client.call("session/subscribe", {"target": target, "after_cursor": checkpoint["cursor"]})
     marks["send"] = monotonic_ns()
-    accepted = await client.call("turn/start", {"target": target, "inputId": label,
+    input_target = target if client.version <= 108 else {
+        key: target[key] for key in ("session_id", "node_id", "conversation_id")}
+    accepted = await client.call("turn/start", {"target": input_target, "inputId": label,
                                                "content": [{"type": "text", "text": f"mcp-benchmark:{label}"}]})
     marks["accepted"] = monotonic_ns()
     terminal, marks["settled"] = await client.settle(accepted["turnId"])

@@ -1,5 +1,5 @@
 import { viewSourcesKey } from './content-identity.ts';
-import type { CheckpointPage, CheckpointPageItem, ViewSources, CollectionFrontier, ForegroundToolExecution } from './v108.ts';
+import type { CheckpointPage, CheckpointPageItem, ViewSources, CollectionFrontier, ForegroundToolExecution } from './v109.ts';
 
 export const liveDomains = { blocks: 'attempt.in_flight.blocks', calls: 'attempt.foreground' } as const;
 

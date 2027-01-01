@@ -2,7 +2,7 @@ import { ServerCallbacks, type HostToolHandler, type ProviderRequest } from '../
 import { InputReceipts } from './input-receipts.ts';
 import { transferUpload } from '../../../protocol/app-server/upload.ts';
 import { ATTACHMENT_REQUEST_CAPACITY, requestEffect, requestLane, type MethodEffect, type RequestLane } from '../../../protocol/app-server/method-policy.ts';
-import type { Request1 } from '../../../protocol/app-server/v108.ts';
+import type { Request1 } from '../../../protocol/app-server/v109.ts';
 /**
  * The one typed App Server client.
  *
@@ -75,7 +75,7 @@ import {
 } from "./transport.ts";
 
 /** The protocol version this client speaks. Independent of every other version. */
-export const APP_SERVER_PROTOCOL_VERSION = 108;
+export const APP_SERVER_PROTOCOL_VERSION = 109;
 
 const UNROUTED_NOTIFICATIONS = 64;
 
@@ -254,6 +254,23 @@ export class AppServerClient {
   /** Process authority namespaces Runtime incarnations across restarts. */
   get authorityId(): string { return this.#authorityId; }
 
+  async repairInputReceipts(exactId?: string): Promise<void> {
+    const receipts = this.inputReceipts;
+    for (const {authorityId, target, inputId} of [...receipts.records.values()]) {
+      if (this.#closed || this.inputReceipts !== receipts) return;
+      if (authorityId !== this.#authorityId || (exactId && inputId !== exactId)) continue;
+      try {
+        const {acceptance, gate} = await this.call('inbound/submissionLookup', {target, inputId}, 'inbound_submission');
+        if (acceptance) receipts.accepted(authorityId, target.conversation_id, inputId, acceptance);
+        else if (gate?.status === 'rejected' || gate?.status === 'unconsumed') {
+          receipts.release(authorityId, target.conversation_id, inputId);
+        }
+      } catch {
+        // Keep the unresolved operation across transport replacement.
+      }
+    }
+  }
+
   /** The server capabilities advertised at initialization. */
   get capabilities(): ServerCapabilities | undefined {
     return this.#capabilities;
@@ -366,7 +383,7 @@ export class AppServerClient {
     return this.#transport.close();
   }
 
-  #request(method: MethodName, params: unknown, expect: ResultType | readonly ResultType[], signal?: AbortSignal, acknowledged?: (result: MethodResult) => void): Promise<MethodResult> {
+  #request<M extends MethodName>(method: M, params: MethodParams<M>, expect: ResultType | readonly ResultType[], signal?: AbortSignal, acknowledged?: (result: MethodResult) => void): Promise<MethodResult> {
     if (this.#closed !== undefined) {
       return Promise.reject(this.#closed);
     }
@@ -380,10 +397,14 @@ export class AppServerClient {
     const id = this.#nextAppServerRequestId;
     this.#nextAppServerRequestId += 1;
 
-    const input=method==='inbound/queue'||method==='turn/start'||method==='turn/steer'?inputCorrelation(params):undefined;
-    if(input) {
-      try { this.inputReceipts.reserve(this.#authorityId,input.conversationId,input.inputId); }
-      catch(error) { return Promise.reject(error); }
+    const request = { method, params } as Request1;
+    const input = inputCorrelation(request);
+    if (input) {
+      try {
+        this.inputReceipts.reserve(this.#authorityId, input.target, input.inputId);
+      } catch (error) {
+        return Promise.reject(error);
+      }
     }
     return new Promise<MethodResult>((resolve, reject) => {
       const cancel = () => {
@@ -398,16 +419,24 @@ export class AppServerClient {
       };
       this.#pending.set(id, {
         method,
-        ...(input ? {input} : {}),
+        ...(input ? { input } : {}),
         expect,
-        effect: requestEffect({ method, params } as Request1),
+        effect: requestEffect(request),
         resolve: result => {
           release();
           if (input) this.inputReceipts.release(this.#authorityId, input.conversationId, input.inputId);
           try { acknowledged?.(result); resolve(result); }
           catch (error) { reject(error); }
         },
-        reject: (error) => { release(); if(input&&!(error instanceof UncertainOutcomeError)&&!(error instanceof AppServerRequestError&&error.kind==='outcome_unknown'))this.inputReceipts.release(this.#authorityId,input.conversationId,input.inputId); reject(error); },
+        reject: (error) => {
+          release();
+          if (input && error instanceof AppServerRequestError && error.kind === 'outcome_unknown') {
+            void this.repairInputReceipts(input.inputId);
+          } else if (input && !(error instanceof UncertainOutcomeError)) {
+            this.inputReceipts.release(this.#authorityId, input.conversationId, input.inputId);
+          }
+          reject(error);
+        },
       });
       signal?.addEventListener("abort", cancel, { once: true });
       void this.#transport
@@ -466,7 +495,7 @@ export class AppServerClient {
 
     const record = decodeServerOutput(untrusted);
     if (record === undefined) {
-      this.#fail("invalid App Server v108 protocol message");
+      this.#fail("invalid App Server v109 protocol message");
       return;
     }
 
@@ -575,9 +604,9 @@ function first<V>(entries: Map<string, V>): V | undefined {
 /** Whether two targets address the same attachment in every identity domain. */
 export type { AttachmentTarget };
 
-function inputCorrelation(params: unknown): {inputId:string;conversationId:string}|undefined {
-  if (!params || typeof params !== 'object' || !('inputId' in params) || typeof params.inputId !== 'string' || !('target' in params)) return;
-  const target = params.target;
-  if (!target || typeof target !== 'object' || !('conversation_id' in target) || typeof target.conversation_id !== 'string') return;
-  return {inputId:params.inputId,conversationId:target.conversation_id};
+function inputCorrelation(request: Request1) {
+  if (request.method !== 'inbound/queue' && request.method !== 'turn/start' && request.method !== 'turn/steer') return;
+  const { inputId, target } = request.params;
+  const { session_id, node_id, conversation_id } = target;
+  return { inputId, conversationId: conversation_id, target: { session_id, node_id, conversation_id } };
 }

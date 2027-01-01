@@ -8,13 +8,14 @@ use super::{
     app_server_readiness::websocket_startup,
 };
 use crate::common::provider_emulator::ProviderEmulator;
-use rustx::{
-    app_server::protocol::*,
-    durable::{CanonicalStore, JournalStore, SqliteConversationStore},
-    local_runtime::{session::SessionPersistentState, session_controller::SessionController},
-    message::{content::TextBlock, types::MessageBlock},
-    tools::{ToolExecutionStatus, host::HostToolDefinition},
-};
+use rustx::app_server::protocol::*;
+use rustx::local_runtime::session::SessionPersistentState;
+use rustx::local_runtime::session_controller::SessionController;
+use rustx::tools::host::HostToolDefinition;
+use rustx_session::Session;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::MessageBlock;
+use rustx_transcript::tools::types::ToolExecutionStatus;
 use std::{path::Path, process::Stdio};
 use tokio::process::{Child, Command};
 #[path = "../support/host_result.rs"]
@@ -90,10 +91,10 @@ async fn host_effect_is_unknown_after_process_death_and_is_never_automatically_r
         let definition=HostToolDefinition {
             output_schema: None,namespace:Some("business".into()),name:"lookup".into(),description:"Read application record".into(),permissions: None,
             input_schema:serde_json::json!({"type":"object","properties":{"key":{"type":"string"}},"required":["key"],"additionalProperties":false})};
-        let MethodResult::SessionTransition {thread,session,..}=client.rpc(Method::SessionCreate {input_references: None,settings:SessionPersistentState {session_config: None,session_resources: None,cwd:workspace,model:None},submission:false,dynamic_tools:vec![definition.clone()].into()}).await else {panic!("Thread")};
+        let MethodResult::SessionTransition {thread,session,..}=client.rpc(Method::SessionCreate {input_references: None,settings:SessionPersistentState {session_config: None,session_resources: None,cwd:workspace,model:None},dynamic_tools:vec![definition.clone()].into()}).await else {panic!("Thread")};
         client.rpc(Method::SessionName {session_id:session.id.clone(),name:"Host crash recovery".into()}).await;
         let target=client.follow(thread.id.clone()).await;
-        client.rpc(Method::TurnStart {target,input_id:"crash-input".into(),content:vec![UserInputBlock::Text(TextBlock {text:"crash-host".into()})]}).await;
+        client.rpc(Method::TurnStart {target: target.input_target(),input_id:"crash-input".into(),content:vec![UserInputBlock::Text(TextBlock {text:"crash-host".into()})]}).await;
         let ServerMessage::Request(request)=client.callback().await else {panic!("Host callback")};
         assert!(matches!(request.call,ServerRequestMethod::ToolCall(_)));
         let effects=root.path().join("external-effects");
@@ -112,7 +113,7 @@ async fn host_effect_is_unknown_after_process_death_and_is_never_automatically_r
         let target=client.follow(thread.id.clone()).await;
         loop {
             let MethodResult::Checkpoint {checkpoint}=client.rpc(Method::SessionCheckpoint {target:target.clone(),trace_records:Vec::new()}).await else {panic!("recovery checkpoint")};
-            if checkpoint.snapshot.attempt.as_ref().is_none_or(|attempt|matches!(attempt.phase,rustx::runtime_client::RuntimeClientAttemptPhase::Settled {..})) {
+            if checkpoint.snapshot.attempt.as_ref().is_none_or(|attempt|matches!(attempt.phase,rustx::session_view::ViewAttemptPhase::Settled {..})) {
                 break;
             }
             tokio::task::yield_now().await;
@@ -122,7 +123,7 @@ async fn host_effect_is_unknown_after_process_death_and_is_never_automatically_r
         assert!(reopened.wait().await.unwrap().success());diagnostics.await.unwrap();
         let sessions=SessionController::open(&root.path().join("runtime")).unwrap();
         let access=sessions.acquire_session(&session.id,Some(&thread.node_id)).await.unwrap();
-        let store=SqliteConversationStore::open_existing(thread.id.clone(),&access.database_path).unwrap();
+        let store=Session::open_existing(thread.id.clone(),&access.database_path).unwrap();
         let canonical=store.load_canonical().unwrap();
         let results:Vec<_>=canonical.iter().filter_map(|message|if let MessageBlock::Tool(tool)=message {Some(&tool.result)}else {None}).collect();
         assert_eq!(results.len(),1);assert!(matches!(results[0].status,ToolExecutionStatus::OutcomeUnknown {..}));
@@ -136,8 +137,8 @@ async fn host_effect_is_unknown_after_process_death_and_is_never_automatically_r
         assert!(reply["content"].as_str().unwrap().contains("without a recoverable result"));
         let events = store.read_events(None,128).unwrap().events;
         assert!(events.len() < 128);
-        assert_eq!(events.iter().filter(|entry| matches!(&entry.event, rustx::events::types::RuntimeEvent::NativeToolInvocation {
-            tool_id, fact: rustx::tools::invocation::NativeInvocationFact::Started, ..
+        assert_eq!(events.iter().filter(|entry| matches!(&entry.event, rustx_events::types::RuntimeEvent::NativeToolInvocation {
+            tool_id, fact: rustx_transcript::tools::invocation::NativeInvocationFact::Started, ..
         } if tool_id.as_str().starts_with("tool-host_"))).count(), 1, "recovery cannot repeat the Host effect");
         drop(store);drop(access);drop(sessions);
 provider.finish().await;
@@ -157,10 +158,7 @@ async fn app_server_arbitrates_two_streaming_host_candidates_without_client_stor
 async fn host_stream_without_client_storage(concurrent_candidate: bool) {
     bounded(async {
         use base64::Engine as _;
-        use rustx::{
-            app_server::{host_upload::{HostUploadRefusal, MAX_CHUNK_BYTES, canonical_digest}, transport::MAX_MESSAGE_BYTES},
-            tools::{limits::MAX_MODEL_TOOL_RESULT_BYTES, types::ManagedOutputContinuation},
-        };
+        use {rustx::app_server::host_upload::{HostUploadRefusal, MAX_CHUNK_BYTES, canonical_digest}, rustx::app_server::transport::MAX_MESSAGE_BYTES, rustx_transcript::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES, rustx_transcript::tools::types::ManagedOutputContinuation};
         use serde_json::{Value, json};
         use sha2::{Digest as _, Sha256};
 
@@ -202,8 +200,7 @@ async fn host_stream_without_client_storage(concurrent_candidate: bool) {
         });
         let MethodResult::SessionTransition { session, thread, .. } = host.rpc(Method::SessionCreate {
             input_references: None,
-            dynamic_tools: definitions.to_vec().into(), submission: false,
-            settings: SessionPersistentState { session_config: None, session_resources: None, cwd: workspace.clone(), model: None },
+            dynamic_tools: definitions.to_vec().into(), settings: SessionPersistentState { session_config: None, session_resources: None, cwd: workspace.clone(), model: None },
         }).await else { panic!("Session creation") };
         host.rpc(Method::SessionName { session_id: session.id.clone(), name: "Installed Host stream".into() }).await;
         let target = host.follow(thread.id.clone()).await;
@@ -221,7 +218,7 @@ async fn host_stream_without_client_storage(concurrent_candidate: bool) {
             (mebibytes, process, cpu, writes, std::time::Instant::now())
         });
         let MethodResult::TurnInputAccepted { turn_id, disposition: TurnInputDisposition::Started, .. } = host.rpc(Method::TurnStart {
-            target: target.clone(), input_id: uuid::Uuid::new_v4().to_string(),
+            target: target.input_target(), input_id: uuid::Uuid::new_v4().to_string(),
             content: vec![UserInputBlock::Text(TextBlock { text: "shared host request".into() })],
         }).await else { panic!("turn admission") };
         tokio::select! {
@@ -333,7 +330,7 @@ async fn host_stream_without_client_storage(concurrent_candidate: bool) {
         diagnostics.await.unwrap();
         let sessions = SessionController::open(&root.path().join("runtime")).unwrap();
         let access = sessions.acquire_session(&session.id, Some(&thread.node_id)).await.unwrap();
-        let store = SqliteConversationStore::open_existing(thread.id, &access.database_path).unwrap();
+        let store = Session::open_existing(thread.id, &access.database_path).unwrap();
         let canonical = store.load_canonical().unwrap();
         let durable_events = store.read_events(None, 128).unwrap().events.len();
         assert!(durable_events <= 32, "streaming chunks must not generate durable events, got {durable_events}");

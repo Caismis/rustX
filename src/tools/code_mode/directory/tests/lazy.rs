@@ -1,7 +1,9 @@
 use super::*;
-use crate::runtime::permission::{ResourcePermissionSet, ResourcePermissionValue};
 use crate::tools::mcp::fixture::streamable_http::{HttpFixture, HttpFixtureControl};
 use crate::tools::mcp::{McpConnection, McpRuntimeGeneration, McpRuntimeRetirementRegistry};
+use rustx_declarations::runtime::permission::resource::{
+    ResourcePermissionSet, ResourcePermissionValue,
+};
 use std::time::Duration;
 
 #[tokio::test]

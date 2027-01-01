@@ -136,7 +136,9 @@ fn seed_record(registry: &SubagentRegistry, id: &str, lifecycle: SubagentLifecyc
     let mut state = registry.state.lock().expect("registry state");
     let index = state.records.len();
     state.records.push(SubagentRecord {
-        task_name: Some(rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap()),
+        task_name: Some(
+            rustx_events::runtime::subagent::AgentTaskName::parse("explore_1").unwrap(),
+        ),
         execution: None,
         physical_settlement_proven: lifecycle.is_terminal(),
         delegate_delivery: DelegateDelivery::NotSent,
@@ -148,7 +150,7 @@ fn seed_record(registry: &SubagentRegistry, id: &str, lifecycle: SubagentLifecyc
         )),
         origin: AgentActivationOrigin::CreationTool {
             delivery: None,
-            invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+            invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new(format!("call-{id}")),
             },
         },
@@ -180,6 +182,7 @@ fn seed_record(registry: &SubagentRegistry, id: &str, lifecycle: SubagentLifecyc
         started_at: Utc::now(),
     });
     state.index.insert(subagent_id, index);
+    state.refresh_activity(index);
 }
 
 fn listed_ids(listing: &SubagentListing) -> Vec<String> {
@@ -199,10 +202,10 @@ fn goal84_owned_child_and_terminal_publication_prevent_goal_polling() {
         let plane = plane(1);
         let domain = crate::goal::GoalDomain::new(plane.store.clone());
         let created = domain
-            .write(crate::goal::GoalWrite::Create {
+            .write(rustx_events::goal_lifecycle::GoalWrite::Create {
                 objective: "Await the owned child result".into(),
                 budget: 2,
-                origin: crate::goal::GoalOrigin::RuntimeControl,
+                origin: rustx_transcript::goal::GoalOrigin::RuntimeControl,
             })
             .unwrap()
             .unwrap();

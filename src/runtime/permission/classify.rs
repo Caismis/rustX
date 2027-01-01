@@ -3,7 +3,7 @@ use std::path::Path;
 use super::bash::{BashAnalysis, BashClass};
 use super::matrix::BuiltinToolKind;
 use crate::runtime::identity::ToolId;
-use crate::tools::types::ToolOrigin;
+use rustx_transcript::tools::types::ToolOrigin;
 
 /// Extra facts needed to classify Write/Edit and Bash invocations.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,7 +35,7 @@ pub fn classify_tool_kind(
         ToolOrigin::Builtin
             if tool_id
                 .as_str()
-                .starts_with(crate::runtime::workflow::WORKFLOW_TOOL_ID_PREFIX) =>
+                .starts_with(rustx_transcript::runtime::workflow::WORKFLOW_TOOL_ID_PREFIX) =>
         {
             return BuiltinToolKind::Workflow;
         }
@@ -316,9 +316,12 @@ mod tests {
     }
     #[test]
     fn git_queries_are_routine_only_in_automatic() {
-        use crate::runtime::permission::{
-            ExecutionPermissionMode, PermissionDecisionKind, PermissionFacts,
-            ResourcePermissionValue, evaluate_permission,
+        use {
+            crate::runtime::permission::{
+                PermissionDecisionKind, PermissionFacts, evaluate_permission,
+            },
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode,
+            rustx_declarations::runtime::permission::resource::ResourcePermissionValue,
         };
         for command in [
             "git status",

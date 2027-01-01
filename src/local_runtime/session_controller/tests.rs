@@ -1,16 +1,14 @@
-use crate::durable::{CanonicalStore, JournalStore, ProjectionStore};
-use crate::message::types::UserContentBlock;
+use rustx_transcript::message::types::UserContentBlock;
 include!("cold_statistics_tests.rs");
 use super::super::configuration::SessionConfigInput;
 use super::super::session::deletion::SessionDeleteResult;
 use super::*;
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn session_create_publishes_while_another_session_provider_is_blocked() {
-    use crate::model::{ModelEvent, ModelFinishReason};
-    use crate::runtime::conversation_runtime::{
-        ConversationContextConfig, ConversationRole, ConversationRuntime, RuntimeConversationConfig,
-    };
+    use crate::runtime::ConversationRole;
+    use crate::runtime::driver::{ConversationContextConfig, SessionConfig, SessionDriver};
     use crate::scripted_suites::support::fake::{FakeModel, FakeStep, model_release};
+    use {rustx_model::event::ModelEvent, rustx_transcript::model::finish::ModelFinishReason};
 
     let (release_tx, release_rx) = model_release();
     let catalog_root = tempfile::tempdir().expect("catalog root");
@@ -34,17 +32,18 @@ async fn session_create_publishes_while_another_session_provider_is_blocked() {
     )
     .await;
     let coordinator = capabilities.coordinator.clone();
-    let runtime = ConversationRuntime::new(RuntimeConversationConfig {
+    let runtime = SessionDriver::new(SessionConfig {
         explicit_model: true,
         agent_id: crate::runtime::identity::AgentId::new("agent-a"),
         model: crate::scripted_suites::support::model::scripted_session_model(adapter.clone()),
-        approval_mode: crate::runtime::ApprovalMode::Plan,
-        model_timeout_policy: crate::model::ModelTimeoutPolicy::default(),
-        tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
+        approval_mode: rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::Plan,
+        model_timeout_policy: rustx_model::deadline::ModelTimeoutPolicy::default(),
+        tool_deadline_policy:
+            rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy::default(),
         context: ConversationContextConfig {
             status_clock: Arc::new(crate::context::SystemClock),
 
-            estimator: Arc::new(crate::context::DefaultTokenEstimator),
+            estimator: Arc::new(rustx_host::tokens::DefaultTokenEstimator),
             status_engine: None,
         },
         tool_runtime: (*tools).clone(),
@@ -66,7 +65,7 @@ async fn session_create_publishes_while_another_session_provider_is_blocked() {
     runtime.activate();
     runtime
         .submit_inbound(vec![UserContentBlock::Text(
-            crate::message::content::TextBlock {
+            rustx_transcript::message::content::TextBlock {
                 text: "unsettled turn".into(),
             },
         )])
@@ -110,8 +109,8 @@ async fn message_versions_follow_inherited_prompts_and_survive_reopen() {
     use crate::local_runtime::session::observation::{
         SessionMessageVersion, SessionMessageVersionFamily,
     };
-    use crate::message::types::{MessageBlock, UserSource};
-    use crate::observation::content::CanonicalContentLocator;
+    use rustx_observation::content::CanonicalContentLocator;
+    use rustx_transcript::message::types::{MessageBlock, UserSource};
 
     async fn append(
         controller: &SessionController,
@@ -119,42 +118,37 @@ async fn message_versions_follow_inherited_prompts_and_survive_reopen() {
         message: MessageBlock,
     ) {
         let path = controller.catalog.lock().await.database_path(&session.id);
-        crate::durable::SqliteConversationStore::open(
-            session.active_conversation_id.clone(),
-            &path,
-        )
-        .unwrap()
-        .append_canonical(&message)
-        .unwrap();
+        rustx_session::Session::open(session.active_conversation_id.clone(), &path)
+            .unwrap()
+            .append_canonical(&message)
+            .unwrap();
     }
     async fn branch(
         controller: &SessionController,
         session: &SessionId,
         version: &SessionMessageVersion,
     ) -> SessionSnapshot {
-        let message = controller
-            .resolve_boundary(
+        let child = controller
+            .branch_at(
                 session,
-                Some(&version.node_id),
+                &version.node_id,
                 version.surface_revision,
                 &version.boundary,
                 LineageSide::Before,
             )
             .await
-            .unwrap();
-        if let Some(expected) = &version.message_id {
-            assert_eq!(&message, expected);
-        }
-        controller
-            .branch_session_node(
-                session,
-                &version.node_id,
-                version.surface_revision,
-                &message,
-            )
-            .await
             .unwrap()
-            .session
+            .session;
+        if let Some(expected) = &version.message_id {
+            let node = controller
+                .read_node(session, &child.active_node)
+                .await
+                .unwrap();
+            assert!(
+                matches!(node.origin, crate::local_runtime::session::SessionNodeOrigin::Fork{source_message,..} if source_message == *expected)
+            );
+        }
+        child
     }
     async fn boundary(
         controller: &SessionController,
@@ -255,6 +249,7 @@ async fn message_versions_follow_inherited_prompts_and_survive_reopen() {
 
     let independent = controller
         .fork_session(
+            uuid::Uuid::new_v4(),
             &retry.id,
             Some(&retry.active_node),
             later.surface_revision,
@@ -304,7 +299,7 @@ async fn committed_delete_rejects_load_while_cleanup_releases_catalog_mutex() {
     let SessionDeleteResult::Preview { preview } = controller.delete_preview(&a.id).await else {
         panic!("unloaded Session is deletable")
     };
-    let gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
+    let gate = Arc::new(crate::runtime::driver::Gate::default());
     let release = gate.arm_scoped();
     *controller.cleanup_gate.lock().unwrap() = Some(gate.clone());
     let worker = controller.clone();
@@ -345,7 +340,7 @@ async fn committed_delete_rejects_load_while_cleanup_releases_catalog_mutex() {
 async fn cancelled_create_retains_allocation_exclusion_until_preparation_finishes() {
     let root = tempfile::tempdir().unwrap();
     let controller = SessionController::open(root.path()).unwrap();
-    let gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
+    let gate = Arc::new(crate::runtime::driver::Gate::default());
     let release = gate.arm_scoped();
     *controller.create_gate.lock().unwrap() = Some(gate.clone());
     let worker = controller.clone();
@@ -412,7 +407,7 @@ async fn independent_sessions_reopen_without_focus_or_runtime_effects() {
         .session;
     controller.rename_session(&a.id, "A renamed").await.unwrap();
     assert_eq!(controller.read_session(&b.id).await.unwrap(), b);
-    let (reads, effects) = super::super::static_effects::measure(|| {
+    let (reads, effects) = rustx_transcript::static_effects::measure(|| {
         let catalog = controller.catalog.try_lock().unwrap();
         (
             catalog.snapshot(&a.id).unwrap(),
@@ -479,7 +474,11 @@ async fn cold_trace_reads_without_runtime_or_valid_configuration() {
         occupancy,
         read_cut,
     } = controller
-        .read_statistics(&session.id, None)
+        .read_statistics(
+            rustx_session::sqlite::HistoryReader::default(),
+            &session.id,
+            None,
+        )
         .await
         .unwrap()
         .unwrap();
@@ -537,7 +536,7 @@ async fn explicit_session_model_and_omitted_default_round_trip() {
     let omitted = settings(root.path());
     let mut explicit = omitted.clone();
     explicit.model = Some(crate::model::session::SessionModelConfig::of(
-        crate::model::catalog::ModelRef::parse("chosen").unwrap(),
+        rustx_declarations::model::catalog::ModelRef::parse("chosen").unwrap(),
     ));
     let a = controller
         .create_session(omitted.clone())
@@ -637,7 +636,7 @@ async fn settings_cas_has_one_winner_without_touching_other_metadata() {
         .session;
     let mut candidate = initial.clone();
     candidate.model = Some(crate::model::session::SessionModelConfig::of(
-        crate::model::catalog::ModelRef::parse("chosen").unwrap(),
+        rustx_declarations::model::catalog::ModelRef::parse("chosen").unwrap(),
     ));
     let (one, two) = tokio::join!(
         controller.replace_settings(&a.id, 0, candidate.clone()),
@@ -673,7 +672,7 @@ async fn settings_cas_has_one_winner_without_touching_other_metadata() {
 async fn r04_concurrent_distinct_session_creates_preserve_both_publications() {
     let root = tempfile::tempdir().unwrap();
     let controller = SessionController::open(root.path()).unwrap();
-    let gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
+    let gate = Arc::new(crate::runtime::driver::Gate::default());
     let release = gate.arm_scoped();
     *controller.create_gate.lock().unwrap() = Some(gate.clone());
 
@@ -718,14 +717,14 @@ async fn r04_concurrent_distinct_session_creates_preserve_both_publications() {
     for session in [&a, &b] {
         let access = controller.acquire_session(&session.id, None).await.unwrap();
         assert!(access.database_path.is_file());
-        let store = crate::durable::SqliteConversationStore::open_existing(
+        let store = rustx_session::Session::open_existing(
             access.node.conversation_id.clone(),
             &access.database_path,
         )
         .unwrap();
         assert_eq!(
             store.load_canonical().unwrap(),
-            [] as [crate::message::types::MessageBlock; 0]
+            [] as [rustx_transcript::message::types::MessageBlock; 0]
         );
     }
 }
@@ -845,16 +844,18 @@ async fn create_and_rename_visibility_follow_catalog_rename_not_durability_barri
         Some("new")
     );
 }
-fn user(id: &str) -> crate::message::types::MessageBlock {
-    crate::message::types::MessageBlock::User(crate::message::types::UserMessageBlock {
-        id: crate::runtime::identity::MessageId::new(id),
-        content: vec![crate::message::types::UserContentBlock::Text(
-            crate::message::content::TextBlock { text: id.into() },
-        )],
-        source: crate::message::types::UserSource::Human,
-        kind: crate::message::types::InboundKind::Message,
-        timestamp: None,
-    })
+fn user(id: &str) -> rustx_transcript::message::types::MessageBlock {
+    rustx_transcript::message::types::MessageBlock::User(
+        rustx_transcript::message::types::UserMessageBlock {
+            id: crate::runtime::identity::MessageId::new(id),
+            content: vec![rustx_transcript::message::types::UserContentBlock::Text(
+                rustx_transcript::message::content::TextBlock { text: id.into() },
+            )],
+            source: rustx_transcript::message::types::UserSource::Human,
+            kind: rustx_transcript::message::types::InboundKind::Message,
+            timestamp: None,
+        },
+    )
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[allow(clippy::too_many_lines)]
@@ -872,13 +873,11 @@ async fn exact_fork_boundary_excludes_delete_and_releases_metadata_lock() {
         .unwrap()
         .session;
     let path = controller.catalog.lock().await.database_path(&a.id);
-    let store =
-        crate::durable::SqliteConversationStore::open(a.active_conversation_id.clone(), &path)
-            .unwrap();
+    let store = rustx_session::Session::open(a.active_conversation_id.clone(), &path).unwrap();
     store.append_canonical(&user("before")).unwrap();
     store.append_canonical(&user("boundary")).unwrap();
     let revision = store.load_head().unwrap().revision;
-    let gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
+    let gate = Arc::new(crate::runtime::driver::Gate::default());
     let release = gate.arm_scoped();
     *controller.copy_gate.lock().unwrap() = Some(gate.clone());
     let worker = controller.clone();
@@ -886,6 +885,7 @@ async fn exact_fork_boundary_excludes_delete_and_releases_metadata_lock() {
     let fork = tokio::spawn(async move {
         worker
             .fork_session(
+                uuid::Uuid::new_v4(),
                 &id,
                 None,
                 revision,
@@ -911,7 +911,7 @@ async fn exact_fork_boundary_excludes_delete_and_releases_metadata_lock() {
     assert_eq!(
         copied.editor_content.unwrap(),
         vec![super::super::session::uploads::UserInputBlock::Text(
-            crate::message::content::TextBlock {
+            rustx_transcript::message::content::TextBlock {
                 text: "boundary".into()
             }
         )]
@@ -921,21 +921,19 @@ async fn exact_fork_boundary_excludes_delete_and_releases_metadata_lock() {
         .lock()
         .await
         .database_path(&copied.session.id);
-    let destination = crate::durable::SqliteConversationStore::open_existing(
-        copied.session.active_conversation_id.clone(),
-        &path,
-    )
-    .unwrap();
+    let destination =
+        rustx_session::Session::open_existing(copied.session.active_conversation_id.clone(), &path)
+            .unwrap();
     let history = destination.load_canonical().unwrap();
     assert_eq!(history.len(), 1);
-    let crate::message::types::MessageBlock::User(message) = &history[0] else {
+    let rustx_transcript::message::types::MessageBlock::User(message) = &history[0] else {
         panic!("copied user")
     };
     assert_ne!(message.id.as_str(), "before");
     assert_eq!(
         message.content,
         match user("before") {
-            crate::message::types::MessageBlock::User(message) => message.content,
+            rustx_transcript::message::types::MessageBlock::User(message) => message.content,
             _ => unreachable!(),
         }
     );
@@ -951,6 +949,7 @@ async fn exact_fork_boundary_excludes_delete_and_releases_metadata_lock() {
     assert!(matches!(
         controller
             .fork_session(
+                uuid::Uuid::new_v4(),
                 &a.id,
                 None,
                 revision,
@@ -968,7 +967,7 @@ async fn exact_fork_boundary_excludes_delete_and_releases_metadata_lock() {
 async fn append_root_history(
     controller: &SessionController,
     id: &SessionId,
-    message: crate::message::types::MessageBlock,
+    message: rustx_transcript::message::types::MessageBlock,
 ) {
     let conversation = controller
         .acquire_session(id, None)
@@ -977,23 +976,25 @@ async fn append_root_history(
         .node
         .conversation_id;
     let path = controller.catalog.lock().await.database_path(id);
-    let store = crate::durable::SqliteConversationStore::open(conversation, &path).unwrap();
+    let store = rustx_session::Session::open(conversation, &path).unwrap();
     store.append_canonical(&message).unwrap();
 }
 
-fn image_only(id: &str) -> crate::message::types::MessageBlock {
-    crate::message::types::MessageBlock::User(crate::message::types::UserMessageBlock {
-        id: crate::runtime::identity::MessageId::new(id),
-        content: vec![crate::message::types::UserContentBlock::Image(
-            crate::message::content::ImageReference {
-                artifact_id: crate::runtime::identity::ArtifactId::new("artifact-1"),
-                alt: None,
-            },
-        )],
-        source: crate::message::types::UserSource::Human,
-        kind: crate::message::types::InboundKind::Message,
-        timestamp: None,
-    })
+fn image_only(id: &str) -> rustx_transcript::message::types::MessageBlock {
+    rustx_transcript::message::types::MessageBlock::User(
+        rustx_transcript::message::types::UserMessageBlock {
+            id: crate::runtime::identity::MessageId::new(id),
+            content: vec![rustx_transcript::message::types::UserContentBlock::Image(
+                rustx_transcript::message::content::ImageReference {
+                    artifact_id: crate::runtime::identity::ArtifactId::new("artifact-1"),
+                    alt: None,
+                },
+            )],
+            source: rustx_transcript::message::types::UserSource::Human,
+            kind: rustx_transcript::message::types::InboundKind::Message,
+            timestamp: None,
+        },
+    )
 }
 
 #[tokio::test]
@@ -1008,14 +1009,16 @@ async fn activity_reopen_repairs_a_committed_message_without_changing_metadata()
     let time = chrono::DateTime::parse_from_rfc3339("2100-01-01T00:00:00Z")
         .unwrap()
         .with_timezone(&chrono::Utc);
-    let crate::message::types::MessageBlock::User(mut message) = user("recovered activity") else {
+    let rustx_transcript::message::types::MessageBlock::User(mut message) =
+        user("recovered activity")
+    else {
         unreachable!()
     };
     message.timestamp = Some(time);
     append_root_history(
         &controller,
         &session.id,
-        crate::message::types::MessageBlock::User(message),
+        rustx_transcript::message::types::MessageBlock::User(message),
     )
     .await;
     assert_eq!(
@@ -1384,4 +1387,77 @@ async fn a_repair_parked_past_deletion_neither_resurrects_nor_announces() {
         recorded + 2,
         "the resumed repair adds nothing to deletion's membership invalidation"
     );
+}
+
+#[tokio::test]
+async fn numbered_fork_survives_lost_reply_and_reserves_its_title() {
+    use super::super::session::{ForkPoint, ForkSource, LineageSide};
+    use rustx_observation::content::CanonicalContentLocator;
+    use uuid::Uuid;
+
+    let root = tempfile::tempdir().unwrap();
+    let controller = SessionController::open(root.path()).unwrap();
+    let source = controller
+        .create_session(settings(root.path()))
+        .await
+        .unwrap()
+        .session;
+    controller
+        .rename_session(&source.id, "计划（9）")
+        .await
+        .unwrap();
+    let path = controller.catalog.lock().await.database_path(&source.id);
+    let store = rustx_session::Session::open(source.active_conversation_id, &path).unwrap();
+    store.append_canonical(&user("boundary")).unwrap();
+    let revision = store.load_head().unwrap().revision;
+    drop(store);
+    let request = |numbered_title| ForkSource {
+        session_id: source.id.clone(),
+        node_id: None,
+        point: ForkPoint::Message {
+            numbered_title,
+            revision,
+            boundary: CanonicalContentLocator::ByMessageId {
+                message_id: crate::runtime::identity::MessageId::new("boundary"),
+            },
+            side: LineageSide::Before,
+        },
+    };
+    let operation = Uuid::new_v4();
+    controller.fork(operation, request(true)).await.unwrap();
+    drop(controller);
+
+    let controller = SessionController::open(root.path()).unwrap();
+    let receipt = controller
+        .fork_receipt(operation, &source.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .session;
+    assert_eq!(receipt.name.as_deref(), Some("计划（10）"));
+    assert_eq!(
+        controller
+            .fork(operation, request(true))
+            .await
+            .unwrap()
+            .session
+            .id,
+        receipt.id
+    );
+    assert!(matches!(
+        controller.fork(operation, request(false)).await,
+        Err(SessionError::Store(
+            rustx_session::StoreError::CorrelationConflict { .. }
+        ))
+    ));
+    let second = controller
+        .fork(Uuid::new_v4(), request(true))
+        .await
+        .unwrap();
+    assert_eq!(second.session.name.as_deref(), Some("计划（11）"));
+    let plain = controller
+        .fork(Uuid::new_v4(), request(false))
+        .await
+        .unwrap();
+    assert_eq!(plain.session.name.as_deref(), Some("计划（9）"));
 }

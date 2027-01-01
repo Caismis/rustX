@@ -1,13 +1,13 @@
 use std::sync::Weak;
 
-use crate::runtime::conversation_runtime::ConversationRuntime;
+use crate::runtime::driver::SessionDriver;
 
 use super::session::{SessionCatalog, SessionId};
 
 pub(crate) fn arm_display_projection(
     catalog: Weak<tokio::sync::Mutex<SessionCatalog>>,
     session_id: SessionId,
-    runtime: &ConversationRuntime,
+    runtime: &SessionDriver,
 ) {
     let mut observations = match runtime.session_observation_metadata() {
         Ok(observations) => observations,

@@ -1,6 +1,6 @@
 import { useRef, useCallback, useMemo, useState } from 'react';
 import { useReadSnapshot } from '../useReadSnapshot';
-import type { ViewSources, TraceFieldSource } from '../../../../protocol/app-server/v108';
+import type { ViewSources, TraceFieldSource } from '../../../../protocol/app-server/v109';
 import { traceFieldKey } from '../../../../protocol/app-server/trace-identity';
 import { PagedOriginal } from '../../client/content-text';
 import { readTraceValue } from '../../client/trace-content';

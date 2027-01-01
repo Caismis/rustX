@@ -1,10 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import type { RuntimeClientCheckpoint } from '../../protocol/app-server/v108';
+import type { ViewCheckpoint } from '../../protocol/app-server/v109';
 import { checkpoint, Server, snapshot } from './fixture';
 
 const servers: Server[] = [];
 afterEach(() => { for (const server of servers) server.client.disconnect(); vi.useRealTimers(); });
-function withSource(value: RuntimeClientCheckpoint): RuntimeClientCheckpoint {
+function withSource(value: ViewCheckpoint): ViewCheckpoint {
   value.read_cut.source_cut = {
     read: { conversation_id: value.snapshot.conversation_id, through: value.read_cut.through, journal: value.read_cut.through,
       transcript: '0', mutation_revision: '0', ledger_through: '0', surface_revision: '0',
@@ -13,7 +13,7 @@ function withSource(value: RuntimeClientCheckpoint): RuntimeClientCheckpoint {
   };
   return value;
 }
-const corruptions: [string, (value: RuntimeClientCheckpoint) => void][] = [
+const corruptions: [string, (value: ViewCheckpoint) => void][] = [
   ['snapshot CID', value => { value.snapshot.conversation_id = 'foreign'; }],
   ['cut CID', value => { value.read_cut.conversation_id = 'foreign'; }],
   ['Child activation', value => { value.read_cut.activation_id = 'child-activation'; }],

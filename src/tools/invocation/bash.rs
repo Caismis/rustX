@@ -1,20 +1,21 @@
 use std::sync::Arc;
 
-use super::{ForegroundHandoff, terminal};
 use crate::capabilities::AttemptCapabilityLease;
-use crate::runtime::cancellation::ExecutionCancellation;
-use crate::runtime::types::CancellationReason;
 use crate::tools::background::{
     BackgroundDispatchError, BackgroundDispatchOutcome, ConversationBackgroundRegistry,
 };
 use crate::tools::environment::ToolEnvironment;
-use crate::tools::executor::{
-    PreparedInvocation, ToolExecutionContext, ToolExecutionHandle, ToolExecutor,
-};
 use crate::tools::mcp::McpRuntimeLeaseSet;
-use crate::tools::types::{
+use rustx_host::tools::{ForegroundHandoff, terminal};
+use rustx_transcript::runtime::cancellation::ExecutionCancellation;
+use rustx_transcript::runtime::types::CancellationReason;
+use rustx_transcript::tools::types::{
     TerminalPolicy, ToolCancellationPhase, ToolExecutionResult, ToolExecutionStatus,
     ToolInvocation, ToolInvocationId, ToolInvocationMode, ToolOrigin,
+};
+use {
+    crate::tools::executor::{PreparedInvocation, ToolExecutionContext, ToolExecutor},
+    rustx_host::tools::ToolExecutionHandle,
 };
 
 pub(crate) fn is_native_bash(prepared: &PreparedInvocation) -> bool {
@@ -117,8 +118,8 @@ pub(crate) struct AgentBash<'a> {
 }
 
 impl ToolExecutor for AgentBash<'_> {
-    fn progress_capability(&self) -> crate::tools::deadline::ToolProgressCapability {
-        crate::tools::deadline::ToolProgressCapability::None
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::None
     }
 
     fn start<'a>(
@@ -160,12 +161,12 @@ impl ToolExecutor for AgentBash<'_> {
             };
             if let Some(output) = output
                 && let ToolExecutionStatus::Failed { .. } = result.status
-                && let [crate::tools::types::ToolResultContent::Json { value }] =
+                && let [rustx_transcript::tools::types::ToolResultContent::Json { value }] =
                     result.content.as_slice()
             {
                 output.publish(
                     None,
-                    super::ProgrammaticResultContent::Complete {
+                    rustx_transcript::tools::invocation::ProgrammaticResultContent::Complete {
                         structured_content: Some(value.clone()),
                         content: Vec::new(),
                     },
@@ -276,7 +277,7 @@ pub(crate) fn command_budget(invocation: &ToolInvocation) -> std::time::Duration
             .expect("validated Bash timeout_seconds")
             .duration()
     });
-    crate::tools::limits::bash_foreground_budget(timeout)
+    rustx_transcript::tools::limits::bash_foreground_budget(timeout)
 }
 
 impl<'a> AgentBash<'a> {

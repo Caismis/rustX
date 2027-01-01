@@ -128,7 +128,7 @@ async fn run_configuration_command(command: super::cli::Command) -> i32 {
                 let selected = if name == "main" {
                     launch.inspection.main.as_ref()
                 } else {
-                    crate::runtime::subagent::SubagentName::parse(&name)
+                    rustx_events::runtime::subagent::SubagentName::parse(&name)
                         .ok()
                         .and_then(|name| launch.inspection.agents.get(&name))
                 };
@@ -169,7 +169,8 @@ async fn run_configuration_command(command: super::cli::Command) -> i32 {
                 {
                     return 1;
                 }
-                let cancellation = crate::runtime::CancellationSignal::new();
+                let cancellation =
+                    rustx_transcript::runtime::cancellation::CancellationSignal::new();
                 let execution = super::probes::execute(&launch, &plan, cancellation.clone());
                 tokio::pin!(execution);
                 let results = tokio::select! {

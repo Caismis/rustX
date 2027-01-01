@@ -10,7 +10,7 @@
 //! `tools/call` is an HTTP request whose POST future and whose response body
 //! stream are live local objects for as long as the server keeps them open.
 //!
-//! Issue #204 requires that [`crate::tools::executor::ToolSettlement::Unconfirmed`]
+//! Issue #204 requires that [`rustx_host::tools::ToolSettlement::Unconfirmed`]
 //! mean *all rustX-owned local execution and cleanup of the invocation is
 //! settled; only the remote effect is uncertain*. Satisfying that over HTTP
 //! requires rustX to own, terminate, and **prove the release of** that local
@@ -2060,7 +2060,7 @@ mod tests {
                 endpoint,
                 headers: BTreeMap::new(),
             },
-            policy: crate::tools::types::ToolInvocationPolicy::default(),
+            policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
             selection: None,
             resources: true,

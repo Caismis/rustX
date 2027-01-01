@@ -2,16 +2,15 @@ use std::sync::Arc;
 
 use super::Route;
 use crate::app_server::host::AppServerHost;
-use crate::app_server::protocol::{ErrorData, Method, MethodResult, RpcError, UserInputBlock};
+use crate::app_server::protocol::{ErrorData, Method, MethodResult, RpcError};
 use crate::app_server::rpc_error::{
-    client_error, domain, model_selection_error, session_error, source_read_error,
+    client_error, domain, model_selection_error, source_read_error,
 };
-use crate::local_runtime::session_controller::SessionController;
-use crate::runtime_client::types::{RuntimeClientError, RuntimeClientResult};
+use crate::session_view::types::ViewError;
 
 async fn artifact_read(
     host: &AppServerHost,
-    authority: Arc<crate::runtime_client::host::ClientInner>,
+    authority: Arc<crate::session_view::host::ClientInner>,
     agent: Option<crate::runtime::identity::AgentId>,
     id: crate::runtime::ArtifactId,
     continuation: Option<crate::app_server::protocol::ArtifactContinuation>,
@@ -69,9 +68,8 @@ async fn artifact_read(
 pub(super) async fn dispatch_runtime(
     method: Method,
     route: Arc<Route>,
-    authority: Arc<crate::runtime_client::host::ClientInner>,
+    authority: Arc<crate::session_view::host::ClientInner>,
     changed: Arc<tokio::sync::Notify>,
-    sessions: SessionController,
     manager: crate::local_runtime::session_runtime_manager::SessionRuntimeManager,
     configuration: Option<
         crate::local_runtime::session_runtime_manager::ConfigurationObservationSource,
@@ -232,15 +230,22 @@ pub(super) async fn dispatch_runtime(
             Ok(MethodResult::ModelSet { settings_revision })
         }
         Method::Capability { target: _ } => read_domain(authority, "capabilities".into()).await,
-        Method::Projections { after, limit, .. } => {
-            native_result(authority.projection_page(after, limit))
-        }
+        Method::Projections { after, limit, .. } => authority
+            .projection_page(after, limit)
+            .map(|page| MethodResult::Projections { page })
+            .map_err(client_error),
         Method::Trace {
             target: _,
             records,
             before,
             limit,
-        } => native_result(authority.trace_page(before, limit, records)),
+        } => authority
+            .trace_page(before, limit, records)
+            .map(|value| MethodResult::Trace {
+                page: value.page,
+                refreshed: value.refreshed,
+            })
+            .map_err(client_error),
         Method::TraceLive {
             request_id,
             tool,
@@ -254,35 +259,51 @@ pub(super) async fn dispatch_runtime(
         Method::TraceDetail {
             target: _,
             record_id,
-        } => native_result(authority.trace_detail(record_id)),
-        Method::TraceLocateWorkflow { run_id, .. } => {
-            native_result(authority.trace_locate_workflow(run_id).await)
-        }
+        } => authority
+            .trace_detail(record_id)
+            .map(|page| MethodResult::DomainPage { page })
+            .map_err(client_error),
+        Method::TraceLocateWorkflow { run_id, .. } => authority
+            .trace_locate_workflow(run_id)
+            .await
+            .map(|location| MethodResult::TraceWorkflowLocation { location })
+            .map_err(client_error),
         Method::AgentTraceLocateWorkflow {
             agent_id, run_id, ..
-        } => native_result(
-            authority
-                .agent_trace_locate_workflow(&agent_id, run_id)
-                .await,
-        ),
-        Method::TraceLocateTool { locator, .. } => {
-            native_result(authority.trace_locate_tool(locator).await)
-        }
+        } => authority
+            .agent_trace_locate_workflow(&agent_id, run_id)
+            .await
+            .map(|location| MethodResult::TraceWorkflowLocation { location })
+            .map_err(client_error),
+        Method::TraceLocateTool { locator, .. } => authority
+            .trace_locate_tool(locator)
+            .await
+            .map(|location| MethodResult::TraceToolLocation { location })
+            .map_err(client_error),
         Method::Goal {
-            control: crate::goal::GoalControl::Show,
+            control: rustx_events::goal_lifecycle::GoalControl::Show,
             ..
         } => read_domain(authority, "goal".into()).await,
         Method::Goal { target: _, control } => match authority.goal_control(control) {
-            Err(RuntimeClientError::InvalidRequest { message }) => {
+            Err(ViewError::InvalidRequest { message }) => {
                 Err(super::super::rpc_error::goal_refusal(&message))
             }
-            result => native_result(result),
+            result => result
+                .map(|view| MethodResult::GoalMutation {
+                    reference: view.current.map(|goal| goal.reference),
+                })
+                .map_err(client_error),
         },
-        Method::SupervisedJobs { offset, .. } => native_result(
+        Method::SupervisedJobs { offset, .. } => {
             tokio::task::spawn_blocking(move || authority.supervised_jobs(offset))
                 .await
-                .map_err(|_| domain(ErrorData::OperationFailed))?,
-        ),
+                .map_err(|_| domain(ErrorData::OperationFailed))?
+                .map(|value| MethodResult::SupervisedJobs {
+                    jobs: value.jobs,
+                    next_offset: value.next_offset,
+                })
+                .map_err(client_error)
+        }
         Method::JobStatus { job_id, .. } => {
             read_domain(authority, format!("jobs.{}", job_id.as_str())).await
         }
@@ -290,12 +311,17 @@ pub(super) async fn dispatch_runtime(
             active_only,
             cursor,
             ..
-        } => native_result(
+        } => {
             tokio::task::spawn_blocking(move || authority.job_list(active_only, cursor.as_deref()))
                 .await
-                .map_err(|_| domain(ErrorData::OperationFailed))?,
-        ),
-        Method::JobCancel { job_id, .. } => native_result(authority.job_cancel_intent(&job_id)),
+                .map_err(|_| domain(ErrorData::OperationFailed))?
+                .map(|page| MethodResult::JobPage { page })
+                .map_err(client_error)
+        }
+        Method::JobCancel { job_id, .. } => authority
+            .job_cancel_intent(&job_id)
+            .map(|job_id| MethodResult::JobCancellationAccepted { job_id })
+            .map_err(client_error),
         Method::AgentObserve {
             agent_id, after, ..
         } => {
@@ -306,7 +332,7 @@ pub(super) async fn dispatch_runtime(
                 tokio::select! {
                     biased;
                     () = cancel.cancelled() => Err(domain(ErrorData::ObservationCancelled)),
-                    result = read => native_result(result),
+                    result = read => result.map(|observation| MethodResult::AgentObserve { observation }).map_err(client_error),
                 }
             }
         }
@@ -314,12 +340,18 @@ pub(super) async fn dispatch_runtime(
             agent_id,
             activation_id,
             ..
-        } => native_result(authority.agent_answer(&agent_id, &activation_id).await),
-        Method::AgentStatus { agent_id, .. } => native_result(
+        } => authority
+            .agent_answer(&agent_id, &activation_id)
+            .await
+            .map(|receipt| MethodResult::AgentAnswer { receipt })
+            .map_err(client_error),
+        Method::AgentStatus { agent_id, .. } => {
             tokio::task::spawn_blocking(move || authority.agent_status(&agent_id))
                 .await
-                .map_err(|_| domain(ErrorData::OperationFailed))?,
-        ),
+                .map_err(|_| domain(ErrorData::OperationFailed))?
+                .map(|page| MethodResult::DomainPage { page })
+                .map_err(client_error)
+        }
         Method::AgentList { .. } => read_domain(authority, "agents".into()).await,
         Method::AgentSendMessage {
             target,
@@ -336,48 +368,71 @@ pub(super) async fn dispatch_runtime(
             let references = uploads
                 .into_iter()
                 .filter_map(|block| match block {
-                    crate::message::types::UserContentBlock::UploadedFile(file) => Some(file),
+                    rustx_transcript::message::types::UserContentBlock::UploadedFile(file) => {
+                        Some(file)
+                    }
                     _ => None,
                 })
                 .collect();
-            native_result(
-                authority
-                    .agent_send_message(&agent_id, message, references)
-                    .await,
-            )
+            authority
+                .agent_send_message(&agent_id, message, references)
+                .await
+                .map(|value| MethodResult::AgentMessage {
+                    agent_id: value.agent_id,
+                    activation_id: value.activation_id,
+                    resumed: value.resumed,
+                })
+                .map_err(client_error)
         }
-        Method::AgentInterrupt { agent_id, .. } => {
-            native_result(authority.agent_interrupt_intent(&agent_id))
-        }
-        Method::AgentStatistics { agent_id, .. } => {
-            native_result(authority.agent_statistics(&agent_id).await)
-        }
+        Method::AgentInterrupt { agent_id, .. } => authority
+            .agent_interrupt_intent(&agent_id)
+            .map(|activation_id| MethodResult::AgentInterruptionAccepted {
+                agent_id,
+                activation_id,
+            })
+            .map_err(client_error),
+        Method::AgentStatistics { agent_id, .. } => authority
+            .agent_statistics(&agent_id)
+            .await
+            .map(|metrics| MethodResult::AgentStatistics { metrics })
+            .map_err(client_error),
         Method::AgentTrace {
             agent_id,
             before,
             limit,
             records,
             ..
-        } => native_result(
-            authority
-                .agent_trace(&agent_id, before, limit, records)
-                .await,
-        ),
+        } => authority
+            .agent_trace(&agent_id, before, limit, records)
+            .await
+            .map(|value| MethodResult::Trace {
+                page: value.page,
+                refreshed: value.refreshed,
+            })
+            .map_err(client_error),
         Method::AgentTraceDetail {
             agent_id,
             record_id,
             ..
-        } => native_result(authority.agent_trace_detail(&agent_id, record_id).await),
+        } => authority
+            .agent_trace_detail(&agent_id, record_id)
+            .await
+            .map(|page| MethodResult::DomainPage { page })
+            .map_err(client_error),
         Method::AgentTraceLocateTool {
             agent_id, locator, ..
-        } => native_result(authority.agent_trace_locate_tool(&agent_id, locator).await),
+        } => authority
+            .agent_trace_locate_tool(&agent_id, locator)
+            .await
+            .map(|location| MethodResult::TraceToolLocation { location })
+            .map_err(client_error),
         Method::AgentTranscript {
             agent_id,
             at,
             limit,
             ..
         } => match authority.agent_transcript_window(&agent_id, &at, limit) {
-            Err(RuntimeClientError::RuntimeFailure { .. }) => {
+            Err(ViewError::RuntimeFailure { .. }) => {
                 Err(domain(ErrorData::AgentHistoryUnavailable { agent_id }))
             }
             result => result
@@ -390,7 +445,7 @@ pub(super) async fn dispatch_runtime(
             limit,
             ..
         } => match authority.agent_turns(&agent_id, offset, limit) {
-            Err(RuntimeClientError::RuntimeFailure { .. }) => {
+            Err(ViewError::RuntimeFailure { .. }) => {
                 Err(domain(ErrorData::AgentHistoryUnavailable { agent_id }))
             }
             result => result
@@ -424,11 +479,18 @@ pub(super) async fn dispatch_runtime(
             offset,
             max_bytes,
             ..
-        } => native_result(
-            authority
-                .interaction_value_read_async(&interaction, &path, (offset, max_bytes))
-                .await,
-        ),
+        } => authority
+            .interaction_value_read_async(&interaction, &path, (offset, max_bytes))
+            .await
+            .map(|value| MethodResult::InteractionValueChunk {
+                interaction: value.interaction,
+                path: value.path,
+                offset: value.offset,
+                bytes_base64: value.bytes_base64,
+                readable_end: value.readable_end,
+                next_offset: value.next_offset,
+            })
+            .map_err(client_error),
         Method::ConversationCheckpointValueRead {
             target: _,
             agent_id,
@@ -583,7 +645,7 @@ pub(super) async fn dispatch_runtime(
             trace_records,
         } => {
             let checkpoint = tokio::task::spawn_blocking(move || {
-                authority.checkpoint_with_trace(&trace_records)
+                authority.attachment_checkpoint(route.attachment.attachment_id(), &trace_records)
             })
             .await
             .map_err(|_| domain(ErrorData::OperationFailed))?
@@ -615,136 +677,18 @@ pub(super) async fn dispatch_runtime(
                 journal_through: (journal_through != 0).then_some(journal_through),
             })
         }
-        method @ (Method::TurnStart { .. }
-        | Method::TurnSteer { .. }
-        | Method::InboundQueue { .. }) => {
-            let (target, content, expected, queued, input_id) = match method {
-                Method::TurnStart {
-                    target,
-                    content,
-                    input_id,
-                } => (target, content, None, false, input_id),
-                Method::TurnSteer {
-                    target,
-                    content,
-                    expected_turn_id,
-                    input_id,
-                } => (target, content, Some(expected_turn_id), false, input_id),
-                Method::InboundQueue {
-                    target,
-                    content,
-                    input_id,
-                } => (target, content, None, true, input_id),
-                _ => unreachable!("input methods"),
-            };
-            let receipts: Vec<_> = content
-                .iter()
-                .filter_map(|block| match block {
-                    UserInputBlock::Upload(receipt) => Some(receipt.clone()),
-                    UserInputBlock::Text(_) => None,
-                })
-                .collect();
-            let mut uploads = sessions
-                .uploaded_content(&target.session_id, &receipts)
-                .await
-                .map_err(session_error)?
-                .into_iter();
-            let mut canonical = Vec::with_capacity(content.len());
-            for block in content {
-                match block {
-                    UserInputBlock::Text(text) => {
-                        canonical.push(crate::message::types::UserContentBlock::Text(text));
-                    }
-                    UserInputBlock::Upload(_) => {
-                        canonical.push(uploads.next().expect("validated receipt collection"));
-                    }
-                }
-            }
-            let owner = route
-                .attachment
-                .with_control_authority(|owner| Ok(owner.clone()))
-                .map_err(client_error)?;
-            let vetted = owner
-                .vet_turn(&canonical, expected.as_ref(), &input_id, queued)
-                .await
-                .map_err(client_error)?;
-            if queued {
-                let result = route
-                    .attachment
-                    .with_control_authority(|owner| owner.queue_inbound(canonical, &input_id));
-                if result.is_err() {
-                    owner
-                        .discard_vetted_input(vetted.as_ref())
-                        .map_err(client_error)?;
-                }
-                return native_result(result);
-            }
-            let admission = route.attachment.with_control_authority(|owner| {
-                owner.admit_turn(canonical, expected.as_ref(), &input_id, vetted.as_ref())
-            });
-            if admission.is_err() {
-                owner
-                    .discard_vetted_input(vetted.as_ref())
-                    .map_err(client_error)?;
-            }
-            let admission = admission.map_err(client_error)?;
-            let turn_id =
-                tokio::time::timeout(std::time::Duration::from_secs(30), admission.attempt)
-                    .await
-                    .map_err(|_| domain(ErrorData::OutcomeUnknown))?
-                    .map_err(|_| domain(ErrorData::OutcomeUnknown))?;
-            Ok(MethodResult::TurnInputAccepted {
-                turn_id,
-                disposition: if admission.started {
-                    crate::app_server::protocol::TurnInputDisposition::Started
-                } else {
-                    crate::app_server::protocol::TurnInputDisposition::Steered
-                },
-                message_id: admission.accepted.message_id,
-                inbound_sequence: admission.accepted.inbound_sequence,
-            })
-        }
-        Method::InboundSubmissionLookup { input_id, .. } => Ok(MethodResult::InboundSubmission {
-            acceptance: authority.lookup_input(&input_id).map_err(client_error)?,
-            gate: authority
-                .hook_input_lookup(&input_id)
-                .map_err(client_error)?,
-        }),
         Method::InboundEdit {
             edit_id,
             expected,
             text,
             ..
-        } => {
-            let correlation =
-                crate::durable::hooks::edit_correlation(&edit_id).ok_or_else(|| {
-                    client_error(RuntimeClientError::InvalidRequest {
-                        message: "invalid queued edit ID".into(),
-                    })
-                })?;
-            let owner = route
+        } => Ok(MethodResult::InboundMutation {
+            outcome: route
                 .attachment
-                .with_control_authority(|owner| Ok(owner.clone()))
-                .map_err(client_error)?;
-            let vetted = owner
-                .vet_edit(&expected, &text, correlation.clone())
+                .edit_queued_input(&edit_id, &expected, &text)
                 .await
-                .map_err(client_error)?;
-            let result = route
-                .attachment
-                .with_control_authority(|owner| owner.edit_pending(&expected, &text, &correlation));
-            if !matches!(
-                result,
-                Ok(crate::durable::PendingMutationOutcome::Applied { .. })
-            ) {
-                owner
-                    .discard_vetted_input(vetted.as_ref())
-                    .map_err(client_error)?;
-            }
-            Ok(MethodResult::InboundMutation {
-                outcome: result.map_err(client_error)?,
-            })
-        }
+                .map_err(client_error)?,
+        }),
         Method::InboundRemove {
             target: _,
             expected,
@@ -760,147 +704,36 @@ pub(super) async fn dispatch_runtime(
                 .steer_queued(&expected_turn_id, &scope)
                 .map_err(client_error)?,
         }),
-        Method::TurnCancel { turn_id, .. } => native_result(
-            route
-                .attachment
-                .with_control_authority(|owner| owner.interrupt_turn(&turn_id)),
-        ),
+        Method::TurnCancel { turn_id, .. } => route
+            .attachment
+            .with_control_authority(|owner| owner.interrupt_turn(&turn_id))
+            .map(|attempt_id| MethodResult::CancellationAccepted { attempt_id })
+            .map_err(client_error),
         _ => Err(domain(ErrorData::OperationFailed)),
     }
 }
 
 async fn read_domain(
-    authority: Arc<crate::runtime_client::host::ClientInner>,
+    authority: Arc<crate::session_view::host::ClientInner>,
     collection: String,
 ) -> Result<MethodResult, RpcError> {
-    native_result(
-        tokio::task::spawn_blocking(move || authority.domain_page(&collection, 0, 32))
-            .await
-            .map_err(|_| {
-                domain(ErrorData::ObservationUnavailable {
-                    diagnostic: "domain materialization interrupted".into(),
-                })
-            })?,
-    )
-}
-
-#[allow(
-    clippy::too_many_lines,
-    reason = "Keep the single native-result carrier mapping together"
-)]
-pub(super) fn native_result(
-    result: Result<RuntimeClientResult, RuntimeClientError>,
-) -> Result<MethodResult, RpcError> {
-    Ok(match result.map_err(client_error)? {
-        RuntimeClientResult::DomainPage { page } => MethodResult::DomainPage { page },
-        RuntimeClientResult::CheckpointValueChunk { chunk } => {
-            MethodResult::CheckpointValueChunk { chunk }
-        }
-        RuntimeClientResult::InteractionValueChunk {
-            interaction,
-            path,
-            offset,
-            bytes_base64,
-            readable_end,
-            next_offset,
-        } => MethodResult::InteractionValueChunk {
-            interaction,
-            path,
-            offset,
-            bytes_base64,
-            readable_end,
-            next_offset,
-        },
-        RuntimeClientResult::InteractionFields { .. } => {
-            return Err(domain(ErrorData::OperationFailed));
-        }
-        RuntimeClientResult::ContextCompacted { compaction } => {
-            MethodResult::ContextCompacted { compaction }
-        }
-        RuntimeClientResult::ContextCompactionSkipped => MethodResult::ContextCompactionSkipped,
-        RuntimeClientResult::ProjectionPage { page } => MethodResult::Projections { page },
-        RuntimeClientResult::TracePage { page, refreshed } => {
-            MethodResult::Trace { page, refreshed }
-        }
-        RuntimeClientResult::TraceWorkflowLocation { location } => {
-            MethodResult::TraceWorkflowLocation { location }
-        }
-        RuntimeClientResult::TraceToolLocation { location } => {
-            MethodResult::TraceToolLocation { location }
-        }
-        RuntimeClientResult::TranscriptPage { .. } => {
-            unreachable!("App Server transcript reads use cut-bound windows")
-        }
-        RuntimeClientResult::TranscriptWindow { window } => {
-            MethodResult::TranscriptWindow { window: *window }
-        }
-        RuntimeClientResult::ConversationTurns { page } => MethodResult::ConversationTurns { page },
-        RuntimeClientResult::GoalMutation { reference } => MethodResult::GoalMutation { reference },
-        RuntimeClientResult::SupervisedJobs { jobs, next_offset } => {
-            MethodResult::SupervisedJobs { jobs, next_offset }
-        }
-        RuntimeClientResult::JobOutput { result } => MethodResult::JobOutput { result },
-        RuntimeClientResult::JobKill { result } => MethodResult::JobKill { result },
-        RuntimeClientResult::JobPage { page } => MethodResult::JobPage { page },
-        RuntimeClientResult::JobCancellationAccepted { job_id } => {
-            MethodResult::JobCancellationAccepted { job_id }
-        }
-        RuntimeClientResult::AgentInterruptionAccepted {
-            agent_id,
-            activation_id,
-        } => MethodResult::AgentInterruptionAccepted {
-            agent_id,
-            activation_id,
-        },
-        RuntimeClientResult::JobOutcome { job_id, state } => {
-            MethodResult::JobOutcome { job_id, state }
-        }
-        RuntimeClientResult::AgentObserve { observation } => {
-            MethodResult::AgentObserve { observation }
-        }
-        RuntimeClientResult::AgentAnswer { receipt } => MethodResult::AgentAnswer { receipt },
-        RuntimeClientResult::AgentStatistics { metrics } => {
-            MethodResult::AgentStatistics { metrics }
-        }
-        RuntimeClientResult::AgentMessage { accepted } => MethodResult::AgentMessage {
-            agent_id: accepted.agent_id,
-            activation_id: accepted.activation_id,
-            resumed: accepted.resumed,
-        },
-        RuntimeClientResult::AgentWait {
-            agent_id,
-            activation_id,
-            outcome,
-        } => MethodResult::AgentWait {
-            agent_id,
-            activation_id,
-            outcome,
-        },
-
-        RuntimeClientResult::InboundAccepted {
-            message_id,
-            inbound_sequence,
-        } => MethodResult::InboundAccepted {
-            message_id,
-            inbound_sequence,
-        },
-        RuntimeClientResult::AttemptCancellationAccepted { attempt_id } => {
-            MethodResult::CancellationAccepted { attempt_id }
-        }
-        RuntimeClientResult::InteractionResponseAccepted { interaction } => {
-            MethodResult::InteractionSettled { interaction }
-        }
-
-        _ => return Err(domain(ErrorData::OperationFailed)),
-    })
+    tokio::task::spawn_blocking(move || authority.domain_page(&collection, 0, 32))
+        .await
+        .map_err(|_| {
+            domain(ErrorData::ObservationUnavailable {
+                diagnostic: "domain materialization interrupted".into(),
+            })
+        })?
+        .map(|page| MethodResult::DomainPage { page })
+        .map_err(client_error)
 }
 
 async fn resolve_runtime_run_snapshot(
-    authority: &Arc<crate::runtime_client::host::ClientInner>,
+    authority: &Arc<crate::session_view::host::ClientInner>,
     workflow_documents: &Arc<crate::app_server::workflow_documents::WorkflowDocuments>,
     agent_id: Option<crate::runtime::identity::AgentId>,
     cut: Option<crate::observation::cut::ViewSources>,
-    run_id: crate::runtime::workflow::WorkflowRunId,
+    run_id: rustx_transcript::runtime::workflow::WorkflowRunId,
 ) -> Result<
     Option<(
         crate::runtime::workflow::WorkflowRunSnapshotHeader,
@@ -962,12 +795,11 @@ mod tests {
         let job_id = crate::runtime::identity::ToolExecutionId::new(
             "exec_0199c989-03a0-7000-8000-000000000001",
         );
-        let error = super::native_result(Err(
-            crate::runtime_client::types::RuntimeClientError::JobPublicationAbandoned {
+        let error = super::client_error(
+            crate::session_view::types::ViewError::JobPublicationAbandoned {
                 job_id: job_id.clone(),
             },
-        ))
-        .unwrap_err();
+        );
         assert_eq!(
             error.data,
             Some(super::ErrorData::JobPublicationAbandoned {
@@ -979,10 +811,9 @@ mod tests {
 
     #[test]
     fn supervised_job_refusals_preserve_the_requested_job() {
-        use crate::runtime_client::types::RuntimeClientError;
+        use crate::session_view::types::ViewError;
         let job_id = crate::runtime::identity::JobId::FIRST;
-        let unknown =
-            super::native_result(Err(RuntimeClientError::UnknownJob { job_id })).unwrap_err();
+        let unknown = super::client_error(ViewError::UnknownJob { job_id });
         assert_eq!(
             unknown.data,
             Some(super::ErrorData::UnknownJob {
@@ -990,21 +821,17 @@ mod tests {
             })
         );
         let abandoned =
-            super::native_result(Err(RuntimeClientError::SupervisedJobPublicationAbandoned {
-                job_id,
-            }))
-            .unwrap_err();
+            super::client_error(ViewError::SupervisedJobPublicationAbandoned { job_id });
         assert_eq!(
             abandoned.data,
             Some(super::ErrorData::JobPublicationAbandoned {
                 job_id: "1000".into()
             })
         );
-        let unconfirmed = super::native_result(Err(RuntimeClientError::JobSettlementUnconfirmed {
+        let unconfirmed = super::client_error(ViewError::JobSettlementUnconfirmed {
             job_id,
             message: "containment unconfirmed".into(),
-        }))
-        .unwrap_err();
+        });
         assert_eq!(
             unconfirmed.data,
             Some(super::ErrorData::JobSettlementUnconfirmed { job_id })
@@ -1016,7 +843,7 @@ mod tests {
     fn job_listing_preserves_bounded_page_metadata_on_the_wire() {
         use crate::app_server::protocol::{JsonRpcVersion, RequestId, Response, Success};
         for cursor in [Some("opaque".to_string()), None] {
-            let page = crate::runtime_client::snapshot::RuntimeClientJobPage {
+            let page = crate::session_view::snapshot::ViewJobPage {
                 jobs: Vec::new(),
                 matched: 9_007_199_254_740_993,
                 returned: 0,
@@ -1024,10 +851,7 @@ mod tests {
                 truncated: cursor.is_some(),
                 next_cursor: cursor.clone(),
             };
-            let result = super::native_result(Ok(
-                crate::runtime_client::types::RuntimeClientResult::JobPage { page },
-            ))
-            .unwrap();
+            let result = super::MethodResult::JobPage { page };
             let response = Response::Success(Box::new(Success {
                 jsonrpc: JsonRpcVersion::V2,
                 id: RequestId::String("jobs".into()),

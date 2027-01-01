@@ -26,7 +26,7 @@
 //!   subscribed to the request's progress token. Remote liveness evidence
 //!   therefore appears exactly when the parent asked for it, with no
 //!   subscription race — the parent observes each pulse through the ordinary
-//!   [`crate::tools::executor::ProgressReporter`].
+//!   [`rustx_host::tools::ProgressReporter`].
 //!
 //! **This is a test fixture, not an MCP server implementation, and must not
 //! grow into one.**

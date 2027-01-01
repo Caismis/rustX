@@ -1,24 +1,26 @@
 //! Broadcast Host Tools over real `WebSockets`, catalog, adapter, HTTP and parser.
 use crate::{common::provider_emulator::ProviderEmulator, launch_fixture::LaunchFixture};
 use base64::Engine as _;
+use rustx::app_server::host::AppServerHost;
 use rustx::app_server::host_upload::{HostUploadRefusal, MAX_CHUNK_BYTES, canonical_digest};
-use rustx::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES;
-use rustx::tools::types::ManagedOutputContinuation;
-use rustx::{
-    app_server::{host::AppServerHost, protocol::*, transport::websocket},
-    credentials::CredentialSnapshot,
-    durable::{CanonicalStore, SqliteConversationStore},
-    local_runtime::{
-        HostEnvironment, StartupSession,
-        app_server_policy::AppServerPolicy,
-        composition::LocalRuntimeDependencies,
-        session::SessionPersistentState,
-        session_controller::SessionController,
-        session_runtime_manager::{RuntimeResidencyPolicy, SessionRuntimeManager},
-    },
-    message::{content::TextBlock, types::MessageBlock},
-    tools::{ToolExecutionStatus, host::HostToolDefinition},
+use rustx::app_server::protocol::*;
+use rustx::app_server::transport::websocket;
+use rustx::credentials::CredentialSnapshot;
+use rustx::local_runtime::app_server_policy::AppServerPolicy;
+use rustx::local_runtime::composition::LocalRuntimeDependencies;
+use rustx::local_runtime::session::SessionPersistentState;
+use rustx::local_runtime::session_controller::SessionController;
+use rustx::local_runtime::session_runtime_manager::{
+    RuntimeResidencyPolicy, SessionRuntimeManager,
 };
+use rustx::local_runtime::{HostEnvironment, StartupSession};
+use rustx::tools::host::HostToolDefinition;
+use rustx_session::Session;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::MessageBlock;
+use rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES;
+use rustx_transcript::tools::types::ManagedOutputContinuation;
+use rustx_transcript::tools::types::ToolExecutionStatus;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
@@ -349,22 +351,18 @@ async fn verify_native_continuation(
     locator: &std::path::Path,
 ) {
     use crate::common::NoopProgress;
-    use rustx::{
-        runtime::{
-            cancellation::{CancellationSignal, ExecutionCancellation},
-            identity::{ConversationId, ToolCallId, ToolId},
-            types::CancellationReason,
-        },
-        tools::{
-            NativeToolPolicies,
-            executor::{ToolExecutionContext, ToolRegistry},
-            native::{NativeToolResources, register_native_tools},
-            runtime::{ConversationRuntimeConfig, ConversationToolRuntime},
-            types::{ToolInvocation, ToolInvocationId, ToolInvocationMode},
-        },
+    use {
+        rustx::runtime::identity::{ConversationId, ToolCallId, ToolId},
+        rustx::tools::NativeToolPolicies,
+        rustx::tools::executor::{ToolExecutionContext, ToolRegistry},
+        rustx::tools::native::{NativeToolResources, register_native_tools},
+        rustx::tools::runtime::{ConversationToolRuntime, ToolRuntimeConfig},
+        rustx_transcript::runtime::cancellation::{CancellationSignal, ExecutionCancellation},
+        rustx_transcript::runtime::types::CancellationReason,
+        rustx_transcript::tools::types::{ToolInvocation, ToolInvocationId, ToolInvocationMode},
     };
 
-    let mut config = ConversationRuntimeConfig::new(workspace, artifacts);
+    let mut config = ToolRuntimeConfig::new(workspace, artifacts);
     config.execution_scope = Some(manager.execution_scope(session));
     let runtime = ConversationToolRuntime::from_config(owner.clone(), config).unwrap();
     let mut registry = ToolRegistry::new();
@@ -465,7 +463,7 @@ async fn three_clients_broadcast_first_response_error_and_invalid_payload_commit
             let mut machine = save_backpressure::PairedRelay::start(&manager, &scratch, winner.ends_with("_disk_full")).await;
             let MethodResult::SessionTransition { thread, session, .. } = machine.admit(async {
                 manager.seed_workspaces(std::slice::from_ref(&workspace)).await.unwrap();
-                first.rpc(Method::SessionCreate {input_references: None,dynamic_tools:definitions.clone().into(),submission:false,settings:SessionPersistentState {session_config: None,session_resources: None,cwd:workspace.clone(),model:None}}).await
+                first.rpc(Method::SessionCreate {input_references: None,dynamic_tools:definitions.clone().into(),settings:SessionPersistentState {session_config: None,session_resources: None,cwd:workspace.clone(),model:None}}).await
             }).await else { panic!("Thread start") };
             sessions.rename_session(&session.id,"Host conformance").await.unwrap();
             let context = manager.execution_endpoint(&session.id).unwrap();
@@ -503,7 +501,7 @@ async fn three_clients_broadcast_first_response_error_and_invalid_payload_commit
             let a=first.follow(thread.id.clone()).await; let b=second.follow(thread.id.clone()).await; let c=generic.follow(thread.id.clone()).await;
             assert_eq!(a.runtime_incarnation,b.runtime_incarnation); assert_eq!(b.runtime_incarnation,c.runtime_incarnation);
             let input_id=uuid::Uuid::new_v4().to_string();
-            let MethodResult::TurnInputAccepted {turn_id,disposition:TurnInputDisposition::Started,..}=first.rpc(Method::TurnStart {input_id:input_id.clone(),target:a.clone(),content:vec![UserInputBlock::Text(TextBlock {text:"shared host request".into()})]}).await else {panic!("native Attempt receipt")};
+            let MethodResult::TurnInputAccepted {turn_id,disposition:TurnInputDisposition::Started,..}=first.rpc(Method::TurnStart {input_id:input_id.clone(),target: a.input_target(),content:vec![UserInputBlock::Text(TextBlock {text:"shared host request".into()})]}).await else {panic!("native Attempt receipt")};
             provider.await_gate("host-call").await; provider.release_gate("host-call").await;
             let ServerMessage::Request(call)=first.callback().await else {panic!("Host call")};
             let ServerMessage::Request(copy)=second.callback().await else {panic!("broadcast")};
@@ -571,9 +569,9 @@ async fn three_clients_broadcast_first_response_error_and_invalid_payload_commit
                 assert!(path.is_absolute() && path.starts_with(&scratch));
             }
             assert!(matches!(generic.callback().await,ServerMessage::Resolved {..}));
-            assert!(matches!(first.rpc(Method::InboundSubmissionLookup {target:a.clone(),input_id}).await,MethodResult::InboundSubmission {acceptance:Some(_), ..}));
+            assert!(matches!(first.rpc(Method::InboundSubmissionLookup {target: a.input_target(),input_id}).await,MethodResult::InboundSubmission {acceptance:Some(_), ..}));
             let access=sessions.acquire_session(&session.id,Some(&thread.node_id)).await.unwrap();
-            let store=SqliteConversationStore::open_existing(thread.id.clone(),&access.database_path).unwrap();
+            let store=Session::open_existing(thread.id.clone(),&access.database_path).unwrap();
             let canonical=store.load_canonical().unwrap(); let results:Vec<_>=canonical.iter().filter_map(|message|if let MessageBlock::Tool(tool)=message {Some(&tool.result)}else{None}).collect();
             assert_eq!(results.len(),1,"one canonical ToolResult");
             if saved_cancelled {
@@ -653,7 +651,6 @@ async fn shared_start_steer_sparse_queue_stale_controls_and_disconnect_use_one_n
             .rpc(Method::SessionCreate {
                 input_references: None,
                 dynamic_tools: rustx::app_server::protocol::DynamicTools::default(),
-                submission: false,
                 settings: SessionPersistentState {
                     session_config: None,
                     session_resources: None,
@@ -675,8 +672,8 @@ async fn shared_start_steer_sparse_queue_stale_controls_and_disconnect_use_one_n
         assert_eq!(a.runtime_incarnation, b.runtime_incarnation);
         assert_eq!(b.runtime_incarnation, c.runtime_incarnation);
         let text = |value: &str| vec![UserInputBlock::Text(TextBlock { text: value.into() })];
-        let start = |target, body| Method::TurnStart {
-            target,
+        let start = |target: AttachmentTarget, body| Method::TurnStart {
+            target: target.input_target(),
             input_id: "start-one".into(),
             content: text(body),
         };
@@ -704,15 +701,44 @@ async fn shared_start_steer_sparse_queue_stale_controls_and_disconnect_use_one_n
         };
         assert_eq!(conflict.error.data, Some(ErrorData::InvalidState));
         let lookup = || Method::InboundSubmissionLookup {
-            target: c.clone(),
+            target: c.input_target(),
             input_id: "start-one".into(),
         };
-        let mut outsider = Peer::connect(&f.endpoint).await;
-        let Response::Failure(stale) = outsider.response(lookup()).await else {
-            panic!("foreign attachment disclosed the receipt");
+        let mut reconnected = Peer::connect(&f.endpoint).await;
+        let Response::Failure(stale) = reconnected
+            .response(Method::SessionCheckpoint {
+                target: c.clone(),
+                trace_records: Vec::new(),
+            })
+            .await
+        else {
+            panic!("a detached peer cannot use another connection's live checkpoint");
         };
         assert_eq!(stale.error.data, Some(ErrorData::StaleAttachment));
-        drop(outsider);
+        let mut foreign = c.input_target();
+        foreign.conversation_id = rustx::runtime::identity::ConversationId::new(
+            "conv_161360a8-58d1-7c90-8acb-24a22e5d6832",
+        );
+        let Response::Failure(stale) = reconnected
+            .response(Method::InboundSubmissionLookup {
+                target: foreign,
+                input_id: "start-one".into(),
+            })
+            .await
+        else {
+            panic!("foreign conversation disclosed the receipt");
+        };
+        assert_eq!(stale.error.data, Some(ErrorData::StaleAttachment));
+        let MethodResult::InboundSubmission {
+            acceptance: Some(restored),
+            ..
+        } = reconnected.rpc(lookup()).await
+        else {
+            panic!("lost input receipt after reconnect");
+        };
+        assert_eq!(restored.message_id, message_id);
+        assert_eq!(restored.inbound_sequence, inbound_sequence);
+        drop(reconnected);
         let MethodResult::InboundSubmission {
             acceptance: Some(receipt),
             ..
@@ -729,7 +755,7 @@ async fn shared_start_steer_sparse_queue_stale_controls_and_disconnect_use_one_n
             ..
         } = second
             .rpc(Method::TurnStart {
-                target: b.clone(),
+                target: b.input_target(),
                 input_id: "start-two".into(),
                 content: text("start-two"),
             })
@@ -742,7 +768,7 @@ async fn shared_start_steer_sparse_queue_stale_controls_and_disconnect_use_one_n
             message_id: queued, ..
         } = third
             .rpc(Method::InboundQueue {
-                target: c.clone(),
+                target: c.input_target(),
                 input_id: "queued-next".into(),
                 content: text("queued-next"),
             })
@@ -756,7 +782,7 @@ async fn shared_start_steer_sparse_queue_stale_controls_and_disconnect_use_one_n
             ..
         } = first
             .rpc(Method::TurnSteer {
-                target: a.clone(),
+                target: a.input_target(),
                 expected_turn_id: first_turn.clone(),
                 input_id: "steer-after-queue".into(),
                 content: text("steer-after-queue"),
@@ -813,7 +839,7 @@ async fn shared_start_steer_sparse_queue_stale_controls_and_disconnect_use_one_n
         assert!(matches!(
             second
                 .response(Method::TurnSteer {
-                    target: b.clone(),
+                    target: b.input_target(),
                     expected_turn_id: first_turn,
                     input_id: "stale".into(),
                     content: text("must-not-appear")
@@ -853,7 +879,7 @@ async fn shared_start_steer_sparse_queue_stale_controls_and_disconnect_use_one_n
             assert!(matches!(
                 third
                     .rpc(Method::InboundSubmissionLookup {
-                        target: c.clone(),
+                        target: c.input_target(),
                         input_id: input_id.into()
                     })
                     .await,

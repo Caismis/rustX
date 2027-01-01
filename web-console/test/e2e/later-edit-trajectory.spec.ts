@@ -53,7 +53,7 @@ test('editing the second question retains the first turn and its own version pag
     await second.getByRole('textbox').fill('Retry this question with more detail');
     const finishEdit = await monitorEarlierTurn(page, '[data-conversation-scroll]');
     const beforeSend = wire.requests.length;
-    wire.holdNext('session/branch');
+    wire.holdNext('session/submitBranch');
     try {
       await second.getByRole('button', { name: 'Retry', exact: true }).click();
       await expect.poll(wire.held).toBe(1);
@@ -63,10 +63,10 @@ test('editing the second question retains the first turn and its own version pag
       wire.releaseHeld();
     }
     await fixture.gate('replay-request');
+    await expect.poll(() => wire.requests.slice(beforeSend).some(request => request.method === 'thread/resume')).toBe(true);
     const replay = wire.requests.slice(beforeSend).map(request => request.method);
-    expect(replay.indexOf('session/submissionIntent')).toBeGreaterThan(replay.indexOf('session/switchNode'));
-    expect(replay.indexOf('thread/resume')).toBeGreaterThan(replay.indexOf('session/submissionIntent'));
-    expect(replay.filter(method => method === 'turn/start')).toHaveLength(1);
+    expect(replay.indexOf('thread/resume')).toBeGreaterThan(replay.indexOf('session/submitBranch'));
+    expect(replay.filter(method => ['turn/start', 'session/switchNode', 'session/editorRead'].includes(method))).toEqual([]);
     await fixture.release('replay-request');
     await fixture.gate('replay-streaming');
     await fixture.release('replay-streaming');

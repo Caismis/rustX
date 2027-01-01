@@ -1,9 +1,9 @@
 //! Actual file-backed admission/reopen and independent SQLite writer races.
-use crate::durable::{CanonicalStore, InboxStore, SqliteConversationStore};
 use crate::runtime::identity::{ConversationId, SessionId, SessionNodeId};
-use crate::runtime::types::RuntimeClock;
 use crate::scheduler::*;
 use chrono::{DateTime, Duration, Utc};
+use rustx_session::Session;
+use rustx_transcript::runtime::types::RuntimeClock;
 use std::sync::Arc;
 struct Clock(DateTime<Utc>);
 impl RuntimeClock for Clock {
@@ -59,7 +59,7 @@ fn create(store: &SchedulerStore, rrule: &str) -> ScheduleValue {
 fn committed_occurrence_and_inbound_survive_reopen_without_refiring() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("conversation.sqlite");
-    let store = SqliteConversationStore::open(binding().conversation_id, &path).unwrap();
+    let store = Session::open(binding().conversation_id, &path).unwrap();
     let scheduler_path = directory.path().join("scheduler.sqlite3");
     let scheduler = SchedulerStore::open(&scheduler_path).unwrap();
     let created = create(
@@ -76,7 +76,7 @@ fn committed_occurrence_and_inbound_survive_reopen_without_refiring() {
         panic!()
     };
     drop(store);
-    let reopened = SqliteConversationStore::open(binding().conversation_id, &path).unwrap();
+    let reopened = Session::open(binding().conversation_id, &path).unwrap();
     let scheduler = SchedulerStore::open(&scheduler_path).unwrap();
     assert_eq!(
         scheduler.dispatches("", 1).unwrap(),
@@ -105,7 +105,7 @@ fn committed_occurrence_and_inbound_survive_reopen_without_refiring() {
     assert_eq!(reopened.load_pending().unwrap()[0].message, inbound.message);
     assert_eq!(
         reopened.load_canonical().unwrap(),
-        [] as [crate::message::types::MessageBlock; 0]
+        [] as [rustx_transcript::message::types::MessageBlock; 0]
     );
     assert_eq!(reopened.schedule_summary().unwrap().pending.len(), 1);
 }
@@ -144,7 +144,7 @@ fn recurring_saved_targets_and_latest_only_catchup_survive_repeated_reopen() {
 fn independent_sqlite_writers_cannot_commit_the_same_occurrence() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("conversation.sqlite");
-    let store = SqliteConversationStore::open(binding().conversation_id, &path).unwrap();
+    let store = Session::open(binding().conversation_id, &path).unwrap();
     let scheduler = SchedulerStore::open(&directory.path().join("scheduler.sqlite3")).unwrap();
     create(
         &scheduler,
@@ -154,7 +154,7 @@ fn independent_sqlite_writers_cannot_commit_the_same_occurrence() {
         .claim_due(now().0 + Duration::seconds(60), || false)
         .unwrap()
         .unwrap();
-    let other = SqliteConversationStore::open(binding().conversation_id, &path).unwrap();
+    let other = Session::open(binding().conversation_id, &path).unwrap();
     let gate = Arc::new(std::sync::Barrier::new(3));
     let handles: Vec<_> = [store, other]
         .into_iter()
@@ -183,7 +183,7 @@ fn independent_sqlite_writers_cannot_commit_the_same_occurrence() {
         1
     );
     assert_eq!(
-        SqliteConversationStore::open_existing(binding().conversation_id, &path)
+        Session::open_existing(binding().conversation_id, &path)
             .unwrap()
             .load_pending()
             .unwrap()

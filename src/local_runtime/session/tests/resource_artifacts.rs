@@ -1,11 +1,11 @@
 use super::*;
 use crate::local_runtime::session::LineageSide;
-use crate::runtime::types::CancellationReason;
-use crate::runtime::{CancellationSignal, ExecutionCancellation};
 use crate::scripted_suites::common;
 use crate::tools::ArtifactStore;
 use crate::tools::executor::ToolExecutionContext;
-use crate::tools::types::ToolResultContent;
+use rustx_transcript::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
+use rustx_transcript::runtime::types::CancellationReason;
+use rustx_transcript::tools::types::ToolResultContent;
 
 #[tokio::test]
 async fn resource_blobs_remain_private_and_readable_after_fork_remapping() {

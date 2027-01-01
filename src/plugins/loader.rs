@@ -106,7 +106,7 @@ pub(super) fn load_descriptor(
         }
     };
     for name in &manifest.rustx.python {
-        if crate::tools::python::validate_identifier(name).is_err()
+        if rustx_declarations::tools::python::validate_identifier(name).is_err()
             || servers.iter().any(|server| server.raw_server == *name)
             || !["server.py", "requirements.txt"].iter().all(|file| {
                 matches!(

@@ -3,8 +3,8 @@ use super::{
     harness::{Lab, runtime_json},
 };
 use crate::boundary_suites::common::provider_emulator::ProviderEmulator;
-use crate::events::types::RuntimeEvent;
-use crate::message::types::MessageBlock;
+use rustx_events::types::RuntimeEvent;
+use rustx_transcript::message::types::MessageBlock;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn script_receipts_survive_process_death() {
@@ -144,7 +144,7 @@ async fn script_dispatch_requires_admission_and_a_known_outcome() {
         );
         assert_eq!(emulator.requests().await.len(), requests, "{gate}");
         if reopen == child::SCRIPT_RESUME {
-            assert!(durable.canonical().iter().any(|b| matches!(b, MessageBlock::Tool(tool) if matches!(tool.result.status, crate::tools::types::ToolExecutionStatus::OutcomeUnknown { .. }))));
+            assert!(durable.canonical().iter().any(|b| matches!(b, MessageBlock::Tool(tool) if matches!(tool.result.status, rustx_transcript::tools::types::ToolExecutionStatus::OutcomeUnknown { .. }))));
         }
         emulator.finish().await;
     }
