@@ -410,10 +410,18 @@ impl LiveProjection {
             {
                 return;
             }
-            // Same cursor was replaced by a different seed; drop it so no delta
-            // is ever computed against the overwritten version.
+            let replaceable = self.seed_ring.back().is_some_and(|back| {
+                back.read_domains.is_some()
+                    && seed.read_domains.is_none()
+                    && self.subscribers.iter().all(|s| s.consumed < seed.cursor)
+            });
             self.seed_ring.pop_back();
-            return;
+            if !replaceable {
+                // Same cursor was replaced by a different seed after a subscriber
+                // may have observed it; drop it so no delta is ever computed
+                // against the overwritten version.
+                return;
+            }
         }
         if self
             .seed_ring

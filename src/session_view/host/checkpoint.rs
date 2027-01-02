@@ -500,11 +500,17 @@ impl ClientInner {
                 state.projection.install_read_domains(cut, Ok(values), true);
                 let current = state.projection.checkpoint_seed();
                 drop(state);
-                current.checkpoint_candidate()?
+                if records.is_empty() {
+                    current.display_with_eviction()?.0.as_ref().clone()
+                } else {
+                    current.checkpoint_candidate()?
+                }
             } else {
                 drop(state);
                 seed.frozen_checkpoint(values)?
             }
+        } else if records.is_empty() {
+            seed.display_with_eviction()?.0.as_ref().clone()
         } else {
             seed.checkpoint_candidate()?
         };

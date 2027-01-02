@@ -461,9 +461,11 @@ pub(super) fn bounded_target(
     struct Wire<'a>(&'a super::protocol::AttachmentTarget);
     impl Serialize for Wire<'_> {
         fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            let schema =
-                rustx_observation::structural_json::codec::<super::protocol::AttachmentTarget>();
-            rustx_observation::structural_json::serialize_wire(self.0, &schema, serializer)
+            rustx_observation::structural_json::serialize_wire(
+                self.0,
+                attachment_target::codec(),
+                serializer,
+            )
         }
     }
     Wire(target)
@@ -472,17 +474,18 @@ pub(super) fn bounded_target(
 pub(crate) fn encode_view_checkpoint(
     view: &crate::session_view::checkpoint::ViewCheckpoint,
 ) -> std::io::Result<std::sync::Arc<str>> {
-    encode_wire_fragment(view)
+    encode_wire_fragment(view, view_checkpoint::codec())
 }
 
 pub(crate) fn encode_view_delta(
     delta: &crate::session_view::delta::ViewDelta,
 ) -> std::io::Result<std::sync::Arc<str>> {
-    encode_wire_fragment(delta)
+    encode_wire_fragment(delta, view_delta::codec())
 }
 
-fn encode_wire_fragment<T: Serialize + schemars::JsonSchema + 'static>(
+fn encode_wire_fragment<T: Serialize>(
     value: &T,
+    plan: &rustx_observation::structural_json::plan::Plan,
 ) -> std::io::Result<std::sync::Arc<str>> {
     struct Wire<'a, T>(&'a T, &'a rustx_observation::structural_json::plan::Plan);
     impl<T: Serialize> Serialize for Wire<'_, T> {
@@ -490,8 +493,7 @@ fn encode_wire_fragment<T: Serialize + schemars::JsonSchema + 'static>(
             rustx_observation::structural_json::serialize_wire(self.0, self.1, serializer)
         }
     }
-    let plan = rustx_observation::structural_json::codec::<T>();
-    super::transport::serialize_record(&Wire(value, &plan)).map(std::sync::Arc::from)
+    super::transport::serialize_record(&Wire(value, plan)).map(std::sync::Arc::from)
 }
 
 #[cfg(test)]
@@ -646,11 +648,61 @@ macro_rules! envelope {
         }
     };
 }
+macro_rules! fragment_codec {
+    ($ty:ty, $name:ident) => {
+        mod $name {
+            pub(super) fn codec() -> &'static std::sync::Arc<rustx_observation::structural_json::plan::Plan> {
+                static PLAN: std::sync::OnceLock<
+                    std::sync::Arc<rustx_observation::structural_json::plan::Plan>,
+                > = std::sync::OnceLock::new();
+                PLAN.get_or_init(|| {
+                    rustx_observation::structural_json::codec_from_bytes::<$ty>(include_bytes!(
+                        concat!("wire/codecs/", stringify!($name), ".mpk")
+                    ))
+                })
+            }
+            #[cfg(test)]
+            fn generated() -> Vec<u8> {
+                let schema = serde_json::to_value(schemars::schema_for!($ty)).unwrap();
+                rustx_observation::structural_json::plan::Plan::new(&schema, &schema).to_bytes()
+            }
+            #[cfg(test)]
+            #[test]
+            fn descriptor_matches_rust_schema() {
+                let generated = generated();
+                assert_eq!(
+                    generated.as_slice(),
+                    include_bytes!(concat!("wire/codecs/", stringify!($name), ".mpk")),
+                    "regenerate with cargo test --lib regenerate_native_numeric_codec -- --ignored"
+                );
+                assert_eq!(codec().to_bytes(), generated);
+                assert!(std::sync::Arc::ptr_eq(
+                    codec(),
+                    &rustx_observation::structural_json::codec::<$ty>()
+                ));
+            }
+            #[cfg(test)]
+            #[test]
+            #[ignore = "updates generated codec assets"]
+            fn regenerate_native_numeric_codec() {
+                let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(concat!(
+                    "src/app_server/wire/codecs/",
+                    stringify!($name),
+                    ".mpk"
+                ));
+                std::fs::write(path, generated()).unwrap();
+            }
+        }
+    };
+}
 envelope!(crate::app_server::protocol::Request, request);
 envelope!(crate::app_server::protocol::Response, response);
 envelope!(crate::app_server::protocol::Notification, notification);
 envelope!(crate::app_server::protocol::ServerRequest, server_request);
 envelope!(crate::app_server::product_host::FileRead, file_read);
+fragment_codec!(crate::session_view::checkpoint::ViewCheckpoint, view_checkpoint);
+fragment_codec!(crate::session_view::delta::ViewDelta, view_delta);
+fragment_codec!(crate::app_server::protocol::AttachmentTarget, attachment_target);
 
 pub(crate) fn numeric_codec_assets() -> Vec<(&'static str, Vec<u8>)> {
     fn bytes<T: schemars::JsonSchema>() -> Vec<u8> {
@@ -671,6 +723,18 @@ pub(crate) fn numeric_codec_assets() -> Vec<(&'static str, Vec<u8>)> {
         (
             "file_read",
             bytes::<crate::app_server::product_host::FileRead>(),
+        ),
+        (
+            "view_checkpoint",
+            bytes::<crate::session_view::checkpoint::ViewCheckpoint>(),
+        ),
+        (
+            "view_delta",
+            bytes::<crate::session_view::delta::ViewDelta>(),
+        ),
+        (
+            "attachment_target",
+            bytes::<crate::app_server::protocol::AttachmentTarget>(),
         ),
     ]
 }
