@@ -28,6 +28,15 @@ export function SectionControls({ id, value, bounds, locale, unit, labels, onCha
       {sectionAxes.map(axis => <SegmentedControlItem key={axis} type="button" className={css.sectionAxisButton} aria-pressed={value.axis === axis}
         onClick={() => onChange(withSectionAxis(value, bounds, axis))}>{axis.toUpperCase()}</SegmentedControlItem>)}
     </SegmentedControl>
+    <div className={css.sectionActions}>
+      <Tooltip label={labels.sectionReverse} delayMs={500}>
+        <Button variant="ghost" size="icon-sm" aria-label={labels.sectionReverse} aria-pressed={value.reversed} className={clsx(value.reversed && css.controlActive)}
+          onClick={() => onChange({ ...value, reversed: !value.reversed })}><ArrowDownUp className="size-3.5"/></Button>
+      </Tooltip>
+      <Tooltip label={labels.sectionReset} delayMs={500}>
+        <Button variant="ghost" size="icon-sm" aria-label={labels.sectionReset} onClick={onReset}><RotateCcw className="size-3.5"/></Button>
+      </Tooltip>
+    </div>
     <div className={css.sectionPosition}>
       <Slider className={css.sectionSlider} min={0} max={range.steps} step={1} disabled={!range.steps} value={range.position(value.offset)}
         getAriaValueText={() => text(value.offset)} onValueChange={position => onChange({ ...value, offset: range.offset(position as number) })}>
@@ -36,15 +45,6 @@ export function SectionControls({ id, value, bounds, locale, unit, labels, onCha
       <output aria-hidden="true" className={css.sectionValue}>
         <span style={{ minWidth: width }}>{number.format(value.offset)}</span>{unit && <span>{unit}</span>}
       </output>
-    </div>
-    <div className={css.sectionActions}>
-      <Tooltip label={labels.sectionReverse} delayMs={500}>
-        <Button variant="ghost" size="icon-sm" aria-label={labels.sectionReverse} aria-pressed={value.reversed} className={clsx(value.reversed && css.controlActive)}
-          onClick={() => onChange({ ...value, reversed: !value.reversed })}><ArrowDownUp/></Button>
-      </Tooltip>
-      <Tooltip label={labels.sectionReset} delayMs={500}>
-        <Button variant="ghost" size="icon-sm" aria-label={labels.sectionReset} onClick={onReset}><RotateCcw/></Button>
-      </Tooltip>
     </div>
     <p id={help} className={css.sectionHelp}>{labels.sectionHelp}</p>
   </div>;

@@ -1,4 +1,6 @@
-import { Box3, BufferGeometry, LineSegments, Matrix4, Mesh, ShaderMaterial, type Camera, type Object3D, type Scene } from 'three';
+import { Box3, BufferGeometry, LineSegments, Matrix4, Mesh, ShaderMaterial, type Camera, type Object3D, type Plane, type Scene } from 'three';
+import { GEOMETRY_LIMITS as L } from './limits';
+import { sectionRanges } from './mesh-ranges';
 import { takeGeometryPreview } from './scene-resources';
 
 function displacementScale(matrix: Matrix4) {
@@ -12,14 +14,23 @@ function displacementScale(matrix: Matrix4) {
 /** Motion may use a prepared complete surface within one CSS pixel of error.
  * Pending preparation and settled draws retain the admitted original geometry. */
 export function createDisplayQuality(root: Object3D) {
-  const meshes: Mesh[] = [], lods = new Map<BufferGeometry, { geometry: BufferGeometry; error: number }>();
-  root.traverse(item => { if (item instanceof Mesh) meshes.push(item); });
+  const meshes: Mesh[] = [], lods = new Map<BufferGeometry, NonNullable<ReturnType<typeof takeGeometryPreview>>>();
+  const seen = new Set<BufferGeometry>(), shared = new Set<BufferGeometry>();
+  let draws = 0;
+  root.traverse(item => {
+    if (!(item instanceof Mesh)) return;
+    meshes.push(item);
+    if (seen.has(item.geometry)) shared.add(item.geometry);
+    seen.add(item.geometry);
+    draws += Math.max(1, item.geometry.groups.length);
+  });
   const originals = meshes.map(mesh => mesh.geometry), viewFromLocal = new Matrix4(), bounds = new Box3();
-  function representation(mesh: Mesh, camera: Camera, width: number, height: number) {
+  function representation(mesh: Mesh, camera: Camera, width: number, height: number, section?: Plane) {
     const original = mesh.geometry, incoming = takeGeometryPreview(original);
     if (incoming) lods.set(original, incoming);
     const lod = lods.get(original);
     if (!lod || !original.boundingBox || !Number.isFinite(lod.error) || lod.error < 0 || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return original;
+    if (section && !lod.exact) return original;
     const p = camera.projectionMatrix.elements;
     if (!p.every(Number.isFinite) || p[1] !== 0 || p[4] !== 0 || p[3] !== 0 || p[7] !== 0) return original;
     const perspective = p[15] === 0 && p[11] < 0 && p[12] === 0 && p[13] === 0;
@@ -46,21 +57,32 @@ export function createDisplayQuality(root: Object3D) {
     const projected=pixels*Math.hypot(1,radial/depth)*(1+64*Number.EPSILON);
     return Number.isFinite(projected) && projected <= 1 ? lod.geometry : original;
   }
-  const withRepresentations = <T>(work: () => T, camera: Camera, width: number, height: number) => {
-    camera.updateWorldMatrix(true, false);
-    try { meshes.forEach(mesh => { mesh.geometry = representation(mesh, camera, width, height); }); return work(); }
-    finally { meshes.forEach((mesh, index) => { mesh.geometry = originals[index]; }); }
-  };
   return {
-    draw(scene: Scene, moving: boolean, camera: Camera, width: number, height: number, submit: () => void) {
+    draw(scene: Scene, moving: boolean, camera: Camera, width: number, height: number, submit: () => void, section?: Plane) {
       if (!moving) { submit(); return; }
-      const lines: LineSegments[] = [];
+      const lines: LineSegments[] = [], groups = new Map<BufferGeometry, BufferGeometry['groups']>();
+      camera.updateWorldMatrix(true, false);
+      let spare = L.drawCalls - draws;
       try {
-        withRepresentations(() => {
-          scene.traverse(item => { if (item instanceof LineSegments && item.material instanceof ShaderMaterial && item.visible) { lines.push(item); item.visible = false; } });
-          submit();
-        }, camera, width, height);
-      } finally { lines.forEach(line => { line.visible = true; }); }
+        for (const mesh of meshes) {
+          const original = mesh.geometry;
+          mesh.geometry = representation(mesh, camera, width, height, section);
+          if (!section || mesh.geometry !== original || shared.has(original) || !Array.isArray(mesh.material)) continue;
+          const [group] = original.groups;
+          if (original.groups.length !== 1 || group.start !== 0 || group.count !== (original.index?.count ?? original.getAttribute('position').count)) continue;
+          const ranges = sectionRanges(mesh, section);
+          if (!ranges || ranges.length > spare + 1) continue;
+          spare -= ranges.length - 1;
+          groups.set(original, original.groups);
+          original.groups = ranges.map(({ start, end }) => ({ start, count: end - start, materialIndex: group.materialIndex }));
+        }
+        if (!section) scene.traverse(item => { if (item instanceof LineSegments && item.material instanceof ShaderMaterial && item.visible) { lines.push(item); item.visible = false; } });
+        submit();
+      } finally {
+        for (const [geometry, saved] of groups) geometry.groups = saved;
+        meshes.forEach((mesh, index) => { mesh.geometry = originals[index]; });
+        for (const line of lines) line.visible = true;
+      }
     },
     refresh() { for (const original of originals) { const incoming = takeGeometryPreview(original); if (incoming) lods.set(original, incoming); } },
     dispose() { for (const value of lods.values()) value.geometry.dispose(); lods.clear(); },

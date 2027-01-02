@@ -4,6 +4,7 @@ import { BoxGeometry, Group, Mesh, MeshStandardMaterial, PerspectiveCamera, Vect
 import { Profiler } from 'react';
 import GeometryPreview from '../src/app/components/documents/geometry/GeometryPreview';
 import { GeometryViewGlyph } from '../src/app/components/documents/geometry/GeometryViewGlyph';
+import { geometryPreviewCss } from '../src/app/components/documents/geometry/geometryPreviewCss';
 import { disposeScene, validateScene } from '../src/app/components/documents/geometry/scene-resources';
 import { localeController } from '../src/locale/controller';
 import type { GeometryImportStage } from '../src/app/components/documents/geometry/stages';
@@ -12,14 +13,14 @@ import * as progressive from '../src/app/components/documents/geometry/progressi
 import type { GeometrySource } from '../shared/geometry-source';
 import { WorkspaceHostError } from '../shared/workspaces/host';
 const graphics = vi.hoisted(() => vi.fn(() => ({ dispose: vi.fn() })));
-const imports = vi.hoisted(() => ({ pending: [] as { resolve: (value: unknown) => void; reject: (reason: unknown) => void }[], cad: [] as { stage: (stage: GeometryImportStage) => void; resolve: (value: unknown) => void }[], mounts: [] as { fit: ReturnType<typeof vi.fn>; setOutlines: ReturnType<typeof vi.fn>; setProjection: ReturnType<typeof vi.fn>; setNavigationMode: ReturnType<typeof vi.fn>; focusAxis: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn>; publish: (patch: unknown) => void; pending?: unknown; saved?: unknown; flush: ReturnType<typeof vi.fn> }[] }));
+const imports = vi.hoisted(() => ({ pending: [] as { resolve: (value: unknown) => void; reject: (reason: unknown) => void }[], cad: [] as { stage: (stage: GeometryImportStage) => void; resolve: (value: unknown) => void; progressive: boolean }[], mounts: [] as { fit: ReturnType<typeof vi.fn>; setOutlines: ReturnType<typeof vi.fn>; setProjection: ReturnType<typeof vi.fn>; setNavigationMode: ReturnType<typeof vi.fn>; focusAxis: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn>; publish: (patch: unknown) => void; pending?: unknown; saved?: unknown; options?: { upAxis?: string }; flush: ReturnType<typeof vi.fn> }[] }));
 vi.mock('../src/app/components/documents/geometry/glb', () => ({ importGlb: () => new Promise((resolve, reject) => { imports.pending.push({ resolve, reject }); }) }));
 vi.mock('../src/app/components/documents/geometry/parse', () => ({
-  parseGeometry: (_bytes: unknown, _format: unknown, _signal: unknown, stage: (stage: GeometryImportStage) => void) => new Promise(resolve => { imports.cad.push({ stage, resolve }); }),
+  parseGeometry: (_bytes: unknown, _format: unknown, _signal: unknown, stage: (stage: GeometryImportStage) => void, _take: unknown, lod: unknown) => new Promise(resolve => { imports.cad.push({ stage, resolve, progressive: typeof lod === 'function' }); }),
   parseGeometryStream: (source: GeometrySource, signal: AbortSignal) => source.consume({ start() {}, chunk() {} }, signal),
 }));
-vi.mock('../src/app/components/documents/geometry/viewport', () => ({ prepareGeometryGraphics:graphics,mountGeometry: (_element: unknown, _object: unknown, _bounds: unknown, saved: unknown, _labels: unknown, publish: (patch: unknown) => void) => {
-  const control = { navigationMode: (saved as { navigationMode?: string } | undefined)?.navigationMode === 'pan' ? 'pan' : 'orbit', setNavigationMode: vi.fn((mode: 'pan' | 'orbit') => { control.navigationMode = mode; publish({ navigationMode: mode === 'pan' ? mode : undefined }); }), setVisible: vi.fn(), focusAxis: vi.fn(), fit: vi.fn(), reset: vi.fn(), focus: vi.fn(), toggleIsolation: vi.fn(), showAll: vi.fn(), refreshPreview: vi.fn(), projection: (saved as { camera?: { projection?: string } } | undefined)?.camera?.projection ?? 'orthographic', setProjection: vi.fn(), setOutlines: vi.fn(async (enabled:boolean) => enabled?'on':'off'), relabel: vi.fn(), inspect: () => ({ name: 'Body', triangles: 12, visibleTriangles: 12, min: [-5, -5, -5], max: [5, 5, 5], dimensions: [10, 10, 10] }), dispose: vi.fn(), publish, saved, pending: undefined as unknown, flush: vi.fn((save = publish) => { if (control.pending) { const patch = control.pending; control.pending = undefined; save(patch); } }), select: vi.fn(), visibility: vi.fn(), sectionEmpty: false, parts: [{ id: '0', name: 'Body', depth: 0, kind: 'mesh' }, { id: '0.1', name: 'Wing', depth: 1, kind: 'mesh' }] }; imports.mounts.push(control); return control;
+vi.mock('../src/app/components/documents/geometry/viewport', () => ({ prepareGeometryGraphics:graphics,mountGeometry: (_element: unknown, _object: unknown, _bounds: unknown, saved: unknown, _labels: unknown, publish: (patch: unknown) => void, _lost: unknown, options?: { upAxis?: string }) => {
+  const control = { navigationMode: (saved as { navigationMode?: string } | undefined)?.navigationMode === 'pan' ? 'pan' : 'orbit', setNavigationMode: vi.fn((mode: 'pan' | 'orbit') => { control.navigationMode = mode; publish({ navigationMode: mode === 'pan' ? mode : undefined }); }), setVisible: vi.fn(), focusAxis: vi.fn(), fit: vi.fn(), reset: vi.fn(), focus: vi.fn(), toggleIsolation: vi.fn(), showAll: vi.fn(), refreshPreview: vi.fn(), projection: (saved as { camera?: { projection?: string } } | undefined)?.camera?.projection ?? 'orthographic', setProjection: vi.fn(), setOutlines: vi.fn(async (enabled:boolean) => enabled?'on':'off'), relabel: vi.fn(), inspect: () => ({ name: 'Body', triangles: 12, visibleTriangles: 12, min: [-5, -5, -5], max: [5, 5, 5], dimensions: [10, 10, 10] }), dispose: vi.fn(), publish, saved, options, pending: undefined as unknown, flush: vi.fn((save = publish) => { if (control.pending) { const patch = control.pending; control.pending = undefined; save(patch); } }), select: vi.fn(), visibility: vi.fn(), sectionEmpty: false, parts: [{ id: '0', name: 'Body', depth: 0, kind: 'mesh' }, { id: '0.1', name: 'Wing', depth: 1, kind: 'mesh' }] }; imports.mounts.push(control); return control;
 } }));
 afterEach(() => { cleanup(); imports.pending = []; imports.cad = []; imports.mounts = []; });
 
@@ -103,6 +104,20 @@ it('shows projection choices in the existing View menu and keeps orthographic ca
   rendered.mockClear();
   for (let i = 0; i < 20; i++) act(() => imports.mounts[0].publish({ camera: { projection: 'orthographic', verticalSpan: 12 / (i + 1), position: [9 + i, 8, 7], target: [0, 0, 0], up: [0, 1, 0] }, hidden: [] }));
   expect(rendered).not.toHaveBeenCalled();
+});
+it.each([['en', 'Front', 'Back', 'Numpad'], ['zh', '前视图', '后视图', '小键盘']] as const)('shows Blender keypad shortcuts beside %s View menu items without changing their names', async (locale, front, back, numpad) => {
+  localeController.setLocale(locale);
+  const ui = render(<GeometryPreview bytes={new Uint8Array([1])} name="cube.glb" copyId="copy" signal={new AbortController().signal} current={() => true} viewState={{}} onViewStateChange={vi.fn()} onGeometryRetire={vi.fn()}/>);
+  await act(async () => imports.pending[0].resolve(graph().value));
+  fireEvent.click(ui.getByRole('button', { name: locale === 'en' ? 'View angle' : '视角' }));
+  expect(ui.getByRole('menuitem', { name: front }).textContent).toBe(`${front}${numpad} 1`);
+  expect(ui.getByRole('menuitem', { name: back }).textContent).toBe(`${back}Ctrl${numpad} 1`);
+  localeController.setLocale('en');
+});
+it.each([['authored GLB', 'cube.glb', undefined, 'y'], ['native STEP-to-GLB', 'part.step', 'glb', 'z']] as const)('presents %s in its source up axis', async (_kind, name, previewFormat, upAxis) => {
+  render(<GeometryPreview bytes={new Uint8Array([1])} name={name} previewFormat={previewFormat} copyId="copy" signal={new AbortController().signal} current={() => true} viewState={{}} onViewStateChange={vi.fn()} onGeometryRetire={vi.fn()}/>);
+  await act(async () => imports.pending[0].resolve(graph().value));
+  expect(imports.mounts[0].options?.upAxis).toBe(upAxis);
 });
 it('selects a saved perspective camera in the View menu for the same content copy', async () => {
   const geometry = { copyId: 'copy', camera: { projection: 'perspective' as const, position: [9, 8, 7] as [number, number, number], target: [0, 0, 0] as [number, number, number], up: [0, 1, 0] as [number, number, number] } };
@@ -196,9 +211,9 @@ it('toggles isolation, switches its target, and can restore after the selection 
   await act(async () => imports.pending[0].resolve(source.value));
   const pan = ui.getByRole('button', { name: 'Pan' }), outlines = ui.getByRole('button', { name: 'Model outlines' });
   fireEvent.click(pan);
-  const sharedActiveClass = [...outlines.classList].find(name => name.includes('controlActive'))!;
-  expect(sharedActiveClass).toBeTruthy(); expect(outlines.getAttribute('aria-pressed')).toBe('true');
-  expect(pan.classList.contains(sharedActiveClass)).toBe(true);
+  const shared = (element: HTMLElement) => geometryPreviewCss.controlActive.split(' ').every(name => element.classList.contains(name));
+  expect(shared(outlines)).toBe(true); expect(outlines.getAttribute('aria-pressed')).toBe('true');
+  expect(shared(pan)).toBe(true);
   const control = imports.mounts[0] as any;
   let selected: string | undefined, isolated: { target: string; hidden: string[] } | undefined;
   control.select.mockImplementation((id: string | undefined) => { selected = id; control.publish({ selected, hidden: [], isolation: isolated }); });
@@ -210,7 +225,7 @@ it('toggles isolation, switches its target, and can restore after the selection 
   const isolate = ui.getByRole('button', { name: 'Isolate' });
   expect(isolate.getAttribute('aria-pressed')).toBe('false'); expect(isolate).toHaveProperty('disabled', true);
   fireEvent.click(ui.getByRole('button', { name: 'Body' })); expect(isolate).toHaveProperty('disabled', false);
-  fireEvent.click(isolate); expect(isolate.getAttribute('aria-pressed')).toBe('true'); expect(isolate.classList.contains(sharedActiveClass)).toBe(true);
+  fireEvent.click(isolate); expect(isolate.getAttribute('aria-pressed')).toBe('true'); expect(shared(isolate)).toBe(true);
   fireEvent.click(ui.getByRole('button', { name: 'Wing' })); fireEvent.click(isolate);
   expect(control.toggleIsolation).toHaveBeenCalledTimes(2); expect(isolate.getAttribute('aria-pressed')).toBe('true');
   fireEvent.click(ui.getByRole('button', { name: 'Wing' }));
@@ -259,6 +274,18 @@ it('does not reimport the same copy after background time or unrelated view-stat
     ui.rerender(<GeometryPreview {...props} visible viewState={{ bodyScrollTop: 17 }}/>);
     expect(imports.pending).toHaveLength(1); expect(imports.mounts).toHaveLength(1); expect(source.disposed).not.toHaveBeenCalled();
   } finally { vi.useRealTimers(); }
+});
+
+it.each([
+  { visible: true, copyId: 'copy', hidden: ['0.1'], expected: false },
+  { visible: true, copyId: 'copy', hidden: [], isolation: { target: '0', hidden: [] }, expected: false },
+  { visible: true, copyId: 'copy', hidden: [], section: { enabled: true, axis: 'z' as const, offset: 0, reversed: false }, expected: false },
+  { visible: false, copyId: 'copy', hidden: [], expected: false },
+  { visible: true, copyId: 'old', hidden: ['0.1'], expected: true },
+  { visible: true, copyId: 'copy', hidden: [], expected: true },
+])('requests a whole CAD tier only when it can represent the opening view ($copyId, visible=$visible, hidden=$hidden)', ({ visible, expected, ...geometry }) => {
+  render(<GeometryPreview bytes={new Uint8Array([1])} name="cube.step" copyId="copy" visible={visible} signal={new AbortController().signal} current={() => true} viewState={{ geometry }} onViewStateChange={vi.fn()} onGeometryRetire={vi.fn()}/>);
+  expect(imports.cad[0].progressive).toBe(expected);
 });
 
 it.each(['body', 'external'] as const)('hidden provisional completion leaves %s focus untouched', async focus => {

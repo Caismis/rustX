@@ -1,14 +1,15 @@
 import { Box3, BufferAttribute, BufferGeometry, Color, Group, InterleavedBufferAttribute, Material, Mesh, MeshStandardMaterial, Sphere, Texture, Vector3, type Object3D } from 'three';
 import { GEOMETRY_LIMITS as L, requireGeometry as check } from './limits';
+import { enableRangePicking, meshBounds } from './mesh-ranges';
 import { validateModelStructure, type GeometryModel, type GeometryNode, type GeometryPreviewData } from './model';
 
-export interface GeometryPreviewState { pending: boolean; geometry?: BufferGeometry; error: number }
+export interface GeometryPreviewState { pending: boolean; geometry?: BufferGeometry; error: number; exact?: boolean }
 const previews = new WeakMap<BufferGeometry, GeometryPreviewState>();
 export const geometryPreviewState = (geometry: BufferGeometry) => previews.get(geometry);
 export function takeGeometryPreview(geometry: BufferGeometry) {
   const state = previews.get(geometry);
   if (!state?.geometry) return;
-  const result = { geometry: state.geometry, error: state.error }; state.geometry = undefined; return result;
+  const result = { geometry: state.geometry, error: state.error, exact: state.exact }; state.geometry = undefined; return result;
 }
 
 function materials(root: Object3D[]): Set<Material> {
@@ -39,22 +40,15 @@ function validateBounds(bounds: Box3): Box3 {
   check(Math.max(bounds.max.x - bounds.min.x, bounds.max.y - bounds.min.y, bounds.max.z - bounds.min.z) > 1e-12, 'empty');
   return bounds;
 }
-function positionBounds(position: BufferAttribute): Box3 {
-  const values = position.array;
-  let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-  for (let index = 0; index < values.length; index += 3) {
-    const x = values[index], y = values[index + 1], z = values[index + 2];
-    check(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)
-      && Math.abs(x) <= L.coordinate && Math.abs(y) <= L.coordinate && Math.abs(z) <= L.coordinate);
-    minX = Math.min(minX, x); minY = Math.min(minY, y); minZ = Math.min(minZ, z);
-    maxX = Math.max(maxX, x); maxY = Math.max(maxY, y); maxZ = Math.max(maxZ, z);
-  }
-  return new Box3(new Vector3(minX, minY, minZ), new Vector3(maxX, maxY, maxZ));
+function complete<T>(steps: Generator<void, T>): T {
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  return step.value;
 }
 export function validateScene(roots: Object3D[], selected?: Object3D, materialPrimitives?: ReadonlySet<Object3D>): Box3 {
-  return admitScene(roots, selected, undefined, materialPrimitives);
+  return complete(admitScene(roots, selected, undefined, materialPrimitives));
 }
-function admitScene(roots: Object3D[], selected?: Object3D, generated?: BufferGeometry[], materialPrimitives?: ReadonlySet<Object3D>): Box3 {
+function* admitScene(roots: Object3D[], selected?: Object3D, generated?: BufferGeometry[], materialPrimitives?: ReadonlySet<Object3D>): Generator<void, Box3> {
   const unique = new Set<BufferGeometry>(), mats = materials(roots);
   const backings = new Set<ArrayBuffer>();
   const parts = new Set<Object3D>();
@@ -66,7 +60,7 @@ function admitScene(roots: Object3D[], selected?: Object3D, generated?: BufferGe
     if (!backings.has(buffer)) { backingBytes += buffer.byteLength; check(backingBytes <= L.decodedBytes, 'limit'); backings.add(buffer); }
   };
   check(mats.size <= L.materials, 'limit');
-  const admitGeometry = (geometry: BufferGeometry) => {
+  function* admitGeometry(geometry: BufferGeometry) {
       const position = geometry.getAttribute('position'); check(position && position.itemSize === 3);
       if (unique.has(geometry)) return; unique.add(geometry); vertices += position.count;
       check(vertices <= L.vertices, 'limit');
@@ -76,10 +70,14 @@ function admitScene(roots: Object3D[], selected?: Object3D, generated?: BufferGe
       if (geometry.index) {
         const attribute = geometry.index;
         if (attribute instanceof BufferAttribute && !attribute.normalized && (attribute.array instanceof Uint32Array || attribute.array instanceof Uint16Array || attribute.array instanceof Uint8Array)) {
-          for (let index = 0; index < attribute.array.length; index++) check(attribute.array[index] < position.count);
+          for (let start = 0; start < attribute.array.length; start += 131072) {
+            const end = Math.min(start + 131072, attribute.array.length);
+            for (let index = start; index < end; index++) check(attribute.array[index] < position.count);
+            yield;
+          }
         } else for (let index = 0; index < attribute.count; index++) { const value = attribute.getX(index); check(Number.isSafeInteger(value) && value >= 0 && value < position.count); }
       }
-      const bounds = position instanceof BufferAttribute && position.array instanceof Float32Array && !position.normalized ? positionBounds(position) : undefined;
+      const bounds = position instanceof BufferAttribute && position.array instanceof Float32Array && !position.normalized ? yield* meshBounds(position.array, geometry) : undefined;
       for (const [name, attribute] of Object.entries(geometry.attributes)) {
         check(attribute.count === position.count && attribute.itemSize >= 1 && attribute.itemSize <= 4);
         bytes += attribute.count * attribute.itemSize * 4;
@@ -87,7 +85,11 @@ function admitScene(roots: Object3D[], selected?: Object3D, generated?: BufferGe
         if (attribute === position && bounds) continue;
         if (attribute instanceof BufferAttribute && attribute.array instanceof Float32Array && !attribute.normalized) {
           const values = attribute.array, minimum = generated && name === 'color' ? 0 : -L.coordinate, maximum = generated && name === 'color' ? 1 : L.coordinate;
-          for (let index = 0; index < values.length; index++) check(Number.isFinite(values[index]) && values[index] >= minimum && values[index] <= maximum);
+          for (let start = 0; start < values.length; start += 131072) {
+            const end = Math.min(start + 131072, values.length);
+            for (let index = start; index < end; index++) check(values[index] >= minimum && values[index] <= maximum);
+            yield;
+          }
           continue;
         }
         for (let index = 0; index < attribute.count; index++) for (let component = 0; component < attribute.itemSize; component++) {
@@ -102,8 +104,8 @@ function admitScene(roots: Object3D[], selected?: Object3D, generated?: BufferGe
       check(sphere && sphere.center.toArray().every(value => Number.isFinite(value) && Math.abs(value) <= L.coordinate)
         && Number.isFinite(sphere.radius) && sphere.radius >= 0);
       bytes += geometry.index?.array.byteLength ?? 0;
-  };
-  if (generated) for (const geometry of generated) admitGeometry(geometry);
+  }
+  if (generated) for (const geometry of generated) yield* admitGeometry(geometry);
   for (const root of roots) {
     root.updateMatrixWorld(true);
     root.traverse(object => {
@@ -117,7 +119,8 @@ function admitScene(roots: Object3D[], selected?: Object3D, generated?: BufferGe
       const count = geometry.index?.count ?? position.count; check(count > 0 && count % 3 === 0, 'empty');
       triangles += count / 3; draws += Math.max(1, geometry.groups.length);
       check(triangles <= L.triangles && draws <= L.drawCalls, 'limit');
-      admitGeometry(geometry);
+      if (!unique.has(geometry)) complete(admitGeometry(geometry));
+      enableRangePicking(object);
     });
   }
   check(parts.size > 0, 'empty');
@@ -140,6 +143,25 @@ function admitScene(roots: Object3D[], selected?: Object3D, generated?: BufferGe
 
 /** Geometry stays in source coordinates; only camera framing changes. */
 export function modelScene(model: GeometryModel) {
+  return complete(buildScene(model));
+}
+
+export async function prepareModelScene(model: GeometryModel, signal: AbortSignal) {
+  const steps = buildScene(model);
+  const { scheduler } = globalThis as typeof globalThis & { scheduler?: { postTask(task: () => void, options: { priority: 'background' }): Promise<void> } };
+  let start = performance.now();
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+    if (performance.now() - start < 6) continue;
+    if (scheduler?.postTask) await scheduler.postTask(() => {}, { priority: 'background' });
+    else await new Promise(resolve => setTimeout(resolve, 0));
+    if (signal.aborted) steps.throw(signal.reason);
+    start = performance.now();
+  }
+}
+
+function* buildScene(model: GeometryModel) {
   validateModelStructure(model);
   const root = new Group(), resources = new Group();
   const palette = new Map<string, MeshStandardMaterial>();
@@ -177,7 +199,7 @@ export function modelScene(model: GeometryModel) {
       for (const child of item.children) node(child, group);
     }
     node(model.root, root);
-    const bounds = admitScene([root], undefined, meshes.map(mesh => mesh.geometry));
+    const bounds = yield* admitScene([root], undefined, meshes.map(mesh => mesh.geometry));
     let previewBytes = 0, previewTriangles = 0;
     return { scene: root, bounds,
       markPreviews(indices: number[]) {
@@ -208,11 +230,11 @@ export function modelScene(model: GeometryModel) {
             check(normalOutput[vertex*3+component] === normalInput[normalVertex*3+component]);
           }
         }
-        const box = positionBounds(new BufferAttribute(data.positions, 3)), error = data.error;
+        const box = complete(meshBounds(data.positions)), error = data.error;
         for (const axis of ['x', 'y', 'z'] as const) if (Math.abs(box.min[axis] - sourceBox.min[axis]) > error || Math.abs(box.max[axis] - sourceBox.max[axis]) > error) return;
         const geometry = new BufferGeometry().setAttribute('position', new BufferAttribute(data.positions, 3)).setAttribute('normal', new BufferAttribute(data.normals, 3));
         geometry.addGroup(0, data.sourceVertices.length, 0); geometry.boundingBox = sourceBox.clone(); geometry.boundingSphere = original.boundingSphere!.clone();
-        state.geometry = geometry; state.error = error;
+        state.geometry = geometry; state.error = error; state.exact = data.exact === true && error === 0;
       },
       finishPreviews() { for (const mesh of meshes) { const state = previews.get(mesh.geometry); if (state) state.pending = false; } },
     };

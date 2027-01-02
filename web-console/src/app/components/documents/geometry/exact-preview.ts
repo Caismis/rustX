@@ -150,5 +150,5 @@ export function exactPreview(raw: Uint8Array<ArrayBuffer>, deadline: number, max
     for (let c = 0; c < 3; c++) { positionBits[vertex * 3 + c] = view.getUint32(at + c * 4, true); normalBits[vertex * 3 + c] = view.getUint32(normalAt + c * 4, true); }
   }
   if (performance.now() > deadline) return;
-  return { positions, normals, sourceVertices: source.slice(0, output), normalVertices: normalSource.slice(0, output), error: 0 };
+  return { positions, normals, sourceVertices: source.slice(0, output), normalVertices: normalSource.slice(0, output), error: 0, exact: true };
 }

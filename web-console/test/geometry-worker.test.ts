@@ -22,6 +22,26 @@ class ImportWorker {
 const model = (): GeometryModel => ({ root: { name: '', meshes: [0], children: [] }, meshes: [{ name: '', positions: new Float32Array([0,0,0, 1,0,0, 0,1,0]), groups: [] }] });
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); ImportWorker.instances = []; });
 
+it('retires a partially admitted mesh when the viewer closes between blocks', async () => {
+  vi.stubGlobal('Worker', ImportWorker);
+  const controller = new AbortController();
+  let now = 0;
+  vi.spyOn(performance, 'now').mockImplementation(() => now += 7);
+  const disposed = vi.spyOn(BufferGeometry.prototype, 'dispose');
+  const pending = parseGeometry(new Uint8Array([1]), 'stl', controller.signal);
+  const source = model();
+  source.meshes[0].positions = new Float32Array(900_000);
+  source.meshes[0].positions[0] = 1;
+  source.meshes[0].normals = new Float32Array(900_000);
+  const worker = ImportWorker.instances[0];
+  const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  const admission = worker.onmessage!({ data: { ok: true, model: source } });
+  controller.abort();
+  await rejected; await admission;
+  expect(worker.terminated).toBe(1);
+  expect(disposed).toHaveBeenCalledOnce();
+});
+
 it('transfers a separate copy and terminates exactly once after admitted output', async () => {
   vi.stubGlobal('Worker', ImportWorker);
   const bytes = new Uint8Array([1, 2, 3]), controller = new AbortController();

@@ -9,7 +9,7 @@ export interface GeometryNode { name: string; meshes: number[]; children: Geomet
 export interface GeometryModel { meshes: GeometryMesh[]; root: GeometryNode }
 /** Optional surface representation. Error is absolute in source coordinates;
  * both attribute streams carry their original vertex provenance. */
-export interface GeometryPreviewData { positions: Float32Array; normals: Float32Array; sourceVertices: Uint32Array; normalVertices: Uint32Array; error: number }
+export interface GeometryPreviewData { positions: Float32Array; normals: Float32Array; sourceVertices: Uint32Array; normalVertices: Uint32Array; error: number; exact?: true }
 
 function finiteValues(values: Float32Array, minimum: number, maximum: number) {
   for (let index = 0; index < values.length; index++) {

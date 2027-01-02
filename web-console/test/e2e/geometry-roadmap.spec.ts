@@ -686,8 +686,9 @@ test('pointer zoom preserves an original surface point during simplified motion 
   const x = Math.round(box.x + box.width * .56), y = Math.round(box.y + box.height * .45);
   const dx = x - box.x - box.width / 2, dy = box.y + box.height / 2 - y;
   const anchorX = before.target[0] + dx * before.verticalSpan / box.height;
-  const anchorY = before.target[1] + dy * before.verticalSpan / box.height;
-  expect(Math.abs(anchorX)).toBeLessThan(.5); expect(Math.abs(anchorY)).toBeLessThan(.5);
+  expect(before.up).toEqual([0, 0, 1]);
+  const anchorZ = before.target[2] + dy * before.verticalSpan / box.height;
+  expect(Math.abs(anchorX)).toBeLessThan(.5); expect(Math.abs(anchorZ)).toBeLessThan(.5);
   const frameCount = await page.evaluate(() => (window as any).geometryModelFrames.length);
   await page.mouse.move(x, y);
   for (let tick = 0; tick < 7; tick++) {
@@ -697,7 +698,7 @@ test('pointer zoom preserves an original surface point during simplified motion 
   await expect.poll(async () => (await camera()).verticalSpan).toBeLessThan(before.verticalSpan);
   const after = await camera();
   expect((anchorX - after.target[0]) * box.height / after.verticalSpan).toBeCloseTo(dx, 5);
-  expect((anchorY - after.target[1]) * box.height / after.verticalSpan).toBeCloseTo(dy, 5);
+  expect((anchorZ - after.target[2]) * box.height / after.verticalSpan).toBeCloseTo(dy, 5);
   try {
     await expect.poll(() => page.evaluate(({ frameCount, triangles }) => (window as any).geometryModelFrames.slice(frameCount)
       .some((frame: { quality: string; triangles: number }) => frame.quality === 'interactive' && frame.triangles < triangles), { frameCount, triangles })).toBe(true);
@@ -807,7 +808,8 @@ for (const projection of ['Perspective', 'Orthographic']) for (const scale of [1
   await instrument(page); await page.goto(`${origin}/test/fixtures/geometry.html`);
   await page.evaluate(bytes => (window as any).geometryContract.replace('cube.stl', bytes), thinAssemblyStl(scale));
   await page.getByRole('button', { name: 'Preview cube.stl in sidebar', exact: true }).click(); await ready(page);
-  await page.getByRole('button', { name: 'View angle', exact: true }).click(); await page.getByRole('menuitem', { name: 'Front', exact: true }).click();
+  // The two STL plates overlap when viewed from +Z.
+  await page.getByRole('button', { name: 'View angle', exact: true }).click(); await page.getByRole('menuitem', { name: 'Top', exact: true }).click();
   await page.getByRole('button', { name: 'View angle', exact: true }).click(); await page.getByRole('menuitem', { name: projection, exact: true }).click();
   await expect(page.getByRole('button', { name: 'Model outlines', exact: true })).toHaveAttribute('aria-pressed', 'true');
   const canvas = page.locator('[data-geometry-format] canvas'), tree = page.getByRole('list', { name: 'Parts', exact: true });

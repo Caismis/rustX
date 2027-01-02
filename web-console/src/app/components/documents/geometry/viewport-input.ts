@@ -5,21 +5,29 @@ import type { StandardView } from './viewport';
 const axisKeys = {
   Numpad1: ['front', 'back'], Numpad3: ['right', 'left'], Numpad7: ['top', 'bottom'],
 } as const satisfies Record<string, readonly [StandardView, StandardView]>;
-const orbitKeys = { Numpad2: 'down', Numpad4: 'left', Numpad6: 'right', Numpad8: 'up' } as const;
-type OrbitDirection = typeof orbitKeys[keyof typeof orbitKeys];
-type Shortcut = { kind: 'view'; view: StandardView } | { kind: 'orbit'; direction: OrbitDirection } |
-  { kind: 'fit' | 'focus' | 'projection' | 'isolate' };
+const stepKeys = { Numpad2: 'down', Numpad4: 'left', Numpad6: 'right', Numpad8: 'up' } as const;
+export type StepDirection = typeof stepKeys[keyof typeof stepKeys];
+export type Shortcut = { kind: 'view'; view: StandardView } | { kind: 'orbit' | 'pan'; direction: StepDirection } |
+  { kind: 'zoom'; direction: 'in' | 'out' } | { kind: 'hide'; target: 'selected' | 'unselected' | 'reveal' } |
+  { kind: 'fit' | 'focus' | 'projection' | 'isolate' | 'opposite' };
 
+/** Blender's default 3D Viewport keymap, keyed by physical code so Num Lock
+ * and keyboard layout do not matter. */
 export function viewportShortcut(event: Pick<KeyboardEvent, 'code' | 'altKey' | 'shiftKey' | 'metaKey' | 'ctrlKey' | 'isComposing'>): Shortcut | undefined {
-  if (event.isComposing || event.altKey || event.shiftKey || event.metaKey) return;
-  const key = event.code;
-  if (Object.hasOwn(axisKeys, key)) return { kind: 'view', view: axisKeys[key as keyof typeof axisKeys][event.ctrlKey ? 1 : 0] };
-  if (event.ctrlKey) return;
-  if (Object.hasOwn(orbitKeys, key)) return { kind: 'orbit', direction: orbitKeys[key as keyof typeof orbitKeys] };
+  const { code: key, altKey: alt, shiftKey: shift, ctrlKey: ctrl } = event;
+  if (event.isComposing || event.metaKey) return;
+  if (key === 'KeyH' && !ctrl) return alt ? shift ? undefined : { kind: 'hide', target: 'reveal' } : { kind: 'hide', target: shift ? 'unselected' : 'selected' };
+  if (alt || shift) return;
+  if (Object.hasOwn(axisKeys, key)) return { kind: 'view', view: axisKeys[key as keyof typeof axisKeys][ctrl ? 1 : 0] };
+  if (Object.hasOwn(stepKeys, key)) return { kind: ctrl ? 'pan' : 'orbit', direction: stepKeys[key as keyof typeof stepKeys] };
+  if (ctrl) return;
   switch (key) {
     case 'Home': return { kind: 'fit' };
     case 'NumpadDecimal': return { kind: 'focus' };
     case 'Numpad5': return { kind: 'projection' };
+    case 'Numpad9': return { kind: 'opposite' };
+    case 'NumpadAdd': return { kind: 'zoom', direction: 'in' };
+    case 'NumpadSubtract': return { kind: 'zoom', direction: 'out' };
     case 'NumpadDivide': return { kind: 'isolate' };
   }
 }
@@ -30,6 +38,8 @@ export function bindViewportInput(canvas: HTMLCanvasElement, gizmo: SVGSVGElemen
   visible(): boolean;
   controls(): OrbitControls;
   turntable(): void;
+  /** The sole rotating pointer moved past the click threshold. */
+  orbitStarted?(): void;
   select(event: PointerEvent): void;
   guardZoom?(x: number, y: number): void;
   clearZoomGuard?(): void;
@@ -39,6 +49,7 @@ export function bindViewportInput(canvas: HTMLCanvasElement, gizmo: SVGSVGElemen
   const document = canvas.ownerDocument;
   const pointers = new Set<number>();
   let click: { id: number; x: number; y: number } | undefined;
+  let orbit: { id: number; x: number; y: number } | undefined;
   let dolly: { id: number; x: number; y: number; previousY: number } | undefined;
   const exceedsThreshold = (event: PointerEvent) => !!click && (event.clientX - click.x) ** 2 + (event.clientY - click.y) ** 2 > 16;
   const down = (event: PointerEvent) => {
@@ -50,6 +61,9 @@ export function bindViewportInput(canvas: HTMLCanvasElement, gizmo: SVGSVGElemen
       event.preventDefault();
       if (event.altKey || event.metaKey) { event.stopImmediatePropagation(); return; }
     }
+    // A prevented middle press never moves focus. Keyboard navigation must
+    // follow the gesture, including from a toolbar button or the parts search.
+    if (document.activeElement !== canvas) canvas.focus({ preventScroll: true });
     // Three maps modified ROTATE to PAN. Apply the mapping after turntable
     // restoration, since a pole view can replace the controls during capture.
     const middle = event.button === 1 ? event.ctrlKey ? MOUSE.DOLLY : MOUSE.ROTATE : undefined;
@@ -62,6 +76,7 @@ export function bindViewportInput(canvas: HTMLCanvasElement, gizmo: SVGSVGElemen
     const modified = event.ctrlKey || event.shiftKey || event.metaKey;
     const rotates = event.pointerType === 'touch' ? controls.touches.ONE === TOUCH.ROTATE
       : action === MOUSE.ROTATE && !modified || action === MOUSE.PAN && modified;
+    orbit = sole && rotates ? { id: event.pointerId, x: event.clientX, y: event.clientY } : undefined;
     if (sole && rotates) options.turntable();
     if (middle !== undefined) options.controls().mouseButtons.MIDDLE = middle;
   };
@@ -72,9 +87,14 @@ export function bindViewportInput(canvas: HTMLCanvasElement, gizmo: SVGSVGElemen
       dolly.previousY = event.clientY;
     }
     if (click?.id === event.pointerId && exceedsThreshold(event)) click = undefined;
+    if (orbit?.id === event.pointerId && (event.clientX - orbit.x) ** 2 + (event.clientY - orbit.y) ** 2 > 16) {
+      orbit = undefined;
+      if (pointers.size === 1 && options.visible()) options.orbitStarted?.();
+    }
   };
   const up = (event: PointerEvent) => {
     if (event.pointerId === dolly?.id) { options.clearZoomGuard?.(); dolly = undefined; }
+    if (event.pointerId === orbit?.id) orbit = undefined;
     if (!pointers.delete(event.pointerId) || click?.id !== event.pointerId) return;
     const select = options.visible() && event.button === 0 && event.target === canvas && !exceedsThreshold(event);
     click = undefined;
@@ -84,7 +104,7 @@ export function bindViewportInput(canvas: HTMLCanvasElement, gizmo: SVGSVGElemen
   };
   const cancel = () => {
     options.clearZoomGuard?.();
-    click = dolly = undefined;
+    click = orbit = dolly = undefined;
     if (!pointers.size) return;
     const captured = [...pointers]; pointers.clear();
     options.cancelNavigation();
@@ -128,7 +148,7 @@ export function bindViewportInput(canvas: HTMLCanvasElement, gizmo: SVGSVGElemen
       canvas.removeEventListener('keydown', keydown, true);
       gizmo.removeEventListener('keydown', keydown, true);
       for (const id of pointers) if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
-      pointers.clear(); click = undefined;
+      pointers.clear(); click = orbit = undefined;
     },
   };
 }

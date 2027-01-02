@@ -16,7 +16,7 @@ function framing(bounds: Box3, container: Pick<HTMLElement, 'clientWidth' | 'cli
 export function cameraFromPose(pose: GeometryPose, bounds: Box3, container: Pick<HTMLElement, 'clientWidth' | 'clientHeight'>, projection: Projection = 'orthographic'): Camera {
   const frame = framing(bounds, container), target = new Vector3().fromArray(pose.target).multiplyScalar(frame.span);
   const position = target.clone().add(new Vector3().fromArray(pose.direction).normalize().multiplyScalar(frame.distance / pose.zoom));
-  return { position: position.toArray(), target: target.toArray(), up: pose.up ?? [0,1,0], ...(projection === 'orthographic' ? { projection, verticalSpan: frame.height / pose.zoom } : { projection }) };
+  return { position: position.toArray(), target: target.toArray(), up: pose.up ?? [0,0,1], ...(projection === 'orthographic' ? { projection, verticalSpan: frame.height / pose.zoom } : { projection }) };
 }
 function normalizedPose(camera: Camera, bounds: Box3, container: Pick<HTMLElement, 'clientWidth' | 'clientHeight'>, presentationCenter: Vector3) {
   const frame = framing(bounds, container), target = new Vector3().fromArray(camera.target), direction = new Vector3().fromArray(camera.position).sub(target);

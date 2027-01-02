@@ -66,7 +66,10 @@ overlap after explicit demand. Before a real mesh is ready, the viewer displays
 its actual loading stage rather than inventing a model picture.
 CAD refinement operates on the entire model at each level of detail (LOD).
 The Worker parses the source once, then attempts a complete coarse model before
-the final tessellation. The shared CAD adapter selects this policy for STEP,
+the final tessellation when the opening view can show the whole model. Hidden
+viewers and retained copies with hidden parts, isolation or a section request
+only the final tessellation. A coarse view would otherwise briefly reveal
+parts the user hid. The shared CAD adapter uses this policy for STEP,
 IGES and BREP. Coarse precision uses a bounding-box deflection ratio of 0.02 and
 an angular deflection of 1.0 radian; final precision retains 0.001 and 0.5.
 Each published level contains
@@ -136,20 +139,31 @@ hierarchy, occurrence IDs and original source bytes retain their owners.
 
 One scene implementation supplies orbit/pan/zoom, fit, isometric and six standard
 views, an orientation axis indicator, part selection/highlighting and visibility.
-Fit recenters the model without changing the chosen viewing direction; the
-view-angle menu explicitly chooses a standard direction.
+Fit recenters the model without changing the chosen viewing direction. A
+standard view from the menu, gizmo or keypad changes only the direction. It
+keeps the orbit target and the zoom at the target plane, so a zoomed-in part
+stays in view. Only Fit, Focus and Reset reframe.
 Reset view restores the initial orthographic isometric framing and keeps current visibility.
 Three enlarged SVG arrows supply orientation and navigation, with no visible
 signed coordinate labels. Activate an arrow to align its positive axis; activate
-it again to reverse the view. Manual orbit updates the next action from the
-actual camera direction. All six axis views use orthographic projection from
-the gizmo, menu or keypad. Isometric retains the current projection. Each arrow has a 24-pixel hit target, keyboard
+it again to reverse the view. As in Blender, dragging anywhere on the gizmo
+orbits on the turntable at the canvas drag speed. A press becomes a drag after
+four CSS pixels, and a drag never activates the arrow under its release. A
+drag ends at release, including a release outside the window, and when the
+window loses focus or the viewer hides or closes. Manual orbit updates the next
+action from the actual camera direction. All six axis views use orthographic projection from
+the gizmo, menu or keypad. As in Blender's default Auto Perspective, an axis
+view entered from perspective returns to perspective on the next orbit or on
+Isometric. A projection chosen in the View menu or with Numpad 5 stays. An
+orthographic eye moves back when needed so the near plane never cuts content.
+Isometric otherwise retains the current projection. Each arrow has a 24-pixel hit target, keyboard
 activation and a localized action name; projected pole axes remain addressable.
 The View control and Isometric item share the original cube icon. Reset has its
 own reset symbol and shares a menu group with Isometric. Each of the six standard
 directions highlights its actual cube face, including the three hidden faces;
-hidden edges are drawn explicitly. The mapping agrees with the viewer's
-positive-X/positive-Y/positive-Z isometric camera.
+hidden edges are drawn explicitly. The mapping agrees with the isometric
+camera, which looks from the Front, Right and Top octant of the active
+convention.
 Outlines uses four aligned right-angle corners and symmetric edge dashes. Its
 Chinese label and tooltip are simply “轮廓线”. Pointer activation of an axis
 does not draw a rectangular focus outline; keyboard focus remains distinguishable.
@@ -158,11 +172,20 @@ explicit unavailable/failure feedback remain accessible.
 ### Viewport navigation (#535)
 
 The shared delivery and Workbench viewer uses Blender's default middle-button
-gesture family and numeric keypad layout. The viewer retains its existing Y-up
-presentation and imported coordinates, transforms and units. Free orbit uses
-the Y-up turntable and retains the current projection. Top and Bottom use a
-screen-up vector along Z at the poles, and free orbit returns to the Y-up axis.
-Auto Perspective and Orbit Around Selection are optional Blender preferences.
+gesture family and numeric keypad layout. STL, STEP, IGES and BREP use
+Blender's Z-up convention: Front looks along +Y, Right along −X and Top along
+−Z. glTF declares +Y up and +Z front, so authored GLB files keep that
+convention. A native STEP-to-GLB preview carries the STEP coordinates
+unchanged and uses Z-up like a direct STEP preview. The convention is
+presentation only. Imported coordinates, transforms, units, properties,
+bounds and section axes are unchanged, and no file format is guessed to have
+a different up axis. Free
+orbit uses the turntable about the up axis and retains the current
+projection. Top and Bottom keep Front at the bottom of the screen, and free
+orbit returns to the up axis. A pose saved under the earlier Y-up convention
+restores as saved and the next orbit adopts the current axis.
+Auto Perspective follows Blender's default. Orbit Around Selection remains an
+optional Blender preference that the viewer does not adopt.
 Focus centers the visible selected subtree and sets its center as the orbit
 target. Pan moves the target with the camera. Pointer zoom also adjusts the
 target as part of keeping the point under the pointer stationary on screen.
@@ -183,8 +206,15 @@ target in place.
 | Numpad 1 / 3 / 7 | Front / Right / Top |
 | Ctrl + Numpad 1 / 3 / 7 | Back / Left / Bottom |
 | Numpad 5 | Toggle projection |
+| Numpad 9 | Opposite view. An axis view flips to its opposite; any other view turns 180° about the up axis |
 | Numpad 2 / 4 / 6 / 8 | Orbit in 15° steps |
+| Ctrl + Numpad 2 / 4 / 6 / 8 | Pan 25 / 32 / 32 / 25 CSS pixels, Blender's step |
+| Numpad + / − | Zoom 1.2× about the view center |
 | Numpad Divide | Use the Isolate toggle |
+| H | Hide the selected part |
+| Shift + H | Hide everything outside the selected part and its ancestors |
+| Alt + H | Show all, as the Show all button |
+| Drag the axis gizmo | Orbit |
 
 The middle action is chosen at pointerdown. Ctrl takes precedence over Shift,
 and the Pan toggle keeps its own state. Movement greater than four CSS pixels
@@ -200,10 +230,19 @@ no hit it uses the camera-parallel plane through the current orbit target.
 Provisional whole-model surfaces use the target plane. Selection and
 perspective depth use the same visibility and section predicate.
 
-Shortcuts require focus on the canvas or its axis gizmo. Physical keypad
+Shortcuts require focus on the canvas or its axis gizmo. Any accepted press on
+the canvas moves keyboard focus to it, including a middle press that prevents
+the browser default. A toolbar click or the parts search therefore never
+swallows the next keypad view. Hover never moves focus. Physical keypad
 codes work with Num Lock on or off. Normal digits and slash remain available
-outside the viewport and in text inputs. The compact controls are available
-without a middle button or keypad. Pan, Outlines and Isolate share the same
+outside the viewport and in text inputs. Ctrl with the main-row plus and minus
+keys stays browser zoom. The View menu shows each direction's keypad keys and
+Numpad 5 beside the projections. Fit view, Isolate, Show all and Focus
+selected show their keys in tooltips, in English and Chinese. Menu keycaps are
+visual only, so accessible names stay the command names. The canvas
+description lists every shortcut. Hidden parts stay selected in the parts
+tree, and Shift+H keeps parts that were already hidden. The compact controls
+are available without a middle button or keypad. Pan, Outlines and Isolate share the same
 selected visual state. Navigation and the retained camera state stay with
 the current copy through parked-tab restoration and coarse-to-final
 adoption. They reuse the existing renderer, geometry and outline ownership.
@@ -354,7 +393,16 @@ the error bound, or use an unbounded/unsupported projection draw the original
 geometry. The bound is independent of the motion drawing-buffer pixel ratio.
 This is a display approximation, not a replacement for the admitted model.
 
-Large binary STL first attempts exact retriangulation of consecutive axis-planar,
+During stream decoding, large uncolored binary STL can combine pairs of triangles
+that tile axis-aligned rectangles. Each pair must share a diagonal with consistent
+winding and identical authored normals. Adjacent rectangles merge only along a
+complete common edge with matching normals. After source validation, a complete
+surface within the whole-model limits can be displayed while the receiver
+validates the original mesh in short tasks. This surface also qualifies for
+motion during a cut. No partial file can supply a picture.
+
+For other large binary STL inputs, background preparation first attempts exact
+retriangulation of consecutive axis-planar,
 constant-normal runs in the already owned source buffer. Every source triangle
 must have the same nonzero robust orientation within its run. A fixed-capacity
 directed-edge table cancels opposite edges; the complete remaining boundary must
@@ -428,8 +476,7 @@ the outline shader clips existing edges. The open cut consists only of retained
 surface and outline fragments.
 
 Fit and Focus intersect their existing visible bounds with the half-space.
-These boxes are conservative and may include empty space. A standard view
-uses full-model bounds if its cut is empty. Reset view uses the uncut
+These boxes are conservative and may include empty space. Reset view uses the uncut
 full-model bounds and initial pose. Reset section adjusts only the plane.
 When the conservative visible bounds that Fit uses lie entirely on the
 discarded side, the viewer reports that the section hides all visible parts.
@@ -438,7 +485,15 @@ restores the uncut view. Those boxes can extend past the retained surfaces, so
 a cut can also leave an empty view without this report.
 The plane is copy-bound inert state. It is retained for the same copy through
 parking and layout changes, and a refreshed copy starts with the toggle off.
-Section interaction and navigation use original surfaces throughout a cut.
+Picking always uses the original mesh. Above 20,000 triangles, the receiver
+builds bounds for contiguous blocks of 512 triangles and joins up to 16 blocks
+per parent. Instances share the hierarchy. A ray tests candidate ranges in
+source order, keeping the original material and occurrence identities.
+During section motion, the viewer can omit blocks completely outside the cut
+on unshared single-group meshes within the draw budget. Both the streaming
+rectangle proof and the background convex boundary proof qualify a surface for
+motion during a cut. A simplifier's zero error estimate alone does not qualify.
+Settled frames use the original.
 Whole-model approximations provide no section-boundary guarantee, so section
 controls become available after original geometry arrives and a sectioned
 retained copy waits for that geometry when remounted. Plane changes reuse the
@@ -472,7 +527,9 @@ Workbench STEP/STP preview. The browser independently admits that GLB through
 the ordinary geometry viewer. The preview keeps the original file label and
 uses meters for glTF coordinates. A declared shape must transfer to actual
 topology. A wire or point may transfer successfully without contributing
-triangles, while an empty transfer fails the preview. Other preview sources
+triangles, while an empty transfer fails the preview. The converter writes
+STEP axes into the GLB without rotation, so the viewer presents the preview in
+STEP's Z-up convention rather than glTF's Y-up. Other preview sources
 use the existing importers. Operators can opt into Linux native STEP-to-GLB
 conversion in `RUSTX_WORKSPACE_HOST_CONFIG` via
 `stepPreviewConverter: { executable, threads: 1 | 8 }`: the Host holds one
@@ -570,10 +627,11 @@ and the receiver's independent admission. The original absolute parser deadline
 includes reading and is never renewed by a chunk acknowledgement. GLB and native
 CAD still assemble one exact-size complete input buffer before parsing.
 
-Eligible large uncolored binary STL retains one bounded raw copy inside the
-Worker for the existing exact moving-view proof after first GPU readiness.
-It fills that buffer during incremental decoding. Worker retirement releases
-this optional backing together with the decoded data. Small sources can also
+The streaming rectangle check uses the decoded positions and normals directly.
+If a pair fails the check or exceeds the output budget, the Worker rebuilds
+only the STL records needed for background preparation from the decoded prefix
+and appends incoming bytes. This buffer stays within the source size limit.
+Worker retirement releases it. Small sources can also
 fill the existing owner's bounded raw-copy cache while decoding proceeds; that
 cache is published only after final validation. A completed cached stream can
 replay acknowledged pages after reauthorization without rereading a changed
@@ -679,10 +737,13 @@ The following are per visible body unless stated otherwise:
 
 Copies that fit the inactive cache stay with the content owner and use a separate
 Worker input copy. Larger copies transfer ownership directly at Worker dispatch.
-The receiver admits every generated numeric stream, including unreferenced meshes,
-in a single scan that also derives bounds. No repeated receiver value scan or
-full attribute copy is needed. Optional surface work starts only after receiver
-admission and the first GPU fence complete; the same import Worker and its owner
+The receiver validates every generated numeric stream, including unreferenced
+meshes and unused positions. It yields between blocks after about 6 ms of work.
+Unindexed positions supply range bounds in the same pass. Indexed meshes also
+visit referenced positions in triangle order to build range bounds. Neither
+path copies the original attributes. The streaming rectangle check runs in the
+import Worker during decoding. Other optional surface work starts after receiver
+admission and the first GPU fence complete. The same Worker and its owner
 remain responsible for it. The first-frame fence poll stops after that milestone.
 Visible bodies do not allocate unused
 original-file Blob URLs. GLB loader-created image URLs/bitmaps are separately

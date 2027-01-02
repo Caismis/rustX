@@ -1,6 +1,6 @@
 import { GEOMETRY_LIMITS as L, GeometryError, type GeometryFailure } from './limits';
-import { type GeometryModel } from './model';
-import { modelScene, disposeScene } from './scene-resources';
+import { type GeometryModel, type GeometryPreviewData } from './model';
+import { modelScene, prepareModelScene, disposeScene } from './scene-resources';
 import type { GeometryFormat } from './format';
 import { geometryStageObserver, type GeometryImportStage } from './stages';
 import { cadCode } from './cad-code';
@@ -22,11 +22,11 @@ export function parseGeometry(bytes: Uint8Array<ArrayBuffer>, format: Exclude<Ge
 
 /** Starts the deadline before the source is opened, including read, decode and
  * final source validation. Only acknowledged pages enter the disposable Worker. */
-export function parseGeometryStream(source: GeometrySource, signal: AbortSignal, onStage?: (stage: GeometryImportStage) => void): Promise<PreparedGeometry> {
+export function parseGeometryStream(source: GeometrySource, signal: AbortSignal, onStage?: (stage: GeometryImportStage) => void, onLod?: (lod: GeometryLod) => void): Promise<PreparedGeometry> {
   signal.throwIfAborted();
   if (active >= L.owners) return Promise.reject(new GeometryError('capacity'));
   active++;
-  return admittedGeometry(undefined, 'stl', signal, performance.now() + L.timeoutMs, onStage, undefined, undefined, source);
+  return admittedGeometry(undefined, 'stl', signal, performance.now() + L.timeoutMs, onStage, undefined, onLod, source);
 }
 
 function admittedGeometry(input: Uint8Array<ArrayBuffer> | undefined, format: Exclude<GeometryFormat, 'glb'>, signal: AbortSignal | undefined, deadline: number, onStage?: (stage: GeometryImportStage) => void, takeBytes?: () => Uint8Array<ArrayBuffer> | undefined, onLod?: (lod: GeometryLod) => void, source?: GeometrySource): Promise<PreparedGeometry> {
@@ -58,8 +58,10 @@ function admittedGeometry(input: Uint8Array<ArrayBuffer> | undefined, format: Ex
       : new Worker(new URL('./cad-worker.ts', import.meta.url), { type: 'module', name: 'rustx-cad' }); }
     catch { fail('worker'); return; }
     worker.onerror = worker.onmessageerror = () => fail('worker');
-    worker.onmessage = event => {
+    let admitting = false, surface: GeometryPreviewData | undefined;
+    worker.onmessage = async event => {
       if (finished || signal?.aborted || !dispatched) return;
+      if (admitting) { fail('invalid'); return; }
       if (performance.now() > deadline) { fail('timeout'); return; }
       if (event.data?.kind === 'stream-ack') {
         if (!source || !acknowledgement || event.data.offset !== acknowledgement.offset) { fail('invalid'); return; }
@@ -75,11 +77,17 @@ function admittedGeometry(input: Uint8Array<ArrayBuffer> | undefined, format: Ex
         finish(); return;
       }
       if (delivered) return;
-      if (event.data?.kind === 'lod') {
+      if (event.data?.kind === 'lod' || event.data?.kind === 'surface') {
         try {
-          const { level } = event.data;
-          if (!onLod || format === 'stl') throw new GeometryError('invalid');
-          const result = modelScene(lods.admit(level, event.data.model));
+          let { level, model } = event.data;
+          if (event.data.kind === 'surface') {
+            if (!source || !sourceComplete || surface || event.data.surface?.exact !== true || event.data.surface.error !== 0) throw new GeometryError('invalid');
+            surface = event.data.surface as GeometryPreviewData;
+            if (!onLod) return;
+            level = 0;
+            model = { root: { name: '', meshes: [0], children: [] }, meshes: [{ name: '', positions: surface.positions, normals: surface.normals, groups: [] }] };
+          } else if (!onLod || format === 'stl') throw new GeometryError('invalid');
+          const result = modelScene(lods.admit(level, model));
           let closed = false;
           const lod = { level: level as GeometryLodLevel, scene: result.scene, bounds: result.bounds, dispose: () => { if (!closed) { closed = true; disposeScene([result.scene]); } } };
           if (performance.now() > deadline) { lod.dispose(); fail('timeout'); return; }
@@ -97,12 +105,21 @@ function admittedGeometry(input: Uint8Array<ArrayBuffer> | undefined, format: Ex
           fail(['invalid', 'limit', 'external', 'unsupported', 'empty'].includes(code) ? code : 'worker'); return;
         }
         if (source && !sourceComplete) { fail('invalid'); return; }
-        const prepareStart = performance.now(), result = modelScene(event.data.model as GeometryModel);
+        admitting = true;
+        const prepareStart = performance.now(), result = await prepareModelScene(event.data.model as GeometryModel, streamController.signal);
+        admitting = false;
+        if (finished) { disposeScene([result.scene]); return; }
         prepared = result;
         let disposed = false;
         const dispose = () => { if (!disposed) { disposed = true; finish(); disposeScene([result.scene]); } };
         const pending = event.data.pendingPreviews ?? [];
-        try { if (!Array.isArray(pending)) throw new GeometryError('invalid'); result.markPreviews(pending); }
+        try {
+          if (!Array.isArray(pending)) throw new GeometryError('invalid');
+          if (surface) {
+            if (pending.length || event.data.model.meshes.length !== 1) throw new GeometryError('invalid');
+            result.markPreviews([0]); result.setPreview(0, surface); surface = undefined;
+          } else result.markPreviews(pending);
+        }
         catch (error) { dispose(); throw error; }
         if (performance.now() > deadline) { dispose(); fail('timeout'); return; }
         delivered = true;

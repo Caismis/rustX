@@ -16,9 +16,25 @@ it.each([
 it.each(['Digit1', 'Delete', 'Period', 'Slash', 'End', 'PageDown'])('leaves ordinary %s input to its owner', code => {
   expect(key(code)).toBeUndefined();
 });
-it('ignores composing and extra modifiers, with Ctrl reserved for opposite views', () => {
+it('ignores composing and extra modifiers, with Ctrl reserved for opposite views and panning', () => {
   for (const modifier of ['shiftKey', 'altKey', 'metaKey', 'isComposing'] as const) expect(key('Numpad1', { [modifier]: true })).toBeUndefined();
-  expect(key('Numpad5', { ctrlKey: true })).toBeUndefined();
+  for (const code of ['Numpad5', 'Numpad9', 'NumpadAdd', 'NumpadSubtract']) expect(key(code, { ctrlKey: true })).toBeUndefined();
+});
+it.each([
+  ['Numpad2', 'down'], ['Numpad4', 'left'], ['Numpad6', 'right'], ['Numpad8', 'up'],
+] as const)('orbits with %s and pans with Ctrl', (code, direction) => {
+  expect(key(code)).toEqual({ kind: 'orbit', direction });
+  expect(key(code, { ctrlKey: true })).toEqual({ kind: 'pan', direction });
+});
+it('maps the opposite view, keypad zoom and Blender visibility keys', () => {
+  expect(key('Numpad9')).toEqual({ kind: 'opposite' });
+  expect(key('NumpadAdd')).toEqual({ kind: 'zoom', direction: 'in' });
+  expect(key('NumpadSubtract')).toEqual({ kind: 'zoom', direction: 'out' });
+  expect(key('KeyH')).toEqual({ kind: 'hide', target: 'selected' });
+  expect(key('KeyH', { shiftKey: true })).toEqual({ kind: 'hide', target: 'unselected' });
+  expect(key('KeyH', { altKey: true })).toEqual({ kind: 'hide', target: 'reveal' });
+  for (const modifiers of [{ ctrlKey: true }, { metaKey: true }, { altKey: true, shiftKey: true }]) expect(key('KeyH', modifiers)).toBeUndefined();
+  for (const code of ['Equal', 'Minus', 'Digit9']) expect(key(code)).toBeUndefined();
 });
 
 function inputFixture() {
@@ -68,4 +84,35 @@ it('owns clicks by pointer and remembers excursions past the threshold after ret
     f.pointer('pointerdown');
     f.pointer('pointerup', { clientX: 24 }); expect(f.actions.select).toHaveBeenCalledOnce();
   } finally { f.dispose(); }
+});
+
+it('moves keyboard focus to the canvas on an accepted press so keypad views follow a toolbar click', () => {
+  const f = inputFixture(), button = document.createElement('button'); document.body.append(button);
+  try {
+    for (const pressed of [1, 2, 0]) {
+      button.focus(); expect(document.activeElement).toBe(button);
+      f.pointer('pointerdown', { button: pressed }); f.pointer('pointerup', { button: pressed });
+      expect(document.activeElement).toBe(f.canvas);
+    }
+    f.canvas.dispatchEvent(new KeyboardEvent('keydown', { code: 'Numpad1', bubbles: true, cancelable: true }));
+    expect(f.actions.shortcut).toHaveBeenLastCalledWith({ kind: 'view', view: 'front' });
+    button.focus(); f.pointer('pointerdown', { button: 1, altKey: true });
+    expect(document.activeElement).toBe(button);
+    f.pointer('pointerup', { button: 1 });
+    f.pointer('pointermove', { button: -1 }); expect(document.activeElement).toBe(button);
+  } finally { button.remove(); f.dispose(); }
+});
+
+it('reports a sole rotating pointer once it moves past the click threshold', () => {
+  const f = inputFixture(), orbitStarted = vi.fn();
+  const axis = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); document.body.append(axis);
+  const connection = bindViewportInput(f.canvas, axis, { visible: () => true, controls: () => f.controls as OrbitControls, ...f.actions, orbitStarted });
+  try {
+    f.pointer('pointerdown', { button: 1 }); f.pointer('pointermove', { clientX: 23 }); expect(orbitStarted).not.toHaveBeenCalled();
+    f.pointer('pointermove', { clientX: 30 }); f.pointer('pointermove', { clientX: 40 }); expect(orbitStarted).toHaveBeenCalledOnce();
+    f.pointer('pointerup', { button: 1 });
+    f.pointer('pointerdown', { button: 1, shiftKey: true }); f.pointer('pointermove', { clientX: 40 }); f.pointer('pointerup', { button: 1 });
+    f.pointer('pointerdown', { button: 0 }); f.pointer('pointermove', { clientX: 40 }); f.pointer('pointerup', { button: 0 });
+    expect(orbitStarted).toHaveBeenCalledOnce();
+  } finally { connection.dispose(); axis.remove(); f.dispose(); }
 });

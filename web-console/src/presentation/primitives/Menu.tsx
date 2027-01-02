@@ -19,6 +19,7 @@ import {
 const CossMenuItem = MenuPrimitive.Item
 const MenuSubTrigger = MenuPrimitive.SubmenuTrigger
 import { IconCheckOutline16 } from './icons/index.tsx'
+import { ShortcutKeys } from './ShortcutKeys'
 import { menuCss } from './menuCss';
 
 /** Selectable row (optionally with a nested submenu). */
@@ -30,6 +31,8 @@ export interface MenuItem {
   icon?: ReactNode
   /** Destructive row. */
   danger?: boolean
+  /** Visual keycaps after the label. The accessible name stays the label. */
+  shortcutKeys?: readonly string[]
   /** Nested card opened beside the row on hover/focus. */
   submenu?: readonly MenuItem[]
 }
@@ -357,6 +360,7 @@ function renderRows(entries: readonly MenuEntry[], selected: (id: string) => boo
     const content = <>
       {entry.icon !== undefined && <span className={menuCss.itemIcon}>{entry.icon}</span>}
       <span className={menuCss.itemLabel}>{entry.label}</span>
+      {!!entry.shortcutKeys?.length && <span aria-hidden="true"><ShortcutKeys keys={entry.shortcutKeys}/></span>}
       {selection === 'check' && selected(entry.id) && <IconCheckOutline16 className={menuCss.check} />}
     </>
     if (entry.submenu?.length) {
