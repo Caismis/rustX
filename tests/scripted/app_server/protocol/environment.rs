@@ -1183,7 +1183,7 @@ async fn skills_management_keeps_provenance_metadata_and_content_revisions() {
     assert_ne!(skill.metadata_revision, "");
     assert_eq!(
         skill.provenance.source,
-        crate::skills::SkillSource::Workspace
+        rustx_packages::skills::source::SkillSource::Workspace
     );
     let MethodResult::SkillContent { content } = call(
         &connection,
@@ -2109,16 +2109,19 @@ async fn agent_read_dispatches_only_through_the_bound_session_scope() {
         let bound = read_page_in_session(&bound_runtime, "read-bound").await;
         assert_eq!(
             bound.status,
-            crate::tools::types::ToolExecutionStatus::Success
+            rustx_transcript::tools::types::ToolExecutionStatus::Success
         );
-        let Some(crate::tools::types::ToolResultContent::Text(text)) = bound.content.first() else {
+        let Some(rustx_transcript::tools::types::ToolResultContent::Text(text)) =
+            bound.content.first()
+        else {
             panic!("expected a textual page: {bound:?}");
         };
         assert_eq!(text.text, "bound-session-bytes\n");
 
         let retired_runtime = retiring.inspect_runtime().expect("resident runtime B");
         let refused = read_page_in_session(&retired_runtime, "read-retired").await;
-        let crate::tools::types::ToolExecutionStatus::Failed { error } = refused.status else {
+        let rustx_transcript::tools::types::ToolExecutionStatus::Failed { error } = refused.status
+        else {
             panic!("the retired context must refuse the read: {refused:?}");
         };
         assert!(
@@ -2135,12 +2138,12 @@ async fn agent_read_dispatches_only_through_the_bound_session_scope() {
 }
 
 async fn read_page_in_session(
-    runtime: &crate::runtime::ConversationRuntime,
+    runtime: &crate::runtime::SessionDriver,
     call: &str,
-) -> crate::tools::types::ToolExecutionResult {
+) -> rustx_transcript::tools::types::ToolExecutionResult {
     struct Silent;
-    impl crate::tools::executor::ProgressReporter for Silent {
-        fn report(&self, _progress: crate::tools::types::ToolProgress) {}
+    impl rustx_host::tools::ProgressReporter for Silent {
+        fn report(&self, _progress: rustx_transcript::tools::types::ToolProgress) {}
     }
     let progress = Silent;
     let tool_runtime = runtime.tool_runtime();
@@ -2155,13 +2158,13 @@ async fn read_page_in_session(
         crate::tools::native::NativeToolPolicies::default(),
     )
     .expect("native registry");
-    let invocation = crate::tools::types::ToolInvocation {
-        id: crate::tools::types::ToolInvocationId::Agent {
+    let invocation = rustx_transcript::tools::types::ToolInvocation {
+        id: rustx_transcript::tools::types::ToolInvocationId::Agent {
             call_id: crate::runtime::identity::ToolCallId::new(call),
         },
         tool_id: crate::runtime::identity::ToolId::new("tool-read"),
         tool_name: "read".to_owned(),
-        mode: crate::tools::types::ToolInvocationMode::Foreground,
+        mode: rustx_transcript::tools::types::ToolInvocationMode::Foreground,
         arguments: serde_json::json!({"path": "note.txt"}),
     };
     let context = crate::tools::executor::ToolExecutionContext {
@@ -2175,9 +2178,9 @@ async fn read_page_in_session(
         schedule: None,
         conversation_id: tool_runtime.conversation_id(),
         execution_id: None,
-        cancellation: crate::runtime::ExecutionCancellation::detached(
-            crate::runtime::CancellationSignal::new(),
-            crate::runtime::types::CancellationReason::UserRequested,
+        cancellation: rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+            rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+            rustx_transcript::runtime::types::CancellationReason::UserRequested,
         ),
         workspace: tool_runtime.workspace(),
         progress: &progress,
@@ -2195,7 +2198,7 @@ async fn read_page_in_session(
         directory: None,
         code_mode: None,
         programmatic_output: None,
-        bash_route: crate::capabilities::selection::SourceExposure::Disabled,
+        bash_route: rustx_declarations::capabilities::selection::SourceExposure::Disabled,
         bound_mutation: None,
     };
     registry

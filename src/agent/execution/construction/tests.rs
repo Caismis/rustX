@@ -1,10 +1,10 @@
-use crate::agent::cancellation::AgentCancellation;
 use crate::agent::execution::AgentExecution;
 use crate::agent::execution::test_fixtures::*;
 use crate::runtime::identity::ConversationId;
-use crate::runtime::types::CancellationReason;
 use crate::scripted_suites::common::{capability_lease, tool_runtime};
 use crate::tools::executor::ToolRegistry;
+use rustx_host::cancellation::AgentCancellation;
+use rustx_transcript::runtime::types::CancellationReason;
 use std::sync::Arc;
 
 #[tokio::test]

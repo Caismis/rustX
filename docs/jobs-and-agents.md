@@ -341,7 +341,7 @@ Starting projects the owner's Admitting and terminal-unproven projects Unavailab
 The native client response `agent_wait` is distinct from the [model results](tool-reference.md#agents).
 
 A child inspection read can race with the child closing its live source. After
-the read, Runtime Client checks the same activation's registry state again. A
+the read, session view checks the same activation's registry state again. A
 proven transition to Inactive or Unavailable requires a new retained-history
 checkpoint; a transport error while still Active remains an observation failure,
 not an execution outcome. Web child views preserve the last coherent content and

@@ -1,54 +1,50 @@
-use crate::durable::AuxiliaryStore;
-use crate::durable::ConversationStoreError;
-use crate::durable::context_resources::ResourceLimits;
-use crate::durable::observation::EnvelopeNativeObservation;
-use crate::durable::projection::ProjectionCommitInput;
-use crate::durable::projection::ProjectionCommitReceipt;
-use crate::durable::{CanonicalStore, JournalStore, ProjectionStore};
-use crate::durable::{ConversationStore, SqliteConversationStore};
+use rustx_session::StoreError;
+use rustx_session::context_resources::ResourceLimits;
+use rustx_session::observation::EnvelopeNativeObservation;
+use rustx_session::projection::ProjectionCommitInput;
+use rustx_session::projection::ProjectionCommitReceipt;
+
 use rusqlite::params;
+use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use rustx_identity::{AttemptId, CheckpointId, CompactionOperationId, ConversationId, EventId};
-use rustx_types::context::checkpoint::CheckpointCandidate;
-use rustx_types::context::checkpoint::{CheckpointItem, CheckpointMessage, ProjectionActivationId};
-use rustx_types::context::resources::{JournalFrontier, LedgerFrontier};
-use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
-use rustx_types::message::content::TextBlock;
-use rustx_types::message::types::{
-    InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
-};
-use rustx_types::model::auxiliary::{
+use rustx_identity::{MessageId, RequestId};
+use rustx_model::auxiliary::{
     AuxiliaryAttribution, AuxiliaryBusinessSource, AuxiliaryCallOutcome, AuxiliaryCallStart,
     AuxiliaryFingerprint, AuxiliaryInputEvidence, AuxiliaryObservedProviderTerminal,
     AuxiliaryRequestEvidence, AuxiliaryRequestStart, AuxiliaryUsageCompleteness,
 };
-use rustx_types::model::error::ModelErrorKind;
-use rustx_types::model::projected::{
+use rustx_model::context::checkpoint::CheckpointCandidate;
+use rustx_model::context::checkpoint::{CheckpointItem, CheckpointMessage, ProjectionActivationId};
+use rustx_model::context::resources::{JournalFrontier, LedgerFrontier};
+use rustx_model::error::ModelErrorKind;
+use rustx_model::projected::{
     CanonicalMessageRef, DerivedModelMessage, ProjectedMessage, SemanticTransformation,
 };
-use rustx_types::model::{
-    auxiliary::ModelUsage, finish::ModelFinishReason, snapshot::ModelRequestOwner,
+use rustx_model::snapshot::ModelRequestOwner;
+use rustx_model::types::ModelUsage;
+use rustx_session::Session;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
+    InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
 };
-use rustx_types::runtime::cancellation::CancellationSignal;
-use rustx_types::runtime::identity::{MessageId, RequestId};
-use rustx_types::runtime::types::{TokenMeasurement, TokenMeasurementSource};
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::runtime::cancellation::CancellationSignal;
+use rustx_transcript::runtime::types::{TokenMeasurement, TokenMeasurementSource};
 
 fn auxiliary_fingerprint(byte: char) -> AuxiliaryFingerprint {
     AuxiliaryFingerprint::new(byte.to_string().repeat(64)).unwrap()
 }
 
 fn start_auxiliary_call(
-    store: &SqliteConversationStore,
+    store: &Session,
     purpose: AuxiliaryAttribution,
     source: AuxiliaryBusinessSource,
     with_request: bool,
-) -> (
-    rustx_types::runtime::identity::AuxiliaryCallId,
-    Option<RequestId>,
-) {
-    let call_id = rustx_types::runtime::identity::AuxiliaryCallId::generate();
+) -> (rustx_identity::AuxiliaryCallId, Option<RequestId>) {
+    let call_id = rustx_identity::AuxiliaryCallId::generate();
     if let AuxiliaryBusinessSource::Compaction { operation_id, .. } = &source {
         store
-            .append_event(RuntimeEventEnvelope {
+            .append_fixture_event(RuntimeEventEnvelope {
                 tool_occurrence: None,
                 observation: None,
                 event_id: EventId::new(""),
@@ -59,7 +55,7 @@ fn start_auxiliary_call(
                 timestamp: chrono::Utc::now(),
                 event: RuntimeEvent::CompactionStarted {
                     operation_id: operation_id.clone(),
-                    mode: crate::context::operation::CompactionMode::Blocking,
+                    mode: rustx_events::context::operation::CompactionMode::Blocking,
                 },
             })
             .unwrap();
@@ -83,12 +79,11 @@ fn start_auxiliary_call(
         .unwrap();
     let request_id = with_request.then(|| {
         let request_id =
-            RequestId::generate_auxiliary(&rustx_types::runtime::identity::SystemUuidV7Generator)
-                .unwrap();
+            RequestId::generate_auxiliary(&rustx_identity::SystemUuidV7Generator).unwrap();
         store
             .commit_auxiliary_request_start(
                 &AuxiliaryRequestStart {
-                    invocation: crate::model::auxiliary::fixture_invocation_identity(),
+                    invocation: rustx_model::auxiliary::fixture_invocation_identity(),
                     call_id: call_id.clone(),
                     ordinal: 0,
                     request_id: request_id.clone(),
@@ -103,13 +98,10 @@ fn start_auxiliary_call(
 }
 
 fn start_summary_call(
-    store: &SqliteConversationStore,
+    store: &Session,
     source: AuxiliaryBusinessSource,
     with_request: bool,
-) -> (
-    rustx_types::runtime::identity::AuxiliaryCallId,
-    Option<RequestId>,
-) {
+) -> (rustx_identity::AuxiliaryCallId, Option<RequestId>) {
     start_auxiliary_call(
         store,
         AuxiliaryAttribution::new("summary").unwrap(),
@@ -118,9 +110,9 @@ fn start_summary_call(
     )
 }
 
-fn begin_compaction(store: &SqliteConversationStore, operation_id: &CompactionOperationId) {
+fn begin_compaction(store: &Session, operation_id: &CompactionOperationId) {
     store
-        .append_event(RuntimeEventEnvelope {
+        .append_fixture_event(RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
             event_id: EventId::new(""),
@@ -131,20 +123,20 @@ fn begin_compaction(store: &SqliteConversationStore, operation_id: &CompactionOp
             timestamp: chrono::Utc::now(),
             event: RuntimeEvent::CompactionStarted {
                 operation_id: operation_id.clone(),
-                mode: crate::context::operation::CompactionMode::Blocking,
+                mode: rustx_events::context::operation::CompactionMode::Blocking,
             },
         })
         .unwrap();
 }
 
 fn start_fragment_call(
-    store: &SqliteConversationStore,
+    store: &Session,
     operation_id: &CompactionOperationId,
-    cut: crate::context::resources::ResourceReadCut,
-    preceding_call: Option<crate::model::auxiliary::AuxiliaryCallRef>,
-    previous_summary: Option<crate::context::checkpoint::SummaryGenerationRef>,
-    source_ranges: Vec<crate::model::auxiliary::AuxiliarySourceRange>,
-    output_strategy: crate::model::structured::StructuredOutputStrategy,
+    cut: rustx_model::context::resources::ResourceReadCut,
+    preceding_call: Option<rustx_model::auxiliary::AuxiliaryCallRef>,
+    previous_summary: Option<rustx_model::context::checkpoint::SummaryGenerationRef>,
+    source_ranges: Vec<rustx_model::auxiliary::AuxiliarySourceRange>,
+    output_strategy: rustx_model::structured::StructuredOutputStrategy,
 ) -> (crate::runtime::identity::AuxiliaryCallId, RequestId) {
     let call_id = crate::runtime::identity::AuxiliaryCallId::generate();
     store
@@ -159,7 +151,7 @@ fn start_fragment_call(
                 },
                 input: AuxiliaryInputEvidence::Compaction {
                     cut,
-                    source_manifest: crate::model::auxiliary::AuxiliarySourceManifest::new(
+                    source_manifest: rustx_model::auxiliary::AuxiliarySourceManifest::new(
                         &source_ranges,
                     ),
                     previous_summary,
@@ -178,7 +170,7 @@ fn start_fragment_call(
     store
         .commit_auxiliary_request_start(
             &AuxiliaryRequestStart {
-                invocation: crate::model::auxiliary::fixture_invocation_identity(),
+                invocation: rustx_model::auxiliary::fixture_invocation_identity(),
                 call_id: call_id.clone(),
                 request_id: request_id.clone(),
                 ordinal: 0,
@@ -191,9 +183,9 @@ fn start_fragment_call(
 }
 
 fn preceding(
-    reference: &crate::context::checkpoint::SummaryGenerationRef,
-) -> crate::model::auxiliary::AuxiliaryCallRef {
-    crate::model::auxiliary::AuxiliaryCallRef {
+    reference: &rustx_model::context::checkpoint::SummaryGenerationRef,
+) -> rustx_model::auxiliary::AuxiliaryCallRef {
+    rustx_model::auxiliary::AuxiliaryCallRef {
         conversation_id: reference.conversation_id.clone(),
         call_id: reference.call_id.clone(),
         through_journal: reference.through_journal,
@@ -201,19 +193,19 @@ fn preceding(
 }
 
 fn settle_summary_call(
-    store: &SqliteConversationStore,
-    call_id: rustx_types::runtime::identity::AuxiliaryCallId,
+    store: &Session,
+    call_id: rustx_identity::AuxiliaryCallId,
     request_id: RequestId,
 ) {
     settle_summary_call_with_outcome(store, call_id, request_id, AuxiliaryCallOutcome::Completed);
 }
 
 fn settle_summary_call_with_outcome(
-    store: &SqliteConversationStore,
-    call_id: rustx_types::runtime::identity::AuxiliaryCallId,
+    store: &Session,
+    call_id: rustx_identity::AuxiliaryCallId,
     request_id: RequestId,
     outcome: AuxiliaryCallOutcome,
-) -> crate::durable::AuxiliarySettlementCommit {
+) -> rustx_session::AuxiliarySettlementCommit {
     let usage = ModelUsage {
         input_tokens: Some(40),
         output_tokens: Some(8),
@@ -240,14 +232,14 @@ fn settle_summary_call_with_outcome(
         RuntimeEvent::ModelRequestFailed {
             owner,
             request_id: request_id.clone(),
-            error: rustx_types::model::error::ModelError {
+            error: rustx_model::error::ModelError {
                 kind: if outcome == AuxiliaryCallOutcome::Cancelled {
                     ModelErrorKind::Cancelled
                 } else {
                     ModelErrorKind::NativeFormatUnsupported
                 },
                 message: "Provider rejected the native structured output format".into(),
-                retry_disposition: rustx_types::model::error::ModelRetryDisposition::Never,
+                retry_disposition: rustx_model::error::ModelRetryDisposition::Never,
                 retry_after_ms: None,
                 provider_code: None,
                 context_overflow: None,
@@ -262,7 +254,7 @@ fn settle_summary_call_with_outcome(
     let observed_provider_terminal = match &event {
         RuntimeEvent::ModelRequestCompleted { .. } => {
             Some(AuxiliaryObservedProviderTerminal::Completed {
-                finish_reason: rustx_types::model::auxiliary::AuxiliaryFinishReason::Stop,
+                finish_reason: rustx_model::auxiliary::AuxiliaryFinishReason::Stop,
             })
         }
         RuntimeEvent::ModelRequestFailed { error, .. } => {
@@ -273,7 +265,7 @@ fn settle_summary_call_with_outcome(
         _ => unreachable!(),
     };
     let envelope = |event| {
-        crate::durable::auxiliary::auxiliary_settlement_envelope(
+        rustx_session::auxiliary::auxiliary_settlement_envelope(
             store.conversation_id().clone(),
             chrono::Utc::now(),
             event,
@@ -298,11 +290,11 @@ fn settle_summary_call_with_outcome(
 }
 
 fn summary_reference(
-    store: &SqliteConversationStore,
-    call_id: rustx_types::runtime::identity::AuxiliaryCallId,
+    store: &Session,
+    call_id: rustx_identity::AuxiliaryCallId,
     through: u64,
-) -> rustx_types::context::checkpoint::SummaryGenerationRef {
-    rustx_types::context::checkpoint::SummaryGenerationRef {
+) -> rustx_model::context::checkpoint::SummaryGenerationRef {
+    rustx_model::context::checkpoint::SummaryGenerationRef {
         conversation_id: store.conversation_id().clone(),
         call_id,
         through_journal: through,
@@ -328,7 +320,7 @@ fn assert_original_publication_replays(
     original: &RuntimeEventEnvelope,
     replayed: &RuntimeEventEnvelope,
 ) {
-    use crate::durable::observation::NativeObservationTransition;
+    use rustx_session::observation::NativeObservationTransition;
     let original = original
         .observation
         .native_batch()
@@ -376,8 +368,8 @@ fn message(n: u64) -> MessageBlock {
         timestamp: None,
     })
 }
-fn store() -> SqliteConversationStore {
-    SqliteConversationStore::in_memory(ConversationId::generate()).unwrap()
+fn store() -> Session {
+    Session::in_memory(ConversationId::generate()).unwrap()
 }
 fn summary(text: &str) -> CheckpointItem {
     CheckpointItem {
@@ -385,7 +377,7 @@ fn summary(text: &str) -> CheckpointItem {
             message: ProjectedMessage::User {
                 content: vec![UserContentBlock::Text(TextBlock { text: text.into() })],
                 source: UserSource::Runtime,
-                kind: rustx_types::model::projected::ProjectedUserKind::Message,
+                kind: rustx_model::projected::ProjectedUserKind::Message,
                 timestamp: None,
             },
             sources: [].into(),
@@ -396,11 +388,7 @@ fn summary(text: &str) -> CheckpointItem {
         result_call: None,
     }
 }
-fn candidate(
-    store: &SqliteConversationStore,
-    id: &str,
-    mut items: Vec<CheckpointItem>,
-) -> CheckpointCandidate {
+fn candidate(store: &Session, id: &str, mut items: Vec<CheckpointItem>) -> CheckpointCandidate {
     let first: String = store
         .lock()
         .unwrap()
@@ -437,14 +425,14 @@ fn candidate(
     }
 }
 fn commit_input(
-    store: &SqliteConversationStore,
+    store: &Session,
     operation: &str,
     candidate: CheckpointCandidate,
     signal: &CancellationSignal,
 ) -> ProjectionCommitInput {
     let operation_id = CompactionOperationId::new(operation);
     ProjectionCommitInput {
-        direct: crate::durable::DirectDeclarations::default(),
+        direct: rustx_session::DirectDeclarations::default(),
         code_mode: None,
         prefix_proof: None,
         grant: signal
@@ -515,6 +503,7 @@ fn checkpoint_base_excludes_m96_through_m100_and_only_m101_enters_tail() {
 #[test]
 fn operation_receipts_are_idempotent_conflicting_and_never_rewind_a_newer_head() {
     let store = store();
+    store.observe_commits();
     store.initialize(&[message(1)]).unwrap();
     let first = commit_input(
         &store,
@@ -563,6 +552,7 @@ fn operation_receipts_are_idempotent_conflicting_and_never_rewind_a_newer_head()
 #[test]
 fn checkpoint_reactivation_appends_a_head_and_replays_the_same_operation() {
     let store = store();
+    store.observe_commits();
     store.initialize(&[message(1)]).unwrap();
     let signal = CancellationSignal::new();
     let first = store
@@ -619,7 +609,7 @@ fn checkpoint_reactivation_appends_a_head_and_replays_the_same_operation() {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT count(*) FROM documents WHERE kind='checkpoint'",
+            "SELECT count(*) FROM documents WHERE kind='checkpoint' AND seq=1",
             [],
             |row| row.get(0),
         )
@@ -638,7 +628,7 @@ fn unrelated_journal_appends_and_post_base_canonical_growth_do_not_stale_a_candi
         &CancellationSignal::new(),
     );
     store
-        .append_event(RuntimeEventEnvelope {
+        .append_fixture_event(RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
             event_id: EventId::new(""),
@@ -649,7 +639,7 @@ fn unrelated_journal_appends_and_post_base_canonical_growth_do_not_stale_a_candi
             timestamp: chrono::Utc::now(),
             event: RuntimeEvent::CompactionStarted {
                 operation_id: input.operation_id.clone(),
-                mode: crate::context::operation::CompactionMode::Blocking,
+                mode: rustx_events::context::operation::CompactionMode::Blocking,
             },
         })
         .unwrap();
@@ -797,7 +787,7 @@ fn missing_head_content_or_original_dependencies_never_fall_back_to_identity() {
             }
             "content" => {
                 connection
-                    .execute("UPDATE document_revisions SET content=json_set(content,'$.candidate',json('{}')) WHERE kind='checkpoint' AND seq=1", [])
+                    .execute("UPDATE documents SET content=json_set(content,'$.candidate',json('{}')) WHERE kind='checkpoint' AND seq=1", [])
                     .unwrap();
             }
             _ => {
@@ -828,7 +818,7 @@ fn unknown_commit_outcome_recovers_the_same_operation_without_reexecution() {
         &CancellationSignal::new(),
     );
     store.arm_compaction_fault_script([
-        crate::durable::sqlite::CompactionFaultOperation::AfterCommit,
+        rustx_session::sqlite::CompactionFaultOperation::AfterCommit,
     ]);
     assert!(
         store.commit_projection(input.clone()).is_err(),
@@ -846,7 +836,7 @@ fn unknown_commit_outcome_recovers_the_same_operation_without_reexecution() {
     assert_eq!(store.read_events(None, 64).unwrap().events.len(), 1);
     assert!(matches!(
         store.projected_history().unwrap().messages[0],
-        rustx_types::model::input::ModelInputMessage::Derived(_)
+        rustx_model::input::ModelInputMessage::Derived(_)
     ));
 }
 
@@ -862,7 +852,7 @@ fn execution_owner_transition_fences_a_prepared_checkpoint_grant() {
     );
     let attempt = AttemptId::new("new-owner");
     store
-        .append_event(RuntimeEventEnvelope {
+        .append_fixture_event(RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
             event_id: EventId::new(""),
@@ -905,7 +895,7 @@ fn activation_ledger_is_commit_time_frontier_and_not_checkpoint_base() {
     );
     assert_eq!(committed.checkpoint.activation.ledger, LedgerFrontier(2));
     let earlier = store
-        .read_lineage_cut(rustx_conversation::SurfaceRevision::new(1))
+        .read_lineage_cut(rustx_session::working_set::SurfaceRevision::new(1))
         .unwrap();
     assert!(
         earlier.projections.is_empty(),
@@ -970,11 +960,11 @@ fn ordinary_projection_preparation_does_not_hydrate_retired_summary_provenance()
         ))
         .unwrap();
     store.append_canonical(&message(1001)).unwrap();
-    crate::durable::sqlite::compaction_resources::take_body_decodes();
+    rustx_session::sqlite::compaction_resources::take_body_decodes();
     let input = store.projected_history().unwrap();
     assert_eq!(input.messages.len(), 3);
     assert_eq!(
-        crate::durable::sqlite::compaction_resources::take_body_decodes(),
+        rustx_session::sqlite::compaction_resources::take_body_decodes(),
         2,
         "only the visible Original and post-base Tail are hydrated; 1000 retired provenance facts are scalar integrity reads"
     );
@@ -1007,7 +997,10 @@ fn dependency_free_checkpoint_rejects_every_future_resource_cut_atomically() {
                 value.base_frontier = LedgerFrontier(100);
             }
             "journal" => value.read_cut.journal = JournalFrontier(100),
-            "transcript" => value.read_cut.transcript = crate::durable::TranscriptCursor::new(100),
+            "transcript" => {
+                value.read_cut.transcript =
+                    rustx_transcript::durable::canonical::TranscriptCursor::new(100);
+            }
             "activation" => value.read_cut.projection_activation = ProjectionActivationId(100),
             _ => value.read_cut.conversation_id = ConversationId::generate(),
         }
@@ -1061,15 +1054,15 @@ fn trusted_metadata_sources_stream_across_the_body_working_set() {
         assert!(d.sources.is_spooled());
         let mut value = candidate(&store, "metadata", vec![item]);
         value.summary_metadata =
-            Some(rustx_types::message::types::CompactionSummaryMetadata::empty());
-        crate::durable::sqlite::compaction_resources::take_body_decodes();
+            Some(rustx_transcript::message::types::CompactionSummaryMetadata::empty());
+        rustx_session::sqlite::compaction_resources::take_body_decodes();
         let result = store.commit_projection(commit_input(
             &store,
             "metadata",
             value,
             &CancellationSignal::new(),
         ));
-        let decoded = crate::durable::sqlite::compaction_resources::take_body_decodes();
+        let decoded = rustx_session::sqlite::compaction_resources::take_body_decodes();
         result.unwrap();
         assert_eq!(
             decoded,
@@ -1135,7 +1128,7 @@ fn early_lineage_selection_never_hydrates_later_large_checkpoints() {
     );
     let cut = store
         .read_message_lineage_cut(
-            rustx_conversation::SurfaceRevision::new(10),
+            rustx_session::working_set::SurfaceRevision::new(10),
             &MessageId::new("M2"),
             false,
         )
@@ -1160,7 +1153,7 @@ fn inherited_metadata_is_verified_without_hydrating_all_parent_bodies() {
             vec![summary(&"x".repeat(6 * 1024 * 1024))],
         );
         parent.summary_metadata =
-            Some(rustx_types::message::types::CompactionSummaryMetadata::empty());
+            Some(rustx_transcript::message::types::CompactionSummaryMetadata::empty());
         let receipt = store
             .commit_projection(commit_input(
                 &store,
@@ -1169,7 +1162,7 @@ fn inherited_metadata_is_verified_without_hydrating_all_parent_bodies() {
                 &CancellationSignal::new(),
             ))
             .unwrap();
-        sources.push(rustx_types::model::projected::CheckpointSourceRef {
+        sources.push(rustx_model::projected::CheckpointSourceRef {
             conversation_id: store.conversation_id().clone(),
             checkpoint_id: receipt.checkpoint.candidate.checkpoint_id,
             content_digest: receipt.candidate_fingerprint,
@@ -1181,7 +1174,8 @@ fn inherited_metadata_is_verified_without_hydrating_all_parent_bodies() {
     };
     d.checkpoint_sources = sources.into();
     let mut value = candidate(&store, "child", vec![item]);
-    value.summary_metadata = Some(rustx_types::message::types::CompactionSummaryMetadata::empty());
+    value.summary_metadata =
+        Some(rustx_transcript::message::types::CompactionSummaryMetadata::empty());
     take_candidate_decodes();
     take_metadata_decodes();
     store
@@ -1215,19 +1209,17 @@ fn inherited_activation_coordinates_are_validated_before_atomic_installation() {
         .unwrap()
         .checkpoint;
     for defect in ["future", "before_base", "identity", "order"] {
-        let destination =
-            SqliteConversationStore::in_memory(source.conversation_id().clone()).unwrap();
+        let destination = Session::in_memory(source.conversation_id().clone()).unwrap();
         let mut inherited = checkpoint.clone();
-        inherited.activation.destination_installation = Some(
-            rustx_types::runtime::identity::LineageInstallationId::new("installed"),
-        );
+        inherited.activation.destination_installation =
+            Some(rustx_identity::LineageInstallationId::new("installed"));
         match defect {
             "future" => inherited.activation.ledger = LedgerFrontier(2),
             "before_base" => inherited.activation.ledger = LedgerFrontier(0),
             "identity" => inherited.activation.checkpoint_id = CheckpointId::new("foreign"),
             _ => inherited.activation.activation = ProjectionActivationId(2),
         }
-        let seed = crate::durable::LineageSeed::history(canonical.clone())
+        let seed = rustx_session::LineageSeed::history(canonical.clone())
             .with_projections(vec![inherited].try_into().unwrap())
             .unwrap();
         assert!(
@@ -1292,7 +1284,7 @@ fn corrupted_eligibility_header_cannot_hide_a_required_historical_projection() {
         .unwrap();
     assert!(
         store
-            .read_lineage_cut(rustx_conversation::SurfaceRevision::new(1))
+            .read_lineage_cut(rustx_session::working_set::SurfaceRevision::new(1))
             .is_err()
     );
     assert!(
@@ -1321,13 +1313,13 @@ fn original_and_checkpoint_only_candidates_validate_their_cut_before_commit() {
             let CheckpointMessage::Derived(d) = &mut item.message else {
                 unreachable!()
             };
-            d.checkpoint_sources.fixture_mut().push(
-                rustx_types::model::projected::CheckpointSourceRef {
+            d.checkpoint_sources
+                .fixture_mut()
+                .push(rustx_model::projected::CheckpointSourceRef {
                     conversation_id: store.conversation_id().clone(),
                     checkpoint_id: first.checkpoint.candidate.checkpoint_id.clone(),
                     content_digest: first.candidate_fingerprint,
-                },
-            );
+                });
             item
         } else {
             CheckpointItem {
@@ -1376,7 +1368,7 @@ fn historical_selection_rejects_missing_eligible_checkpoint_closure() {
     };
     d.checkpoint_sources
         .fixture_mut()
-        .push(rustx_types::model::projected::CheckpointSourceRef {
+        .push(rustx_model::projected::CheckpointSourceRef {
             conversation_id: store.conversation_id().clone(),
             checkpoint_id: first.checkpoint.candidate.checkpoint_id,
             content_digest: first.candidate_fingerprint,
@@ -1401,7 +1393,7 @@ fn historical_selection_rejects_missing_eligible_checkpoint_closure() {
     );
     assert!(
         store
-            .read_lineage_cut(rustx_conversation::SurfaceRevision::new(1))
+            .read_lineage_cut(rustx_session::working_set::SurfaceRevision::new(1))
             .is_err()
     );
 }
@@ -1466,6 +1458,7 @@ fn checkpoint_predecessor_must_match_the_head_visible_at_its_read_cut() {
 #[test]
 fn historical_head_validation_preserves_growth_same_ledger_and_old_receipts() {
     let store = store();
+    store.observe_commits();
     store.initialize(&[message(1)]).unwrap();
     let first_input = commit_input(
         &store,
@@ -1487,7 +1480,7 @@ fn historical_head_validation_preserves_growth_same_ledger_and_old_receipts() {
         &CancellationSignal::new(),
     );
     store
-        .append_event(RuntimeEventEnvelope {
+        .append_fixture_event(RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
             event_id: EventId::new(""),
@@ -1498,7 +1491,7 @@ fn historical_head_validation_preserves_growth_same_ledger_and_old_receipts() {
             timestamp: chrono::Utc::now(),
             event: RuntimeEvent::CompactionStarted {
                 operation_id: CompactionOperationId::new("unrelated"),
-                mode: crate::context::operation::CompactionMode::Blocking,
+                mode: rustx_events::context::operation::CompactionMode::Blocking,
             },
         })
         .unwrap();
@@ -1537,10 +1530,10 @@ fn source_free_historical_derived_is_rejected_without_any_durable_mutation() {
             body.message = ProjectedMessage::Assistant { content: vec![] };
         } else if role == "tool" {
             body.message = ProjectedMessage::Tool {
-                tool_call_id: rustx_types::runtime::identity::ToolCallId::new("absent"),
-                tool_id: rustx_types::runtime::identity::ToolId::new("tool-read"),
-                result: rustx_types::tools::types::ToolExecutionResult {
-                    status: rustx_types::tools::types::ToolExecutionStatus::Success,
+                tool_call_id: rustx_identity::ToolCallId::new("absent"),
+                tool_id: rustx_identity::ToolId::new("tool-read"),
+                result: rustx_transcript::tools::types::ToolExecutionResult {
+                    status: rustx_transcript::tools::types::ToolExecutionStatus::Success,
                     content: vec![],
                     duration_ms: 0,
                     exit_code: None,
@@ -1582,8 +1575,9 @@ fn source_free_historical_derived_is_rejected_without_any_durable_mutation() {
 
 #[test]
 fn parent_only_and_combined_immutable_provenance_commit_and_recover_receipts() {
-    use rustx_types::model::projected::CheckpointSourceRef;
+    use rustx_model::projected::CheckpointSourceRef;
     let store = store();
+    store.observe_commits();
     store.initialize(&[message(1)]).unwrap();
     let first_input = commit_input(
         &store,
@@ -1620,7 +1614,7 @@ fn parent_only_and_combined_immutable_provenance_commit_and_recover_receipts() {
 
 #[test]
 fn invalid_immutable_derived_provenance_rolls_back_every_durable_authority() {
-    use rustx_types::model::projected::CheckpointSourceRef;
+    use rustx_model::projected::CheckpointSourceRef;
     for kind in [
         "foreign-canonical",
         "missing-canonical",
@@ -1718,12 +1712,12 @@ fn invalid_immutable_derived_provenance_rolls_back_every_durable_authority() {
     }
 }
 
-fn projection_authority_counts(store: &SqliteConversationStore) -> [u64; 4] {
+fn projection_authority_counts(store: &Session) -> [u64; 4] {
     store
         .lock()
         .unwrap()
         .query_row(
-            "SELECT (SELECT count(*) FROM document_revisions WHERE kind='checkpoint'),
+            "SELECT (SELECT count(*) FROM documents WHERE kind='checkpoint')+(SELECT count(*) FROM checkpoint_pages),
                     (SELECT count(*) FROM entries WHERE context=3),
                     (SELECT count(*) FROM entries WHERE event_kind='compaction_completed'),
                     (SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL)",
@@ -1737,7 +1731,7 @@ fn projection_authority_counts(store: &SqliteConversationStore) -> [u64; 4] {
 #[allow(clippy::too_many_lines)]
 fn published_history_cut_excludes_future_bodies_before_hydration() {
     let root = tempfile::tempdir().unwrap();
-    let store = SqliteConversationStore::open(
+    let store = Session::open(
         ConversationId::generate(),
         &root.path().join("history.sqlite"),
     )
@@ -1758,31 +1752,31 @@ fn published_history_cut_excludes_future_bodies_before_hydration() {
         .into_iter()
         .map(|id| {
             let mut checkpoint = store.projection_checkpoint(&CheckpointId::new(id)).unwrap();
-            checkpoint.activation.destination_installation =
-                Some(rustx_types::runtime::identity::LineageInstallationId::new(
-                    "destination-installation",
-                ));
+            checkpoint.activation.destination_installation = Some(
+                rustx_identity::LineageInstallationId::new("destination-installation"),
+            );
             checkpoint.candidate.read_cut.journal = JournalFrontier(0);
-            checkpoint.candidate.read_cut.transcript = crate::durable::TranscriptCursor::new(0);
+            checkpoint.candidate.read_cut.transcript =
+                rustx_transcript::durable::canonical::TranscriptCursor::new(0);
             checkpoint.fingerprint = checkpoint.candidate.fingerprint();
             checkpoint
         })
         .collect();
     let destination_root = tempfile::tempdir().unwrap();
-    let destination = SqliteConversationStore::open(
+    let destination = Session::open(
         store.conversation_id().clone(),
         &destination_root.path().join("inherited.sqlite"),
     )
     .unwrap();
     destination
         .initialize_lineage(
-            &crate::durable::LineageSeed::history(vec![message(1)])
+            &rustx_session::LineageSeed::history(vec![message(1)])
                 .with_projections(inherited.try_into().unwrap())
                 .unwrap(),
         )
         .unwrap();
     assert_eq!(
-        crate::runtime_client::projection_history::page(
+        crate::session_view::projection_history::page(
             &destination,
             0,
             ProjectionActivationId(0),
@@ -1801,14 +1795,14 @@ fn published_history_cut_excludes_future_bodies_before_hydration() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE document_revisions SET content=json_set(content,'$.candidate','not-json') WHERE kind='checkpoint' AND seq=1 AND key='P3'",
+            "UPDATE documents SET content=json_set(content,'$.candidate','not-json') WHERE kind='checkpoint' AND seq=1 AND key='P3'",
             [],
         )
         .unwrap();
-    store.lock().unwrap().execute("UPDATE document_revisions SET content=json_set(content,'$.candidate',hex(zeroblob(4500000))) WHERE kind='checkpoint' AND seq=1 AND key='P4'", []).unwrap();
+    store.lock().unwrap().execute("UPDATE documents SET content=json_set(content,'$.candidate',hex(zeroblob(4500000))) WHERE kind='checkpoint' AND seq=1 AND key='P4'", []).unwrap();
     take_candidate_decodes();
     let page =
-        crate::runtime_client::projection_history::page(&store, cut, ProjectionActivationId(0), 64)
+        crate::session_view::projection_history::page(&store, cut, ProjectionActivationId(0), 64)
             .unwrap();
     assert_eq!(page.records.len(), 2);
     assert!(page.next_activation.is_none());
@@ -1818,10 +1812,10 @@ fn published_history_cut_excludes_future_bodies_before_hydration() {
         "indexed projection views need no candidate bodies"
     );
     let first =
-        crate::runtime_client::projection_history::page(&store, cut, ProjectionActivationId(0), 1)
+        crate::session_view::projection_history::page(&store, cut, ProjectionActivationId(0), 1)
             .unwrap();
     assert_eq!(first.records.len(), 1);
-    let next = crate::runtime_client::projection_history::page(
+    let next = crate::session_view::projection_history::page(
         &store,
         cut,
         first.next_activation.unwrap(),
@@ -1832,7 +1826,7 @@ fn published_history_cut_excludes_future_bodies_before_hydration() {
     assert!(next.next_activation.is_none());
     take_candidate_decodes();
     assert!(
-        crate::runtime_client::projection_history::page(&store, cut, ProjectionActivationId(2), 64)
+        crate::session_view::projection_history::page(&store, cut, ProjectionActivationId(2), 64)
             .unwrap()
             .records
             .is_empty(),
@@ -1843,36 +1837,36 @@ fn published_history_cut_excludes_future_bodies_before_hydration() {
         0,
         "ineligible records are never decoded"
     );
-    store.lock().unwrap().execute("UPDATE document_revisions SET content=json_set(content,'$.candidate',hex(zeroblob(4500000))) WHERE kind='checkpoint' AND seq=1 AND key='P3'", []).unwrap();
+    store.lock().unwrap().execute("UPDATE documents SET content=json_set(content,'$.candidate',hex(zeroblob(4500000))) WHERE kind='checkpoint' AND seq=1 AND key='P3'", []).unwrap();
     assert_eq!(
-        crate::runtime_client::projection_history::page(&store, cut, ProjectionActivationId(0), 64)
+        crate::session_view::projection_history::page(&store, cut, ProjectionActivationId(0), 64)
             .unwrap()
             .records
             .len(),
         2
     );
     assert_eq!(
-        crate::runtime_client::projection_history::page(&store, cut, ProjectionActivationId(2), 64)
+        crate::session_view::projection_history::page(&store, cut, ProjectionActivationId(2), 64)
             .unwrap()
             .records,
-        [] as [crate::durable::observation::head::RuntimeClientProjectionHeadView; 0]
+        [] as [rustx_session::observation::head::LiveProjectionHeadView; 0]
     );
     store
         .lock()
         .unwrap()
         .execute(
-            "UPDATE document_revisions SET content=json_set(content,'$.candidate','not-json') WHERE kind='checkpoint' AND seq=1 AND key='P1'",
+            "UPDATE documents SET content=json_set(content,'$.candidate','not-json') WHERE kind='checkpoint' AND seq=1 AND key='P1'",
             [],
         )
         .unwrap();
     assert!(
-        crate::runtime_client::projection_history::page(&store, cut, ProjectionActivationId(0), 64)
+        crate::session_view::projection_history::page(&store, cut, ProjectionActivationId(0), 64)
             .is_err()
     );
     drop(store);
     root.close().unwrap();
     assert_eq!(
-        crate::runtime_client::projection_history::page(
+        crate::session_view::projection_history::page(
             &destination,
             0,
             ProjectionActivationId(0),
@@ -1888,7 +1882,7 @@ fn published_history_cut_excludes_future_bodies_before_hydration() {
 #[test]
 fn n1_future_activation_payloads_cannot_poison_a_published_history_cut() {
     let root = tempfile::tempdir().unwrap();
-    let store = SqliteConversationStore::open(
+    let store = Session::open(
         ConversationId::generate(),
         &root.path().join("activation-history.sqlite"),
     )
@@ -1985,9 +1979,9 @@ fn n1_future_activation_payloads_cannot_poison_a_published_history_cut() {
     );
 }
 
-fn n1_file_history(count: u64) -> (tempfile::TempDir, SqliteConversationStore, u64) {
+fn n1_file_history(count: u64) -> (tempfile::TempDir, Session, u64) {
     let root = tempfile::tempdir().unwrap();
-    let store = SqliteConversationStore::open(
+    let store = Session::open(
         ConversationId::generate(),
         &root.path().join("history.sqlite"),
     )
@@ -2226,7 +2220,7 @@ fn n1_pagination_is_contiguous_exhausted_and_frozen_across_append() {
         first.records[0].activation.activation,
         ProjectionActivationId(1)
     );
-    let writer = SqliteConversationStore::open(
+    let writer = Session::open(
         store.conversation_id().clone(),
         &root.path().join("history.sqlite"),
     )
@@ -2259,7 +2253,7 @@ fn n1_pagination_is_contiguous_exhausted_and_frozen_across_append() {
         .unwrap();
     assert_eq!(
         empty.records,
-        [] as [crate::durable::projection::ProjectionRecord; 0]
+        [] as [rustx_session::projection::ProjectionRecord; 0]
     );
     assert_eq!(empty.next_activation, None);
     let current = store
@@ -2298,22 +2292,22 @@ fn n1_inherited_j0_boundary_cannot_be_hidden_by_rewritten_selector_metadata() {
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
     for checkpoint in &mut inherited {
-        checkpoint.activation.destination_installation = Some(
-            rustx_types::runtime::identity::LineageInstallationId::new("installed"),
-        );
+        checkpoint.activation.destination_installation =
+            Some(rustx_identity::LineageInstallationId::new("installed"));
         checkpoint.candidate.read_cut.journal = JournalFrontier(0);
-        checkpoint.candidate.read_cut.transcript = crate::durable::TranscriptCursor::new(0);
+        checkpoint.candidate.read_cut.transcript =
+            rustx_transcript::durable::canonical::TranscriptCursor::new(0);
         checkpoint.fingerprint = checkpoint.candidate.fingerprint();
     }
     let destination_root = tempfile::tempdir().unwrap();
-    let destination = SqliteConversationStore::open(
+    let destination = Session::open(
         source.conversation_id().clone(),
         &destination_root.path().join("destination.sqlite"),
     )
     .unwrap();
     destination
         .initialize_lineage(
-            &crate::durable::LineageSeed::history(vec![message(1)])
+            &rustx_session::LineageSeed::history(vec![message(1)])
                 .with_projections(inherited.try_into().unwrap())
                 .unwrap(),
         )
@@ -2444,7 +2438,7 @@ fn timeline_header_budget_returns_a_partial_page_without_decoding_bodies() {
     );
     assert_eq!(
         timeline_page(&connection, ProjectionActivationId(2), 2, None, 1).unwrap(),
-        [] as [crate::durable::projection::ProjectionRecord; 0]
+        [] as [rustx_session::projection::ProjectionRecord; 0]
     );
 }
 
@@ -2459,7 +2453,7 @@ fn checkpoint_fingerprints_are_admitted_before_owned_materialization_and_body_de
         "0".repeat(64),
     ] {
         let (_root, store, _) = n1_file_history(2);
-        store.lock().unwrap().execute("UPDATE document_revisions SET content=json_set(content,'$.fingerprint',?1) WHERE kind='checkpoint' AND seq=1 AND key='P2'", [&corrupt]).unwrap();
+        store.lock().unwrap().execute("UPDATE documents SET content=json_set(content,'$.fingerprint',?1) WHERE kind='checkpoint' AND seq=1 AND key='P2'", [&corrupt]).unwrap();
         FINGERPRINT_MATERIALIZATIONS.with(|n| n.set(0));
         take_candidate_decodes();
         assert!(store.projection_head().is_err());
@@ -2498,22 +2492,22 @@ fn inherited_publication_then_local_commit_has_one_authoritative_current_head() 
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
     for checkpoint in &mut inherited {
-        checkpoint.activation.destination_installation = Some(
-            rustx_types::runtime::identity::LineageInstallationId::new("installed"),
-        );
+        checkpoint.activation.destination_installation =
+            Some(rustx_identity::LineageInstallationId::new("installed"));
         checkpoint.candidate.read_cut.journal = JournalFrontier(0);
-        checkpoint.candidate.read_cut.transcript = crate::durable::TranscriptCursor::new(0);
+        checkpoint.candidate.read_cut.transcript =
+            rustx_transcript::durable::canonical::TranscriptCursor::new(0);
         checkpoint.fingerprint = checkpoint.candidate.fingerprint();
     }
     let root = tempfile::tempdir().unwrap();
-    let store = SqliteConversationStore::open(
+    let store = Session::open(
         source.conversation_id().clone(),
         &root.path().join("destination.sqlite"),
     )
     .unwrap();
     store
         .initialize_lineage(
-            &crate::durable::LineageSeed::history(vec![message(1)])
+            &rustx_session::LineageSeed::history(vec![message(1)])
                 .with_projections(inherited.try_into().unwrap())
                 .unwrap(),
         )
@@ -2600,7 +2594,7 @@ fn bounded_record_pages_preserve_same_ledger_order_and_frozen_cut_across_append(
     )
     .unwrap();
     assert_eq!(first, records[..1]);
-    let writer = SqliteConversationStore::open(
+    let writer = Session::open(
         store.conversation_id().clone(),
         &root.path().join("history.sqlite"),
     )
@@ -2642,7 +2636,7 @@ fn bounded_record_pages_preserve_same_ledger_order_and_frozen_cut_across_append(
             budget
         )
         .unwrap(),
-        [] as [crate::durable::projection::ProjectionRecord; 0]
+        [] as [rustx_session::projection::ProjectionRecord; 0]
     );
     assert_eq!(
         first
@@ -2678,21 +2672,21 @@ fn receipt_and_parent_provenance_fingerprints_share_preallocation_admission() {
         unreachable!()
     };
     body.sources.fixture_mut().clear();
-    body.checkpoint_sources.fixture_mut().push(
-        rustx_types::model::projected::CheckpointSourceRef {
+    body.checkpoint_sources
+        .fixture_mut()
+        .push(rustx_model::projected::CheckpointSourceRef {
             conversation_id: store.conversation_id().clone(),
             checkpoint_id: parent.candidate.checkpoint_id,
             content_digest: parent.fingerprint,
-        },
-    );
+        });
     validate_current_dependencies(&store.lock().unwrap(), store.conversation_id(), &child).unwrap();
     for value in ["f".repeat(2 * 1024 * 1024), "a".repeat(63), "z".repeat(64)] {
-        store.lock().unwrap().execute("UPDATE document_revisions SET content=json_set(content,'$.fingerprint',?1) WHERE kind='checkpoint' AND seq=1 AND key='P1'", [&value]).unwrap();
+        store.lock().unwrap().execute("UPDATE documents SET content=json_set(content,'$.fingerprint',?1) WHERE kind='checkpoint' AND seq=1 AND key='P1'", [&value]).unwrap();
         store
             .lock()
             .unwrap()
             .execute(
-                "UPDATE document_revisions SET content=json_set(content,'$.fingerprint',?1) WHERE kind='checkpoint' AND seq=1 AND key='P2'",
+                "UPDATE documents SET content=json_set(content,'$.fingerprint',?1) WHERE kind='checkpoint' AND seq=1 AND key='P2'",
                 [&value],
             )
             .unwrap();
@@ -2761,7 +2755,7 @@ fn current_head_validation_is_bounded_by_publication_not_timeline_length() {
 fn summary_generation_dependency_accepts_success_after_resource_capture_and_preserves_old_audit_cut()
  {
     let root = tempfile::tempdir().unwrap();
-    let store = SqliteConversationStore::open(
+    let store = Session::open(
         ConversationId::generate(),
         &root.path().join("summary-open-at-cut.sqlite"),
     )
@@ -2795,7 +2789,7 @@ fn summary_generation_dependency_accepts_success_after_resource_capture_and_pres
     );
     let receipt = store
         .commit_projection(ProjectionCommitInput {
-            direct: crate::durable::DirectDeclarations::default(),
+            direct: rustx_session::DirectDeclarations::default(),
             code_mode: None,
             prefix_proof: None,
             grant: CancellationSignal::new()
@@ -2821,7 +2815,7 @@ fn summary_generation_dependency_accepts_success_after_resource_capture_and_pres
     let historical = store
         .load_auxiliary_call(
             &call_id,
-            rustx_types::model::auxiliary::AuxiliaryAuditCut {
+            rustx_model::auxiliary::AuxiliaryAuditCut {
                 journal: historical_through,
             },
         )
@@ -2833,7 +2827,7 @@ fn summary_generation_dependency_accepts_success_after_resource_capture_and_pres
         store
             .load_auxiliary_request(
                 &request_id,
-                rustx_types::model::auxiliary::AuxiliaryAuditCut {
+                rustx_model::auxiliary::AuxiliaryAuditCut {
                     journal: historical_through,
                 },
             )
@@ -2850,8 +2844,8 @@ fn summary_generation_dependency_accepts_success_after_resource_capture_and_pres
     reason = "One chain proves historic reads and start fencing"
 )]
 fn compaction_call_audits_use_each_calls_admission_frontier() {
-    use crate::model::auxiliary::{AuxiliaryCallRef, AuxiliarySourceRange, AuxiliarySourceRole};
-    use crate::model::structured::StructuredOutputStrategy;
+    use rustx_model::auxiliary::{AuxiliaryCallRef, AuxiliarySourceRange, AuxiliarySourceRole};
+    use rustx_model::structured::StructuredOutputStrategy;
 
     let store = store();
     store.initialize(&[message(1)]).unwrap();
@@ -2909,7 +2903,7 @@ fn compaction_call_audits_use_each_calls_admission_frontier() {
         },
         input: AuxiliaryInputEvidence::Compaction {
             cut: cut.clone(),
-            source_manifest: crate::model::auxiliary::AuxiliarySourceManifest::new(&ranges),
+            source_manifest: rustx_model::auxiliary::AuxiliarySourceManifest::new(&ranges),
             previous_summary: None,
             output_strategy: StructuredOutputStrategy::Prompt,
         },
@@ -2998,10 +2992,10 @@ fn compaction_call_audits_use_each_calls_admission_frontier() {
 #[test]
 #[allow(clippy::too_many_lines)]
 fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority() {
-    use crate::model::auxiliary::{AuxiliarySourceRange, AuxiliarySourceRole};
+    use rustx_model::auxiliary::{AuxiliarySourceRange, AuxiliarySourceRole};
     let root = tempfile::tempdir().unwrap();
     let source_path = root.path().join("source.sqlite");
-    let source = SqliteConversationStore::open(ConversationId::generate(), &source_path).unwrap();
+    let source = Session::open(ConversationId::generate(), &source_path).unwrap();
     let canonical = vec![message(1)];
     source.initialize(&canonical).unwrap();
     let mut checkpoint = candidate(&source, "rolling", vec![summary("final")]);
@@ -3034,7 +3028,7 @@ fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority(
         trigger: AuxiliaryAttribution::new("automatic").unwrap(),
         business_source: AuxiliaryBusinessSource::Compaction {
             operation_id: operation.clone(),
-            preceding_call: Some(crate::model::auxiliary::AuxiliaryCallRef {
+            preceding_call: Some(rustx_model::auxiliary::AuxiliaryCallRef {
                 conversation_id: previous.conversation_id.clone(),
                 call_id: previous.call_id.clone(),
                 through_journal: previous.through_journal,
@@ -3042,9 +3036,9 @@ fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority(
         },
         input: AuxiliaryInputEvidence::Compaction {
             cut: checkpoint.read_cut.clone(),
-            source_manifest: crate::model::auxiliary::AuxiliarySourceManifest::new(&ranges),
+            source_manifest: rustx_model::auxiliary::AuxiliarySourceManifest::new(&ranges),
             previous_summary: Some(previous.clone()),
-            output_strategy: crate::model::structured::StructuredOutputStrategy::Prompt,
+            output_strategy: rustx_model::structured::StructuredOutputStrategy::Prompt,
         },
         semantic_input_fingerprint: auxiliary_fingerprint('a'),
         invocation_fingerprint: auxiliary_fingerprint('b'),
@@ -3140,7 +3134,7 @@ fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority(
     source
         .commit_auxiliary_request_start(
             &AuxiliaryRequestStart {
-                invocation: crate::model::auxiliary::fixture_invocation_identity(),
+                invocation: rustx_model::auxiliary::fixture_invocation_identity(),
                 call_id: next.clone(),
                 ordinal: 0,
                 request_id: request_id.clone(),
@@ -3178,7 +3172,8 @@ fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority(
         );
         projection.candidate.read_cut.conversation_id = destination_id.clone();
         projection.candidate.read_cut.journal = JournalFrontier(0);
-        projection.candidate.read_cut.transcript = crate::durable::TranscriptCursor::new(0);
+        projection.candidate.read_cut.transcript =
+            rustx_transcript::durable::canonical::TranscriptCursor::new(0);
         projection.candidate.items.edit_fixture(|items| {
             for item in items {
                 if let CheckpointMessage::Derived(body) = &mut item.message {
@@ -3190,11 +3185,10 @@ fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority(
         });
         projection.fingerprint = projection.candidate.fingerprint();
     }
-    let seed = crate::durable::LineageSeed::history(canonical)
+    let seed = rustx_session::LineageSeed::history(canonical)
         .with_projections(projections.try_into().unwrap())
         .unwrap();
-    let destination =
-        SqliteConversationStore::open(destination_id, &root.path().join("fork.sqlite")).unwrap();
+    let destination = Session::open(destination_id, &root.path().join("fork.sqlite")).unwrap();
     destination.initialize_lineage(&seed).unwrap();
     drop(source);
     std::fs::remove_file(source_path).unwrap();
@@ -3207,12 +3201,11 @@ fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority(
 #[test]
 #[allow(clippy::too_many_lines)]
 fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
-    use crate::durable::ObservationStore;
-    use crate::model::auxiliary::{AuxiliarySourceRange, AuxiliarySourceRole};
-    use crate::model::structured::StructuredOutputStrategy;
+    use rustx_model::auxiliary::{AuxiliarySourceRange, AuxiliarySourceRole};
+    use rustx_model::structured::StructuredOutputStrategy;
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("native-fallback.sqlite");
-    let source = SqliteConversationStore::open(ConversationId::generate(), &path).unwrap();
+    let source = Session::open(ConversationId::generate(), &path).unwrap();
     let canonical = vec![message(1)];
     source.initialize(&canonical).unwrap();
     let mut checkpoint = candidate(&source, "fallback", vec![summary("result")]);
@@ -3240,7 +3233,7 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
                 },
                 input: AuxiliaryInputEvidence::Compaction {
                     cut: checkpoint.read_cut.clone(),
-                    source_manifest: crate::model::auxiliary::AuxiliarySourceManifest::new(&ranges),
+                    source_manifest: rustx_model::auxiliary::AuxiliarySourceManifest::new(&ranges),
                     previous_summary: None,
                     output_strategy: StructuredOutputStrategy::Native,
                 },
@@ -3252,7 +3245,7 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
             chrono::Utc::now(),
         )
         .unwrap();
-    let no_request_terminal = crate::durable::auxiliary::auxiliary_settlement_envelope(
+    let no_request_terminal = rustx_session::auxiliary::auxiliary_settlement_envelope(
         source.conversation_id().clone(),
         chrono::Utc::now(),
         RuntimeEvent::AuxiliaryCallSettled {
@@ -3319,30 +3312,34 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
         event: RuntimeEvent::CompactionChunkAccepted {
             operation_id: operation.clone(),
             accepted_fragments,
-            source_manifest: crate::model::auxiliary::AuxiliarySourceManifest::new(&source_ranges)
+            source_manifest: rustx_model::auxiliary::AuxiliarySourceManifest::new(&source_ranges)
                 .unwrap(),
             generation,
         },
     };
-    assert!(source.append_event(event(1, ranges.clone(), None)).is_err());
+    assert!(
+        source
+            .append_fixture_event(event(1, ranges.clone(), None))
+            .is_err()
+    );
     let mut wrong = ranges.clone();
     wrong[0].byte_end -= 1;
     assert!(
         source
-            .append_event(event(1, wrong, Some(final_ref.clone())))
+            .append_fixture_event(event(1, wrong, Some(final_ref.clone())))
             .is_err()
     );
     assert!(
         source
-            .append_event(event(1, ranges.clone(), Some(failed_ref.clone())))
+            .append_fixture_event(event(1, ranges.clone(), Some(failed_ref.clone())))
             .is_err()
     );
     source
-        .append_event(event(1, ranges.clone(), Some(final_ref.clone())))
+        .append_fixture_event(event(1, ranges.clone(), Some(final_ref.clone())))
         .unwrap();
     assert!(
         source
-            .append_event(event(2, ranges.clone(), Some(final_ref.clone())))
+            .append_fixture_event(event(2, ranges.clone(), Some(final_ref.clone())))
             .is_err()
     );
     let (replayed, request) = start_fragment_call(
@@ -3362,7 +3359,7 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
     );
     assert!(
         source
-            .append_event(event(2, ranges.clone(), Some(replayed_ref.clone())))
+            .append_fixture_event(event(2, ranges.clone(), Some(replayed_ref.clone())))
             .is_err()
     );
     let (reduction, request) = start_fragment_call(
@@ -3395,7 +3392,7 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
     settle_summary_call(&source, next.clone(), request);
     let next_ref = summary_reference(&source, next, source.auxiliary_audit_cut().unwrap().journal);
     source
-        .append_event(event(2, next_range, Some(next_ref.clone())))
+        .append_fixture_event(event(2, next_range, Some(next_ref.clone())))
         .unwrap();
     assert_eq!(
         source
@@ -3427,7 +3424,8 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
         );
         projection.candidate.read_cut.conversation_id = destination_id.clone();
         projection.candidate.read_cut.journal = JournalFrontier(0);
-        projection.candidate.read_cut.transcript = crate::durable::TranscriptCursor::new(0);
+        projection.candidate.read_cut.transcript =
+            rustx_transcript::durable::canonical::TranscriptCursor::new(0);
         projection.candidate.items.edit_fixture(|items| {
             for item in items {
                 if let CheckpointMessage::Derived(body) = &mut item.message {
@@ -3439,12 +3437,11 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
         });
         projection.fingerprint = projection.candidate.fingerprint();
     }
-    let seed = crate::durable::LineageSeed::history(canonical)
+    let seed = rustx_session::LineageSeed::history(canonical)
         .with_projections(projections.try_into().unwrap())
         .unwrap();
     let destination =
-        SqliteConversationStore::open(destination_id, &root.path().join("fallback-fork.sqlite"))
-            .unwrap();
+        Session::open(destination_id, &root.path().join("fallback-fork.sqlite")).unwrap();
     destination.initialize_lineage(&seed).unwrap();
     drop(source);
     std::fs::remove_file(path).unwrap();
@@ -3464,7 +3461,7 @@ fn local_checkpoint_rejects_unconfirmed_or_unsuccessful_summary_without_partial_
         "physical_terminal_before_call_settlement",
     ] {
         let root = tempfile::tempdir().unwrap();
-        let store = SqliteConversationStore::open(
+        let store = Session::open(
             ConversationId::generate(),
             &root.path().join("summary-admission.sqlite"),
         )
@@ -3550,7 +3547,7 @@ fn local_checkpoint_rejects_unconfirmed_or_unsuccessful_summary_without_partial_
 #[allow(clippy::too_many_lines)]
 fn summary_generation_dependency_rejects_missing_wrong_and_future_prerequisites() {
     let root = tempfile::tempdir().unwrap();
-    let store = SqliteConversationStore::open(
+    let store = Session::open(
         ConversationId::generate(),
         &root.path().join("summary-invalid.sqlite"),
     )
@@ -3576,7 +3573,7 @@ fn summary_generation_dependency_rejects_missing_wrong_and_future_prerequisites(
     assert!(
         store
             .commit_projection(ProjectionCommitInput {
-                direct: crate::durable::DirectDeclarations::default(),
+                direct: rustx_session::DirectDeclarations::default(),
                 code_mode: None,
                 prefix_proof: None,
                 grant: CancellationSignal::new()
@@ -3622,7 +3619,7 @@ fn summary_generation_dependency_rejects_missing_wrong_and_future_prerequisites(
     assert!(
         store
             .commit_projection(ProjectionCommitInput {
-                direct: crate::durable::DirectDeclarations::default(),
+                direct: rustx_session::DirectDeclarations::default(),
                 code_mode: None,
                 prefix_proof: None,
                 grant: CancellationSignal::new()
@@ -3655,7 +3652,7 @@ fn summary_generation_dependency_rejects_missing_wrong_and_future_prerequisites(
     assert!(
         store
             .commit_projection(ProjectionCommitInput {
-                direct: crate::durable::DirectDeclarations::default(),
+                direct: rustx_session::DirectDeclarations::default(),
                 code_mode: None,
                 prefix_proof: None,
                 grant: CancellationSignal::new()
@@ -3706,7 +3703,7 @@ fn summary_generation_dependency_rejects_missing_wrong_and_future_prerequisites(
     assert!(
         store
             .commit_projection(ProjectionCommitInput {
-                direct: crate::durable::DirectDeclarations::default(),
+                direct: rustx_session::DirectDeclarations::default(),
                 code_mode: None,
                 prefix_proof: None,
                 grant: CancellationSignal::new()
@@ -3735,7 +3732,7 @@ pub(crate) mod fragment_progress;
 mod trace_preview_tests;
 
 #[test]
-fn append_retains_checkpoint_original_dependency_validation() {
+fn append_does_not_reread_prior_checkpoint_dependencies_but_the_selected_head_checks_them() {
     let store = store();
     let messages: Vec<_> = (1..=3).map(message).collect();
     store.initialize(&messages).unwrap();
@@ -3774,11 +3771,14 @@ fn append_retains_checkpoint_original_dependency_validation() {
     );
     store.lock().unwrap().execute_batch("PRAGMA foreign_keys=OFF; DELETE FROM entries WHERE message_id='M1'; PRAGMA foreign_keys=ON").unwrap();
     assert!(
-        matches!(store.validate_head(), Err(ConversationStoreError::InvalidReference(detail)) if detail.contains("Original dependency"))
+        matches!(store.validate_head(), Err(StoreError::InvalidReference(detail)) if detail.contains("Original dependency"))
     );
-    assert!(store.append_canonical(&message(5)).is_err());
+    store.append_canonical(&message(5)).unwrap();
     assert!(
-        !crate::durable::sqlite::canonical::ledger::ledger_message_exists(
+        matches!(store.validate_head(), Err(StoreError::InvalidReference(detail)) if detail.contains("Original dependency"))
+    );
+    assert!(
+        rustx_session::sqlite::canonical::ledger::ledger_message_exists(
             &store.lock().unwrap(),
             &MessageId::new("M5")
         )
@@ -3788,11 +3788,11 @@ fn append_retains_checkpoint_original_dependency_validation() {
 
 #[test]
 fn auxiliary_history_excludes_the_incomplete_tool_batch_at_the_exact_cached_or_cold_cut() {
-    use rustx_types::message::types::{
+    use rustx_identity::{ToolCallId, ToolId};
+    use rustx_transcript::message::types::{
         AssistantContentBlock, AssistantMessageBlock, ContentBlockIndex, ToolCallOccurrenceRef,
         ToolMessageBlock,
     };
-    use rustx_types::runtime::identity::{ToolCallId, ToolId};
     for (warm, compacted) in [(false, false), (true, false), (false, true), (true, true)] {
         let store = store();
         store.initialize(&[message(1)]).unwrap();
@@ -3815,7 +3815,7 @@ fn auxiliary_history_excludes_the_incomplete_tool_batch_at_the_exact_cached_or_c
             content: ["completed-call", "pending-call"]
                 .into_iter()
                 .map(|id| {
-                    AssistantContentBlock::ToolCall(rustx_types::tools::types::ToolCall {
+                    AssistantContentBlock::ToolCall(rustx_transcript::tools::types::ToolCall {
                         id: ToolCallId::new(id),
                         tool_id: ToolId::new("tool"),
                         name: "tool".into(),
@@ -3835,7 +3835,7 @@ fn auxiliary_history_excludes_the_incomplete_tool_batch_at_the_exact_cached_or_c
                     MessageId::new("pending-assistant"),
                     ContentBlockIndex::new(0),
                 ),
-                result: crate::durable::sqlite::test_support::success_result("First complete")
+                result: rustx_session::sqlite::test_support::success_result("First complete")
                     .into(),
             }))
             .unwrap();
@@ -3873,8 +3873,7 @@ fn auxiliary_history_excludes_the_incomplete_tool_batch_at_the_exact_cached_or_c
                     MessageId::new("pending-assistant"),
                     ContentBlockIndex::new(1),
                 ),
-                result: crate::durable::sqlite::test_support::success_result("Tool complete")
-                    .into(),
+                result: rustx_session::sqlite::test_support::success_result("Tool complete").into(),
             }))
             .unwrap();
         let (after, cut) = store.auxiliary_history().unwrap();
@@ -3889,7 +3888,7 @@ fn auxiliary_history_excludes_the_incomplete_tool_batch_at_the_exact_cached_or_c
 fn native_history_actual_leases_canonical_ledger_allocations_before_and_after_resume() {
     let store = store();
     store.initialize(&[]).unwrap();
-    let mut state = rustx_conversation::ConversationState::new();
+    let mut state = rustx_session::working_set::WorkingSet::new();
     state.bind_bodies(store.canonical_bodies());
     let mut old_cut = None;
     for h in 1..=512 {
@@ -3903,32 +3902,26 @@ fn native_history_actual_leases_canonical_ledger_allocations_before_and_after_re
             .unwrap()
             .as_canonical()
             .unwrap();
-        assert!(std::ptr::eq(
-            actual,
-            state.ledger().get(actual.id()).unwrap()
-        ));
+        assert!(std::ptr::eq(actual, state.get(actual.id()).unwrap()));
         if h == 8 {
             old_cut = Some(history);
         }
     }
     let history = store.projected_history().unwrap();
-    let restored = rustx_conversation::ConversationState::from_shared_durable_head(
+    let restored = rustx_session::working_set::WorkingSet::from_shared_durable_head(
         (0..history.messages.len()).map(|i| history.messages.shared(i)),
         history
             .messages
             .iter()
             .map(|m| m.canonical_id().unwrap().clone())
             .collect(),
-        rustx_conversation::SurfaceRevision::new(history.cut.ledger.0),
+        rustx_session::working_set::SurfaceRevision::new(history.cut.ledger.0),
         history.cut.activation.0,
     )
     .unwrap();
     for actual in &history.messages {
         let actual = actual.as_canonical().unwrap();
-        assert!(std::ptr::eq(
-            actual,
-            restored.ledger().get(actual.id()).unwrap()
-        ));
+        assert!(std::ptr::eq(actual, restored.get(actual.id()).unwrap()));
     }
     assert_eq!(
         old_cut.unwrap().messages.to_vec(),
@@ -3941,7 +3934,7 @@ fn selected_history_crosses_8192_on_warm_and_cold_reads() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("history.sqlite");
     let id = ConversationId::generate();
-    let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
+    let store = Session::open(id.clone(), &path).unwrap();
     store.initialize(&[]).unwrap();
     let messages: Vec<_> = (1..=8192).map(message).collect();
     store.append_canonical_batch(&messages).unwrap();
@@ -3950,7 +3943,7 @@ fn selected_history_crosses_8192_on_warm_and_cold_reads() {
     let warm = store.projected_history().unwrap();
     assert_eq!(warm.messages.len(), 8193);
     drop(store);
-    let store = SqliteConversationStore::open_existing(id, &path).unwrap();
+    let store = Session::open_existing(id, &path).unwrap();
     assert_eq!(
         store.projected_history().unwrap().messages.to_vec(),
         warm.messages.to_vec()
@@ -3968,10 +3961,7 @@ fn half_mib_message(n: u64) -> MessageBlock {
     value
 }
 
-fn assert_spilled_history(
-    history: &crate::durable::projection::HistoricalModelInput,
-    count: usize,
-) {
+fn assert_spilled_history(history: &rustx_session::projection::HistoricalModelInput, count: usize) {
     let limit = ResourceLimits::default().total_bytes;
     assert_eq!(history.messages.len(), count);
     assert_eq!(history.input_manifest.len(), count);
@@ -4005,7 +3995,7 @@ fn selected_history_spills_complete_warm_cold_and_checkpoint_bodies() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("large-history.sqlite");
     let scope = ConversationId::generate();
-    let store = SqliteConversationStore::open(scope.clone(), &path).unwrap();
+    let store = Session::open(scope.clone(), &path).unwrap();
     store.initialize(&[]).unwrap();
     for n in 1..=31 {
         store.append_canonical(&half_mib_message(n)).unwrap();
@@ -4035,7 +4025,7 @@ fn selected_history_spills_complete_warm_cold_and_checkpoint_bodies() {
     );
     assert!(warm.messages.try_shared(33).is_err());
     drop(store);
-    let store = SqliteConversationStore::open(scope.clone(), &path).unwrap();
+    let store = Session::open(scope.clone(), &path).unwrap();
     let cold = store.projected_history().unwrap();
     assert_spilled_history(&cold, 34);
     assert_eq!(cold.input_manifest, extended.input_manifest);
@@ -4043,15 +4033,15 @@ fn selected_history_spills_complete_warm_cold_and_checkpoint_bodies() {
         cold.messages.semantic_fingerprint(),
         extended.messages.semantic_fingerprint()
     );
-    let restored = rustx_conversation::ConversationState::from_projected_head(
+    let restored = rustx_session::working_set::WorkingSet::from_projected_head(
         cold.messages.clone(),
-        rustx_conversation::SurfaceRevision::new(34),
+        rustx_session::working_set::SurfaceRevision::new(34),
         0,
     )
     .unwrap();
     assert_eq!(restored.active_ids().len(), 34);
     assert_eq!(
-        restored.ledger().get(&MessageId::new("M34")),
+        restored.get(&MessageId::new("M34")),
         Some(&half_mib_message(34))
     );
     let items = cold.checkpoint_items(None).unwrap();
@@ -4064,7 +4054,7 @@ fn selected_history_spills_complete_warm_cold_and_checkpoint_bodies() {
         ))
         .unwrap();
     drop(store);
-    let store = SqliteConversationStore::open(scope, &path).unwrap();
+    let store = Session::open(scope, &path).unwrap();
     let retained = store.projected_history().unwrap();
     assert_spilled_history(&retained, 34);
     assert_eq!(retained.input_manifest, cold.input_manifest);
@@ -4143,23 +4133,33 @@ fn ordinary_recovery_reads_no_completed_canonical_bodies_at_8_64_512_4096() {
         let store = store();
         let messages: Vec<_> = (1..=h).map(message).collect();
         store.initialize(&messages).unwrap();
-        crate::durable::sqlite::canonical::ledger::take_body_loads();
-        crate::durable::sqlite::canonical::ledger::take_head_materializations();
-        crate::durable::sqlite::compaction_resources::take_body_decodes();
-        let evidence = crate::durable::recovery::RecoveryEvidence::reconstruct(&store).unwrap();
-        assert_eq!(evidence.tool_repair_messages(), []);
+        rustx_session::sqlite::canonical::ledger::take_body_loads();
+        rustx_session::sqlite::canonical::ledger::take_head_materializations();
+        rustx_session::sqlite::compaction_resources::take_body_decodes();
         assert_eq!(
-            crate::durable::sqlite::canonical::ledger::take_head_materializations(),
+            rustx_session::recovery::inspection::inspect(
+                &store,
+                &rustx_transcript::runtime::types::SystemClock,
+                true
+            )
+            .unwrap()
+            .committed
+            .repaired_tool_results
+            .len(),
+            0
+        );
+        assert_eq!(
+            rustx_session::sqlite::canonical::ledger::take_head_materializations(),
             0,
             "{h}"
         );
         assert_eq!(
-            crate::durable::sqlite::canonical::ledger::take_body_loads(),
+            rustx_session::sqlite::canonical::ledger::take_body_loads(),
             0,
             "{h}"
         );
         assert_eq!(
-            crate::durable::sqlite::compaction_resources::take_body_decodes(),
+            rustx_session::sqlite::compaction_resources::take_body_decodes(),
             0,
             "{h}"
         );
@@ -4167,7 +4167,7 @@ fn ordinary_recovery_reads_no_completed_canonical_bodies_at_8_64_512_4096() {
 }
 
 #[test]
-fn recovery_rejects_corrupt_canonical_identity_without_pending_tools() {
+fn idle_recovery_does_not_read_corrupt_message_ids_but_loading_the_head_rejects_them() {
     for expression in [
         "replace(hex(zeroblob(4097)),'00','x')",
         "NULL",
@@ -4180,14 +4180,23 @@ fn recovery_rejects_corrupt_canonical_identity_without_pending_tools() {
         )).unwrap();
         assert!(store.load_head().is_err(), "{expression}");
         assert!(
-            crate::durable::recovery::RecoveryEvidence::reconstruct(&store).is_err(),
+            rustx_session::recovery::inspection::inspect(
+                &store,
+                &rustx_transcript::runtime::types::SystemClock,
+                true
+            )
+            .unwrap()
+            .committed
+            .repaired_tool_results
+            .as_slice()
+            .is_empty(),
             "{expression}"
         );
     }
 }
 
 #[test]
-fn recovery_rejects_an_inconsistent_canonical_head_without_pending_tools() {
+fn idle_recovery_does_not_load_an_unselected_inconsistent_canonical_head() {
     let store = store();
     store.initialize(&[message(1)]).unwrap();
     store
@@ -4199,18 +4208,29 @@ fn recovery_rejects_an_inconsistent_canonical_head_without_pending_tools() {
         )
         .unwrap();
     assert!(store.load_head().is_err());
-    assert!(crate::durable::recovery::RecoveryEvidence::reconstruct(&store).is_err());
+    assert_eq!(
+        rustx_session::recovery::inspection::inspect(
+            &store,
+            &rustx_transcript::runtime::types::SystemClock,
+            true
+        )
+        .unwrap()
+        .committed
+        .repaired_tool_results
+        .as_slice(),
+        []
+    );
 }
 
 #[test]
 #[allow(clippy::too_many_lines)]
 fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
-    use rustx_types::message::types::{
+    use rustx_identity::{AttemptId, ToolCallId, ToolId};
+    use rustx_transcript::message::types::{
         AssistantContentBlock, AssistantMessageBlock, ContentBlockIndex, ToolMessageBlock,
     };
-    use rustx_types::runtime::identity::{AttemptId, ToolCallId, ToolId};
     let seeded = store();
-    let call = rustx_types::tools::types::ToolCall {
+    let call = rustx_transcript::tools::types::ToolCall {
         id: ToolCallId::new("owner-wire"),
         tool_id: ToolId::new("owner-tool"),
         name: "owner-tool".into(),
@@ -4224,13 +4244,13 @@ fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
     });
     let result = MessageBlock::Tool(ToolMessageBlock {
         id: MessageId::new("owner-assistant-recovered-tool-owner-wire"),
-        occurrence: rustx_types::message::types::ToolCallOccurrenceRef::new(
+        occurrence: rustx_transcript::message::types::ToolCallOccurrenceRef::new(
             assistant.id().clone(),
             ContentBlockIndex::new(0),
         ),
         tool_call_id: call.id.clone(),
         tool_id: call.tool_id,
-        result: crate::durable::sqlite::test_support::success_result("known result").into(),
+        result: rustx_session::sqlite::test_support::success_result("known result").into(),
     });
     seeded
         .initialize(&[assistant.clone(), result.clone()])
@@ -4256,7 +4276,7 @@ fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
         event,
     };
     store
-        .append_event(envelope(RuntimeEvent::AttemptStarted {
+        .append_fixture_event(envelope(RuntimeEvent::AttemptStarted {
             attempt_id: attempt.clone(),
         }))
         .unwrap();
@@ -4299,12 +4319,34 @@ fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
             )
             .is_err()
     );
+    let original_commit: String = store
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT event_json FROM entries WHERE wire_sequence=?1",
+            [commit.sequence],
+            |row| row.get(0),
+        )
+        .unwrap();
     store
         .lock()
         .unwrap()
         .execute(
-            "UPDATE entries SET event_json_digest=zeroblob(32) WHERE wire_sequence=?1",
+            "UPDATE entries SET event_json=json_set(event_json,'$.timestamp','not-a-time') WHERE wire_sequence=?1",
             [commit.sequence],
+        )
+        .unwrap();
+    assert!(
+        store
+            .recovery_tool_result_owner(result.id(), &call.id, repaired.sequence)
+            .is_err()
+    );
+    store
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE entries SET event_json=?1 WHERE wire_sequence=?2",
+            rusqlite::params![original_commit, commit.sequence],
         )
         .unwrap();
     assert_eq!(
@@ -4314,17 +4356,27 @@ fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
             .unwrap(),
         owner
     );
-    crate::durable::sqlite::canonical::ledger::take_body_loads();
-    crate::durable::sqlite::compaction_resources::take_body_decodes();
-    let evidence = crate::durable::recovery::RecoveryEvidence::reconstruct(&store).unwrap();
-    assert_eq!(evidence.tool_repair_messages(), []);
+    rustx_session::sqlite::canonical::ledger::take_body_loads();
+    rustx_session::sqlite::compaction_resources::take_body_decodes();
     assert_eq!(
-        crate::durable::sqlite::canonical::ledger::take_body_loads(),
-        2,
-        "the native decoder authenticates the result and its proposal"
+        rustx_session::recovery::inspection::inspect(
+            &store,
+            &rustx_transcript::runtime::types::SystemClock,
+            true
+        )
+        .unwrap()
+        .committed
+        .repaired_tool_results
+        .len(),
+        0
     );
     assert_eq!(
-        crate::durable::sqlite::compaction_resources::take_body_decodes(),
+        rustx_session::sqlite::canonical::ledger::take_body_loads(),
+        0,
+        "a settled result and its proposal are not recovery inputs"
+    );
+    assert_eq!(
+        rustx_session::sqlite::compaction_resources::take_body_decodes(),
         0
     );
     store
@@ -4431,18 +4483,18 @@ fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
 }
 
 #[test]
-fn recovery_leases_an_oversized_unsettled_assistant_without_compaction_policy() {
-    use rustx_types::message::types::{AssistantContentBlock, AssistantMessageBlock};
-    use rustx_types::runtime::identity::{ToolCallId, ToolId};
+fn recovery_preserves_an_oversized_unsettled_assistant_without_compaction_policy() {
+    use rustx_identity::{ToolCallId, ToolId};
+    use rustx_transcript::message::types::{AssistantContentBlock, AssistantMessageBlock};
     let store = store();
     let assistant = MessageBlock::Assistant(AssistantMessageBlock {
         aborted: false,
         id: MessageId::new("oversized-unsettled"),
         content: vec![
-            AssistantContentBlock::Text(rustx_types::message::content::TextBlock {
+            AssistantContentBlock::Text(rustx_transcript::message::content::TextBlock {
                 text: "x".repeat(2 * 1024 * 1024),
             }),
-            AssistantContentBlock::ToolCall(rustx_types::tools::types::ToolCall {
+            AssistantContentBlock::ToolCall(rustx_transcript::tools::types::ToolCall {
                 id: ToolCallId::new("oversized-wire"),
                 tool_id: ToolId::new("oversized-tool"),
                 name: "oversized-tool".into(),
@@ -4452,8 +4504,24 @@ fn recovery_leases_an_oversized_unsettled_assistant_without_compaction_policy() 
         ],
     });
     store.initialize(std::slice::from_ref(&assistant)).unwrap();
-    let evidence = crate::durable::recovery::RecoveryEvidence::reconstruct(&store).unwrap();
-    assert_eq!(evidence.tool_repair_messages(), &[assistant]);
+    let evidence = rustx_session::recovery::inspection::inspect(
+        &store,
+        &rustx_transcript::runtime::types::SystemClock,
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        evidence.committed.repaired_tool_results,
+        [ToolCallId::new("oversized-wire")]
+    );
+    let canonical = store.load_canonical().unwrap();
+    assert_eq!(canonical[0], assistant);
+    let MessageBlock::Tool(result) = &canonical[1] else {
+        panic!("missing closed tool")
+    };
+    assert_eq!(result.tool_call_id, ToolCallId::new("oversized-wire"));
+    assert_eq!(result.occurrence.assistant_message_id, *assistant.id());
+    assert_eq!(result.occurrence.block_index.get(), 1);
 }
 
-pub use crate::durable::sqlite::projection::*;
+pub use rustx_session::sqlite::projection::*;

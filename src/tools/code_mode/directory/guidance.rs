@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use rustx_types::context::code_mode::CodeModeDirectory;
+use rustx_transcript::context::code_mode::CodeModeDirectory;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -10,7 +10,7 @@ use super::{
 };
 use crate::capabilities::CapabilitySnapshot;
 use crate::runtime::identity::ToolId;
-use crate::tools::types::ToolDefinition;
+use rustx_transcript::tools::types::ToolDefinition;
 
 const PENDING: &str = "Pending. Search this namespace to connect.";
 const UNAVAILABLE: &str = "Unavailable. Retry with tool_search.";
@@ -98,7 +98,7 @@ fn source_entry((id, policy, binding, runtime): super::GrantRef<'_>) -> Entry {
 impl Directory {
     pub(crate) fn model_directory(
         snapshot: &CapabilitySnapshot,
-        declared: &[crate::tools::types::ModelToolDefinition],
+        declared: &[rustx_transcript::tools::types::ModelToolDefinition],
     ) -> CodeModeDirectory {
         let direct = declared.iter().map(|tool| &tool.id).collect();
         let expired = snapshot

@@ -1,3 +1,4 @@
+import { inputTarget } from '../../../protocol/app-server/attachment-identity';
 import { test as base, expect } from '@playwright/test';
 import { startDogfood } from './dogfood-server';
 import { AppServerHost } from '../../../tui/src/app-server/host';
@@ -24,7 +25,7 @@ const test = base.extend<{ seeded: Seeded }>({
         const following = await followRoot(remote, attached.target);
         for (let i = index * SEED_TURNS; i < (index + 1) * SEED_TURNS; i++) {
           const terminal = following.nextSettlement();
-          await remote.client.call('inbound/queue', { inputId: crypto.randomUUID(), target: attached.target, content: [{ type: 'text', text: `Reading ${i}` }] }, 'inbound_accepted');
+          await remote.client.call('inbound/queue', { inputId: crypto.randomUUID(), target: inputTarget(attached.target), content: [{ type: 'text', text: `Reading ${i}` }] }, 'inbound_accepted');
           await terminal;
         }
         following.stop();
@@ -37,18 +38,19 @@ const test = base.extend<{ seeded: Seeded }>({
   }, { timeout: PREPARATION_MS }],
 });
 
-interface Sample { t: number; top: number; floor: number; height: number; marker: string; session: boolean; latest: boolean }
+interface Sample { t: number; top: number; floor: number; height: number; marker: string; anchor: { key: string; offset: number } | null; session: boolean; latest: boolean }
 
 async function sample(page: import('@playwright/test').Page, sessionText: string): Promise<Sample> {
   return page.evaluate(marker => {
     const el = document.querySelector<HTMLElement>('[data-conversation-scroll]');
-    if (!el) return { t: performance.now(), top: -1, floor: -1, height: -1, marker: '', session: false, latest: false };
+    if (!el) return { t: performance.now(), top: -1, floor: -1, height: -1, marker: '', anchor: null, session: false, latest: false };
     const rows = [...el.querySelectorAll<HTMLElement>('[data-chat-anchor-key]')].filter(row => !row.closest('[hidden]'));
     const edge = el.getBoundingClientRect().top;
-    const row = rows.find(row => row.getBoundingClientRect().bottom > edge) ?? rows[0];
+    const row = rows.find(row => row.getBoundingClientRect().bottom > edge);
     return {
       t: performance.now(), top: el.scrollTop, floor: Math.max(0, el.scrollHeight - el.clientHeight),
       height: el.scrollHeight, marker: (row?.textContent ?? '').replace(/\s+/g, ' ').slice(0, 120),
+      anchor: row?.dataset.chatAnchorKey ? { key: row.dataset.chatAnchorKey, offset: row.getBoundingClientRect().top - edge } : null,
       session: el.textContent?.includes(marker) ?? false,
       latest: !!document.querySelector('[data-chat-latest]'),
     };
@@ -70,7 +72,7 @@ async function waitBottom(page: import('@playwright/test').Page, sessionText: st
   return { series, settled: series.at(-1)! };
 }
 
-async function switchAndMeasure(page: import('@playwright/test').Page, sessionId: string, sessionText: string, savedTop: number | undefined) {
+async function switchAndMeasure(page: import('@playwright/test').Page, sessionId: string, sessionText: string, saved: Sample) {
   await page.evaluate(id => {
     const button = document.querySelector<HTMLButtonElement>(`button[data-session-id="${id}"]`)!;
     button.addEventListener('click', () => { (window as any).__switchAt = performance.now(); }, { once: true });
@@ -91,12 +93,14 @@ async function switchAndMeasure(page: import('@playwright/test').Page, sessionId
   }
   const t0 = await page.evaluate(() => (window as any).__switchAt ?? 0);
   const last = series.at(-1)!;
-  const scrollOk = stable >= 4 && last.session && (savedTop === undefined ? Math.abs(last.floor - last.top) < 3 : Math.abs(last.top - savedTop) < 3);
+  // Prepending history moves scrollTop while the same message stays at the same screen position.
+  const scrollOk = stable >= 4 && last.session && saved.anchor !== null && last.anchor?.key === saved.anchor.key
+    && Math.abs(last.anchor.offset - saved.anchor.offset) < 3;
   return {
     clickToFirstContentMs: firstContent > 0 ? firstContent - t0 : null,
     clickToStableMs: last.t - t0,
     finalTop: last.top, finalFloor: last.floor, finalMarker: last.marker,
-    expectedTop: savedTop ?? null,
+    expectedAnchor: saved.anchor, finalAnchor: last.anchor,
     retained: scrollOk,
     series,
   };
@@ -119,7 +123,7 @@ test('warm A-B-A session switching preserves detached reading position', async (
   await viewport.evaluate(el => { el.scrollTop = Math.floor(el.scrollHeight * 0.35); el.dispatchEvent(new Event('scroll')); });
   await expect(page.getByRole('button', { name: 'Return to latest', exact: true })).toBeVisible({ timeout: 10_000 });
   await page.waitForTimeout(100);
-  report.aSaved = await sample(page, 'Native reading answer 71');
+  const aSaved = await sample(page, 'Native reading answer 71');
 
   await page.evaluate(() => {
     const frames: { y: number; gap: number }[] = [];
@@ -151,13 +155,13 @@ test('warm A-B-A session switching preserves detached reading position', async (
   await viewport.evaluate(el => { el.scrollTop = Math.floor(el.scrollHeight * 0.6); el.dispatchEvent(new Event('scroll')); });
   await expect(page.getByRole('button', { name: 'Return to latest', exact: true })).toBeVisible({ timeout: 10_000 });
   await page.waitForTimeout(100);
-  report.bSaved = await sample(page, 'Native reading answer 143');
+  const bSaved = await sample(page, 'Native reading answer 143');
 
-  const aSavedTop = (report.aSaved as Sample).top;
-  const bSavedTop = (report.bSaved as Sample).top;
-  report.warmToA = await switchAndMeasure(page, a, 'Native reading answer 71', aSavedTop);
-  report.warmToB = await switchAndMeasure(page, b, 'Native reading answer 143', bSavedTop);
-  report.warmBackToA = await switchAndMeasure(page, a, 'Native reading answer 71', aSavedTop);
+  report.aSaved = aSaved;
+  report.bSaved = bSaved;
+  report.warmToA = await switchAndMeasure(page, a, 'Native reading answer 71', aSaved);
+  report.warmToB = await switchAndMeasure(page, b, 'Native reading answer 143', bSaved);
+  report.warmBackToA = await switchAndMeasure(page, a, 'Native reading answer 71', aSaved);
 
   await test.info().attach('session-switch-report', { body: JSON.stringify(report, null, 2), contentType: 'application/json' });
   expect(errors).toEqual([]);

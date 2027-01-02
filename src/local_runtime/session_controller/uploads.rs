@@ -230,7 +230,7 @@ impl SessionController {
         &self,
         id: &SessionId,
         receipts: &[super::super::session::uploads::UploadReceipt],
-    ) -> Result<Vec<crate::message::types::UserContentBlock>, SessionError> {
+    ) -> Result<Vec<rustx_transcript::message::types::UserContentBlock>, SessionError> {
         let registry = self.catalog.lock().await.upload_registry(id)?;
         registry
             .receipt_content(id, receipts)

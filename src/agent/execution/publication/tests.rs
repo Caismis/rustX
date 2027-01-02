@@ -1,26 +1,29 @@
-use crate::agent::cancellation::AgentCancellation;
 use crate::agent::execution::AgentExecution;
 use crate::agent::execution::test_fixtures::*;
-use crate::durable::ConversationStore;
-use crate::events::types::{AttemptOutcome, RuntimeEvent};
-use crate::message::types::ContentBlockIndex;
-use crate::model::adapter::{ModelAdapter, ModelStream, ModelStreamItem};
+use rustx_host::cancellation::AgentCancellation;
+
 use crate::model::chat_protocol;
-use crate::model::event::ModelEvent;
-use crate::model::finish::ModelFinishReason;
-use crate::model::types::{ModelProtocol, ModelRequest};
-use crate::runtime::cancellation::CancellationSignal;
 use crate::runtime::identity::{ConversationId, ToolCallId, ToolId};
-use crate::runtime::types::CancellationReason;
 use crate::scripted_suites::common::{capability_lease, tool_runtime_with_store};
 use crate::scripted_suites::support::model::scripted_session_model;
 use crate::tools::executor::ToolRegistry;
-use crate::tools::types::ToolCall;
+use rustx_events::types::{AttemptOutcome, RuntimeEvent};
+use rustx_model::event::ModelEvent;
+use rustx_transcript::message::types::ContentBlockIndex;
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::runtime::cancellation::CancellationSignal;
+use rustx_transcript::runtime::types::CancellationReason;
+use rustx_transcript::tools::types::ToolCall;
 use std::sync::Arc;
+use {rustx_declarations::model::protocol::ModelProtocol, rustx_model::types::ModelRequest};
+use {
+    rustx_host::adapter::ModelAdapter,
+    rustx_model::stream::{ModelStream, ModelStreamItem},
+};
 
 #[test]
 fn publication_moves_the_original_delta_allocations() {
-    use crate::publication::PublicationPayload;
+    use rustx_session::stream::PublicationPayload;
 
     const DELTA: &str = "水🙂 and a partial JSON suffix";
     let block_index = ContentBlockIndex::new(2);
@@ -71,15 +74,14 @@ fn publication_moves_the_original_delta_allocations() {
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn generation_bridge_survives_settlement_and_reopen() {
-    use crate::durable::CanonicalStore;
-    use crate::message::types::{AssistantContentBlock, MessageBlock};
-    use crate::model::adapter::ModelStreamProgress;
-    use crate::model::types::ModelUsage;
     use crate::observation::trace::TraceKind;
-    use crate::publication::PublicationPayload;
-    use crate::runtime::monotonic::{ManualMonotonicClock, MonotonicClock};
-    use crate::runtime_client::trace::TraceProjection;
-    fn events(store: &dyn ConversationStore) -> Vec<RuntimeEvent> {
+    use crate::session_view::trace::TraceProjection;
+    use rustx_model::stream::ModelStreamProgress;
+    use rustx_model::types::ModelUsage;
+    use rustx_session::stream::PublicationPayload;
+    use rustx_transcript::message::types::{AssistantContentBlock, MessageBlock};
+    use rustx_transcript::runtime::monotonic::{ManualMonotonicClock, MonotonicClock};
+    fn events(store: &rustx_session::Session) -> Vec<RuntimeEvent> {
         store
             .read_events(None, 32)
             .unwrap()
@@ -90,7 +92,7 @@ async fn generation_bridge_survives_settlement_and_reopen() {
     }
     struct TimedAdapter {
         clock: Arc<ManualMonotonicClock>,
-        store: Arc<crate::durable::SqliteConversationStore>,
+        store: Arc<rustx_session::Session>,
     }
     impl ModelAdapter for TimedAdapter {
         fn protocol(&self) -> ModelProtocol {
@@ -162,7 +164,7 @@ async fn generation_bridge_survives_settlement_and_reopen() {
     let seed = Arc::new(ScriptedAdapter::new(vec![]));
     let mut request = request(&seed);
     let id = request.conversation_id.clone();
-    let store = Arc::new(crate::durable::SqliteConversationStore::open(id.clone(), &path).unwrap());
+    let store = Arc::new(rustx_session::Session::open(id.clone(), &path).unwrap());
     let clock = Arc::new(ManualMonotonicClock::new());
     let adapter = Arc::new(TimedAdapter {
         clock: clock.clone(),
@@ -188,8 +190,10 @@ async fn generation_bridge_survives_settlement_and_reopen() {
         crate::agent::AttemptLifecycle::full_access(),
     )
     .unwrap();
-    execution
-        .install_publication_policy(crate::publication::CoalescePolicy::default(), clock.clone());
+    execution.install_publication_policy(
+        rustx_host::coalescer::CoalescePolicy::default(),
+        clock.clone(),
+    );
     execution.observe(&observer);
     let result = execution.run().await;
     assert!(matches!(result.outcome, AttemptOutcome::Completed { .. }));
@@ -247,7 +251,7 @@ async fn generation_bridge_survives_settlement_and_reopen() {
     );
     drop(store);
     clock.advance(100_000);
-    let reopened = crate::durable::SqliteConversationStore::open(id, &path).unwrap();
+    let reopened = rustx_session::Session::open(id, &path).unwrap();
     let history = reopened.load_canonical().unwrap();
     let assistants: Vec<_> = history
         .iter()
@@ -306,7 +310,7 @@ async fn long_attempt_history_is_durable_and_boundedly_inspectable() {
 
     let adapter = Arc::new(ScriptedAdapter::new(scripts));
     let store = Arc::new(
-        crate::durable::SqliteConversationStore::in_memory(ConversationId::new(
+        rustx_session::Session::in_memory(ConversationId::new(
             "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
         ))
         .expect("in-memory store"),
@@ -356,7 +360,7 @@ async fn long_attempt_history_is_durable_and_boundedly_inspectable() {
 }
 
 fn assert_bounded_event_history(
-    store: &dyn ConversationStore,
+    store: &rustx_session::Session,
     page_size: usize,
     minimum_event_count: usize,
 ) {
@@ -399,7 +403,7 @@ fn assert_bounded_event_history(
 }
 
 fn assert_bounded_request_history(
-    store: &dyn ConversationStore,
+    store: &rustx_session::Session,
     page_size: usize,
     expected_count: usize,
     provider_requests: &[ModelRequest],

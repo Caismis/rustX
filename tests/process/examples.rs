@@ -8,10 +8,12 @@ use crate::launch_fixture::LaunchFixture;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rustx::local_runtime::{HeadlessConversationRuntime, LocalRuntimeDependencies, StartupSession};
+use rustx::local_runtime::{HeadlessSessionDriver, LocalRuntimeDependencies, StartupSession};
 use rustx::model::catalog::MapCredentialEnvironment;
 use rustx::runtime::RuntimeResourceSnapshot;
-use rustx::runtime::workflow::{WorkflowId, WorkflowNodeProgram};
+use {
+    rustx::runtime::workflow::WorkflowNodeProgram, rustx_transcript::runtime::workflow::WorkflowId,
+};
 
 fn examples_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/local-runtime")
@@ -45,7 +47,7 @@ fn assert_example_resource_snapshot(resources: &RuntimeResourceSnapshot) {
             .subagents()
             .names()
             .into_iter()
-            .map(rustx::runtime::subagent::SubagentName::as_str)
+            .map(rustx_events::runtime::subagent::SubagentName::as_str)
             .collect::<Vec<_>>(),
         vec![
             "explore",
@@ -60,7 +62,7 @@ fn assert_example_resource_snapshot(resources: &RuntimeResourceSnapshot) {
         resources
             .delegatable_agents()
             .iter()
-            .map(rustx::runtime::subagent::SubagentName::as_str)
+            .map(rustx_events::runtime::subagent::SubagentName::as_str)
             .collect::<Vec<_>>(),
         vec![
             "explore",
@@ -129,7 +131,7 @@ async fn checked_in_local_runtime_example_composes_its_real_resources() {
     let examples = examples_root();
     let workspace = examples.clone();
     assert_example_files_exist(&workspace);
-    let runtime = HeadlessConversationRuntime::compose(
+    let runtime = HeadlessSessionDriver::compose(
         &(LaunchFixture {
             config: examples.join("rustx.toml"),
             startup_session: StartupSession::Empty,

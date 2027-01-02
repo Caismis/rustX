@@ -12,11 +12,6 @@ use super::plugin_resources::{
 use super::session::SessionPersistentState;
 use super::session_inputs::SessionPluginOverride;
 use super::session_runtime_manager::LocalExecutionEndpoint;
-use crate::capabilities::{CapabilitySourceState, ToolSourceId};
-use crate::plugins::{
-    PluginBindingKey, PluginBoundary, PluginDescriptor, PluginDiagnostic, PluginMcpTransport,
-    PluginProvenance, PluginRef,
-};
 use crate::runtime::{
     configuration_commit::ConfigurationCut,
     identity::{McpServerId, SessionId},
@@ -27,6 +22,14 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
+};
+use {
+    crate::plugins::{PluginBoundary, PluginDescriptor, PluginDiagnostic, PluginMcpTransport},
+    rustx_declarations::plugins::{PluginBindingKey, PluginProvenance, PluginRef},
+};
+use {
+    rustx_declarations::capabilities::availability::CapabilitySourceState,
+    rustx_declarations::capabilities::source::ToolSourceId,
 };
 
 pub(crate) const MAX_SETTINGS_REVISION: u64 = 9_007_199_254_740_991;
@@ -1027,7 +1030,7 @@ impl PluginInventory {
                             .tools()
                             .iter()
                             .filter_map(|tool| {
-                                let crate::tools::types::ToolOrigin::Mcp {
+                                let rustx_transcript::tools::types::ToolOrigin::Mcp {
                                     plugin: Some(origin),
                                     ..
                                 } = &tool.definition.origin
@@ -1191,8 +1194,10 @@ pub(crate) fn mcp_definitions(
                 .to_string(),
                 location: ResourceLocation {
                     scope: match source.scope {
-                        crate::plugins::PluginSourceScope::User => SourceScope::User,
-                        crate::plugins::PluginSourceScope::Workspace => SourceScope::Workspace,
+                        rustx_declarations::plugins::PluginSourceScope::User => SourceScope::User,
+                        rustx_declarations::plugins::PluginSourceScope::Workspace => {
+                            SourceScope::Workspace
+                        }
                     },
                     path: path.clone()?,
                     shadowed: None,

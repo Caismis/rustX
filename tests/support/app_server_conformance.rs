@@ -2,7 +2,7 @@ use futures_util::future::BoxFuture;
 use rustx::app_server::connection::AppServerConnection;
 use rustx::app_server::protocol::*;
 use rustx::local_runtime::session::SessionId;
-use rustx::runtime::types::ApprovalMode;
+use rustx_declarations::runtime::permission::mode::ExecutionPermissionMode as ApprovalMode;
 
 pub trait AppServerConformanceDriver: Sync {
     fn request(&self, request: Request) -> BoxFuture<'_, Response>;
@@ -33,6 +33,7 @@ pub async fn thread_id(
             id: RequestId::String(format!("resolve-thread-{}", uuid::Uuid::new_v4())),
             call: Method::SessionRead {
                 session_id: session,
+                browse: false,
             },
         })
         .await
@@ -76,7 +77,7 @@ async fn checkpoint_and_subscribe(
     driver: &impl AppServerConformanceDriver,
     target: &AttachmentTarget,
     id: i64,
-) -> rustx::runtime_client::checkpoint::RuntimeClientCheckpoint {
+) -> rustx::session_view::checkpoint::ViewCheckpoint {
     let MethodResult::Checkpoint { checkpoint } = call(
         driver,
         id,
@@ -189,7 +190,7 @@ pub async fn representative_scenario(
             call: Method::AgentTranscript {
                 target: a.clone(),
                 agent_id: child_id.clone(),
-                at: rustx::durable::reading::ConversationWindowAt::Latest,
+                at: rustx_session::reading::ConversationWindowAt::Latest,
                 limit: 32,
             },
         })
@@ -208,12 +209,12 @@ pub async fn representative_scenario(
         Method::AgentTraceLocateTool {
             target: a.clone(),
             agent_id: child_id.clone(),
-            locator: rustx::runtime_client::trace::TraceToolLocator {
-                occurrence: rustx::observation::tool::RuntimeClientToolOccurrence {
-                    locator: rustx::observation::content::CanonicalContentLocator::ByMessageId {
+            locator: rustx::session_view::trace::TraceToolLocator {
+                occurrence: rustx::observation::tool::ViewToolOccurrence {
+                    locator: rustx_observation::content::CanonicalContentLocator::ByMessageId {
                         message_id: rustx::runtime::identity::MessageId::new("missing-assistant"),
                     },
-                    block_index: rustx::message::types::ContentBlockIndex::new(0),
+                    block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
                 },
                 call_id: Some(rustx::runtime::identity::ToolCallId::new("call")),
                 tool_id: Some(rustx::runtime::identity::ToolId::new("tool-bash")),

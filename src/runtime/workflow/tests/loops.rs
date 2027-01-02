@@ -1,4 +1,7 @@
 use super::*;
+use rustx_transcript::runtime::workflow::{
+    MAX_LOCAL_BYTES, WorkflowExecutionOutcome, WorkflowLoopExit, WorkflowRunPolicy, test_instance,
+};
 
 #[path = "loops/locals.rs"]
 mod locals;
@@ -9,8 +12,8 @@ struct Checker {
     received: std::sync::Mutex<Vec<ToolInvocation>>,
 }
 impl ToolExecutor for Checker {
-    fn progress_capability(&self) -> crate::tools::deadline::ToolProgressCapability {
-        crate::tools::deadline::ToolProgressCapability::None
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::None
     }
     fn start<'a>(
         &'a self,
@@ -47,8 +50,8 @@ struct Echo {
     starts: AtomicUsize,
 }
 impl ToolExecutor for Echo {
-    fn progress_capability(&self) -> crate::tools::deadline::ToolProgressCapability {
-        crate::tools::deadline::ToolProgressCapability::None
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::None
     }
     fn start<'a>(
         &'a self,
@@ -638,8 +641,8 @@ struct RoundGates {
     finished: AtomicUsize,
 }
 impl ToolExecutor for RoundGates {
-    fn progress_capability(&self) -> crate::tools::deadline::ToolProgressCapability {
-        crate::tools::deadline::ToolProgressCapability::None
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::None
     }
     fn start<'a>(
         &'a self,

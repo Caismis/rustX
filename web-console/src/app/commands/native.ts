@@ -2,12 +2,12 @@ import { parseObservedValue } from '../../../../protocol/app-server/domain-obser
 import { readTraceCollection, readTraceValue } from '../../client/trace-content';
 import type { TraceFieldReader } from '../../client/trace';
 import { readEditor } from '../../../../protocol/app-server/editor';
-import type { CompletedResponseView, AttachmentTarget, SessionUserMessageBoundaryObservation, CanonicalContentLocator, UserInputBlock } from '../../../../protocol/app-server/v108';
+import type { CompletedResponseView, AttachmentTarget, SessionUserMessageBoundaryObservation, CanonicalContentLocator, UserInputBlock } from '../../../../protocol/app-server/v109';
 import { AppServerClient } from '../../client/app-server';
 import { sameTarget } from '../../../../protocol/app-server/attachment-identity';
 import { selectSessionModel } from '../model-preference';
-import { lineageSwitchSafe } from '../../bindings/projection';
-import { finishForkSession } from './fork-session';
+import { canActivateHistory, lineageSwitchSafe } from '../../bindings/projection';
+import { forkWarning } from './fork-session';
 
 export interface HistoricalSelection {
   target: AttachmentTarget;
@@ -17,20 +17,6 @@ export interface HistoricalSelection {
 export type HistoryAction = 'fork' | 'branch' | 'retry';
 /** The lineage actions a completed response offers in place. */
 export type ResponseAction = Extract<HistoryAction, 'fork' | 'retry'>;
-
-function replaceEditorText(content: UserInputBlock[], text: string): UserInputBlock[] {
-  const edited: UserInputBlock[] = [];
-  let sawText = false;
-  for (const block of content) {
-    if (block.type === 'upload') edited.push(block);
-    else if (!sawText) {
-      if (text.trim()) edited.push({ type: 'text', text });
-      sawText = true;
-    }
-  }
-  if (!sawText && text.trim()) edited.unshift({ type: 'text', text });
-  return edited;
-}
 
 export class CommandSession {
   readonly target: AttachmentTarget;
@@ -74,89 +60,51 @@ export class CommandSession {
     this.requireCurrent();
     return { target: this.target, nodeId: this.admission!.nodeId, boundary: response };
   }
-  async userSelection(locator: CanonicalContentLocator): Promise<HistoricalSelection> {
-    this.requireCurrent();
-    const nodeId = this.admission!.nodeId;
-    const { boundary } = await this.client.request({ method: 'session/messageBoundary', params: {
-      session_id: this.sessionId, node_id: nodeId, boundary: locator,
-    } }, 'session_message_boundary', undefined, this.current);
-    this.requireCurrent();
-    if (!boundary || boundary.node_id !== nodeId || boundary.conversation_id !== this.target.conversation_id) {
-      throw new Error('This message has no replayable native input.');
-    }
-    return { target: this.target, nodeId, boundary: { locator: boundary.boundary, surface_revision: boundary.surface_revision } };
-  }
-  async transition(action: HistoryAction, selection: HistoricalSelection, replacementText?: string) {
+  async transition(action: HistoryAction, selection: HistoricalSelection) {
     this.requireCurrent();
     if (!sameTarget(selection.target, this.target)) throw new Error('Historical selection belongs to another attachment.');
-    if (action !== 'fork' && !lineageSwitchSafe(this.client.getSnapshot().views[this.sessionId])) throw new Error('Wait for unresolved requests, accepted inbound and the current attempt to settle before switching lineage.');
+    if (action === 'branch' && !lineageSwitchSafe(this.client.getSnapshot().views[this.sessionId])) throw new Error('Wait for unresolved requests, accepted inbound and the current attempt to settle before switching lineage.');
     const response = 'closing_locator' in selection.boundary ? selection.boundary : undefined;
     const boundary: CanonicalContentLocator | undefined | null = response ? (action === 'retry' ? response.retry_locator : response.closing_locator) : ('locator' in selection.boundary ? selection.boundary.locator : undefined);
     if (!boundary) throw new Error('No native replay input for this response.');
-    const params = { side: response && action !== 'retry' ? 'after' as const : 'before' as const, session_id: this.sessionId, node_id: selection.nodeId, surface_revision: selection.boundary.surface_revision, boundary };
+    const continuing = () => this.navigationCurrent() && this.client.getSnapshot().generation === this.generation;
+    if (action === 'retry') {
+      if (selection.nodeId !== this.admission!.nodeId) throw new Error('Historical selection belongs to another node.');
+      return submitRetry(this.client, this.sessionId, this.navigationCurrent, boundary, undefined, selection.boundary.surface_revision);
+    }
+    const params = { side: response ? 'after' as const : 'before' as const, session_id: this.sessionId, node_id: selection.nodeId, surface_revision: selection.boundary.surface_revision, boundary };
     const admitted = action === 'fork' ? await this.client.admitSessionOperation(this.sessionId, this.current) : this.current;
     if (!admitted || !(typeof admitted === 'function' ? admitted() : admitted.current())) return;
     this.requireCurrent();
-    const state = this.client.getSnapshot();
-    const source = state.views[this.sessionId]?.summary ?? state.sessions.find(session => session.id === this.sessionId);
-    const sourceTitle = source?.name ?? source?.generated_title?.text ?? source?.preview;
-    const result = await this.client.request(action === 'fork' ? { method: 'thread/fork', params } : { method: 'session/branch', params }, 'session_transition', undefined, admitted);
-    const warning = action === 'fork' ? await finishForkSession(this.client, result, sourceTitle, this.generation) : undefined;
-    if (action !== 'fork' && this.client.getSnapshot().generation === this.generation) void this.client.listSessions().catch(() => {});
+    const result = action === 'fork' ? await this.client.forkSession(params, admitted)
+      : await this.client.request({ method: 'session/branch', params }, 'session_transition', undefined, admitted);
+    const warning = action === 'fork' ? forkWarning(result) : undefined;
+    if (this.client.getSnapshot().generation === this.generation) void this.client.listSessions().catch(() => {});
     if (!this.current()) return;
     if (warning) throw new Error(warning);
     if (result.durability_diagnostic) throw new Error(`Lineage committed with durability uncertainty: ${result.durability_diagnostic}. Inspect Sessions/tree; do not repeat the mutation.`);
     const session = result.session;
-    const continuing = () => this.navigationCurrent() && this.client.getSnapshot().generation === this.generation;
-    const readCurrent = action === 'retry' ? this.current : continuing;
     const locator = result.editor;
-    const restore = async () => {
-      const editor = locator ? await readEditor(locator,
-        async (block_index, offset) => (await this.client.request({ method: 'session/editorRead', params: { locator, block_index, offset, max_bytes: 65_536 } }, 'editor_page', undefined, readCurrent)).page,
-        readCurrent) : undefined;
-      const content = editor?.content ?? [];
-      const input = action === 'retry' && replacementText !== undefined ? replaceEditorText(content, replacementText) : content;
-      if (action === 'retry' && (!editor || !input.length)) {
-        throw new Error('No replay input is available.');
-      }
-      return { content, input };
-    };
-    const restored = restore();
+    const restored = locator ? readEditor(locator,
+      async (block_index, offset) => (await this.client.request({ method: 'session/editorRead', params: { locator, block_index, offset, max_bytes: 65_536 } }, 'editor_page', undefined, continuing)).page,
+      continuing) : undefined;
     const attach = async () => {
-      if (action === 'retry') {
-        try { await restored; } catch (error) {
-          const detail = error instanceof Error ? error.message : String(error);
-          throw new Error(`Branch ${session.active_node} committed. ${detail} Open it from the Session tree.`, { cause: error });
-        }
-      }
       if (!this.current()) return;
       if (action !== 'fork') {
         if (!lineageSwitchSafe(this.client.getSnapshot().views[this.sessionId])) throw new Error(`Branch ${session.active_node} committed, but the source now has unresolved inbound or accepted work. Open it from Session tree after execution settles; do not repeat the branch.`);
         await this.client.switchNode(this.sessionId, session.active_node, continuing);
       }
       if (!continuing()) return;
-      if (action === 'retry') {
-        const sameNode = () => continuing() && this.client.getSnapshot().views[session.id]?.nodeId === session.active_node;
-        await this.client.recordSubmissionIntent(session.id, session.active_node, sameNode);
-      }
-      if (continuing()) await this.attachForCommand(session.id, session.active_node, continuing);
+      await attachForCommand(this.client, session.id, session.active_node, continuing);
       return true;
     };
     const [attachment, editor] = await Promise.allSettled([attach(), restored]);
     if (attachment.status === 'rejected') throw attachment.reason;
     if (editor.status === 'rejected') throw editor.reason;
     if (!attachment.value || !continuing()) return;
-    const { content: editorContent, input } = editor.value;
     const target = this.client.target(session.id);
-    if (target.conversation_id !== session.active_conversation_id) throw new Error('Transition attached a different Conversation; execution refused.');
-    let replay: { target: AttachmentTarget; messageId: string } | undefined;
-    if (action === 'retry') {
-      const accepted = await this.client.sendContent(session.id, input, 'send', undefined, continuing);
-      replay = { target, messageId: accepted.message_id };
-      if (!continuing() || !sameTarget(this.client.getSnapshot().views[session.id]?.target, target)) return;
-    }
-    if (!continuing() || !sameTarget(this.client.getSnapshot().views[session.id]?.target, target)) return;
-    return { session, content: action === 'retry' ? [] : editorContent, replay };
+    if (target.conversation_id !== session.active_conversation_id) throw new Error('Transition attached a different Conversation.');
+    return { session, content: editor.value?.content ?? [], replay: undefined };
   }
   async tools() {
     this.requireCurrent();
@@ -196,21 +144,41 @@ export class CommandSession {
     if (attached) this.client.assertAttachmentNode(this.target, attached.id);
     return result;
   }
-  private attachForCommand(sessionId: string, node: string, current: () => boolean) {
-    return new Promise<void>((resolve, reject) => {
-      void this.client.attach(sessionId, node, current, () => resolve()).then(resolve, reject);
-    });
-  }
   async openNode(nodeId: string, conversationId: string) {
     this.requireCurrent();
     if (conversationId !== this.target.conversation_id) {
       if (!lineageSwitchSafe(this.client.getSnapshot().views[this.sessionId])) throw new Error('Wait for unresolved requests, accepted inbound and the current attempt to settle before switching lineage.');
       await this.client.switchNode(this.sessionId, nodeId, () => this.navigationCurrent() && this.client.getSnapshot().generation === this.generation);
       if (!this.navigationCurrent() || this.client.getSnapshot().generation !== this.generation) return;
-      await this.attachForCommand(this.sessionId, nodeId, () => this.navigationCurrent() && this.client.getSnapshot().generation === this.generation);
+      await attachForCommand(this.client, this.sessionId, nodeId, () => this.navigationCurrent() && this.client.getSnapshot().generation === this.generation);
     }
     if (!this.navigationCurrent() || this.client.getSnapshot().generation !== this.generation) return;
     if (this.client.target(this.sessionId).conversation_id !== conversationId) throw new Error('Different Conversation attached; inspect native state.');
     return true;
   }
+}
+
+export async function submitRetry(client: AppServerClient, sessionId: string, navigationCurrent: () => boolean, boundary: CanonicalContentLocator, replacement?: string, surface_revision?: string) {
+  const state = client.getSnapshot(), generation = state.generation;
+  const view = state.views[sessionId], node_id = view?.nodeId, conversation_id = view?.nodeConversationId;
+  const ownership_generation = view?.passiveHistory ? view.historyOwnership : view?.summary?.ownership_generation;
+  if (!node_id || !conversation_id || !ownership_generation || !navigationCurrent()) throw new Error('Obsolete branch source. Refresh before continuing.');
+  if (!lineageSwitchSafe(view) && !canActivateHistory(view)) throw new Error('Wait for unresolved requests, accepted inbound and the current attempt to settle before switching lineage.');
+  const continuing = () => navigationCurrent() && client.getSnapshot().generation === generation;
+  const { session, message_id } = await client.submitBranch({
+    target: { session_id: sessionId, node_id, conversation_id }, ownership_generation, surface_revision, boundary, replacement,
+  }, continuing);
+  if (!continuing()) return;
+  void client.listSessions().catch(() => {});
+  await attachForCommand(client, session.id, session.active_node, continuing);
+  if (!continuing()) return;
+  const target = client.target(session.id);
+  if (target.conversation_id !== session.active_conversation_id) throw new Error('The accepted branch is no longer attached.');
+  return { session, content: [] as UserInputBlock[], replay: { target, messageId: message_id } };
+}
+
+function attachForCommand(client: AppServerClient, sessionId: string, node: string, current: () => boolean) {
+  return new Promise<void>((resolve, reject) => {
+    void client.attach(sessionId, node, current, () => resolve()).then(resolve, reject);
+  });
 }

@@ -6,15 +6,16 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::context::{ContextError, ContextErrorKind};
 use crate::runtime::auxiliary::authority::{AuxiliaryAuthority, RequestStartReservation};
-use crate::runtime::cancellation::CancellationSignal;
 use crate::runtime::identity::{CompactionOperationId, RequestId};
-use crate::runtime::monotonic::MonotonicClock;
+use rustx_model::context::error::{ContextError, ContextErrorKind};
+use rustx_transcript::runtime::cancellation::CancellationSignal;
+use rustx_transcript::runtime::monotonic::MonotonicClock;
 
 /// Absolute operation eligibility, including preparation and persistence waits.
 pub const COMPACTION_DEADLINE_MILLIS: u64 = 300_000;
-pub use rustx_types::context::operation::COMPACTION_RECOVERY_LIMIT;
+#[cfg(test)]
+use rustx_events::context::operation::COMPACTION_RECOVERY_LIMIT;
 /// Extra elapsed time per planned start after the first.
 pub const COMPACTION_PER_START_MILLIS: u64 = 30_000;
 /// Absolute ceiling from original operation creation, independent of re-entry.
@@ -206,15 +207,15 @@ mod tests {
     use super::*;
     use std::sync::Barrier;
 
-    use crate::durable::auxiliary::AuxiliaryWriteFailure;
-    use crate::durable::{ConversationStoreError, SqliteConversationStore};
-    use crate::model::auxiliary::{
+    use crate::runtime::identity::{AuxiliaryCallId, ConversationId, SystemUuidV7Generator};
+    use rustx_model::auxiliary::{
         AuxiliaryAttribution, AuxiliaryBusinessSource, AuxiliaryCallStart,
         AuxiliaryCommitConfirmation, AuxiliaryCommitDisposition, AuxiliaryFingerprint,
         AuxiliaryInputEvidence, AuxiliaryRequestStart,
     };
-    use crate::runtime::identity::{AuxiliaryCallId, ConversationId, SystemUuidV7Generator};
-    use crate::runtime::monotonic::ManualMonotonicClock;
+    use rustx_session::auxiliary::AuxiliaryWriteFailure;
+    use rustx_session::{Session, StoreError};
+    use rustx_transcript::runtime::monotonic::ManualMonotonicClock;
 
     #[test]
     fn asynchronous_plan_keeps_the_original_auxiliary_scope_deadline() {
@@ -272,7 +273,7 @@ mod tests {
 
     fn new_request(call_id: AuxiliaryCallId) -> AuxiliaryRequestStart {
         AuxiliaryRequestStart {
-            invocation: crate::model::auxiliary::fixture_invocation_identity(),
+            invocation: rustx_model::auxiliary::fixture_invocation_identity(),
             call_id,
             request_id: RequestId::generate_auxiliary(&SystemUuidV7Generator).unwrap(),
             ordinal: 0,
@@ -280,7 +281,7 @@ mod tests {
         }
     }
 
-    fn start_call(store: &SqliteConversationStore) -> AuxiliaryRequestStart {
+    fn start_call(store: &Session) -> AuxiliaryRequestStart {
         let call = AuxiliaryCallStart {
             call_id: AuxiliaryCallId::generate(),
             purpose: AuxiliaryAttribution::new("summary").unwrap(),
@@ -297,7 +298,7 @@ mod tests {
         new_request(call.call_id)
     }
 
-    fn commit_and_lose_receipt(store: &SqliteConversationStore, request: &AuxiliaryRequestStart) {
+    fn commit_and_lose_receipt(store: &Session, request: &AuxiliaryRequestStart) {
         let receipt = store
             .commit_auxiliary_request_start(request, chrono::DateTime::UNIX_EPOCH)
             .unwrap();
@@ -410,7 +411,7 @@ mod tests {
     #[test]
     fn exact_repeated_receipts_and_later_operation_ids_never_renew_the_live_owner_budget() {
         let (budget, clock, cancellation) = budget();
-        let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+        let store = Session::in_memory(ConversationId::generate()).unwrap();
         let request = start_call(&store);
         let reservation = budget
             .reserve_start(request.request_id.clone(), &cancellation)
@@ -483,7 +484,7 @@ mod tests {
             .unwrap();
         reservation
             .reject(&AuxiliaryWriteFailure::KnownNotCommitted {
-                error: ConversationStoreError::InvalidReference("rejected before SQL".into()),
+                error: StoreError::InvalidReference("rejected before SQL".into()),
             })
             .unwrap();
         for n in 0..=COMPACTION_RECOVERY_LIMIT {
@@ -493,9 +494,7 @@ mod tests {
             assert_eq!(
                 reservation
                     .reject(&AuxiliaryWriteFailure::Unknown {
-                        error: ConversationStoreError::InvalidReference(
-                            "lost acknowledgement".into()
-                        )
+                        error: StoreError::InvalidReference("lost acknowledgement".into())
                     })
                     .unwrap_err()
                     .kind,
@@ -544,7 +543,7 @@ mod tests {
     #[test]
     #[allow(clippy::too_many_lines)]
     fn mixed_sqlite_receipts_rollback_unknown_and_waiter_loss_share_one_reentry_budget() {
-        let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+        let store = Session::in_memory(ConversationId::generate()).unwrap();
         let clock = Arc::new(ManualMonotonicClock::new());
         clock.advance(37_000);
         let budget = CompactionBudget::new(CompactionOperationId::new("mixed"), clock.clone());
@@ -609,7 +608,7 @@ mod tests {
                 .unwrap();
             commit_and_lose_receipt(&store, &unknown);
             let failure = AuxiliaryWriteFailure::Unknown {
-                error: ConversationStoreError::InvalidReference("start receipt lost".into()),
+                error: StoreError::InvalidReference("start receipt lost".into()),
             };
             assert_eq!(
                 reservation.reject(&failure).unwrap_err().kind,
@@ -728,7 +727,7 @@ mod tests {
     #[test]
     fn wrong_real_request_receipt_cannot_confirm_or_refund_the_last_allowance() {
         let (budget, _, cancellation) = budget();
-        let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+        let store = Session::in_memory(ConversationId::generate()).unwrap();
         let unrelated = start_call(&store);
         let receipt = store
             .commit_auxiliary_request_start(&unrelated, chrono::DateTime::UNIX_EPOCH)
@@ -764,7 +763,7 @@ mod tests {
         let budget = CompactionBudget::new(CompactionOperationId::new("late"), clock.clone());
         let cancellation = CancellationSignal::new();
         admit_one_with_recoveries(&budget, &cancellation);
-        let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+        let store = Session::in_memory(ConversationId::generate()).unwrap();
         let request = start_call(&store);
         let pending = budget
             .reserve_start(request.request_id.clone(), &cancellation)

@@ -1,20 +1,20 @@
 use super::{ChildControlDispatcher, ChildControlEvent};
 use crate::runtime::identity::{AttemptId, ConversationId, InteractionId, ToolCallId, ToolId};
-use crate::runtime::interaction::{
-    ApprovalDecision, InteractionAdmissionError, InteractionKind, InteractionOutcome,
-    InteractionRef, InteractionRequest, InteractionResponse,
-};
 use crate::runtime::subagent::activity::SubagentObservation;
 use crate::runtime::subagent::ipc::{
     ActivityFrame, ChildFrame, DelegationFrame, DiagnosticFrame,
     InteractionPublicationAdmissionFrame, ParentFrame, ProcessUnitAckFrame,
     ProcessUnitRefusalFrame, read_activity_frame, read_child_frame, write_parent_frame,
 };
-use crate::runtime::types::CancellationReason;
-use crate::tools::types::{ToolInvocationMode, ToolOrigin};
 use futures_util::FutureExt;
+use rustx_events::runtime::interaction::{
+    ApprovalDecision, InteractionAdmissionError, InteractionKind, InteractionOutcome,
+    InteractionRef, InteractionRequest, InteractionResponse,
+};
 use rustx_process_supervisor::identity::ProcessUnitId;
 use rustx_process_supervisor::nested_containment::AnchorError;
+use rustx_transcript::runtime::types::CancellationReason;
+use rustx_transcript::tools::types::{ToolInvocationMode, ToolOrigin};
 
 fn pair() -> (tokio::net::UnixStream, tokio::net::UnixStream) {
     tokio::net::UnixStream::pair().expect("control socket pair")
@@ -483,14 +483,15 @@ async fn routed_interactions_are_reliable_and_observation_independent() {
     let approval = InteractionRequest {
         id: InteractionId::new("approval-1"),
         conversation_id: ConversationId::new("conv_b520d0ec-730a-7133-8d51-7de417e31c5a"),
-        execution: rustx::runtime::interaction::InteractionExecution::Attempt {
+        execution: rustx_events::runtime::interaction::InteractionExecution::Attempt {
             attempt_id: AttemptId::new("attempt-1"),
             turn: 1,
         },
         kind: InteractionKind::Approval {
-            approval_mode: crate::runtime::types::ApprovalMode::Plan,
+            approval_mode:
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::Plan,
             cwd: None,
-            invocation_id: crate::tools::types::ToolInvocationId::Agent {
+            invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new("call-1"),
             },
             tool_id: ToolId::new("tool-1"),
@@ -504,34 +505,34 @@ async fn routed_interactions_are_reliable_and_observation_independent() {
     let questionnaire = InteractionRequest {
         id: InteractionId::new("questionnaire-1"),
         conversation_id: approval.conversation_id.clone(),
-        execution: rustx::runtime::interaction::InteractionExecution::Attempt {
+        execution: rustx_events::runtime::interaction::InteractionExecution::Attempt {
             attempt_id: AttemptId::new("attempt-1"),
             turn: 2,
         },
         kind: InteractionKind::Questionnaire {
-            invocation_id: crate::tools::types::ToolInvocationId::Agent {
+            invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                 call_id: crate::runtime::identity::ToolCallId::new("questionnaire-call"),
             },
-            requester: crate::events::InteractionRequester {
+            requester: rustx_events::interaction::InteractionRequester {
                 tool_id: crate::runtime::identity::ToolId::new("tool-ask-user"),
                 tool_name: "ask_user_question".to_owned(),
-                origin: crate::tools::types::ToolOrigin::Builtin,
+                origin: rustx_transcript::tools::types::ToolOrigin::Builtin,
             },
-            questionnaire: crate::runtime::interaction::QuestionnaireSpecification {
-                questions: vec![crate::runtime::interaction::QuestionSpecification {
+            questionnaire: rustx_events::interaction::QuestionnaireSpecification {
+                questions: vec![rustx_events::interaction::QuestionSpecification {
                     id: None,
                     question: "Which target?".to_owned(),
                     header: "Target".to_owned(),
-                    answer: crate::runtime::interaction::AnswerSpecification::SingleChoice(
-                        crate::runtime::interaction::SingleChoiceSpecification {
+                    answer: rustx_events::interaction::AnswerSpecification::SingleChoice(
+                        rustx_events::interaction::SingleChoiceSpecification {
                             external_url: None,
                             options: vec![
-                                crate::runtime::interaction::OptionSpecification {
+                                rustx_events::interaction::OptionSpecification {
                                     label: "staging".to_owned(),
                                     description: "safe".to_owned(),
                                     preview: None,
                                 },
-                                crate::runtime::interaction::OptionSpecification {
+                                rustx_events::interaction::OptionSpecification {
                                     label: "production".to_owned(),
                                     description: "live".to_owned(),
                                     preview: None,
@@ -551,11 +552,11 @@ async fn routed_interactions_are_reliable_and_observation_independent() {
     );
     let approval = crate::observation::interaction::interaction_request_header(
         &approval,
-        crate::runtime::interaction::InteractionSource::Primary,
+        rustx_events::runtime::interaction::InteractionSource::Primary,
     );
     let questionnaire = crate::observation::interaction::interaction_request_header(
         &questionnaire,
-        crate::runtime::interaction::InteractionSource::Primary,
+        rustx_events::runtime::interaction::InteractionSource::Primary,
     );
     handle
         .send_reliable(ChildFrame::InteractionRequested(Box::new(approval.clone())))

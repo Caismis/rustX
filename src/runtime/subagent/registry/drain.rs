@@ -6,8 +6,8 @@ use super::agents;
 use super::observation::SubagentPublication;
 use super::observation::SubagentSnapshot;
 use crate::runtime::identity::SubagentId;
-use crate::runtime::types::CancellationReason;
 use crate::tools::background::ConversationBackgroundRegistry;
+use rustx_transcript::runtime::types::CancellationReason;
 use std::sync::PoisonError;
 
 struct GoalIdleClaim<'a>(&'a SubagentRegistry);
@@ -22,20 +22,28 @@ impl Drop for GoalIdleClaim<'_> {
 }
 
 impl RegistryState {
+    pub(super) fn unresolved(&self) -> impl DoubleEndedIterator<Item = &SubagentRecord> + Clone {
+        self.activity_records
+            .iter()
+            .map(|&index| &self.records[index])
+    }
+
+    pub(super) fn reservations(&self) -> impl Iterator<Item = &agents::ResumeReservation> {
+        self.resuming_agents.iter().map(|id| {
+            self.agents[id]
+                .resuming
+                .as_ref()
+                .expect("indexed resume reservation")
+        })
+    }
+
     pub(super) fn unresolved_children(&self) -> impl Iterator<Item = &SubagentId> {
         self.ownership_committing
             .keys()
             .chain(self.recovery_pending.iter().filter(|id| {
                 !self.index.contains_key(*id) && !self.ownership_committing.contains_key(*id)
             }))
-            .chain(
-                self.records
-                    .iter()
-                    .filter(|record| {
-                        record.lifecycle.is_active() || !record.physical_settlement_proven
-                    })
-                    .map(|record| &record.subagent_id),
-            )
+            .chain(self.unresolved().map(|record| &record.subagent_id))
     }
 
     fn owns_idle_work(&self) -> bool {
@@ -45,7 +53,7 @@ impl RegistryState {
                 .values()
                 .any(ConversationBackgroundRegistry::owns_idle_work)
             || self.unresolved_children().next().is_some()
-            || self.agents.values().any(|agent| agent.resuming.is_some())
+            || !self.resuming_agents.is_empty()
     }
 }
 
@@ -87,25 +95,23 @@ impl SubagentRegistry {
         self.reconcile_recovered_settlements();
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let mut targets: Vec<_> = state
-            .records
-            .iter()
+            .unresolved()
             .filter(|record| {
                 (record.lifecycle.is_terminal() || record.publication_abandoned)
                     && !record.physical_settlement_proven
             })
             .map(|record| record.subagent_id.clone())
-            .chain(state.agents.values().filter_map(|agent| {
-                agent
-                    .resuming
-                    .as_ref()
+            .chain(
+                state
+                    .reservations()
                     .filter(|reservation| {
                         matches!(
                             *reservation.completion.borrow(),
                             agents::AdmissionSettlement::Failed,
                         )
                     })
-                    .map(|reservation| reservation.activation_id.clone())
-            }))
+                    .map(|reservation| reservation.activation_id.clone()),
+            )
             .chain(state.recovery_pending.iter().cloned())
             .collect();
         targets.sort();
@@ -118,8 +124,7 @@ impl SubagentRegistry {
     pub fn abandoned_publications(&self) -> Vec<SubagentSnapshot> {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state
-            .records
-            .iter()
+            .unresolved()
             .filter(|record| record.publication_abandoned)
             .map(SubagentRecord::snapshot)
             .collect()
@@ -129,10 +134,8 @@ impl SubagentRegistry {
     pub fn cancel_all(&self, reason: CancellationReason) {
         let ids: Vec<SubagentId> = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            for agent in state.agents.values() {
-                if let Some(reservation) = &agent.resuming {
-                    reservation.cancellation.cancel();
-                }
+            for reservation in state.reservations() {
+                reservation.cancellation.cancel();
             }
             for cancellation in state.capacity_waiters.values() {
                 cancellation.cancel();
@@ -142,8 +145,7 @@ impl SubagentRegistry {
                 committed_reason.get_or_insert(reason);
             }
             state
-                .records
-                .iter()
+                .unresolved()
                 .filter(|record| {
                     matches!(
                         record.lifecycle,
@@ -168,6 +170,7 @@ impl SubagentRegistry {
         &self,
         subagent_id: &SubagentId,
     ) -> futures_util::future::BoxFuture<'static, Option<SubagentSnapshot>> {
+        self.ensure_activation(subagent_id);
         let state = self.state.clone();
         let mut rx = self.state_version.subscribe();
         let subagent_id = subagent_id.clone();

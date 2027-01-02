@@ -6,7 +6,7 @@
  *
  * The mirror is a compile-time contract, so these cases are deliberately a
  * mix: `tsc --noEmit` proves the shape (a `profile` field would not compile
- * against `RuntimeClientAgent`), and the runtime assertions prove the
+ * against `ViewAgent`), and the runtime assertions prove the
  * reducer actually carries both identity fields through.
  */
 
@@ -104,7 +104,7 @@ describe("subagent identity", () => {
     assert.equal(child.definition_digest, "sha256:d1");
   });
 
-  it("carries an interrupted child through the ordinary Runtime Client projection", () => {
+  it("carries an interrupted child through the ordinary session view projection", () => {
     let state = replaceFromSnapshot(
       {
         ...snapshot(),

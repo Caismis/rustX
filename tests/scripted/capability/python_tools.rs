@@ -18,14 +18,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures_util::future::BoxFuture;
-use rustx::capabilities::{
-    CapabilityCoordinator, CapabilityCoordinatorConfig, CapabilitySourceState, ToolSourceId,
-};
 use rustx::runtime::identity::ConversationId;
 use rustx::tools::environment::ToolEnvironment;
 use rustx::tools::executor::ToolRegistry;
 use rustx::tools::python::python_server_id;
 use rustx::tools::workspace::Workspace;
+use {
+    rustx::capabilities::{CapabilityCoordinator, CapabilityCoordinatorConfig},
+    rustx_declarations::capabilities::availability::CapabilitySourceState,
+    rustx_declarations::capabilities::source::ToolSourceId,
+};
 
 use super::super::common;
 
@@ -517,7 +519,7 @@ async fn a_configured_python_identity_collision_is_an_internal_invariant_violati
                 cwd: None,
                 environment: std::collections::BTreeMap::new(),
             },
-            policy: rustx::tools::types::ToolInvocationPolicy::default(),
+            policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
             selection: None,
             resources: true,
@@ -661,7 +663,7 @@ async fn child_source_admission_begins_python_preparation_using_the_frozen_packa
         "invalid current source",
     )
     .unwrap();
-    let cancellation = crate::runtime::cancellation::CancellationSignal::new();
+    let cancellation = rustx_transcript::runtime::cancellation::CancellationSignal::new();
     let admitted = fixture
         .coordinator
         .prepare_admitted_sources(

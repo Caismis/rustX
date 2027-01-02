@@ -1,5 +1,6 @@
 use super::*;
-use rustx_durable::store::observation::RequestFieldSource;
+use crate::scripted_suites::durable::prepare_numbered_turn;
+use rustx_session::observation::RequestFieldSource;
 
 pub type ShapeField = (Vec<String>, u64, u64, u64, Vec<u8>);
 
@@ -8,11 +9,7 @@ pub struct ShapeOracle {
     fields: Vec<ShapeField>,
 }
 
-pub fn shape_oracle(
-    store: &SqliteConversationStore,
-    snapshot: &RequestSnapshot,
-    sequence: u64,
-) -> ShapeOracle {
+pub fn shape_oracle(store: &Session, snapshot: &RequestSnapshot, sequence: u64) -> ShapeOracle {
     let input = store
         .reconstruct_model_request(&snapshot.request_id)
         .unwrap();
@@ -38,7 +35,7 @@ pub fn shape_oracle(
 }
 
 pub fn assert_shape_oracle(
-    store: &SqliteConversationStore,
+    store: &Session,
     snapshot: &RequestSnapshot,
     sequence: u64,
     oracle: &ShapeOracle,
@@ -124,7 +121,7 @@ pub fn assert_shape_oracle(
     }
 }
 
-pub fn shape_snapshot(store: &SqliteConversationStore, turn: u32) -> RequestSnapshot {
+pub fn shape_snapshot(store: &Session, turn: u32) -> RequestSnapshot {
     let mut snapshot = progress_request_snapshot(
         "shape-owner",
         &turn.to_string(),
@@ -134,7 +131,7 @@ pub fn shape_snapshot(store: &SqliteConversationStore, turn: u32) -> RequestSnap
     );
     snapshot.invocation.model = format!("original-shape-model-{turn}");
     snapshot.effective_system_prompt = format!("frozen original prompt 水🙂 {turn}");
-    snapshot.tool_definitions = vec![rustx_types::tools::types::ModelToolDefinition {
+    snapshot.tool_definitions = vec![rustx_transcript::tools::types::ModelToolDefinition {
         id: ToolId::new("shape-original-tool"),
         name: "shape original tool".into(),
         description: "original frozen definition".into(),
@@ -151,7 +148,7 @@ pub fn shape_snapshot(store: &SqliteConversationStore, turn: u32) -> RequestSnap
     let history = store.projected_history().unwrap();
     snapshot.history_cut = history.cut;
     let request = ModelRequest {
-        prompt_fallback_authorization: crate::model::types::PromptFallbackAuthorization::default(),
+        prompt_fallback_authorization: rustx_model::types::PromptFallbackAuthorization::default(),
         response_schema: None,
         response_byte_limit: None,
         images: super::fragment_images(&mut snapshot, &history.messages.to_vec()),
@@ -173,7 +170,7 @@ fn t08_t12_t14_t19_request_shapes_preserve_every_original_field_page_and_range_a
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("request-shapes.sqlite");
     let conversation = ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
-    let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+    let store = Session::open(conversation.clone(), &path).unwrap();
     let original = (0..8)
         .map(|index| {
             user_message(
@@ -184,6 +181,7 @@ fn t08_t12_t14_t19_request_shapes_preserve_every_original_field_page_and_range_a
         .collect::<Vec<_>>();
     store.initialize(&original).unwrap();
     let first = shape_snapshot(&store, 1);
+    store.open_request_turn(&first).unwrap();
     let start = store
         .commit_model_turn_start(&[], &first, Utc::now())
         .unwrap()
@@ -191,6 +189,7 @@ fn t08_t12_t14_t19_request_shapes_preserve_every_original_field_page_and_range_a
     let first_oracle = shape_oracle(&store, &first, start.sequence);
     assert_shape_oracle(&store, &first, start.sequence, &first_oracle);
     let second = shape_snapshot(&store, 2);
+    prepare_numbered_turn(&store, &second);
     let next = store
         .commit_model_turn_start(&[], &second, Utc::now())
         .unwrap()
@@ -200,7 +199,7 @@ fn t08_t12_t14_t19_request_shapes_preserve_every_original_field_page_and_range_a
     assert_shape_oracle(&store, &second, next.sequence, &second_oracle);
     assert_shape_oracle(&store, &second, next.sequence, &second_oracle);
     drop(store);
-    let reopened = SqliteConversationStore::open(conversation, &path).unwrap();
+    let reopened = Session::open(conversation, &path).unwrap();
     assert_eq!(reopened.load_canonical().unwrap(), original);
     assert_eq!(
         reopened.load_request_snapshot(&first.request_id).unwrap(),
@@ -219,6 +218,7 @@ fn t12_t14_t19_request_shapes_keep_old_requests_exact_after_header_and_raw_json_
     let store = fragment_fixture();
     let canonical = store.load_canonical().unwrap();
     let first = shape_snapshot(&store, 1);
+    store.open_request_turn(&first).unwrap();
     let start = store
         .commit_model_turn_start(&[], &first, Utc::now())
         .unwrap()
@@ -262,6 +262,7 @@ fn t12_t14_t19_request_shapes_keep_old_requests_exact_after_header_and_raw_json_
     drop(connection);
     assert_eq!(store.load_canonical().unwrap(), canonical);
     let second = shape_snapshot(&store, 2);
+    prepare_numbered_turn(&store, &second);
     let next = store
         .commit_model_turn_start(&[], &second, Utc::now())
         .unwrap()
@@ -285,7 +286,7 @@ fn t12_t14_t19_request_shapes_keep_old_requests_exact_after_header_and_raw_json_
     );
 }
 
-pub fn assert_missing_shape_field(store: &SqliteConversationStore, sequence: u64, item: &str) {
+pub fn assert_missing_shape_field(store: &Session, sequence: u64, item: &str) {
     let path = [
         "messages".into(),
         item.into(),
@@ -293,7 +294,7 @@ pub fn assert_missing_shape_field(store: &SqliteConversationStore, sequence: u64
     ];
     assert!(matches!(
         store.request_field_header_at(RequestFieldSource::Frozen(sequence), sequence, &path),
-        Err(ConversationStoreError::InvalidReference(_))
+        Err(StoreError::InvalidReference(_))
     ));
     assert!(matches!(
         store.request_value_read_at(
@@ -303,11 +304,11 @@ pub fn assert_missing_shape_field(store: &SqliteConversationStore, sequence: u64
             0,
             257
         ),
-        Err(ConversationStoreError::InvalidReference(_))
+        Err(StoreError::InvalidReference(_))
     ));
     assert!(matches!(
         store.request_field_page_at(RequestFieldSource::Frozen(sequence), sequence, &path, 0, 3),
-        Err(ConversationStoreError::InvalidReference(_))
+        Err(StoreError::InvalidReference(_))
     ));
 }
 
@@ -317,6 +318,7 @@ fn frozen_request_rejects_unknown_field_paths() {
     let giant = user_message(&"\u{1}".repeat(3_000), "actual deferred original identity");
     store.append_canonical(&giant).unwrap();
     let snapshot = shape_snapshot(&store, 100);
+    store.open_request_turn(&snapshot).unwrap();
     let sequence = store
         .commit_model_turn_start(&[], &snapshot, Utc::now())
         .unwrap()

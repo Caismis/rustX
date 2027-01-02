@@ -6,7 +6,6 @@ use super::super::process::PhysicalSettlement;
 use super::super::terminal_publication;
 use super::super::terminal_settlement;
 use super::super::workflow_output_event;
-use super::super::{MAX_DIAGNOSTIC_BYTES, REPORT_INLINE_BYTES, report};
 use super::NotificationState;
 use super::SubagentLifecycle;
 use super::SubagentRecord;
@@ -15,12 +14,16 @@ use super::SubagentTerminalMode;
 use super::TerminalCandidate;
 use super::observation::publish_committed_snapshot;
 use super::observation::publish_snapshot;
-use crate::events::types::SubagentOwnershipKind;
 use crate::runtime::identity::SubagentId;
-use crate::runtime::types::CancellationReason;
-use rustx_types::runtime::subagent::ChildReport;
+use rustx_events::runtime::subagent::ChildReport;
+use rustx_events::types::SubagentOwnershipKind;
+use rustx_transcript::runtime::types::CancellationReason;
 use std::sync::Arc;
 use std::sync::PoisonError;
+use {
+    super::super::{MAX_DIAGNOSTIC_BYTES, report},
+    rustx_events::runtime::subagent::REPORT_INLINE_BYTES,
+};
 
 struct TerminalPublicationClaim {
     registry: SubagentRegistry,
@@ -97,7 +100,7 @@ fn validate_workflow_text_size(answer: &str) -> Result<(), String> {
     let bytes = serde_json::to_vec(&serde_json::json!({"text": answer}))
         .map_err(|error| error.to_string())?
         .len();
-    if bytes > crate::runtime::workflow::MAX_VALUE_BYTES {
+    if bytes > rustx_transcript::runtime::workflow::MAX_VALUE_BYTES {
         return Err(format!(
             "Workflow text result requires {bytes} bytes and exceeds its value budget"
         ));
@@ -110,7 +113,7 @@ fn terminal_blocks(
     conversation_id: &crate::runtime::identity::ConversationId,
     record: &SubagentRecord,
     candidate: &TerminalCandidate,
-) -> Vec<crate::message::types::UserContentBlock> {
+) -> Vec<rustx_transcript::message::types::UserContentBlock> {
     let subject = format!(
         "Agent {} activation {} (profile \"{}\")",
         record
@@ -137,8 +140,8 @@ fn terminal_blocks(
             "{subject} was interrupted: its actual outcome is unknown and it was not restarted."
         ),
     };
-    vec![crate::message::types::UserContentBlock::Text(
-        crate::message::content::TextBlock {
+    vec![rustx_transcript::message::types::UserContentBlock::Text(
+        rustx_transcript::message::content::TextBlock {
             text: if candidate.state == TerminalState::Succeeded {
                 text
             } else {
@@ -170,7 +173,7 @@ impl SubagentRegistry {
         &self,
         activation: &SubagentId,
         frame: &mut ResultFrame,
-        reader: crate::capabilities::selection::SourceExposure,
+        reader: rustx_declarations::capabilities::selection::SourceExposure,
     ) -> Result<Option<ChildReport>, String> {
         let (workflow, structured) = {
             let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -194,11 +197,9 @@ impl SubagentRegistry {
             )
         };
         if structured {
-            if frame
-                .content
-                .as_ref()
-                .is_none_or(|json| json.len() > crate::runtime::workflow::MAX_VALUE_BYTES)
-            {
+            if frame.content.as_ref().is_none_or(|json| {
+                json.len() > rustx_transcript::runtime::workflow::MAX_VALUE_BYTES
+            }) {
                 return Err("invalid or oversized Workflow JSON result".into());
             }
             return Ok(None);
@@ -207,7 +208,7 @@ impl SubagentRegistry {
             .report
             .take()
             .ok_or("missing canonical report source")?;
-        if workflow && source.bytes > crate::runtime::workflow::MAX_VALUE_BYTES as u64 {
+        if workflow && source.bytes > rustx_transcript::runtime::workflow::MAX_VALUE_BYTES as u64 {
             return Err("Workflow text result exceeds its value budget".into());
         }
         let answer = match frame.content.take() {
@@ -247,7 +248,7 @@ impl SubagentRegistry {
         let client_path = self.report_file(&artifact_id).await;
         let report = ChildReport {
             source,
-            archive: Some(rustx_types::runtime::subagent::ReportArchive {
+            archive: Some(rustx_events::runtime::subagent::ReportArchive {
                 artifact_id,
                 client_path,
                 reader,
@@ -262,7 +263,7 @@ impl SubagentRegistry {
         &self,
         subagent_id: &SubagentId,
         settlement: PhysicalSettlement,
-        reader: crate::capabilities::selection::SourceExposure,
+        reader: rustx_declarations::capabilities::selection::SourceExposure,
     ) {
         self.remove_child_interactions(subagent_id);
         if self.config.mailbox.begin_settlement_admission().is_err() {
@@ -557,14 +558,14 @@ impl SubagentRegistry {
         enum Append {
             Normal(
                 Box<(
-                    crate::durable::InboundDraft,
-                    crate::events::types::RuntimeEventEnvelope,
+                    rustx_session::InboundDraft,
+                    rustx_events::types::RuntimeEventEnvelope,
                 )>,
             ),
             Workflow(
                 Box<(
-                    crate::events::types::RuntimeEventEnvelope,
-                    Option<crate::events::types::RuntimeEventEnvelope>,
+                    rustx_events::types::RuntimeEventEnvelope,
+                    Option<rustx_events::types::RuntimeEventEnvelope>,
                 )>,
             ),
         }

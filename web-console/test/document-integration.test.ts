@@ -14,7 +14,7 @@ import type { DocumentRequest } from '../shared/documents.ts';
 
 function fixture(extension: DocumentRequest['extension']) {
   const bytes = readFileSync(new URL(`./fixtures/documents/sample.${extension}`, import.meta.url));
-  const request: DocumentRequest = { extension, source: { kind: 'artifact', artifact_id: 'fixture' }, target: { session_id: 's', conversation_id: 'c', runtime_incarnation: '1', attachment_id: 'a' } };
+  const request: DocumentRequest = { extension, source: { kind: 'artifact', artifact_id: 'fixture' }, target: { node_id: 'node_00000000-0000-7000-8000-000000000001', session_id: 's', conversation_id: 'c', runtime_incarnation: '1', attachment_id: 'a' } };
   return { request, source: { data: Uint8Array.from(bytes) } };
 }
 it.skipIf(!['linux', 'darwin'].includes(process.platform))('converts consecutive different files through independent on-demand jobs', async () => {

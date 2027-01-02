@@ -9,10 +9,13 @@ use rustx_execution_protocol::{
     EntryKind, MAX_RESOURCE_CHECK_BYTES, MAX_RESOURCE_CHECKS, ResourceRevision,
 };
 
-use super::discovery::IGNORE_FILES;
-use super::package::{SKILL_MARKDOWN_FILE, SkillDiscoveryConfig, SkillPackage};
 use crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint;
-use crate::runtime::CancellationSignal;
+use rustx_packages::skills::discovery::IGNORE_FILES;
+use rustx_transcript::runtime::cancellation::CancellationSignal;
+use {
+    super::package::{SkillDiscoveryConfig, SkillPackage},
+    rustx_packages::skills::package::SKILL_MARKDOWN_FILE,
+};
 
 #[derive(Default)]
 pub(crate) struct WorkspaceSkills(Mutex<Snapshot>);
@@ -43,7 +46,7 @@ impl WorkspaceSkills {
         signal: &CancellationSignal,
     ) -> io::Result<MutexGuard<'_, Snapshot>> {
         loop {
-            crate::package_io::check_cancelled(signal)?;
+            rustx_packages::package_io::check_cancelled(signal)?;
             let remaining = deadline
                 .checked_duration_since(Instant::now())
                 .ok_or(io::ErrorKind::TimedOut)?;
@@ -74,7 +77,7 @@ impl WorkspaceSkills {
             let mut bytes = 0;
             let mut verify =
                 |batch: &mut Vec<(PathBuf, Option<ResourceRevision>)>| -> io::Result<()> {
-                    crate::package_io::check_cancelled(signal)?;
+                    rustx_packages::package_io::check_cancelled(signal)?;
                     let until = deadline.min(Instant::now() + Duration::from_secs(5));
                     let matches = endpoint.read_workspace_source(
                         endpoint.workspace(),

@@ -1,17 +1,9 @@
 use std::collections::BTreeMap;
 
-use crate::capabilities::selection::{
-    BUILTIN_TOOL_NAMES, CodeMode, RouteStatus, SourceExposure, ToolOwner, ToolSelectionDocument,
-};
-use crate::capabilities::{AgentActivation, AvailableToolCatalog, CapabilityAvailability};
 use crate::runtime::agent_profile::{
     AgentProfile, AgentProfileAuthority, AgentScope, AgentSkillSelection, resolve_agent_profile,
 };
 use crate::runtime::identity::ToolId;
-use crate::runtime::permission::{
-    BuiltinToolKind, ClassificationHints, ExecutionPermissionMode, PermissionDecisionKind,
-    PermissionFacts, ResourcePermissionValue, classify_tool_kind, evaluate_permission,
-};
 use crate::runtime::subagent::AgentCatalog;
 use crate::skills::SkillSnapshot;
 use crate::tools::executor::{ToolRegistry, ToolRegistryError};
@@ -19,7 +11,24 @@ use crate::tools::native::{
     CONVERSATION_HISTORY_TOOL_NAMES, NativeToolPolicies, register_subagent_child_tools,
     subagent_child_definition,
 };
-use crate::tools::types::{TerminalPolicy, ToolDefinition, ToolInvocationPolicy, ToolOrigin};
+use rustx_declarations::capabilities::selection::{
+    BUILTIN_TOOL_NAMES, CodeMode, RouteStatus, SourceExposure, ToolOwner, ToolSelectionDocument,
+};
+use rustx_transcript::tools::types::{
+    TerminalPolicy, ToolDefinition, ToolInvocationPolicy, ToolOrigin,
+};
+use {
+    crate::capabilities::{AgentActivation, AvailableToolCatalog},
+    rustx_declarations::capabilities::availability::CapabilityAvailability,
+};
+use {
+    crate::runtime::permission::{
+        BuiltinToolKind, ClassificationHints, PermissionDecisionKind, PermissionFacts,
+        classify_tool_kind, evaluate_permission,
+    },
+    rustx_declarations::runtime::permission::mode::ExecutionPermissionMode,
+    rustx_declarations::runtime::permission::resource::ResourcePermissionValue,
+};
 
 use super::{READ_TOOL_ID, READ_TOOL_NAME, SEARCH_TOOL_ID, SEARCH_TOOL_NAME, read_guidance_hint};
 

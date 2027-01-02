@@ -1,6 +1,6 @@
 //! The runtime-owned tool execution contract and the validating registry.
 //!
-//! M1 defined the declarative tool data contracts in [`crate::tools::types`];
+//! M1 defined the declarative tool data contracts in [`rustx_transcript::tools::types`];
 //! M3 added the runtime-owned execution contract; M5 replaces the
 //! provisional `Tool` trait with the canonical [`ToolExecutor`] boundary that
 //! native and MCP tools share (managed Python tool packages are MCP tools,
@@ -27,40 +27,25 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, OnceLock};
 
-use futures_util::FutureExt;
-use futures_util::future::BoxFuture;
-
-use crate::runtime::cancellation::ExecutionCancellation;
 use crate::runtime::identity::{ConversationId, ToolExecutionId, ToolId};
 use crate::runtime::interaction::QuestionnaireRequester;
 use crate::tools::artifacts::ArtifactStore;
-use crate::tools::deadline::ToolProgressCapability;
 use crate::tools::environment::ToolEnvironment;
 use crate::tools::managed_output::ManagedToolOutput;
-use crate::tools::schema::{
+use crate::tools::todo::TodoWriter;
+use crate::tools::workspace::Workspace;
+use rustx_tool_schema::schema::{
     SchemaError, compile_business_validator, compile_model_definition, validate_with,
 };
-use crate::tools::todo::TodoWriter;
-use crate::tools::types::{
-    ModelToolDefinition, ToolCall, ToolDefinition, ToolExecutionResult, ToolExecutionStatus,
-    ToolInvocation, ToolOrigin, ToolProgress,
+use rustx_transcript::runtime::cancellation::ExecutionCancellation;
+use rustx_transcript::tools::deadline::ToolProgressCapability;
+use rustx_transcript::tools::types::{
+    ModelToolDefinition, ToolCall, ToolDefinition, ToolExecutionStatus, ToolInvocation, ToolOrigin,
 };
-use crate::tools::workspace::Workspace;
 
-/// The canonical progress reporter boundary of one tool execution.
-///
-/// Executors report bounded progress facts through this narrow seam. For
-/// foreground work the agent loop turns the facts into canonical
-/// [`RuntimeEvent::ToolExecutionProgress`] events; for background work the
-/// conversation background registry updates its latest progress snapshot and
-/// emits the corresponding execution fact.
-///
-/// [`RuntimeEvent::ToolExecutionProgress`]: crate::events::types::RuntimeEvent::ToolExecutionProgress
-pub trait ProgressReporter: Send + Sync {
-    /// Reports one bounded progress notification.
-    fn report(&self, progress: ToolProgress);
-}
-
+#[cfg(test)]
+use rustx_host::tools::ToolSettlement;
+use rustx_host::tools::{ProgressReporter, ToolExecutionHandle};
 /// The runtime-owned execution context of one tool invocation.
 ///
 /// The context provides the concrete resources the current contract needs —
@@ -123,12 +108,13 @@ pub struct ToolExecutionContext<'a> {
     pub(crate) schedule: Option<Box<crate::scheduler::control::ScheduleToolContext<'a>>>,
     pub(crate) subagent: Option<crate::runtime::subagent::NativeExecutionContext>,
     pub(crate) native: Option<Arc<crate::tools::invocation::NativeInvocationServices>>,
-    pub(crate) canonical_occurrence: Option<&'a crate::message::types::ToolCallOccurrenceRef>,
+    pub(crate) canonical_occurrence:
+        Option<&'a rustx_transcript::message::types::ToolCallOccurrenceRef>,
     pub(crate) canonical_call_id: Option<crate::runtime::identity::ToolCallId>,
     pub(crate) directory: Option<&'a crate::tools::code_mode::Directory>,
     pub(crate) code_mode: Option<crate::tools::code_mode::InvocationContext<'a>>,
     pub(crate) programmatic_output: Option<&'a crate::tools::invocation::ProgrammaticOutput>,
-    pub(crate) bash_route: crate::capabilities::selection::SourceExposure,
+    pub(crate) bash_route: rustx_declarations::capabilities::selection::SourceExposure,
     pub(crate) bound_mutation: Option<crate::tools::native::support::BoundMutationTarget>,
     pub(crate) bound_agent: Option<crate::runtime::subagent::BoundAgentTarget>,
     pub(crate) conversation_recall:
@@ -223,7 +209,7 @@ impl<'a> ToolExecutionContext<'a> {
             programmatic_output: None,
             #[cfg(test)]
             workspace_changes: None,
-            bash_route: crate::capabilities::selection::SourceExposure::Disabled,
+            bash_route: rustx_declarations::capabilities::selection::SourceExposure::Disabled,
             bound_mutation: None,
             bound_agent: None,
             conversation_recall: None,
@@ -304,7 +290,7 @@ impl<'a> ToolExecutionContext<'a> {
 /// Executors report physical outcomes; the owning runtime scheduler
 /// or registry owns canonical cancellation settlement and may normalize the
 /// cancellation reason and phase from its authoritative winner and start
-/// frontier. The canonical [`ToolExecutionResult`] is the final
+/// frontier. The canonical [`ToolExecutionResult`](rustx_transcript::tools::types::ToolExecutionResult) is the final
 /// provider-independent authority, so callers must not rely on the executor
 /// return being copied verbatim into history. An executor may return a
 /// provisional [`ToolExecutionStatus::Cancelled`] value, including a phase
@@ -318,7 +304,7 @@ impl<'a> ToolExecutionContext<'a> {
 /// independent cancellation/settlement control plane (Issue #204) instead of
 /// abandoning work.
 ///
-/// [`ToolExecutionStatus::Failed`]: crate::tools::types::ToolExecutionStatus::Failed
+/// [`ToolExecutionStatus::Failed`]: rustx_transcript::tools::types::ToolExecutionStatus::Failed
 pub trait ToolExecutor: Send + Sync {
     /// Constructs the handle of one caller-neutral native invocation.
     ///
@@ -349,80 +335,6 @@ pub trait ToolExecutor: Send + Sync {
     fn progress_capability(&self) -> ToolProgressCapability;
 }
 
-/// The typed settlement evidence of an executor's cancellation/settlement
-/// control plane (Issue #204).
-///
-/// The settlement plane is the executor's own authority over what physical
-/// cancellation achieved: it resolves only after the executor observed the
-/// cancellation request delivered through its context's
-/// [`ExecutionCancellation`] and ran its physical cancellation path to its
-/// end. It never means "the owning lifecycle stopped waiting" — that is the
-/// lifecycle's guard against a broken executor, and it is never settlement
-/// evidence.
-pub enum ToolSettlement {
-    /// The executor proved its physical operation terminal; the carried
-    /// result is that proven terminal outcome (for example Bash's killed and
-    /// reaped process tree reported as `Cancelled`).
-    Confirmed(ToolExecutionResult),
-    /// Cancellation was physically propagated and the executor's local rustX
-    /// execution ownership reached its terminal cleanup boundary: no
-    /// rustX-owned Tokio task, subprocess, unreaped child process, worker
-    /// task, or other executor-owned local physical activity capable of
-    /// running remains. Only an external effect beyond rustX's ownership
-    /// domain — a dispatched remote MCP call, a remote HTTP operation, the
-    /// state of an external service — may still be uncertain. Never means
-    /// "we stopped waiting": local execution ownership that is still alive
-    /// must keep the settlement plane pending until it is
-    /// reclaimed/joined/aborted.
-    Unconfirmed {
-        /// The executor's own description of the unprovable frontier.
-        detail: String,
-    },
-}
-
-/// One started tool execution: the physical completion plane plus the
-/// independent cancellation/settlement control plane (Issue #204).
-///
-/// The owning lifecycle drives `completion` while no cancellation/deadline
-/// intent has won its arbitration. Once intent wins, the lifecycle awaits
-/// ONLY the `settlement` plane; it never again polls `completion`. Dropping
-/// `completion` after that transition abandons nothing: with
-/// [`ToolExecutionHandle::settled_by_operation`] the operation's ownership
-/// moved to the settlement plane, and in any conforming executor the
-/// completion future is by then an empty poller shell — dropping it is never
-/// "cleanup by destructor".
-///
-/// A settlement future must resolve after cancellation is observed:
-/// [`ToolSettlement::Confirmed`] requires the executor to have actually
-/// proven physical terminality; [`ToolSettlement::Unconfirmed`] requires the
-/// executor's local rustX execution ownership to have fully settled (no
-/// rustX-owned task or process remains) while external terminality stays
-/// unprovable.
-///
-/// All rustX-owned local physical execution of one started call lives inside
-/// the two futures of this handle: an executor must never spawn an unmanaged
-/// local task or process outside them (no detached `JoinHandle`, no child
-/// process the futures do not own). The settlement plane carries all local
-/// cleanup — kill, wait, reap, join — and stays pending until that cleanup
-/// completes. This is a real ownership guarantee, not a comment about
-/// destructors: if the lifecycle's settlement control-plane guard
-/// ([`crate::tools::deadline::TOOL_SETTLEMENT_CONTROL_GUARD`]) ever drops
-/// this handle because a broken executor's settlement plane never returned,
-/// dropping the futures consumes every local ownership a conforming executor
-/// created — with
-/// [`ToolExecutionHandle::settled_by_operation`] the hung settlement future
-/// owns the operation future, so the drop cancels the in-process operation
-/// itself.
-pub struct ToolExecutionHandle<'a> {
-    /// The physical completion of the operation: the executor's terminal
-    /// result when the operation runs to its natural end.
-    pub completion: BoxFuture<'a, ToolExecutionResult>,
-    /// The settlement authority of the execution: resolves after observed
-    /// cancellation with the executor's typed certainty about physical
-    /// terminality.
-    pub settlement: BoxFuture<'a, ToolSettlement>,
-}
-
 pub(crate) fn start_tool_execution<'a>(
     executor: &'a dyn ToolExecutor,
     invocation: ToolInvocation,
@@ -441,7 +353,7 @@ pub(crate) fn start_tool_execution<'a>(
     .unwrap_or_else(|_| {
         ToolExecutionHandle::settled_by_operation(
             Box::pin(async {
-                execution_boundary_result(ToolExecutionStatus::Failed {
+                rustx_host::tools::terminal(ToolExecutionStatus::Failed {
                     error: "the tool executor panicked while constructing its execution handle"
                         .to_owned(),
                 })
@@ -449,132 +361,6 @@ pub(crate) fn start_tool_execution<'a>(
             cancellation,
         )
     })
-}
-
-fn execution_boundary_result(status: ToolExecutionStatus) -> ToolExecutionResult {
-    ToolExecutionResult {
-        todo_effects: Vec::new(),
-        deliveries: Vec::new(),
-        status,
-        content: Vec::new(),
-        duration_ms: 0,
-        exit_code: None,
-        artifacts: Vec::new(),
-        truncation: None,
-        workflow: None,
-        managed_output: None,
-    }
-}
-
-impl<'a> ToolExecutionHandle<'a> {
-    /// A handle whose settlement authority is genuinely independent of the
-    /// physical operation future.
-    ///
-    /// The split does not relax the local-ownership invariant of
-    /// [`ToolSettlement::Unconfirmed`]: a settlement plane that reports
-    /// `Unconfirmed` without driving the operation future may do so only
-    /// when the operation owns no remaining rustX-owned local execution —
-    /// the uncertainty it reports belongs to an external system beyond
-    /// rustX's ownership domain (the remote-uncertainty case, for example a
-    /// dispatched remote MCP call). Residual rustX-owned local activity
-    /// (a spawned task or process) must be reclaimed by the settlement plane
-    /// before it reports, never left running past `Unconfirmed`.
-    #[must_use]
-    pub fn new(
-        completion: BoxFuture<'a, ToolExecutionResult>,
-        settlement: BoxFuture<'a, ToolSettlement>,
-    ) -> Self {
-        Self {
-            completion,
-            settlement,
-        }
-    }
-
-    /// The standard cooperative pattern for executors whose physical
-    /// operation provably settles itself once it observes cancellation
-    /// (Bash's kill+wait+reap ladder, the subagent Issue #191 machinery,
-    /// native in-process tools, MCP's cancel-notification path).
-    ///
-    /// The operation lives in one shared ownership slot: the completion
-    /// plane drives it before cancellation; once cancellation is observed,
-    /// the settlement plane takes exclusive ownership and drives the same
-    /// operation to its terminal end. An executor-honest
-    /// [`ToolExecutionStatus::OutcomeUnknown`] result *is* unconfirmed
-    /// settlement evidence: the executor ran its cancellation path to its
-    /// end and still cannot prove terminality past the effect frontier.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operation slot lock is poisoned, or if the settlement
-    /// plane is awaited after the operation has already left the shared
-    /// ownership slot (a lifecycle-contract violation by the caller).
-    #[must_use]
-    pub fn settled_by_operation(
-        operation: BoxFuture<'a, ToolExecutionResult>,
-        cancellation: ExecutionCancellation,
-    ) -> Self {
-        let operation_cancellation = cancellation.clone();
-        let operation = Box::pin(async move {
-            if operation_cancellation.is_cancelled() {
-                return execution_boundary_result(ToolExecutionStatus::Cancelled {
-                    reason: operation_cancellation.reason(),
-                    phase: crate::tools::types::ToolCancellationPhase::BeforeStart,
-                });
-            }
-            operation.await
-        });
-        Self::settled_by_prepared_operation(operation, cancellation)
-    }
-
-    pub(crate) fn settled_by_prepared_operation(
-        operation: BoxFuture<'a, ToolExecutionResult>,
-        cancellation: ExecutionCancellation,
-    ) -> Self {
-        let operation: BoxFuture<'a, ToolExecutionResult> = Box::pin(async move {
-            std::panic::AssertUnwindSafe(operation)
-                .catch_unwind()
-                .await
-                .unwrap_or_else(|_| {
-                    execution_boundary_result(ToolExecutionStatus::OutcomeUnknown {
-                        detail: "the tool operation panicked after execution began; its effects \
-                                 cannot be confirmed"
-                            .to_owned(),
-                    })
-                })
-        });
-        let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(operation)));
-        let completion_slot = std::sync::Arc::clone(&slot);
-        let completion: BoxFuture<'a, ToolExecutionResult> =
-            Box::pin(futures_util::future::poll_fn(move |cx| {
-                let mut guard = completion_slot.lock().expect("operation slot lock");
-                let polled = match guard.as_mut() {
-                    Some(operation) => operation.as_mut().poll(cx),
-                    None => std::task::Poll::Pending,
-                };
-                if polled.is_ready() {
-                    guard.take();
-                }
-                polled
-            }));
-        let settlement: BoxFuture<'a, ToolSettlement> = Box::pin(async move {
-            cancellation.cancelled().await;
-            let operation =
-                slot.lock().expect("operation slot lock").take().expect(
-                    "the settlement plane is awaited only while the operation is still owned",
-                );
-            let result = operation.await;
-            match result.status {
-                ToolExecutionStatus::OutcomeUnknown { detail } => {
-                    ToolSettlement::Unconfirmed { detail }
-                }
-                _ => ToolSettlement::Confirmed(result),
-            }
-        });
-        Self {
-            completion,
-            settlement,
-        }
-    }
 }
 
 /// A registration or resolution failure of the tool registry.
@@ -695,11 +481,12 @@ pub struct PreparedInvocation {
     pub progress_capability: ToolProgressCapability,
     /// Winning authored resource permission object (exact-tool or source
     /// default), before mode selection. `None` means product matrix defaults.
-    pub resource_permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
+    pub resource_permissions:
+        Option<rustx_declarations::runtime::permission::resource::ResourcePermissionSet>,
     /// Per-server authored permission objects for multi-source resource helpers.
     /// Empty unless the registration freezes more than one MCP resource target.
     pub resource_permission_targets:
-        BTreeMap<String, crate::runtime::permission::ResourcePermissionSet>,
+        BTreeMap<String, rustx_declarations::runtime::permission::resource::ResourcePermissionSet>,
     /// Native Write/Edit mutation target prepared before authorization and
     /// held through execute/commit. Absent for non-mutation tools.
     pub mutation_target: Option<crate::tools::native::support::BoundMutationTarget>,
@@ -777,13 +564,14 @@ pub(crate) type BusinessArgumentNormalizer =
 pub(crate) struct ToolRegistration {
     business: Arc<BusinessToolContract>,
     model: Option<Arc<ModelToolContract>>,
-    foreground: crate::tools::deadline::ForegroundPolicy,
+    foreground: rustx_transcript::tools::deadline::ForegroundPolicy,
     pub(crate) definition: ToolDefinition,
     pub(crate) executor: Arc<dyn ToolExecutor>,
     pub(crate) normalizer: BusinessArgumentNormalizer,
-    pub(crate) resource_permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
+    pub(crate) resource_permissions:
+        Option<rustx_declarations::runtime::permission::resource::ResourcePermissionSet>,
     pub(crate) resource_permission_targets:
-        BTreeMap<String, crate::runtime::permission::ResourcePermissionSet>,
+        BTreeMap<String, rustx_declarations::runtime::permission::resource::ResourcePermissionSet>,
 }
 
 #[derive(Debug, Clone)]
@@ -814,11 +602,13 @@ impl ToolRegistration {
         definition: ToolDefinition,
         executor: Arc<dyn ToolExecutor>,
         normalizer: BusinessArgumentNormalizer,
-        foreground: crate::tools::deadline::ForegroundPolicy,
-        resource_permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
+        foreground: rustx_transcript::tools::deadline::ForegroundPolicy,
+        resource_permissions: Option<
+            rustx_declarations::runtime::permission::resource::ResourcePermissionSet,
+        >,
         resource_permission_targets: BTreeMap<
             String,
-            crate::runtime::permission::ResourcePermissionSet,
+            rustx_declarations::runtime::permission::resource::ResourcePermissionSet,
         >,
     ) -> Self {
         Self {
@@ -839,14 +629,14 @@ impl ToolRegistration {
         }
     }
 
-    pub(crate) fn foreground(&self) -> crate::tools::deadline::ForegroundPolicy {
+    pub(crate) fn foreground(&self) -> rustx_transcript::tools::deadline::ForegroundPolicy {
         self.foreground
     }
 
     #[must_use]
     pub(crate) fn with_resource_permissions(
         mut self,
-        permissions: crate::runtime::permission::ResourcePermissionSet,
+        permissions: rustx_declarations::runtime::permission::resource::ResourcePermissionSet,
     ) -> Self {
         self.resource_permissions = Some(permissions);
         self.resource_permission_targets.clear();
@@ -856,7 +646,10 @@ impl ToolRegistration {
     #[must_use]
     pub(crate) fn with_resource_permission_targets(
         mut self,
-        targets: BTreeMap<String, crate::runtime::permission::ResourcePermissionSet>,
+        targets: BTreeMap<
+            String,
+            rustx_declarations::runtime::permission::resource::ResourcePermissionSet,
+        >,
     ) -> Self {
         self.resource_permissions = None;
         self.resource_permission_targets = targets;
@@ -879,27 +672,29 @@ impl ToolRegistration {
 
     pub(crate) fn prepare_fixed(
         &self,
-        id: crate::tools::types::ToolInvocationId,
+        id: rustx_transcript::tools::types::ToolInvocationId,
         expected: &ToolDefinition,
         arguments: &serde_json::Value,
     ) -> Result<PreflightOutcome, String> {
         let entry = self;
         if entry.definition != *expected
             || entry.business.schema != expected.input_schema
-            || (matches!(id, crate::tools::types::ToolInvocationId::Workflow { .. })
-                && entry.foreground != crate::tools::deadline::ForegroundPolicy::Leaf)
+            || (matches!(
+                id,
+                rustx_transcript::tools::types::ToolInvocationId::Workflow { .. }
+            ) && entry.foreground != rustx_transcript::tools::deadline::ForegroundPolicy::Leaf)
         {
             return Err("frozen capability identity changed".into());
         }
         if matches!(
             expected.execution_policy,
-            crate::tools::types::ToolExecutionPolicy::BackgroundOnly
+            rustx_transcript::tools::types::ToolExecutionPolicy::BackgroundOnly
         ) {
             return Err("background-only capability is not a foreground leaf".into());
         }
         if matches!(
             id,
-            crate::tools::types::ToolInvocationId::Programmatic { .. }
+            rustx_transcript::tools::types::ToolInvocationId::Programmatic { .. }
         ) && (crate::tools::code_mode::is_wrapper(expected)
             || matches!(
                 expected.name.as_str(),
@@ -928,7 +723,7 @@ impl ToolRegistration {
             definition,
             executor,
             identity_arguments,
-            crate::tools::deadline::ForegroundPolicy::Leaf,
+            rustx_transcript::tools::deadline::ForegroundPolicy::Leaf,
             None,
             BTreeMap::new(),
         )
@@ -937,13 +732,7 @@ impl ToolRegistration {
 
 /// The native human-questionnaire tool.
 pub const ASK_USER_TOOL_NAME: &str = "ask_user_question";
-/// The model-facing name reserved for Workflow Agent terminalization.
-///
-/// This is a runtime protocol identity, not an ordinary Tool capability. It
-/// lives with the workflow identity contracts in `rustx-types` and is
-/// re-exported here so every capability origin shares one collision rule
-/// before a definition can enter a catalog.
-pub use rustx_types::runtime::workflow::WORKFLOW_OUTPUT_TOOL_NAME;
+use rustx_transcript::runtime::workflow::WORKFLOW_OUTPUT_TOOL_NAME;
 
 pub(crate) fn validate_model_facing_name(name: &str) -> Result<(), ToolRegistryError> {
     if name == WORKFLOW_OUTPUT_TOOL_NAME {
@@ -1003,7 +792,7 @@ impl ToolRegistry {
             definition,
             executor,
             normalizer,
-            crate::tools::deadline::ForegroundPolicy::Leaf,
+            rustx_transcript::tools::deadline::ForegroundPolicy::Leaf,
         )
     }
 
@@ -1012,7 +801,7 @@ impl ToolRegistry {
         definition: ToolDefinition,
         executor: Arc<dyn ToolExecutor>,
         normalizer: BusinessArgumentNormalizer,
-        foreground: crate::tools::deadline::ForegroundPolicy,
+        foreground: rustx_transcript::tools::deadline::ForegroundPolicy,
     ) -> Result<(), ToolRegistryError> {
         self.insert_registration(ToolRegistration::from_parts(
             definition,
@@ -1033,8 +822,8 @@ impl ToolRegistry {
         let definition = &registration.definition;
         let foreground = registration.foreground;
         #[cfg(test)]
-        crate::local_runtime::static_effects::observe(
-            crate::local_runtime::static_effects::Effect::AuthorityMutation,
+        rustx_transcript::static_effects::observe(
+            rustx_transcript::static_effects::Effect::AuthorityMutation,
         );
         if definition.id.as_str().is_empty() {
             return Err(ToolRegistryError::InvalidIdentity(format!(
@@ -1050,7 +839,10 @@ impl ToolRegistry {
         }
         validate_model_facing_name(&definition.name)?;
         if crate::tools::mcp::is_resource_tool(&definition.name)
-            && !matches!(definition.origin, crate::tools::types::ToolOrigin::Builtin)
+            && !matches!(
+                definition.origin,
+                rustx_transcript::tools::types::ToolOrigin::Builtin
+            )
         {
             return Err(ToolRegistryError::ReservedName(definition.name.clone()));
         }
@@ -1083,7 +875,7 @@ impl ToolRegistry {
             .map_err(|reason| schema_error(reason.clone()))?;
         if crate::tools::native::is_domain_control(&definition.name)
             && definition.execution_policy
-                != crate::tools::types::ToolExecutionPolicy::ForegroundOnly
+                != rustx_transcript::tools::types::ToolExecutionPolicy::ForegroundOnly
         {
             return Err(ToolRegistryError::InvalidPolicy(format!(
                 "the runtime intrinsic {} is fixed to foreground-only execution",
@@ -1092,13 +884,13 @@ impl ToolRegistry {
         }
         if definition.name == ASK_USER_TOOL_NAME
             && definition.execution_policy
-                != crate::tools::types::ToolExecutionPolicy::ForegroundOnly
+                != rustx_transcript::tools::types::ToolExecutionPolicy::ForegroundOnly
         {
             return Err(ToolRegistryError::InvalidPolicy(format!(
                 "the runtime intrinsic {ASK_USER_TOOL_NAME} is fixed to foreground-only execution"
             )));
         }
-        if let crate::tools::deadline::ForegroundPolicy::Composite { total } = foreground
+        if let rustx_transcript::tools::deadline::ForegroundPolicy::Composite { total } = foreground
             && (!total.is_positive()
                 || total.hard_deadline > std::time::Duration::from_hours(24)
                 || total.idle_liveness.is_some())
@@ -1150,9 +942,11 @@ impl ToolRegistry {
     pub(crate) fn permits_app_resource(
         &self,
         origin: &ToolOrigin,
-        mode: crate::runtime::permission::ExecutionPermissionMode,
+        mode: rustx_declarations::runtime::permission::mode::ExecutionPermissionMode,
     ) -> bool {
-        use crate::runtime::permission::ResourcePermissionValue::{Allow, Default};
+        use rustx_declarations::runtime::permission::resource::ResourcePermissionValue::{
+            Allow, Default,
+        };
         let ToolOrigin::Mcp { server_id, .. } = origin else {
             return false;
         };
@@ -1281,7 +1075,7 @@ impl ToolRegistry {
 
         Ok(Self::prepare_arguments(
             entry,
-            crate::tools::types::ToolInvocationId::Agent {
+            rustx_transcript::tools::types::ToolInvocationId::Agent {
                 call_id: call.id.clone(),
             },
             &call.arguments,
@@ -1290,10 +1084,10 @@ impl ToolRegistry {
 
     fn prepare_arguments(
         entry: &ToolRegistration,
-        id: crate::tools::types::ToolInvocationId,
+        id: rustx_transcript::tools::types::ToolInvocationId,
         arguments: &serde_json::Value,
     ) -> PreflightOutcome {
-        use crate::tools::types::{ToolExecutionPolicy, ToolInvocationMode};
+        use rustx_transcript::tools::types::{ToolExecutionPolicy, ToolInvocationMode};
         let normalized = match entry.validated_arguments(arguments) {
             Ok(arguments) => arguments,
             Err(error) => {
@@ -1350,7 +1144,7 @@ impl ToolRegistry {
         }
         if !matches!(
             prepared.invocation.id,
-            crate::tools::types::ToolInvocationId::Workflow { .. }
+            rustx_transcript::tools::types::ToolInvocationId::Workflow { .. }
         ) {
             crate::tools::invocation::resolve_background(&mut prepared);
         }
@@ -1372,10 +1166,19 @@ impl ToolRegistry {
         self.entries[index].executor.clone()
     }
 
+    pub(crate) fn repeatable_read(&self, id: &ToolId) -> bool {
+        self.by_id.get(id).is_some_and(|&index| {
+            let tool = &self.entries[index].definition;
+            tool.origin == rustx_transcript::tools::types::ToolOrigin::Builtin
+                && tool.replay_policy
+                    == rustx_transcript::tools::types::ToolReplayPolicy::Idempotent
+        })
+    }
+
     pub(crate) fn foreground_policy(
         &self,
         tool_id: &ToolId,
-    ) -> crate::tools::deadline::ForegroundPolicy {
+    ) -> rustx_transcript::tools::deadline::ForegroundPolicy {
         self.entries[self.by_id[tool_id]].foreground
     }
 
@@ -1416,15 +1219,15 @@ mod tests {
     };
     use crate::runtime::identity::{ConversationId, ToolCallId, ToolId};
     use crate::tools::artifacts::ArtifactStore;
-    use crate::tools::deadline::ToolProgressCapability;
     use crate::tools::environment::ToolEnvironment;
-    use crate::tools::types::{
-        ToolCall, ToolDefinition, ToolExecutionPolicy, ToolExecutionResult, ToolExecutionStatus,
-        ToolInvocation, ToolOrigin, ToolProgress, ToolReplayPolicy,
-    };
     use crate::tools::workspace::Workspace;
     use futures_util::FutureExt;
     use futures_util::future::ready;
+    use rustx_transcript::tools::deadline::ToolProgressCapability;
+    use rustx_transcript::tools::types::{
+        ToolCall, ToolDefinition, ToolExecutionPolicy, ToolExecutionResult, ToolExecutionStatus,
+        ToolInvocation, ToolOrigin, ToolProgress, ToolReplayPolicy,
+    };
     use serde_json::json;
     use std::sync::{Arc, Mutex};
 
@@ -1478,15 +1281,15 @@ mod tests {
             &'a self,
             _invocation: ToolInvocation,
             context: super::ToolExecutionContext<'a>,
-        ) -> super::ToolExecutionHandle<'a> {
-            super::ToolExecutionHandle::settled_by_operation(
+        ) -> rustx_host::tools::ToolExecutionHandle<'a> {
+            rustx_host::tools::ToolExecutionHandle::settled_by_operation(
                 Box::pin(ready(self.result.clone())),
                 context.cancellation.clone(),
             )
         }
 
-        fn progress_capability(&self) -> crate::tools::deadline::ToolProgressCapability {
-            crate::tools::deadline::ToolProgressCapability::None
+        fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+            rustx_transcript::tools::deadline::ToolProgressCapability::None
         }
     }
 
@@ -1594,13 +1397,13 @@ mod tests {
             "read_mcp_resource",
         ] {
             for origin in [
-                crate::tools::types::ToolOrigin::Mcp {
+                rustx_transcript::tools::types::ToolOrigin::Mcp {
                     server_id: crate::runtime::identity::McpServerId::new("remote"),
                     source: None,
                     annotations: None,
                     plugin: None,
                 },
-                crate::tools::types::ToolOrigin::ManagedPython {
+                rustx_transcript::tools::types::ToolOrigin::ManagedPython {
                     package: "package".into(),
                 },
             ] {
@@ -1759,7 +1562,7 @@ mod tests {
                 register(&mut registry, definition("x", "x", policy, schema)).unwrap();
                 let request = call("x", "x", business.clone());
                 assert!(
-                    crate::tools::schema::build_validator(
+                    rustx_tool_schema::schema::build_validator(
                         &registry.model_definitions()[0].input_schema
                     )
                     .unwrap()
@@ -1773,7 +1576,7 @@ mod tests {
                 assert_eq!(
                     matches!(
                         prepared.invocation.mode,
-                        crate::tools::types::ToolInvocationMode::Background
+                        rustx_transcript::tools::types::ToolInvocationMode::Background
                     ),
                     policy == ToolExecutionPolicy::BackgroundOnly
                 );
@@ -1966,7 +1769,7 @@ mod tests {
     fn executor_receives_required_root_and_nested_business_fields() {
         use super::{ToolExecutionContext, ToolExecutor};
         struct Capturing;
-        impl super::ProgressReporter for Capturing {
+        impl rustx_host::tools::ProgressReporter for Capturing {
             fn report(&self, _progress: ToolProgress) {}
         }
         struct CaptureExecutor {
@@ -1977,12 +1780,12 @@ mod tests {
                 &'a self,
                 invocation: ToolInvocation,
                 context: ToolExecutionContext<'a>,
-            ) -> super::ToolExecutionHandle<'a> {
+            ) -> rustx_host::tools::ToolExecutionHandle<'a> {
                 self.received
                     .lock()
                     .expect("lock")
                     .push(invocation.arguments.clone());
-                super::ToolExecutionHandle::settled_by_operation(
+                rustx_host::tools::ToolExecutionHandle::settled_by_operation(
                     Box::pin(ready(ToolExecutionResult {
                         todo_effects: Vec::new(),
                         deliveries: Vec::new(),
@@ -2055,9 +1858,9 @@ mod tests {
             schedule: None,
             conversation_id: &ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
             execution_id: None,
-            cancellation: crate::runtime::cancellation::ExecutionCancellation::detached(
-                crate::runtime::cancellation::CancellationSignal::new(),
-                crate::runtime::types::CancellationReason::UserRequested,
+            cancellation: rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+                rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+                rustx_transcript::runtime::types::CancellationReason::UserRequested,
             ),
             workspace: &workspace,
             progress: &reporter,
@@ -2075,7 +1878,7 @@ mod tests {
             directory: None,
             code_mode: None,
             programmatic_output: None,
-            bash_route: crate::capabilities::selection::SourceExposure::Disabled,
+            bash_route: rustx_declarations::capabilities::selection::SourceExposure::Disabled,
             bound_mutation: None,
             bound_agent: None,
             workspace_changes: None,
@@ -2096,8 +1899,8 @@ mod tests {
 #[cfg(test)]
 mod settlement_conformance_tests {
     use super::*;
-    use crate::runtime::cancellation::CancellationSignal;
-    use crate::runtime::types::CancellationReason;
+    use rustx_transcript::runtime::cancellation::CancellationSignal;
+    use rustx_transcript::runtime::types::CancellationReason;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[tokio::test]
@@ -2110,7 +1913,7 @@ mod settlement_conformance_tests {
         let handle = ToolExecutionHandle::settled_by_operation(
             Box::pin(async move {
                 operation_effects.fetch_add(1, Ordering::SeqCst);
-                execution_boundary_result(ToolExecutionStatus::Success)
+                rustx_host::tools::terminal(ToolExecutionStatus::Success)
             }),
             cancellation,
         );
@@ -2137,7 +1940,7 @@ mod settlement_conformance_tests {
         let mut handle = ToolExecutionHandle::settled_by_operation(
             Box::pin(async move {
                 operation_effects.fetch_add(1, Ordering::SeqCst);
-                execution_boundary_result(ToolExecutionStatus::Success)
+                rustx_host::tools::terminal(ToolExecutionStatus::Success)
             }),
             cancellation,
         );

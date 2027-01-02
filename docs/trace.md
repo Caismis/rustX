@@ -22,7 +22,7 @@ native semantics.
 
 ## Ownership
 
-`runtime_client::trace::TraceProjection` owns the typed interpretation. App Server
+`session_view::trace::TraceProjection` owns the typed interpretation. App Server
 only validates/routes reads and serializes its allowlisted DTOs. It does not fold
 execution events. There is no Trace table, cache on disk, duplicated snapshot,
 duplicated message body, recovery hook, or second subscription.
@@ -51,7 +51,7 @@ repeated output are retry evidence. Tool joins include Attempt, logical Step,
 ToolCall ID and Tool ID; parallel physical completion never changes start order.
 Detached executions, Subagents and Workflows retain their own native identities.
 
-Native Runtime Client version 52 and App Server version 26 retain this mandatory
+Native session view version 52 and App Server version 26 retain this mandatory
 summary/detail vocabulary, including the shared predecessor and frozen Tool
 catalog classification added by #394. Required fields change the strict vocabulary;
 both negotiated versions advance, with no aliases or alternate decoder. The store
@@ -197,7 +197,7 @@ Trace projects source and family jointly from the canonical `UserSource` and
 | Runtime | AgentStatus | Runtime | AgentStatus |
 | Extension { contributor } | ExtensionEnvironment | CertifiedExtension { exact contributor } | ExtensionEnvironment |
 
-Every other pair is `ConversationStoreError::InvalidReference`, including runtime
+Every other pair is `StoreError::InvalidReference`, including runtime
 ExtensionEnvironment and extension GoalStatus, RuntimeToolObservation or
 AgentStatus. A contradictory hidden canonical Context can be committed by a
 low-level composition; it must never become a contradictory presentation claim.
@@ -335,18 +335,18 @@ The SQLite seam performs bounded indexed seeks on existing Journal rows, then
 exact immutable snapshot/Ledger joins. Each historical page captures its own fixed durable frontier;
 all event joins exclude later facts. No page scans the entire Journal, Ledger or
 snapshot collection. Expression indexes accelerate existing rows and introduce
-no semantic authority. Reads do not advance the Runtime Client subscription
+no semantic authority. Reads do not advance the session view subscription
 cursor, change revisions, consume inbound work or settle/cancel anything.
 
 Attachment returns an identity receipt. The checkpoint advertises the Trace
 collection size. Clients request the newest window through `session/trace`. Its cut capture is under the
 host projection mutex, after draining pending observations. The structured cut
-captures the snapshot, Runtime Client cursor and represented Journal prefix.
+captures the snapshot, session view cursor and represented Journal prefix.
 Trace queries run **after releasing that mutex**, bounded by that captured prefix.
 They never obtain an independent latest SQLite frontier.
 
 The store's serialized connection guard stages commit receipts under the SQLite
-serialization lock. Staging never publishes a Runtime Client cursor. For every
+serialization lock. Staging never publishes a session view cursor. For every
 Trace-affecting semantic fact, the queue retains only its unacknowledged sequence.
 The native owner installs hot state, then publishes its existing observation with
 that exact receipt: Agent events, canonical messages/Tool commits, Background and
@@ -381,7 +381,7 @@ include those ignored rows, but Trace cannot expose them.
 
 Bootstrap remains under inactive runtime ownership: the coordinator freezes the
 semantic seed, installs the store staging observer and captures the initial prefix,
-then installs the native observers before activation. Only Runtime Client
+then installs the native observers before activation. Only session view
 composition installs receipt staging; native/headless observation consumers retain
 their ordinary semantic delivery and never consume Trace batches. No live transition can enter
 between the seed and its first observation. Store errors fence the read model;
@@ -511,7 +511,7 @@ it and the browser only renders it.
 | Boundary or metric | Exact meaning |
 | --- | --- |
 | Durable request start | The UTC timestamp supplied to `commit_model_turn_start`, recorded atomically with the immutable Request Snapshot and `ModelRequestStarted` |
-| Dispatch frontier | Monotonic reading immediately before entering the actual adapter dispatch, after durable commit and request reconstruction/verification |
+| Dispatch frontier | Monotonic reading after durable start, before entering the prepared stream or deferred fetch path |
 | First / last output | First / last non-empty provider-independent normalized text, reasoning, refusal or Tool-call output observed by the execution owner |
 | Provider terminal | Observed normalized completion/failure; runtime failures without a provider terminal use the native failure-settlement boundary |
 | Canonical Assistant acceptance | Separate later canonical message commit; provider completion never proves acceptance |
@@ -553,7 +553,7 @@ For example, preparation 400 ms + dispatch-origin TTFT 320 ms + generation
 **Deliberate Harness deviation:** the pinned Harness `TrajectoryTable.tsx`
 derives TTFT as `firstTokenTime - stepStartTime`. rustX retains its native
 **adapter dispatch → first provider-independent output** contract because its
-durable request-start/reconstruction lifecycle precedes actual dispatch. These
+durable request start precedes actual dispatch. These
 metric definitions are not identical, even though the overview presentation is
 adapted from Harness.
 

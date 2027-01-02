@@ -1,14 +1,14 @@
 use std::sync::Arc;
 
-use rustx_durable::history::ConversationHistoryScope;
-use rustx_types::runtime::identity::SessionId;
+use rustx_identity::SessionId;
+use rustx_session::history::ConversationHistoryScope;
 
-use crate::runtime::CancellationSignal;
 use crate::runtime::recall::{
     ConversationSearchBackend, ConversationSearchBackendError, PrecheckTermLookup,
     PrecheckTermsRequest, ScopedConversationSearchHit, ScopedConversationSearchPage,
     ScopedConversationSearchRequest, SearchCatchUpBudget, SearchCatchUpReport, SearchCatchUpStatus,
 };
+use rustx_transcript::runtime::cancellation::CancellationSignal;
 
 use super::sync::ConversationSearchIndex;
 use super::types::{

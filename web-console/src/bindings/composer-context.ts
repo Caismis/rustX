@@ -1,10 +1,10 @@
 import type { Translate } from '../locale/translation';
-import type { CollectionFrontier, RuntimeClientGoalSnapshot, RuntimeClientSnapshot, TodoTask, UserContentBlock, UserInputBlock } from '../../../protocol/app-server/v108';
+import type { CollectionFrontier, ViewGoalSnapshot, ViewSnapshot, TodoTask, UserContentBlock, UserInputBlock } from '../../../protocol/app-server/v109';
 
 /** `todos` is present exactly when the attached runtime composes Todo. An
  * empty list under a composed runtime is a current fact, not an absence. */
 export type TodoDockState = { kind: 'absent' } | { kind: 'current'; tasks: readonly TodoTask[]; deferred?: boolean };
-export function todoDock(snapshot?: RuntimeClientSnapshot, frontier?: CollectionFrontier): TodoDockState {
+export function todoDock(snapshot?: ViewSnapshot, frontier?: CollectionFrontier): TodoDockState {
   if (!snapshot?.todos) return { kind: 'absent' };
   const deferred = frontier?.domain === 'todos.todos' && BigInt(frontier.total) > BigInt(frontier.loaded);
   return { kind: 'current', tasks: snapshot.todos.todos ?? [], ...(deferred ? { deferred: true } : {}) };
@@ -12,16 +12,16 @@ export function todoDock(snapshot?: RuntimeClientSnapshot, frontier?: Collection
 
 /** Activation determines whether an active Goal may continue autonomously. */
 export interface GoalDockState {
-  goal: RuntimeClientGoalSnapshot;
+  goal: ViewGoalSnapshot;
 }
 /** Extension absent, no Goal and terminal Complete occupy no composer space. */
-export function goalDock(snapshot?: RuntimeClientSnapshot): GoalDockState | undefined {
+export function goalDock(snapshot?: ViewSnapshot): GoalDockState | undefined {
   const view = snapshot?.goal;
   return view?.current && view.current.phase !== 'complete' ? { goal: view.current } : undefined;
 }
 
-export type InboundRow = NonNullable<RuntimeClientSnapshot['inbound']['pending']>[number];
-type MailboxWindow = Pick<RuntimeClientSnapshot, 'transcript'> & Partial<Pick<RuntimeClientSnapshot, 'inbound' | 'message_descriptors'>>;
+export type InboundRow = NonNullable<ViewSnapshot['inbound']['pending']>[number];
+type MailboxWindow = Pick<ViewSnapshot, 'transcript'> & Partial<Pick<ViewSnapshot, 'inbound' | 'message_descriptors'>>;
 
 function unadopted(snapshot?: MailboxWindow, pending?: readonly InboundRow[]): readonly InboundRow[] {
   if (!snapshot || !pending?.length) return [];

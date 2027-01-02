@@ -115,7 +115,7 @@ pub(crate) fn revision(root: &Path) -> String {
     revision_with_cancellation(
         root,
         crate::runtime::resources::SourceScope::User,
-        &crate::runtime::CancellationSignal::new(),
+        &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
     )
 }
 
@@ -132,7 +132,7 @@ fn root_revision(
     hash: &mut Sha256,
     remaining: &mut usize,
     bytes_left: &mut u64,
-    cancellation: &crate::runtime::CancellationSignal,
+    cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
     mut workflows: Option<&mut WorkflowRevision>,
 ) -> Result<(), String> {
     for name in source_entry_names() {
@@ -184,10 +184,10 @@ fn revision_walk(
     remaining: &mut usize,
     bytes_left: &mut u64,
     depth: usize,
-    cancellation: &crate::runtime::CancellationSignal,
+    cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
     workflows: Option<&mut WorkflowRevision>,
 ) -> Result<(), String> {
-    crate::package_io::check_cancelled(cancellation).map_err(|e| e.to_string())?;
+    rustx_packages::package_io::check_cancelled(cancellation).map_err(|e| e.to_string())?;
     if *remaining == 0 || depth > 68 {
         return Err("resource traversal incomplete".into());
     }
@@ -214,7 +214,7 @@ fn revision_walk(
             return root_revision(path, hash, remaining, bytes_left, cancellation, workflows);
         }
         let directory =
-            crate::package_io::PackageDirectory::open(path).map_err(|e| e.to_string())?;
+            rustx_packages::package_io::PackageDirectory::open(path).map_err(|e| e.to_string())?;
         for name in directory.names(4096).map_err(|e| e.to_string())? {
             let name = name.as_os_str();
             if depth <= 1
@@ -242,9 +242,9 @@ fn revision_walk(
         }
         hash.update(b"file:");
         let parent = path.parent().ok_or("resource has no parent")?;
-        let directory =
-            crate::package_io::PackageDirectory::open(parent).map_err(|e| e.to_string())?;
-        let evidence = crate::package_io::stream(
+        let directory = rustx_packages::package_io::PackageDirectory::open(parent)
+            .map_err(|e| e.to_string())?;
+        let evidence = rustx_packages::package_io::stream(
             &directory,
             Path::new(path.file_name().ok_or("resource has no name")?),
             cancellation,
@@ -267,7 +267,7 @@ fn revision_walk(
 pub(crate) fn revision_with_cancellation(
     root: &Path,
     scope: crate::runtime::resources::SourceScope,
-    cancellation: &crate::runtime::CancellationSignal,
+    cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
 ) -> String {
     resource_revision(root, scope, cancellation, None)
 }
@@ -275,7 +275,7 @@ pub(crate) fn revision_with_cancellation(
 pub(super) fn resource_revision(
     root: &Path,
     scope: crate::runtime::resources::SourceScope,
-    cancellation: &crate::runtime::CancellationSignal,
+    cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
     mut workflows: Option<&mut WorkflowRevision>,
 ) -> String {
     let mut hash = Sha256::new();
@@ -310,7 +310,7 @@ mod tests {
             resource_revision(
                 root,
                 crate::runtime::resources::SourceScope::User,
-                &crate::runtime::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
                 Some(digest),
             )
         };
@@ -381,12 +381,12 @@ mod tests {
             .open(package.join("SKILL.md"))
             .unwrap();
         markdown.set_len(4 * 1024 * 1024 * 1024).unwrap();
-        crate::package_io::OPENED_FILES.with(|v| v.borrow_mut().clear());
-        crate::package_io::DIRECTORY_LISTS.with(|v| v.set(0));
+        rustx_packages::package_io::OPENED_FILES.with(|v| v.borrow_mut().clear());
+        rustx_packages::package_io::DIRECTORY_LISTS.with(|v| v.set(0));
         assert_eq!(revision(), before);
-        crate::package_io::OPENED_FILES
+        rustx_packages::package_io::OPENED_FILES
             .with(|v| assert_eq!(*v.borrow(), [Path::new("SKILL.md"), Path::new("SKILL.md")]));
-        crate::package_io::DIRECTORY_LISTS.with(|v| assert_eq!(v.get(), 0));
+        rustx_packages::package_io::DIRECTORY_LISTS.with(|v| assert_eq!(v.get(), 0));
         std::fs::write(
             package.join("SKILL.md"),
             "---\n# presentation only\ndescription: 'Guide'\nname: guide\n---\nnew body",
@@ -487,8 +487,8 @@ mod revision_tests {
 
     #[test]
     fn issue527_missing_required_files_skip_huge_assets_in_discovery_and_evidence() {
-        use crate::capabilities::ToolSourceId;
         use crate::runtime::resources::SourceScope;
+        use rustx_declarations::capabilities::source::ToolSourceId;
         for (server, requirements) in [(false, true), (true, false), (false, false)] {
             let temporary = tempfile::tempdir().unwrap();
             let workspace = temporary.path().canonicalize().unwrap();
@@ -509,12 +509,12 @@ mod revision_tests {
                 .unwrap()
                 .set_len(1_u64 << 40)
                 .unwrap();
-            crate::package_io::STREAMED_FILE_BYTES.with(|count| count.set(0));
+            rustx_packages::package_io::STREAMED_FILE_BYTES.with(|count| count.set(0));
             assert!(
                 crate::tools::python::discover_package(
                     &higher,
                     "demo",
-                    &crate::runtime::CancellationSignal::new()
+                    &rustx_transcript::runtime::cancellation::CancellationSignal::new()
                 )
                 .is_err()
             );
@@ -524,28 +524,33 @@ mod revision_tests {
             let identity = ToolSourceId::ManagedPython("demo".into());
             assert!(catalog.packages()[&identity].is_err());
             assert_eq!(catalog.locations[&identity].shadowed.as_ref(), Some(&lower));
-            crate::package_io::STREAMED_FILE_BYTES.with(|count| assert_eq!(count.get(), 0));
+            rustx_packages::package_io::STREAMED_FILE_BYTES
+                .with(|count| assert_eq!(count.get(), 0));
             let observation = revision_with_cancellation(
                 &workspace.join(".agents"),
                 SourceScope::Workspace,
-                &crate::runtime::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             );
             assert!(observation.starts_with("incomplete:"));
             assert!(capture_token(&observation).is_some());
-            crate::package_io::STREAMED_FILE_BYTES.with(|count| count.set(0));
+            rustx_packages::package_io::STREAMED_FILE_BYTES.with(|count| count.set(0));
             evidence::capture(
                 &workspace.join(".agents"),
                 SourceScope::Workspace,
-                &crate::runtime::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
                 None,
             )
             .unwrap();
-            crate::package_io::STREAMED_FILE_BYTES.with(|count| assert_eq!(count.get(), 0));
+            rustx_packages::package_io::STREAMED_FILE_BYTES
+                .with(|count| assert_eq!(count.get(), 0));
         }
     }
     #[test]
     fn issue527_invalid_collections_and_absent_collections_have_distinct_domain_fences() {
-        use crate::runtime::{CancellationSignal, resources::SourceScope};
+        use {
+            crate::runtime::resources::SourceScope,
+            rustx_transcript::runtime::cancellation::CancellationSignal,
+        };
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path().canonicalize().unwrap().join(".agents");
         std::fs::create_dir_all(&root).unwrap();
@@ -575,7 +580,7 @@ mod revision_tests {
         let root = temporary.path().canonicalize().unwrap();
         let file = std::fs::File::create(root.join("unrelated.bin")).unwrap();
         file.set_len(1024 * 1024 * 1024 * 1024).unwrap();
-        crate::package_io::STREAMED_FILE_BYTES.with(|count| count.set(0));
+        rustx_packages::package_io::STREAMED_FILE_BYTES.with(|count| count.set(0));
         let first = revision(&root);
         let second = revision(&root);
         assert_eq!(first, second, "unread entries are not configuration");
@@ -584,7 +589,7 @@ mod revision_tests {
             "complete accepted domains remain stable"
         );
         assert_eq!(
-            crate::package_io::STREAMED_FILE_BYTES.with(std::cell::Cell::get),
+            rustx_packages::package_io::STREAMED_FILE_BYTES.with(std::cell::Cell::get),
             0
         );
     }

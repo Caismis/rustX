@@ -30,7 +30,7 @@ export interface DebugDiagnostics {
 }
 
 /** Show the native activation and durable phase together with the exact revision. */
-export function goalSummary(view: import("../protocol/app-server.ts").RuntimeClientGoalView): string {
+export function goalSummary(view: import("../protocol/app-server.ts").ViewGoal): string {
   const goal = view.current;
   if (!goal) return "No current Goal.";
   const status = goal.phase[0]!.toUpperCase() + goal.phase.slice(1);
@@ -193,7 +193,7 @@ export function renderTools(state: PresentationState): string {
 function appendToolGroups(
   lines: string[],
   heading: string,
-  groups: Array<{ origin: string; tools: import("../protocol/app-server.ts").RuntimeClientTool[] }>,
+  groups: Array<{ origin: string; tools: import("../protocol/app-server.ts").ViewTool[] }>,
 ): void {
   lines.push("", `### ${heading}`);
   if (groups.length === 0) {

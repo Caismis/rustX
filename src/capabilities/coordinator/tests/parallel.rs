@@ -14,15 +14,19 @@ use rmcp::{RoleServer, ServerHandler};
 use tokio::sync::watch;
 
 use super::{CapabilityCoordinator, CapabilityCoordinatorConfig};
-use crate::capabilities::selected::{SelectedCapabilityPlan, SelectedSourceTool};
-use crate::capabilities::{CapabilityCommitError, CapabilitySourceState, ToolSourceId};
-use crate::runtime::CancellationSignal;
 use crate::runtime::identity::{ConversationId, McpServerId};
-use crate::runtime::types::ConversationLifecycle;
 use crate::tools::environment::ToolEnvironment;
 use crate::tools::executor::ToolRegistry;
 use crate::tools::mcp::{McpServerBinding, McpTransportConfig};
 use crate::tools::workspace::Workspace;
+use rustx_transcript::capabilities::selected::{SelectedCapabilityPlan, SelectedSourceTool};
+use rustx_transcript::runtime::cancellation::CancellationSignal;
+use rustx_transcript::runtime::types::ConversationLifecycle;
+use {
+    rustx_declarations::capabilities::availability::CapabilitySourceState,
+    rustx_declarations::capabilities::source::ToolSourceId,
+    rustx_transcript::capabilities::error::CapabilityCommitError,
+};
 
 const WAIT: Duration = Duration::from_secs(30);
 
@@ -202,7 +206,7 @@ impl Fixture {
                     endpoint: format!("http://{address}/mcp"),
                     headers: BTreeMap::new(),
                 },
-                policy: crate::tools::types::ToolInvocationPolicy::default(),
+                policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
                 permissions: None,
                 selection: None,
                 resources: true,
@@ -259,7 +263,7 @@ fn coordinator(
         .map(|fixture| {
             (
                 ToolSourceId::Mcp(fixture.id.clone()),
-                crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
+                rustx_declarations::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
             )
         })
         .collect();
@@ -285,16 +289,16 @@ fn coordinator(
     })
     .unwrap();
     let lifecycle = ConversationLifecycle::new();
-    assert!(coordinator.claim_conversation_runtime(&lifecycle).is_some());
+    assert!(coordinator.claim_driver(&lifecycle).is_some());
     assert!(lifecycle.activate());
     (coordinator, lifecycle)
 }
 
 fn selected_plan(fixtures: &[Fixture]) -> SelectedCapabilityPlan {
     SelectedCapabilityPlan {
-        terminal: crate::tools::types::TerminalPolicy::Off,
+        terminal: rustx_transcript::tools::types::TerminalPolicy::Off,
         resource_sources: std::collections::BTreeSet::new(),
-        routes: crate::capabilities::selection::ToolRouteProjection::default(),
+        routes: rustx_declarations::capabilities::selection::ToolRouteProjection::default(),
         source_tools: fixtures
             .iter()
             .map(|fixture| {
@@ -341,8 +345,8 @@ async fn selected_mcp_catalog_retains_contract_for_workflow_fixed_calls() {
         .registration(definition)
         .unwrap()
         .prepare_fixed(
-            crate::tools::types::ToolInvocationId::Workflow {
-                node: Box::new(crate::runtime::workflow::test_instance(
+            rustx_transcript::tools::types::ToolInvocationId::Workflow {
+                node: Box::new(rustx_transcript::runtime::workflow::test_instance(
                     "review", "selected",
                 )),
                 retry: 0,
@@ -506,7 +510,7 @@ async fn reverse_mcp_completion_keeps_identity_order_and_isolates_optional_failu
         inputs.base_tool_registry = Arc::new(base);
         inputs.agent_activation.profile.tools.native = [(
             "read".into(),
-            crate::capabilities::selection::SourceExposure::Direct,
+            rustx_declarations::capabilities::selection::SourceExposure::Direct,
         )]
         .into();
         let optional = ToolSourceId::Mcp(fixtures[1].id.clone());
@@ -938,7 +942,7 @@ async fn invalidated_parallel_candidate_preserves_the_last_good_snapshot() {
         fixture.release_listing();
     }
     let (coordinator, _) = coordinator(&dir, &fixtures, fixtures.len());
-    coordinator.release_conversation_runtime_claim();
+    coordinator.release_driver_claim();
     let initial = coordinator.prepare_candidate().await.unwrap();
     let snapshot = coordinator.commit(initial).unwrap();
     let availability = coordinator.availability();
@@ -986,7 +990,7 @@ fn reconnect_fixture_binding() -> McpServerBinding {
             cwd: None,
             environment: [(FIXTURE_MODE_ENV.to_owned(), "1".to_owned())].into(),
         },
-        policy: crate::tools::types::ToolInvocationPolicy::default(),
+        policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
         permissions: None,
         selection: None,
         resources: true,
@@ -1040,9 +1044,11 @@ async fn cancelled_catalog_reconnect_retains_ownership_until_physical_settlement
                         generation.retire_and_close().await;
                         panic!("the started replacement must return its cancellation error")
                     }
-                    Ok(Err(reason)) => {
-                        Err(crate::capabilities::CapabilityPreparationError::Mcp(reason))
-                    }
+                    Ok(Err(reason)) => Err(
+                        rustx_transcript::capabilities::error::CapabilityPreparationError::Mcp(
+                            reason,
+                        ),
+                    ),
                 }
             })
             .await

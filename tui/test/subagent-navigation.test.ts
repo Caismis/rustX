@@ -19,7 +19,7 @@ const rows = [
 ];
 
 describe("subagent inspection navigation state", () => {
-  it("cycles only through authoritative Runtime Client row identities", () => {
+  it("cycles only through authoritative session view row identities", () => {
     assert.equal(cycleSubagentSelection(rows, undefined, 1), "subagent-one");
     assert.equal(cycleSubagentSelection(rows, "subagent-one", 1), "subagent-two");
     assert.equal(cycleSubagentSelection(rows, "subagent-two", 1), "subagent-one");

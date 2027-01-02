@@ -1,28 +1,34 @@
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+#[cfg(test)]
+use std::sync::Mutex;
+use std::sync::{Arc, OnceLock, Weak};
 
 use futures_util::FutureExt;
 
-use super::lifecycle::{
-    QuiescenceSource, ScheduledWorkflowOutcome, ScheduledWorkflowOwnerRetirement,
-    ScheduledWorkflowQuiescence, ScheduledWorkflowSettlement, ScheduledWorkflowStart,
-    ScheduledWorkflowStartId, ScheduledWorkflowState, bounded_reason,
-};
 use super::{ScheduledWorkflowPreparation, ScheduledWorkflowPreparationError as PreparationError};
 use crate::capabilities::CapabilityCoordinator;
 use crate::runtime::auxiliary::executor::AuxiliaryExecutor;
-use crate::runtime::conversation_runtime::activity::TaskActivity;
-use crate::runtime::conversation_runtime::scheduled::{ScheduledClaim, ScheduledSnapshot};
-use crate::runtime::conversation_runtime::{RuntimeInner, ScheduledCancellation};
+use crate::runtime::driver::activity::TaskActivity;
+use crate::runtime::driver::scheduled::{ScheduledClaim, ScheduledSnapshot, ScheduledWork};
+use crate::runtime::driver::{RuntimeInner, ScheduledCancellation};
 use crate::runtime::inbound::ConversationInboundMailbox;
 use crate::runtime::interaction::InteractionCoordinator;
-use crate::runtime::types::RuntimeClock;
 use crate::runtime::workflow::{WorkflowRunError, WorkflowRuntime};
-use crate::runtime::{
-    ApprovalMode, CancellationReason, ConversationLifecycle, MonotonicClock,
-    RuntimeResourceSnapshot,
-};
 use crate::tools::runtime::ConversationToolRuntime;
+use rustx_transcript::runtime::types::RuntimeClock;
+use {
+    super::lifecycle::{
+        QuiescenceSource, ScheduledWorkflowOutcome, ScheduledWorkflowOwnerRetirement,
+        ScheduledWorkflowQuiescence, ScheduledWorkflowSettlement, ScheduledWorkflowStart,
+        ScheduledWorkflowState, bounded_reason,
+    },
+    rustx_transcript::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowStartId,
+};
+use {
+    crate::runtime::RuntimeResourceSnapshot,
+    rustx_declarations::runtime::permission::mode::ExecutionPermissionMode as ApprovalMode,
+    rustx_transcript::runtime::monotonic::MonotonicClock,
+    rustx_transcript::runtime::types::{CancellationReason, ConversationLifecycle},
+};
 
 fn remaining_millis(
     timeout: u64,
@@ -34,11 +40,13 @@ fn remaining_millis(
 
 fn scheduled_failure_outcome(error: &WorkflowRunError) -> ScheduledWorkflowOutcome {
     match error.execution_status() {
-        crate::tools::types::ToolExecutionStatus::Cancelled { .. } => {
+        rustx_transcript::tools::types::ToolExecutionStatus::Cancelled { .. } => {
             ScheduledWorkflowOutcome::Cancelled
         }
-        crate::tools::types::ToolExecutionStatus::TimedOut => ScheduledWorkflowOutcome::TimedOut,
-        crate::tools::types::ToolExecutionStatus::OutcomeUnknown { .. } => {
+        rustx_transcript::tools::types::ToolExecutionStatus::TimedOut => {
+            ScheduledWorkflowOutcome::TimedOut
+        }
+        rustx_transcript::tools::types::ToolExecutionStatus::OutcomeUnknown { .. } => {
             ScheduledWorkflowOutcome::OutcomeUnknown {
                 reason: bounded_reason(error.to_string()),
             }
@@ -51,7 +59,7 @@ fn scheduled_failure_outcome(error: &WorkflowRunError) -> ScheduledWorkflowOutco
 
 pub(crate) struct ScheduledExecutorParts {
     pub(crate) lifecycle: ConversationLifecycle,
-    pub(crate) store: Arc<crate::durable::SqliteConversationStore>,
+    pub(crate) store: Arc<rustx_session::Session>,
     pub(crate) mailbox: ConversationInboundMailbox,
     pub(crate) interaction: Arc<InteractionCoordinator>,
     pub(crate) subagents: Option<crate::runtime::subagent::SubagentRegistry>,
@@ -63,14 +71,13 @@ pub(crate) struct ScheduledExecutorParts {
     pub(crate) activity: TaskActivity,
     pub(crate) spawner: tokio::runtime::Handle,
     #[cfg(test)]
-    pub(crate) probe: Arc<Mutex<Option<crate::runtime::conversation_runtime::CoordinatorProbe>>>,
+    pub(crate) probe: Arc<Mutex<Option<crate::runtime::driver::CoordinatorProbe>>>,
 }
 
 pub(crate) struct ScheduledExecutor {
     runtime: OnceLock<Weak<RuntimeInner>>,
-    retries: Mutex<BTreeMap<ScheduledWorkflowStartId, u64>>,
     lifecycle: ConversationLifecycle,
-    store: Arc<crate::durable::SqliteConversationStore>,
+    store: Arc<rustx_session::Session>,
     mailbox: ConversationInboundMailbox,
     interaction: Arc<InteractionCoordinator>,
     subagents: Option<crate::runtime::subagent::SubagentRegistry>,
@@ -82,14 +89,13 @@ pub(crate) struct ScheduledExecutor {
     activity: TaskActivity,
     spawner: tokio::runtime::Handle,
     #[cfg(test)]
-    probe: Arc<Mutex<Option<crate::runtime::conversation_runtime::CoordinatorProbe>>>,
+    probe: Arc<Mutex<Option<crate::runtime::driver::CoordinatorProbe>>>,
 }
 
 impl ScheduledExecutor {
     pub(crate) fn new(parts: ScheduledExecutorParts) -> Self {
         Self {
             runtime: OnceLock::new(),
-            retries: Mutex::new(BTreeMap::new()),
             lifecycle: parts.lifecycle,
             store: parts.store,
             mailbox: parts.mailbox,
@@ -118,7 +124,7 @@ impl ScheduledExecutor {
     pub(crate) async fn prepare_workflow_command(
         &self,
         binding: &crate::scheduler::ScheduleBinding,
-        workflow_id: &crate::runtime::workflow::WorkflowId,
+        workflow_id: &rustx_transcript::runtime::workflow::WorkflowId,
         arguments: &serde_json::Value,
     ) -> Result<super::PreparedScheduledWorkflow, PreparationError> {
         let snapshot = self
@@ -130,7 +136,7 @@ impl ScheduledExecutor {
             .admit(
                 &self.capability,
                 workflow_id,
-                &crate::runtime::CancellationSignal::default(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::default(),
             )
             .await?
             .prepare(workflow_id, arguments)
@@ -194,34 +200,16 @@ impl ScheduledExecutor {
         submitted.expect("reconcile_scheduled returns one of owner probe or ownerless result")
     }
 
-    #[allow(clippy::too_many_lines)]
-    pub(crate) fn admit_next(self: &Arc<Self>) -> bool {
-        let Some(runtime) = self.runtime() else {
-            return false;
-        };
-        let now = self.monotonic_clock.now_millis();
-        if let Ok(pending) = self.store.scheduled_workflow_pending(256) {
-            self.retries
-                .lock()
-                .expect("scheduled retries poisoned")
-                .retain(|id, _| pending.iter().any(|head| &head.id == id));
-        }
-        let retries = &self.retries;
-        let Some(reservation) = runtime.reserve_scheduled_start(|id| {
-            retries
-                .lock()
-                .expect("scheduled retries poisoned")
-                .get(id)
-                .is_none_or(|at| *at <= now)
-        }) else {
-            return false;
-        };
+    pub(crate) fn launch(
+        self: &Arc<Self>,
+        runtime: Arc<RuntimeInner>,
+        reservation: crate::runtime::driver::scheduled::ScheduledReservation,
+    ) {
         let executor = self.clone();
         let activity = self.activity.lease();
         self.spawner.spawn(async move {
-            let crate::runtime::conversation_runtime::scheduled::ScheduledReservation {
-                start,
-                recovered_writer,
+            let crate::runtime::driver::scheduled::ScheduledReservation {
+                work,
                 resources,
                 model,
                 approval,
@@ -229,35 +217,38 @@ impl ScheduledExecutor {
                 cancellation,
                 admission,
             } = reservation;
-            let result = if recovered_writer {
-                let _lease = executor
-                    .capability
-                    .acquire_attempt_lease_for(resources.capability().clone());
-                executor
-                    .finish_scheduled_start(
-                        &runtime,
-                        &start.head.id,
-                        ScheduledWorkflowOutcome::OutcomeUnknown {
-                            reason: "native writer recovered a Claim; graph was not replayed"
-                                .into(),
-                        },
-                        None,
-                        true,
-                    )
-                    .await
-            } else {
-                executor
-                    .clone()
-                    .run_scheduled_start(
-                        runtime.clone(),
-                        start,
-                        resources,
-                        model,
-                        approval,
-                        &owner,
-                        cancellation.clone(),
-                    )
-                    .await
+            let result = match work {
+                ScheduledWork::Settle(id) => {
+                    let _lease = executor
+                        .capability
+                        .acquire_attempt_lease_for(resources.capability().clone());
+                    executor
+                        .finish_scheduled_start(
+                            &runtime,
+                            &id,
+                            ScheduledWorkflowOutcome::OutcomeUnknown {
+                                reason: "native writer recovered a Claim; graph was not replayed"
+                                    .into(),
+                            },
+                            None,
+                            true,
+                        )
+                        .await
+                }
+                ScheduledWork::Execute(start) => {
+                    executor
+                        .clone()
+                        .run_scheduled_start(
+                            runtime.clone(),
+                            *start,
+                            resources,
+                            model,
+                            approval,
+                            &owner,
+                            cancellation.clone(),
+                        )
+                        .await
+                }
             };
             if let Err(error) = result {
                 tracing::warn!(%error,"scheduled Workflow native owner refused or failed");
@@ -267,7 +258,6 @@ impl ScheduledExecutor {
             drop(admission);
             drop(activity);
         });
-        true
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -305,13 +295,6 @@ impl ScheduledExecutor {
                 auxiliary_invocation,
             } => Ok(Some((*claim, lease, *auxiliary_invocation))),
             ScheduledClaim::Stale => {
-                self.retries
-                    .lock()
-                    .expect("scheduled retries poisoned")
-                    .insert(
-                        id.clone(),
-                        self.monotonic_clock.now_millis().saturating_add(1000),
-                    );
                 self.store
                     .scheduled_workflow_wait(
                         id,
@@ -373,13 +356,6 @@ impl ScheduledExecutor {
                         PreparationError::DependencyUnavailable
                             | PreparationError::UnpreparedResources
                     ) {
-                        self.retries
-                            .lock()
-                            .expect("scheduled retries poisoned")
-                            .insert(
-                                id.clone(),
-                                self.monotonic_clock.now_millis().saturating_add(30_000),
-                            );
                         self.store
                             .scheduled_workflow_wait(
                                 &id,
@@ -468,10 +444,10 @@ impl ScheduledExecutor {
             runtime: self.tool_runtime.clone(),
             clock: self.monotonic_clock.clone(),
             leaf_policy: policy.tool_deadline,
-            execution: crate::runtime::interaction::InteractionExecution::Scheduled {
+            execution: rustx_events::runtime::interaction::InteractionExecution::Scheduled {
                 run: claim.start.head.run_id.clone(),
             },
-            descendants: crate::tools::invocation::NativeChildScope::default(),
+            descendants: rustx_host::tools::NativeChildScope::default(),
         });
         let mut context = crate::runtime::workflow::WorkflowExecutionContext::new(agent, services);
         context.scheduled_timer(
@@ -540,11 +516,6 @@ impl ScheduledExecutor {
         let mut uncertain = false;
         let mut after = 0;
         loop {
-            if let Ok(Some(start)) = self.store.scheduled_workflow_get(id)
-                && matches!(start.head.state, ScheduledWorkflowState::Settled { .. })
-            {
-                return Ok(());
-            }
             if let Some(registry) = &self.subagents {
                 registry.reconcile_recovered_settlements();
             }
@@ -557,9 +528,12 @@ impl ScheduledExecutor {
                     .is_some_and(|registry| !registry.owns_idle_work()),
                 interactions_closed: !self.interaction.scheduled_scope_is_pending(id),
             };
-            let _ = self
+            after = self
                 .store
-                .scheduled_workflow_recover_effects(id, after, 100, &retired);
+                .scheduled_workflow_recover_effects(id, after, 100, &retired)
+                .ok()
+                .flatten()
+                .unwrap_or(0);
             let final_outcome = if uncertain {
                 ScheduledWorkflowOutcome::OutcomeUnknown{reason:"native physical ownership was uncertain; retired without replaying the graph".into()}
             } else {
@@ -606,13 +580,6 @@ impl ScheduledExecutor {
                     tracing::warn!(%error,"scheduled settlement retains its native owner until durability recovers");
                 }
             }
-            after = self
-                .store
-                .scheduled_workflow_recovery(id, after, 100)
-                .ok()
-                .flatten()
-                .and_then(|page| page.next_effect_ordinal)
-                .unwrap_or(0);
             let until = self.monotonic_clock.now_millis().saturating_add(1000);
             tokio::select! {
                 () = self.monotonic_clock.wait_until_millis(until) => {},
@@ -625,8 +592,8 @@ impl ScheduledExecutor {
 #[cfg(test)]
 mod outcome_tests {
     use super::*;
-    use crate::runtime::CancellationReason;
-    use crate::tools::types::{ToolCancellationPhase, ToolExecutionStatus};
+    use rustx_transcript::runtime::types::CancellationReason;
+    use rustx_transcript::tools::types::{ToolCancellationPhase, ToolExecutionStatus};
     #[test]
     fn scheduled_claim_retains_original_expiry() {
         let start = chrono::Utc::now();

@@ -4,7 +4,7 @@
 //!
 //! This module owns exactly one question per candidate: **is this directory
 //! a valid Agent Skills package?** It does not decide which Agent may see a
-//! Skill, and it does not decide where sources live — [`super::source`] owns
+//! Skill, and it does not decide where sources live — [`rustx_packages::skills::source`] owns
 //! source identity and root resolution, and
 //! [`crate::runtime::agent_profile`] owns capability selection.
 //!
@@ -30,18 +30,21 @@ use std::sync::Arc;
 use rustx_confined_fs::{FileMetadata, PackageDirectory};
 use rustx_execution_protocol::EntryKind;
 
-use super::tree::{Client, Native, SkillTree, SkillWatchObservation};
 use super::workspace::Marker;
 use std::path::{Path, PathBuf};
+use {
+    super::tree::{Client, SkillWatchObservation},
+    rustx_packages::skills::tree::{Native, SkillTree},
+};
 
 use crate::local_runtime::session_runtime_manager::{LocalExecutionEndpoint, UserSkillLease};
 use crate::runtime::identity::{SkillId, SkillVersionId};
 use crate::skills::diagnostics::{ShadowedSkill, SkillDiagnostic, SkillProvenance};
-use crate::skills::identity::definition_version_id;
-use crate::skills::source::{AutomaticSkillRoot, SkillSource};
-use rustx_types::plugins::PluginProvenance;
+use rustx_declarations::plugins::PluginProvenance;
+use rustx_packages::skills::identity::definition_version_id;
+use rustx_packages::skills::source::{AutomaticSkillRoot, SkillSource};
 
-pub use rustx_types::skills::package::SKILL_MARKDOWN_FILE;
+use rustx_packages::skills::package::SKILL_MARKDOWN_FILE;
 
 /// The recommended maximum length of a standard Skill name.
 pub const MAX_SKILL_NAME_CHARS: usize = 64;
@@ -202,7 +205,7 @@ impl SkillPackage {
         self.enabled_by_host
             || self
                 .metadata()
-                .get(super::frontmatter::DEFAULT_DISABLED_KEY)
+                .get(rustx_packages::skills::frontmatter::DEFAULT_DISABLED_KEY)
                 .and_then(serde_json::Value::as_bool)
                 != Some(true)
     }
@@ -369,7 +372,7 @@ impl SkillDiscoveryOutcome {
 #[derive(Debug, Clone)]
 pub struct SkillDiscovery {
     config: SkillDiscoveryConfig,
-    cancellation: crate::runtime::CancellationSignal,
+    cancellation: rustx_transcript::runtime::cancellation::CancellationSignal,
 }
 
 #[derive(Debug, Clone)]
@@ -489,9 +492,9 @@ impl SkillColdCopyLimit {
 
 fn bound_user_frontmatter(
     offered: &Path,
-    signal: &crate::runtime::CancellationSignal,
+    signal: &rustx_transcript::runtime::cancellation::CancellationSignal,
 ) -> io::Result<(Vec<u8>, Option<FileMetadata>)> {
-    use super::frontmatter::{BUFFER_BYTES, prefix};
+    use rustx_packages::skills::frontmatter::{BUFFER_BYTES, prefix};
     let package = offered.file_name().is_some_and(|name| name == "SKILL.md");
     let source = if package {
         offered.to_owned()
@@ -552,7 +555,7 @@ impl SkillDiscovery {
                     root,
                 }],
             },
-            cancellation: crate::runtime::CancellationSignal::new(),
+            cancellation: rustx_transcript::runtime::cancellation::CancellationSignal::new(),
         }
     }
 
@@ -566,13 +569,16 @@ impl SkillDiscovery {
     pub fn with_config(config: SkillDiscoveryConfig) -> Self {
         Self {
             config,
-            cancellation: crate::runtime::CancellationSignal::new(),
+            cancellation: rustx_transcript::runtime::cancellation::CancellationSignal::new(),
         }
     }
 
     /// Attach the native capture owner's cancellation authority to chunked I/O.
     #[must_use]
-    pub fn with_cancellation(mut self, cancellation: crate::runtime::CancellationSignal) -> Self {
+    pub fn with_cancellation(
+        mut self,
+        cancellation: rustx_transcript::runtime::cancellation::CancellationSignal,
+    ) -> Self {
         self.cancellation = cancellation;
         self
     }
@@ -756,7 +762,7 @@ fn user_home_from_collection(root: &Path) -> io::Result<&Path> {
 
 pub(crate) fn capture_user_skills(
     root: &Path,
-    cancellation: &crate::runtime::CancellationSignal,
+    cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
 ) -> io::Result<UserSkillCapture> {
     let source = AutomaticSkillRoot {
         source: SkillSource::User,
@@ -944,7 +950,7 @@ enum Inspection<'a> {
 fn collect_automatic_source(
     root: &AutomaticSkillRoot,
     diagnostics: &mut Vec<SkillDiagnostic>,
-    cancellation: &crate::runtime::CancellationSignal,
+    cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
     view: CollectionView<'_>,
 ) -> io::Result<Vec<Candidate>> {
     let bound = matches!(view, CollectionView::BoundWorkspace(_));
@@ -975,29 +981,36 @@ fn collect_automatic_source(
     }
     .and_then(|directory| {
         let mut files = crate::catalog_index::PathIndex::default();
-        super::discovery::visit_from(&directory, cancellation, tree, &mut |event| {
-            match event {
-                super::discovery::Discovery::File(file) => {
-                    files.insert(file, &[])?;
+        rustx_packages::skills::discovery::visit_from(
+            &directory,
+            cancellation,
+            tree,
+            &mut |event| {
+                match event {
+                    rustx_packages::skills::discovery::Discovery::File(file) => {
+                        files.insert(file, &[])?;
+                    }
+                    rustx_packages::skills::discovery::Discovery::Inaccessible(path) => {
+                        diagnostics.push(SkillDiagnostic::SourceRootInvalid {
+                            source,
+                            root: path.display().to_string(),
+                            detail: "directory access denied".into(),
+                        });
+                    }
+                    _ => {}
                 }
-                super::discovery::Discovery::Inaccessible(path) => {
-                    diagnostics.push(SkillDiagnostic::SourceRootInvalid {
-                        source,
-                        root: path.display().to_string(),
-                        detail: "directory access denied".into(),
-                    });
-                }
-                _ => {}
-            }
-            Ok(())
-        })?;
+                Ok(())
+            },
+        )?;
         Ok((files, directory))
     });
     let (files, collection_root) = match collection {
         Ok(result) => result,
         Err(error) => {
             let budget_exceeded = error.get_ref().is_some_and(
-                <dyn std::error::Error + Send + Sync>::is::<super::discovery::CollectionLimit>,
+                <dyn std::error::Error + Send + Sync>::is::<
+                    rustx_packages::skills::discovery::CollectionLimit,
+                >,
             );
             if bound && !budget_exceeded && error.kind() != io::ErrorKind::PermissionDenied {
                 return Err(error);
@@ -1010,7 +1023,7 @@ fn collect_automatic_source(
     let mut seen = crate::catalog_index::PathIndex::default();
     let mut remaining = rustx_execution_protocol::skills::MAX_SKILL_BYTES;
     for (index, file) in files.iter().enumerate() {
-        crate::package_io::check_cancelled(cancellation)?;
+        rustx_packages::package_io::check_cancelled(cancellation)?;
         if index >= rustx_execution_protocol::skills::MAX_PACKAGE_ENTRIES {
             diagnostics.push(invalid_collection(root, "Skill candidate limit exceeded"));
             return Ok(Vec::new());
@@ -1315,14 +1328,17 @@ mod frontmatter_tests {
     use std::io;
     use std::path::{Path, PathBuf};
 
-    use super::{
-        AutomaticSkillRoot, SkillDiscovery, SkillDiscoveryConfig, SkillMarkerChanged, SkillPackage,
-        SkillSource, bound_user_frontmatter, capture_user_skills, parse_frontmatter,
-    };
     use crate::skills::diagnostics::SkillDiagnostic;
-    use crate::skills::source::automatic_skill_roots;
     use crate::skills::{SkillDiagnosticSeverity, SkillSnapshot};
     use crate::tools::Workspace;
+    use rustx_packages::skills::source::automatic_skill_roots;
+    use {
+        super::{
+            SkillDiscovery, SkillDiscoveryConfig, SkillMarkerChanged, SkillPackage,
+            bound_user_frontmatter, capture_user_skills, parse_frontmatter,
+        },
+        rustx_packages::skills::source::{AutomaticSkillRoot, SkillSource},
+    };
 
     #[test]
     fn collection_root_limit_remedy_is_distinct_from_named_and_standalone_skills() {
@@ -1421,9 +1437,9 @@ mod frontmatter_tests {
         assert_eq!(Path::new(discovered.packages[0].location()), client);
         assert_eq!(discovered.packages[0].instruction_source(), host);
         let snapshot = crate::skills::SkillSnapshot::from_discovery(discovered);
-        let catalog = crate::skills::render_skill_catalog(
+        let catalog = rustx_transcript::context::code_mode::render_skill_catalog(
             snapshot.catalog_entries(),
-            crate::skills::SkillReadTool::Read,
+            rustx_transcript::context::code_mode::SkillReadTool::Read,
         );
         assert!(catalog.contains("A useful example"));
         assert!(catalog.contains(client.to_str().unwrap()));
@@ -1773,7 +1789,7 @@ mod frontmatter_tests {
         .unwrap();
         let marker = package.join("SKILL.md");
         std::os::unix::fs::symlink(&instructions, &marker).unwrap();
-        let signal = crate::runtime::CancellationSignal::new();
+        let signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
         let error = bound_user_frontmatter(&marker, &signal).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(!SkillMarkerChanged::matches(&error));
@@ -1798,9 +1814,11 @@ mod frontmatter_tests {
             std::os::unix::fs::symlink(&real_marker, linked.join("SKILL.md")).unwrap();
             std::os::unix::fs::symlink(collection.join(real_name), collection.join("zzzz-alias"))
                 .unwrap();
-            let captured =
-                capture_user_skills(&collection, &crate::runtime::CancellationSignal::new())
-                    .unwrap();
+            let captured = capture_user_skills(
+                &collection,
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+            )
+            .unwrap();
             assert_eq!(captured.candidates.len(), 2, "{linked_name}");
             assert_eq!(
                 captured
@@ -1842,8 +1860,11 @@ mod frontmatter_tests {
         .unwrap();
         std::os::unix::fs::symlink(&instructions, collection.join("standalone.md")).unwrap();
         std::os::unix::fs::symlink(&instructions, collection.join("zzzz-standalone.md")).unwrap();
-        let captured =
-            capture_user_skills(&collection, &crate::runtime::CancellationSignal::new()).unwrap();
+        let captured = capture_user_skills(
+            &collection,
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+        )
+        .unwrap();
         assert_eq!(captured.candidates.len(), 2);
         assert!(captured.candidates.iter().all(|candidate| {
             candidate

@@ -1,3 +1,4 @@
+import { inputTarget } from '../../../protocol/app-server/attachment-identity';
 import { test as base, expect } from '@playwright/test';
 import { startDogfood } from './dogfood-server';
 import { AppServerHost } from '../../../tui/src/app-server/host';
@@ -47,7 +48,7 @@ const test = base.extend<{ readingScenario: string; reading: { fixture: Awaited<
       phase = 'inbound/queue';
       const started = performance.now();
       const terminal = following.nextSettlement();
-      await remote.client.call('inbound/queue', { inputId:crypto.randomUUID(), target: attached.target, content: [{ type: 'text', text: `Reading ${i}` }] }, 'inbound_accepted');
+      await remote.client.call('inbound/queue', { inputId:crypto.randomUUID(), target: inputTarget(attached.target), content: [{ type: 'text', text: `Reading ${i}` }] }, 'inbound_accepted');
       const admitted = performance.now();
       phase = 'terminal event';
       await terminal;
@@ -76,7 +77,7 @@ const test = base.extend<{ readingScenario: string; reading: { fixture: Awaited<
     const completed = sourceEntry.completed_response;
     if (!completed) throw new Error('The selected source Message has no native completed-response cut.');
     phase = 'thread/fork';
-    const fork = await remote.client.call('thread/fork', { session_id: id, node_id: created.session.active_node, surface_revision: completed.surface_revision, boundary: completed.closing_locator, side: 'after' }, 'session_transition');
+    const fork = await remote.client.call('thread/fork', { numbered_title: true, correlation: crypto.randomUUID(), session_id: id, node_id: created.session.active_node, surface_revision: completed.surface_revision, boundary: completed.closing_locator, side: 'after' }, 'session_transition');
     phase = 'session/detach';
     await remote.client.call('session/detach', { target: attached.target }, 'detached'); await remote.shutdown();
       clearTimeout(diagnostic);

@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { inputTarget } from '../../../protocol/app-server/attachment-identity';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { startDogfood } from './dogfood-server';
@@ -17,6 +18,7 @@ test('native child live cuts, independent title, active and file-only resume upl
     const session = await createBoundSession(fixture);
     await routeWorkspaceHost(page, fixture); await page.goto('/');
     await connectRemote(page, fixture.endpoint, fixture.token); await openExistingSession(page, session);
+    const parentTarget = await wire.attachedTarget(session);
     await page.getByLabel('Message', { exact: true }).fill('CHILD_CAPABILITIES_PARENT');
     await page.getByRole('button', { name: 'Send', exact: true }).click();
     await Promise.all([fixture.gate('child-first-0'), fixture.gate('child-first-1')]);
@@ -137,7 +139,7 @@ test('native child live cuts, independent title, active and file-only resume upl
     await page.getByRole('button', { name: parentTitle, exact: true }).click();
     await fixture.release(`child-first-${parentGate}`); await fixture.release(`child-second-${parentGate}`);
     await expect(page.getByText('Parent and child remain independent.', { exact: true })).toBeVisible();
-    const parentTarget=wire.requests.find(request=>request.method==='turn/start')!.params.target;
+    expect(wire.requests.find(request => request.method === 'turn/start')!.params.target).toEqual(inputTarget(parentTarget));
     const parentAttempt = wire.projection(parentTarget)?.attempt;
     if (!parentAttempt?.attempt_id) throw new Error('Original Parent Attempt was not observed.');
     await expect.poll(()=>{

@@ -16,8 +16,8 @@ pub(super) enum JobKind {
 }
 
 impl JobKind {
-    pub(super) fn activity(self) -> rustx_types::context::status::JobActivity {
-        rustx_types::context::status::JobActivity {
+    pub(super) fn activity(self) -> rustx_transcript::context::status::JobActivity {
+        rustx_transcript::context::status::JobActivity {
             service: matches!(self, Self::Service),
             waiting: matches!(self, Self::ExpectedWait),
             ..Default::default()
@@ -46,7 +46,7 @@ pub(super) struct BashInput {
     pub run_in_background: bool,
     /// If this becomes a Job, continue after completion (default), monitor failures only, or record the outcome without waking the Agent.
     #[serde(default)]
-    pub job_intent: rustx_types::tools::background::JobIntent,
+    pub job_intent: rustx_transcript::tools::background::JobIntent,
     /// Expected Job behavior. Use `service` for a long-lived server or `expected_wait` for a command intended to wait quietly.
     #[serde(default)]
     pub job_kind: JobKind,
@@ -114,9 +114,8 @@ mod tests {
 
     #[test]
     fn job_intent_is_typed_and_defaults_to_continuation() {
-        use rustx_types::{
-            message::types::ProducerTrigger, tools::background::BackgroundLifecycle,
-        };
+        use rustx_transcript::message::types::ProducerTrigger;
+        use rustx_transcript::tools::background::BackgroundLifecycle;
         use serde_json::json;
         for (arguments, success, failure) in [
             (

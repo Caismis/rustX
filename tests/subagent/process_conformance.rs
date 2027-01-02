@@ -245,21 +245,23 @@ async fn run_real_child_inherits_the_frozen_timeout_policy_and_retries_locally()
             subagent.activation_state == rustx::runtime::subagent::SubagentState::Failed
         });
         let notice = snapshot.messages.iter().any(|message| match message {
-            rustx::message::types::MessageBlock::User(user) => {
-                matches!(user.source, rustx::message::types::UserSource::Runtime)
-                    && user.content.iter().any(|block| match block {
-                        rustx::message::types::UserContentBlock::Text(text) => {
-                            text.text.contains("failed")
-                        }
-                        _ => false,
-                    })
+            rustx_transcript::message::types::MessageBlock::User(user) => {
+                matches!(
+                    user.source,
+                    rustx_transcript::message::types::UserSource::Runtime
+                ) && user.content.iter().any(|block| match block {
+                    rustx_transcript::message::types::UserContentBlock::Text(text) => {
+                        text.text.contains("failed")
+                    }
+                    _ => false,
+                })
             }
             _ => false,
         });
         let parent_consumed = snapshot.messages.iter().any(|message| match message {
-            rustx::message::types::MessageBlock::Assistant(assistant) => {
+            rustx_transcript::message::types::MessageBlock::Assistant(assistant) => {
                 assistant.content.iter().any(|block| match block {
-                    rustx::message::types::AssistantContentBlock::Text(text) => {
+                    rustx_transcript::message::types::AssistantContentBlock::Text(text) => {
                         text.text.contains("Hello world")
                     }
                     _ => false,
@@ -333,16 +335,17 @@ async fn run_real_child_inherits_the_frozen_timeout_policy_and_retries_locally()
         unreachable!()
     };
     assert!(*encoded_bytes > 0);
-    let original: rustx::model::ModelError = rustx::observation::bounded::decode_domain_value(
-        process
-            .selected_value(Some(agent_id), cut, domain, *item_offset, path)
-            .await,
-    )
-    .expect("original typed timeout reason");
-    assert_eq!(original.kind, rustx::model::ModelErrorKind::Timeout);
+    let original: rustx_model::error::ModelError =
+        rustx::observation::bounded::decode_domain_value(
+            process
+                .selected_value(Some(agent_id), cut, domain, *item_offset, path)
+                .await,
+        )
+        .expect("original typed timeout reason");
+    assert_eq!(original.kind, rustx_model::error::ModelErrorKind::Timeout);
     assert_eq!(
         original.timeout_phase,
-        Some(rustx::model::ModelTimeoutPhase::ResponseStart)
+        Some(rustx_model::deadline::ModelTimeoutPhase::ResponseStart)
     );
     assert!(original.message.contains("deadline"), "{original:?}");
 
@@ -350,14 +353,16 @@ async fn run_real_child_inherits_the_frozen_timeout_policy_and_retries_locally()
         .messages
         .iter()
         .filter(|message| match message {
-            rustx::message::types::MessageBlock::User(user) => {
-                matches!(user.source, rustx::message::types::UserSource::Runtime)
-                    && user.content.iter().any(|block| match block {
-                        rustx::message::types::UserContentBlock::Text(text) => {
-                            text.text.contains("failed")
-                        }
-                        _ => false,
-                    })
+            rustx_transcript::message::types::MessageBlock::User(user) => {
+                matches!(
+                    user.source,
+                    rustx_transcript::message::types::UserSource::Runtime
+                ) && user.content.iter().any(|block| match block {
+                    rustx_transcript::message::types::UserContentBlock::Text(text) => {
+                        text.text.contains("failed")
+                    }
+                    _ => false,
+                })
             }
             _ => false,
         })
@@ -389,10 +394,10 @@ async fn run_real_child_inherits_the_frozen_timeout_policy_and_retries_locally()
     // could interrupt. Together with the single owned child this proves the
     // parent never reissues/relaunches the delegated work.
     let parent_delegations = snapshot.messages.iter().filter_map(|message| match message {
-        rustx::message::types::MessageBlock::Assistant(assistant) => Some(&assistant.content),
+        rustx_transcript::message::types::MessageBlock::Assistant(assistant) => Some(&assistant.content),
         _ => None,
     }).flatten().filter(|block| matches!(block,
-        rustx::message::types::AssistantContentBlock::ToolCall(call) if call.name == "codemode" && call.arguments.to_string().contains("tools.agent__spawn")
+        rustx_transcript::message::types::AssistantContentBlock::ToolCall(call) if call.name == "codemode" && call.arguments.to_string().contains("tools.agent__spawn")
     )).count();
     assert_eq!(parent_delegations, 1, "one authoritative parent delegation");
     assert!(

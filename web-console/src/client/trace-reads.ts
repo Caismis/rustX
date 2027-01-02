@@ -30,7 +30,7 @@ import {
   classifyTraceError,
   rawTraceErrorDetail,
 } from './trace-errors';
-import type { AttachmentTarget, MethodResult, ProjectionPage, RuntimeClientToolOccurrence, TraceToolLocator } from '../../../protocol/app-server/v108';
+import type { AttachmentTarget, MethodResult, ProjectionPage, ViewToolOccurrence, TraceToolLocator } from '../../../protocol/app-server/v109';
 import { traceWindowReady } from './history-policy';
 import type { SessionLifecycles } from './session-lifecycle/system';
 import type { ClientView, ConnectionRequest, OperationAdmission, SessionView } from './contracts';
@@ -69,7 +69,7 @@ export class TraceReads {
     this.contentCache.deleteMatching(key => key.includes(convToken) && key.includes(token));
   }
 
-  async readLive(id: string, request: string | null, tool: RuntimeClientToolOccurrence | null, after: string | null, owns: () => boolean) {
+  async readLive(id: string, request: string | null, tool: ViewToolOccurrence | null, after: string | null, owns: () => boolean) {
     const observation = this.port.observe(id);
     if (!observation?.current() || !owns()) return;
     const current = () => owns() && observation.current();

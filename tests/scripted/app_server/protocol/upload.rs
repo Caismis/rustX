@@ -1,6 +1,7 @@
 #![allow(clippy::large_futures)]
 use super::*;
-use crate::durable::CanonicalStore;
+use crate::local_runtime::session::deletion::SessionDeleteResult;
+
 use crate::local_runtime::session::uploads::UploadState;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -15,12 +16,12 @@ async fn workspace_upload_receipt_admission_and_model_projection_use_one_owner()
         assert_eq!(files[0].receipt.name, "picture.png");
         assert_eq!(files[0].file.name, files[0].receipt.name);
         let native = f.load(0).await.unwrap().unwrap().inspect_runtime().unwrap();
-        assert_eq!(native.tool_runtime().durable_store().load_canonical().unwrap(), [] as [crate::message::types::MessageBlock; 0]);
-        rejected(&connection, Method::TurnStart { input_id: uuid::Uuid::new_v4().to_string(), target: other, content: vec![UserInputBlock::Upload(files[0].receipt.clone())] }).await;
-        assert_eq!(native.tool_runtime().durable_store().load_canonical().unwrap(), [] as [crate::message::types::MessageBlock; 0]);
+        assert_eq!(native.tool_runtime().durable_store().load_canonical().unwrap(), [] as [rustx_transcript::message::types::MessageBlock; 0]);
+        rejected(&connection, Method::TurnStart { input_id: uuid::Uuid::new_v4().to_string(), target: other.input_target(), content: vec![UserInputBlock::Upload(files[0].receipt.clone())] }).await;
+        assert_eq!(native.tool_runtime().durable_store().load_canonical().unwrap(), [] as [rustx_transcript::message::types::MessageBlock; 0]);
         assert_eq!(std::fs::read(&files[0].path).unwrap(), b"NOT_EAGERLY_INJECTED");
         let body = "request-A\n  exact body  \n";
-        call(&connection, 1002, Method::TurnStart { input_id: uuid::Uuid::new_v4().to_string(), target: target.clone(), content: vec![UserInputBlock::Upload(files[0].receipt.clone()), UserInputBlock::Text(crate::message::content::TextBlock { text: body.into() })] }).await;
+        call(&connection, 1002, Method::TurnStart { input_id: uuid::Uuid::new_v4().to_string(), target: target.input_target(), content: vec![UserInputBlock::Upload(files[0].receipt.clone()), UserInputBlock::Text(rustx_transcript::message::content::TextBlock { text: body.into() })] }).await;
         f.gates[0].wait_entered().await;
         let requests = f.provider.request_bodies();
         assert_eq!(requests.len(), 1, "a text-only provider accepts a workspace image");
@@ -31,7 +32,7 @@ async fn workspace_upload_receipt_admission_and_model_projection_use_one_owner()
         let snapshots = native.request_history().page(None, 4).unwrap().snapshots;
         let frozen_input = serde_json::to_string(&snapshots[0].input).unwrap();
         assert!(frozen_input.contains(&files[0].path));
-        assert!(snapshots[0].input.iter().any(|m| matches!(m, rustx::model::projected::FrozenModelInput::Derived(_))));
+        assert!(snapshots[0].input.iter().any(|m| matches!(m, rustx_model::projected::FrozenModelInput::Derived(_))));
         let history = native.tool_runtime().durable_store().load_canonical().unwrap();
         let canonical = serde_json::to_string(&history).unwrap();
         assert!(canonical.contains("uploaded_file"));
@@ -52,12 +53,12 @@ async fn workspace_upload_receipt_admission_and_model_projection_use_one_owner()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn committed_names_survive_turn_and_fork_after_catalog_reopen() {
-    use crate::durable::SqliteConversationStore;
     use crate::local_runtime::session::{SessionCatalog, uploads::UploadFile};
-    use crate::message::types::{
+    use crate::runtime::identity::MessageId;
+    use rustx_session::Session;
+    use rustx_transcript::message::types::{
         InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
     };
-    use crate::runtime::identity::MessageId;
     bounded(async {
         let f = Fixture::with_session_count(None, 1).await;
         let controller = f.manager.session_controller();
@@ -67,7 +68,7 @@ async fn committed_names_survive_turn_and_fork_after_catalog_reopen() {
         let current = controller.upload(&source.id, None, vec![upload("current.txt")]).await.unwrap().remove(0);
         let boundary = MessageId::new("boundary");
         let access = controller.acquire_session(&source.id, None).await.unwrap();
-        let store = SqliteConversationStore::open(source.active_conversation_id.clone(), &access.database_path).unwrap();
+        let store = Session::open(source.active_conversation_id.clone(), &access.database_path).unwrap();
         for id in [MessageId::new("older"), boundary.clone()] {
             store.append_canonical(&MessageBlock::User(UserMessageBlock {
                 id, source: UserSource::Human, kind: InboundKind::Message, timestamp: None,
@@ -83,7 +84,7 @@ async fn committed_names_survive_turn_and_fork_after_catalog_reopen() {
             reopened.retain_lifecycle(catalog.controller().unwrap());
             *catalog = reopened;
         }
-        let fork = controller.fork_session(&source.id, None, revision, &boundary).await.unwrap();
+        let fork = controller.fork_session(uuid::Uuid::new_v4(), &source.id, None, revision, &boundary).await.unwrap();
         let registry = controller.catalog.lock().await.upload_registry(&fork.session.id).unwrap();
         assert_eq!(registry.allocations.len(), 2);
         let editor = fork.editor_content.unwrap();
@@ -92,7 +93,7 @@ async fn committed_names_survive_turn_and_fork_after_catalog_reopen() {
         let connection = AppServerConnection::new(f.host.clone());
         initialize(&connection).await;
         let target = attach_session(&connection, source).await;
-        call(&connection, 1002, Method::TurnStart { input_id: uuid::Uuid::new_v4().to_string(), target, content: vec![UserInputBlock::Text(crate::message::content::TextBlock { text: "next turn".into() })] }).await;
+        call(&connection, 1002, Method::TurnStart { input_id: uuid::Uuid::new_v4().to_string(), target: target.input_target(), content: vec![UserInputBlock::Text(rustx_transcript::message::content::TextBlock { text: "next turn".into() })] }).await;
         f.gates[0].wait_entered().await;
         let request: serde_json::Value = serde_json::from_str(&f.provider.request_bodies()[0]).unwrap();
         let rendered = request["messages"].as_array().unwrap().iter().find_map(|message| message["content"][0]["text"].as_str().filter(|text| text.contains("<user_uploaded_files>"))).unwrap();
@@ -113,7 +114,7 @@ async fn lost_upload_waiter_does_not_cancel_or_replay_the_owned_commit() {
         initialize(&connection).await;
         let target = attach(&connection, &f, 0).await;
         let controller = f.manager.session_controller();
-        let gate = std::sync::Arc::new(crate::runtime::conversation_runtime::Gate::default());
+        let gate = std::sync::Arc::new(crate::runtime::driver::Gate::default());
         let release = gate.arm_scoped();
         *controller.upload_commit_gate.lock().unwrap() = Some(gate.clone());
         let caller = connection.clone();
@@ -201,9 +202,9 @@ async fn lost_upload_waiter_does_not_cancel_or_replay_the_owned_commit() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn restored_destination_receipts_admit_a_turn_after_source_deletion() {
     bounded(async {
-        use crate::durable::SqliteConversationStore;
         use crate::local_runtime::session::uploads::UploadFile;
-        use crate::message::types::{
+        use rustx_session::Session;
+        use rustx_transcript::message::types::{
             InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
         };
         let f = Fixture::with_session_count(None, 1).await;
@@ -228,11 +229,8 @@ async fn restored_destination_receipts_admit_a_turn_after_source_deletion() {
             .unwrap();
         let body = "request-A\n preserve body  \n";
         let access = controller.acquire_session(&source.id, None).await.unwrap();
-        let store = SqliteConversationStore::open(
-            source.active_conversation_id.clone(),
-            &access.database_path,
-        )
-        .unwrap();
+        let store =
+            Session::open(source.active_conversation_id.clone(), &access.database_path).unwrap();
         store
             .append_canonical(&MessageBlock::User(UserMessageBlock {
                 id: crate::runtime::identity::MessageId::new("boundary"),
@@ -241,7 +239,7 @@ async fn restored_destination_receipts_admit_a_turn_after_source_deletion() {
                 timestamp: None,
                 content: vec![
                     UserContentBlock::UploadedFile(files[0].file.clone()),
-                    UserContentBlock::Text(crate::message::content::TextBlock {
+                    UserContentBlock::Text(rustx_transcript::message::content::TextBlock {
                         text: body.into(),
                     }),
                     UserContentBlock::UploadedFile(files[1].file.clone()),
@@ -261,6 +259,8 @@ async fn restored_destination_receipts_admit_a_turn_after_source_deletion() {
             &connection,
             1100,
             Method::SessionFork {
+                numbered_title: false,
+                correlation: uuid::Uuid::new_v4().to_string(),
                 side: crate::local_runtime::session::LineageSide::Before,
                 session_id: source.id.clone(),
                 node_id: None,
@@ -274,22 +274,24 @@ async fn restored_destination_receipts_admit_a_turn_after_source_deletion() {
         else {
             panic!("fork with editor receipts");
         };
-        let editor = read_editor(&connection, editor).await;
-        let crate::local_runtime::session::deletion::SessionDeleteResult::Preview { preview } =
-            controller.delete_preview(&source.id).await
+        let SessionDeleteResult::Preview { preview } = controller.delete_preview(&source.id).await
         else {
             panic!("preview");
         };
-        controller
-            .delete_session(&source.id, &preview.target_revision)
-            .await
-            .unwrap();
+        assert!(matches!(
+            controller
+                .delete_session(&source.id, &preview.target_revision)
+                .await
+                .unwrap(),
+            SessionDeleteResult::Deleted { .. }
+        ));
+        let editor = read_editor(&connection, editor).await;
         let target = attach_session(&connection, &destination).await;
         rejected(
             &connection,
             Method::TurnStart {
                 input_id: uuid::Uuid::new_v4().to_string(),
-                target: target.clone(),
+                target: target.input_target(),
                 content: vec![UserInputBlock::Upload(files[0].receipt.clone())],
             },
         )
@@ -310,7 +312,7 @@ async fn restored_destination_receipts_admit_a_turn_after_source_deletion() {
             1101,
             Method::TurnStart {
                 input_id: uuid::Uuid::new_v4().to_string(),
-                target,
+                target: target.input_target(),
                 content: editor,
             },
         )
@@ -682,7 +684,7 @@ async fn wire_upload_rejects_a_receipt_oversized_batch_before_any_allocation() {
         use crate::local_runtime::session::uploads::{
             UploadMetadata, UploadOutcome, UploadReceipt, UploadedFile,
         };
-        use crate::message::content::UploadedFileRef;
+        use rustx_transcript::message::content::UploadedFileRef;
         let f = Fixture::new().await;
         let connection = AppServerConnection::new(f.host.clone());
         initialize(&connection).await;
@@ -787,7 +789,7 @@ async fn binary_ready_commit_precedes_lost_reply_and_exact_read_repair() {
         let connection = AppServerConnection::new(f.host.clone());
         initialize(&connection).await;
         let target = attach(&connection, &f, 0).await;
-        let gate = std::sync::Arc::new(crate::runtime::conversation_runtime::Gate::default());
+        let gate = std::sync::Arc::new(crate::runtime::driver::Gate::default());
         let release = gate.arm_scoped();
         *f.host.uploads().reply_gate.lock().unwrap() = Some(gate.clone());
         let caller = connection.clone();
@@ -946,7 +948,7 @@ async fn stdio_active_upload_is_owned_until_native_settlement_during_drain() {
         initialize(&connection).await;
         let target = attach(&connection, &f, 0).await;
         let controller = f.manager.session_controller();
-        let gate = std::sync::Arc::new(crate::runtime::conversation_runtime::Gate::default());
+        let gate = std::sync::Arc::new(crate::runtime::driver::Gate::default());
         let release = gate.arm_scoped();
         *controller.upload_commit_gate.lock().unwrap() = Some(gate.clone());
         let caller = connection.clone();
@@ -1080,13 +1082,13 @@ async fn native_user_input_receipts_allow_large_collections_and_preserve_authori
                                 expected_turn_id: crate::runtime::identity::AttemptId::new(
                                     "obsolete-turn",
                                 ),
-                                target: target.clone(),
+                                target: target.input_target(),
                                 content,
                             }
                         } else {
                             Method::TurnStart {
                                 input_id: uuid::Uuid::new_v4().to_string(),
-                                target: target.clone(),
+                                target: target.input_target(),
                                 content,
                             }
                         },
@@ -1100,7 +1102,7 @@ async fn native_user_input_receipts_allow_large_collections_and_preserve_authori
                     .durable_store()
                     .load_canonical()
                     .unwrap(),
-                [] as [crate::message::types::MessageBlock; 0]
+                [] as [rustx_transcript::message::types::MessageBlock; 0]
             );
             let MethodResult::Checkpoint {
                 checkpoint: checkpoint_19,
@@ -1119,7 +1121,7 @@ async fn native_user_input_receipts_allow_large_collections_and_preserve_authori
             let snapshot = Box::new(checkpoint_19.snapshot);
             assert_eq!(
                 snapshot.inbound.pending,
-                [] as [crate::runtime_client::snapshot::InboundItemView; 0]
+                [] as [crate::session_view::snapshot::InboundItemView; 0]
             );
             assert_eq!(f.provider.request_bodies(), [] as [std::string::String; 0]);
             assert_eq!(
@@ -1141,15 +1143,17 @@ async fn native_user_input_receipts_allow_large_collections_and_preserve_authori
                 .cloned()
                 .map(UserInputBlock::Upload)
                 .collect();
-            content.push(UserInputBlock::Text(crate::message::content::TextBlock {
-                text: "request-A".into(),
-            }));
+            content.push(UserInputBlock::Text(
+                rustx_transcript::message::content::TextBlock {
+                    text: "request-A".into(),
+                },
+            ));
             call(
                 &connection,
                 9910,
                 Method::TurnStart {
                     input_id: uuid::Uuid::new_v4().to_string(),
-                    target,
+                    target: target.input_target(),
                     content,
                 },
             )
@@ -1190,7 +1194,7 @@ async fn upload_drain_waits_for_revoked_loopback_supervisor_physical_exit() {
         let connection = AppServerConnection::new(f.host.clone());
         initialize(&connection).await;
         let target = attach(&connection, &f, 0).await;
-        let gate = std::sync::Arc::new(crate::runtime::conversation_runtime::Gate::default());
+        let gate = std::sync::Arc::new(crate::runtime::driver::Gate::default());
         let release = gate.arm_scoped();
         *f.host.uploads().actor_gate.lock().unwrap() = Some(gate.clone());
         let MethodResult::UploadPrepared { transfer } = call(

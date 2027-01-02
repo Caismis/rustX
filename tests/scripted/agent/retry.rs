@@ -5,34 +5,40 @@ use support::user;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use rustx::agent::{AgentCancellation, AgentExecution, AgentExecutionRequest};
-use rustx::context::{
-    AgentStatusClock, AgentStatusConfig, AgentStatusEngine, AgentStatusModuleId,
-    AgentStatusTestSeam, CompactionBudgets, ContextAssembly, ContextConfig, ContextEngine,
-    ContextProposal, ContextRuntime, UserMessageProposal,
-};
-use rustx::conversation::ConversationState;
-use rustx::events::types::{AttemptFailure, AttemptOutcome, RuntimeEvent};
-use rustx::message::content::TextBlock;
-use rustx::message::types::{
-    ContentBlockIndex, InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
-};
-use rustx::model::error::{
-    ContextOverflowReport, ModelError, ModelErrorKind, ModelRetryDisposition,
-};
-use rustx::model::event::ModelEvent;
-use rustx::model::finish::ModelFinishReason;
-use rustx::model::types::ModelUsage;
 use rustx::runtime::identity::{
     AgentId, AttemptId, ContextContributorIdentity, ConversationId, MessageId,
     NativeContextContributor, RequestId,
 };
 use rustx::runtime::inbound::{FreshInboundTurn, InitialTurnTrigger};
-use rustx::runtime::types::CancellationReason;
-use rustx::runtime::{ManualMonotonicClock, MonotonicClock};
 use rustx::tools::executor::ToolRegistry;
+use rustx_events::types::{AttemptFailure, AttemptOutcome, RuntimeEvent};
+use rustx_model::error::{
+    ContextOverflowReport, ModelError, ModelErrorKind, ModelRetryDisposition,
+};
+use rustx_model::event::ModelEvent;
+use rustx_model::types::ModelUsage;
+use rustx_session::working_set::WorkingSet;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
+    ContentBlockIndex, InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
+};
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::runtime::monotonic::{ManualMonotonicClock, MonotonicClock};
+use rustx_transcript::runtime::types::CancellationReason;
 use support::context::{FakeContextSummarizer, FakeSummaryStep, ScriptedEstimator};
 use support::fake::{FakeModel, FakeStep, FakeTool, ScriptedCall, fake_model, tool_call_events};
+use {
+    rustx::agent::{AgentExecution, AgentExecutionRequest},
+    rustx_host::cancellation::AgentCancellation,
+};
+use {
+    rustx::context::{
+        AgentStatusClock, AgentStatusConfig, AgentStatusEngine, AgentStatusTestSeam,
+        ContextAssembly, ContextEngine, ContextProposal, ContextRuntime, UserMessageProposal,
+    },
+    rustx_model::context::engine::{CompactionBudgets, ContextConfig},
+    rustx_transcript::message::types::AgentStatusModuleId,
+};
 
 const CONVERSATION: &str = "conv_32894992-27db-75ad-8b32-a722ec7f6e76";
 
@@ -66,7 +72,7 @@ fn request(
         agent_id: AgentId::new("agent-134"),
         conversation_id: conversation(),
         attempt_id: AttemptId::new(attempt),
-        conversation: ConversationState::from_messages(initial_messages)
+        conversation: WorkingSet::from_messages(initial_messages)
             .expect("valid fixture conversation"),
         initial_turn_trigger: trigger,
         model: support::attempt_model_with_window(model.clone(), "fake-model", 10_000_000, 512),
@@ -281,7 +287,7 @@ impl AgentStatusClock for FixedStatusClock {
 
 #[tokio::test]
 async fn transient_retry_uses_shared_identity_and_frozen_request() {
-    crate::model::adapter::validation::take_preparation_work();
+    let _ = rustx_host::adapter::validation::take_preparation_work();
     let model = fake_model(vec![
         vec![
             FakeStep::Emit(ModelEvent::Started),
@@ -313,7 +319,7 @@ async fn transient_retry_uses_shared_identity_and_frozen_request() {
     .await;
     let audit = finish_execution(execution, &tool_runtime, &publication).await;
     assert_eq!(
-        crate::model::adapter::validation::take_preparation_work(),
+        rustx_host::adapter::validation::take_preparation_work(),
         (1, 1)
     );
 
@@ -342,7 +348,7 @@ async fn transient_retry_uses_shared_identity_and_frozen_request() {
         audit.snapshot_history()[1].provisional_message_id
     );
     for snapshot in audit.snapshot_history() {
-        let expected_owner = rustx::model::ModelRequestOwner::Agent {
+        let expected_owner = rustx_model::snapshot::ModelRequestOwner::Agent {
             identity: snapshot.identity.clone(),
         };
         let start_owner = audit.event_history.iter().find_map(|event| match event {
@@ -424,7 +430,7 @@ async fn transient_backoff_is_deterministic_and_bounded_by_manual_clock() {
     .await;
     let mut execution = execution;
     execution.install_publication_policy(
-        rustx::publication::CoalescePolicy::default(),
+        rustx_host::coalescer::CoalescePolicy::default(),
         clock.clone() as Arc<dyn MonotonicClock>,
     );
     execution.install_retry_backoff_pause(pause);
@@ -488,7 +494,7 @@ async fn retry_after_hint_overrides_default_and_is_capped() {
     )
     .await;
     execution.install_publication_policy(
-        rustx::publication::CoalescePolicy::default(),
+        rustx_host::coalescer::CoalescePolicy::default(),
         clock.clone() as Arc<dyn MonotonicClock>,
     );
     execution.install_retry_backoff_pause(pause);
@@ -548,7 +554,7 @@ async fn transient_retry_budget_exhaustion_is_terminal() {
     assert_eq!(retry_schedules(&audit.event_history).len(), 3);
     let store = tool_runtime.durable_store();
     let cut = store.observation_read_cut().unwrap();
-    let page = store.transcript_header_page(&cut, None, 32).unwrap();
+    let (page, ()) = store.transcript_view(&cut, None, 32, |_| ()).unwrap();
     let recovery = page.model_recovery.expect("retry evidence");
     assert_eq!(recovery.drafts.len(), 4);
     assert!(
@@ -636,6 +642,14 @@ async fn transient_and_overflow_recovery_share_ordinal_and_budgets() {
             .map(|snapshot| snapshot.identity.retry_number)
             .collect::<Vec<_>>(),
         vec![0, 1, 2, 3, 4]
+    );
+    assert_eq!(
+        audit
+            .snapshot_history()
+            .iter()
+            .map(|s| (s.transient_retries, s.overflow_retries))
+            .collect::<Vec<_>>(),
+        [(0, 0), (1, 0), (1, 1), (2, 1), (3, 1)]
     );
     let schedules = retry_schedules(&audit.event_history);
     assert_eq!(schedules.len(), 4);
@@ -737,7 +751,7 @@ async fn transient_retry_does_not_reset_overflow_budget() {
     assert!(
         metadata
             .time_reasons()
-            .contains(&rustx_types::context::status::TimeReminderReason::AfterCompaction)
+            .contains(&rustx_transcript::context::status::TimeReminderReason::AfterCompaction)
     );
     assert_eq!(snapshots[1].contributions, snapshots[2].contributions);
     assert!(
@@ -837,7 +851,7 @@ async fn inbound_during_backoff_is_not_inserted_into_frozen_retry() {
     .await;
     let mut execution = execution;
     execution.install_publication_policy(
-        rustx::publication::CoalescePolicy::default(),
+        rustx_host::coalescer::CoalescePolicy::default(),
         clock.clone() as Arc<dyn MonotonicClock>,
     );
     execution.install_retry_backoff_pause(pause);
@@ -852,7 +866,7 @@ async fn inbound_during_backoff_is_not_inserted_into_frozen_retry() {
             .enqueue(support::fake::inbound_message(
                 "late-inbound",
                 "arrived during backoff",
-                rustx::message::types::UserSource::Human,
+                rustx_transcript::message::types::UserSource::Human,
             ))
             .expect("late inbound is accepted into the mailbox");
         release.send(()).expect("release retry deadline");
@@ -864,10 +878,10 @@ async fn inbound_during_backoff_is_not_inserted_into_frozen_retry() {
     let requests = model.requests();
     assert_eq!(requests.len(), 3);
     assert!(!requests[1].messages.iter().any(|message| {
-        matches!(message, rustx::model::ModelInputMessage::Canonical(MessageBlock::User(message)) if message.id == MessageId::new("late-inbound"))
+        matches!(message, rustx_model::input::ModelInputMessage::Canonical(MessageBlock::User(message)) if message.id == MessageId::new("late-inbound"))
     }));
     assert!(requests[2].messages.iter().any(|message| {
-        matches!(message, rustx::model::ModelInputMessage::Canonical(MessageBlock::User(message)) if message.id == MessageId::new("late-inbound"))
+        matches!(message, rustx_model::input::ModelInputMessage::Canonical(MessageBlock::User(message)) if message.id == MessageId::new("late-inbound"))
     }));
     assert_eq!(
         audit
@@ -921,7 +935,7 @@ async fn proactive_compaction_refreshes_time_once_before_transient_retry() {
     assert_eq!(metadata[0].compaction_generation(), 1);
     assert_eq!(
         metadata[0].time_reasons(),
-        &[rustx_types::context::status::TimeReminderReason::AfterCompaction]
+        &[rustx_transcript::context::status::TimeReminderReason::AfterCompaction]
     );
     let snapshots = audit.snapshot_history();
     assert_eq!(snapshots[0].contributions, snapshots[1].contributions);
@@ -1191,7 +1205,7 @@ async fn cancellation_during_retry_backoff_prevents_next_start() {
     .await;
     let mut execution = execution;
     execution.install_publication_policy(
-        rustx::publication::CoalescePolicy::default(),
+        rustx_host::coalescer::CoalescePolicy::default(),
         clock as Arc<dyn MonotonicClock>,
     );
     execution.install_retry_backoff_pause(pause);
@@ -1393,9 +1407,10 @@ async fn failed_request_usage_is_latest_known_snapshot_and_not_duplicated() {
 
 #[tokio::test]
 async fn transient_retry_preserves_frozen_provider_continuation() {
-    let continuation = rustx::runtime::continuation::OpenAiResponsesContinuation::Stored {
-        previous_response_id: "response-134".to_owned(),
-    };
+    let continuation =
+        rustx_transcript::runtime::continuation::OpenAiResponsesContinuation::Stored {
+            previous_response_id: "response-134".to_owned(),
+        };
     let call = ScriptedCall {
         id: "continuation-call",
         tool_id: "tool-alpha",
@@ -1406,7 +1421,7 @@ async fn transient_retry_preserves_frozen_provider_continuation() {
         .chain(std::iter::once(FakeStep::Emit(
             ModelEvent::ContinuationState {
                 block_index: ContentBlockIndex::new(0),
-                state: rustx::runtime::continuation::ProviderContinuationState::OpenAiResponses(
+                state: rustx_transcript::runtime::continuation::ProviderContinuationState::OpenAiResponses(
                     continuation.clone(),
                 ),
             },
@@ -1445,7 +1460,7 @@ async fn transient_retry_preserves_frozen_provider_continuation() {
     input.model = support::model::fixture_session_model(
         &[support::model::FixtureModel::text(
             "fixture/fake-model",
-            rustx::model::ModelProtocol::OpenAiResponses,
+            rustx_declarations::model::protocol::ModelProtocol::OpenAiResponses,
         )
         .with_context_window(10_000_000)
         .with_max_output_tokens(512)],
@@ -1469,7 +1484,7 @@ async fn transient_retry_preserves_frozen_provider_continuation() {
     assert_eq!(
         requests[1].continuation,
         Some(
-            rustx::runtime::continuation::ProviderContinuationState::OpenAiResponses(
+            rustx_transcript::runtime::continuation::ProviderContinuationState::OpenAiResponses(
                 continuation.clone(),
             ),
         )
@@ -1491,7 +1506,7 @@ fn retry_schedule_wire_shape_has_failed_request_and_no_next_request_id() {
         failed_request_id: RequestId::new("request-r0"),
         retry_number: 1,
         retry_delay_ms: Some(2_000),
-        recovery: rustx::events::types::ModelRetryRecovery::TransientBackoff,
+        recovery: rustx_events::types::ModelRetryRecovery::TransientBackoff,
         retry_index: 1,
         retry_max: 3,
     };
@@ -1504,15 +1519,14 @@ fn retry_schedule_wire_shape_has_failed_request_and_no_next_request_id() {
 
 #[tokio::test]
 async fn corrective_overflow_transient_retry_retains_latest_input_and_context() {
-    use rustx::durable::RequestStore;
-    use rustx::tools::todo::{TodoStatus, TodoTask};
+    use rustx_transcript::tools::todo::{TodoStatus, TodoTask};
 
     let model = fake_model(vec![
         vec![
             FakeStep::Emit(ModelEvent::Started),
             FakeStep::Emit(ModelEvent::Failed {
                 error: ModelError::malformed_tool_proposal(
-                    rustx::model::MalformedToolProposalSource::StreamAssembly,
+                    rustx_model::error::MalformedToolProposalSource::StreamAssembly,
                     "missing usable call id",
                 ),
             }),
@@ -1618,16 +1632,19 @@ async fn corrective_overflow_transient_retry_retains_latest_input_and_context() 
     assert!(
         metadata
             .time_reasons()
-            .contains(&rustx_types::context::status::TimeReminderReason::AfterCompaction)
+            .contains(&rustx_transcript::context::status::TimeReminderReason::AfterCompaction)
     );
     assert_eq!(snapshots[2].contributions, snapshots[3].contributions);
     assert_eq!(
         metadata.todo_reason(),
-        Some(rustx_types::context::status::TodoReminderReason::Restore)
+        Some(rustx_transcript::context::status::TodoReminderReason::Restore)
     );
     let head = fixture
         .store
-        .latest_contribution_emission(&status.producer, rustx::context::TODO_STATUS_EMISSION_KEY)
+        .latest_contribution_emission(
+            &status.producer,
+            rustx_transcript::context::status::TODO_STATUS_EMISSION_KEY,
+        )
         .unwrap()
         .unwrap();
     assert_eq!(&head.canonical_message_id, status_id);
@@ -1645,18 +1662,24 @@ async fn corrective_overflow_transient_retry_retains_latest_input_and_context() 
                 .clone()
         })
         .collect::<Vec<_>>();
-    let replay = fixture
-        .store
-        .commit_model_turn_start(&context, &snapshots[2], chrono::Utc::now())
-        .unwrap();
-    assert_eq!(
-        replay.disposition,
-        rustx::durable::ModelTurnStartCommitDisposition::IdempotentReplay
+    let through = fixture.store.presentation_frontier().unwrap();
+    assert!(
+        fixture
+            .store
+            .commit_model_turn_start(&context, &snapshots[2], chrono::Utc::now())
+            .is_err()
     );
-    assert_eq!(replay.contribution_emissions.len(), 1);
-    assert_eq!(
-        replay.contribution_emissions[0].sequence,
-        head.event_sequence
+    assert_eq!(fixture.store.presentation_frontier().unwrap(), through);
+    let emission = fixture
+        .store
+        .read_events(Some(head.event_sequence - 1), 1)
+        .unwrap()
+        .events
+        .pop()
+        .unwrap();
+    assert_eq!(emission.sequence, head.event_sequence);
+    assert!(
+        matches!(emission.event, RuntimeEvent::ContextContributionEmitted { message_id, request_id, .. } if &message_id==status_id && request_id==head.request_id)
     );
     let emitted = audit.event_history.iter().filter(|event| matches!(event,
         RuntimeEvent::ContextContributionEmitted { message_id, .. } if message_id == status_id

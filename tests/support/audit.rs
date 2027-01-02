@@ -10,22 +10,22 @@
 //!   in-memory execution result);
 //! - exact recorded traces ([`assert_trace`]).
 
-use rustx::events::types::{AttemptOutcome, RuntimeEvent};
-use rustx::message::types::{
+use rustx_events::types::{AttemptOutcome, RuntimeEvent};
+use rustx_transcript::message::types::{
     ContextKind, InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
 };
 
 use crate::scripted_suites::common::DurableExecutionAudit;
 
-use rustx::message::types::AssistantContentBlock;
-use rustx::model::ModelInputMessage;
+use rustx_model::input::ModelInputMessage;
+use rustx_transcript::message::types::AssistantContentBlock;
 
 pub(crate) fn assert_primary_input_trace(
-    store: &dyn rustx::durable::ConversationStore,
+    store: &rustx_session::Session,
     adoptions: &[bool],
 ) -> Vec<rustx::observation::trace::TraceRequestInputRelation> {
     use rustx::observation::trace::{TraceKind, TraceRequestPredecessor};
-    use rustx::runtime_client::trace::TraceProjection;
+    use rustx::session_view::trace::TraceProjection;
 
     let snapshots = store.read_request_snapshots(None, 32).unwrap().snapshots;
     assert_eq!(snapshots.len(), adoptions.len(), "committed primary starts");
@@ -122,7 +122,7 @@ pub(crate) fn reconstructed_request_text(model: &super::fake::FakeModel) -> Stri
         .collect()
 }
 
-pub(crate) fn runtime_feedback(request: &rustx::model::types::ModelRequest) -> Option<String> {
+pub(crate) fn runtime_feedback(request: &rustx_model::types::ModelRequest) -> Option<String> {
     let feedback = request
         .messages
         .iter()
@@ -131,7 +131,7 @@ pub(crate) fn runtime_feedback(request: &rustx::model::types::ModelRequest) -> O
             matches!(
                 message,
                 ModelInputMessage::RequestOnly(
-                    rustx::model::RequestOnlyModelContext::RuntimeFeedback { .. }
+                    rustx_model::input::RequestOnlyModelContext::RuntimeFeedback { .. }
                 )
             )
             .then_some(index)
@@ -141,9 +141,9 @@ pub(crate) fn runtime_feedback(request: &rustx::model::types::ModelRequest) -> O
         request.messages.len(),
         "runtime feedback is the request-only tail"
     );
-    let ModelInputMessage::RequestOnly(rustx::model::RequestOnlyModelContext::RuntimeFeedback {
-        text,
-    }) = &request.messages[feedback]
+    let ModelInputMessage::RequestOnly(
+        rustx_model::input::RequestOnlyModelContext::RuntimeFeedback { text },
+    ) = &request.messages[feedback]
     else {
         unreachable!("located above");
     };

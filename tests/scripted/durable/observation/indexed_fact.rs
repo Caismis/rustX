@@ -1,37 +1,34 @@
-use crate::durable::sqlite::schema::presentation_statements;
+use rustx_session::sqlite::schema::presentation_statements;
 
-use crate::durable::model::snapshot::RequestSnapshot;
-use crate::durable::sqlite::canonical::transcript::*;
-use crate::durable::sqlite::canonical::*;
-use crate::durable::sqlite::test_support::deny_selected_original_columns;
-use crate::durable::sqlite::test_support::*;
-use crate::durable::sqlite::*;
-use crate::durable::{
-    CanonicalStore, JournalStore, ObservationStore, ProjectionStore, RequestStore,
-};
-use crate::durable::{
-    ConversationStore, ConversationStoreError, LineageSeed, TranscriptCursor, TranscriptItem,
-};
+use rustx_session::model::snapshot::RequestSnapshot;
+use rustx_session::sqlite::canonical::transcript::*;
+use rustx_session::sqlite::canonical::*;
+use rustx_session::sqlite::test_support::deny_selected_original_columns;
+use rustx_session::sqlite::test_support::*;
+use rustx_session::sqlite::*;
+
 use chrono::Utc;
 use rusqlite::{Connection, params};
-use rustx_conversation::{SurfaceOp, SurfaceRevision};
-use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
-use rustx_types::message::content::TextBlock;
-use rustx_types::message::types::ToolMessageBlock;
-use rustx_types::message::types::{AssistantContentBlock, ContentBlockIndex, MessageBlock};
-use rustx_types::model::finish::ModelFinishReason;
-use rustx_types::model::types::ModelRequest;
-use rustx_types::runtime::identity::{
-    AttemptId, ConversationId, EventId, MessageId, ToolCallId, ToolId, TurnId,
-};
-use rustx_types::tools::types::{ToolCall, ToolExecutionResult, ToolExecutionStatus};
+use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
+use rustx_identity::{AttemptId, ConversationId, EventId, MessageId, ToolCallId, ToolId, TurnId};
+use rustx_model::types::ModelRequest;
+use rustx_session::working_set::SurfaceRevision;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::ToolMessageBlock;
+use rustx_transcript::message::types::{AssistantContentBlock, ContentBlockIndex, MessageBlock};
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::tools::types::{ToolCall, ToolExecutionResult, ToolExecutionStatus};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
+use {
+    rustx_session::{LineageSeed, StoreError, TranscriptItem},
+    rustx_transcript::durable::canonical::TranscriptCursor,
+};
 
-use crate::durable::presentation::{FactQuery, FactScope};
 use rusqlite::StatementStatus;
+use rustx_session::presentation::{FactQuery, FactScope};
 
 pub(super) fn query(scope: FactScope, kinds: Vec<&'static str>, through: u64) -> FactQuery {
     FactQuery {
@@ -79,12 +76,9 @@ pub(super) fn execution_cost(connection: &Connection, query: &FactQuery) -> (usi
     (count, steps)
 }
 
-pub(super) fn freeze_indexed_input(
-    store: &SqliteConversationStore,
-    snapshot: &mut RequestSnapshot,
-) {
+pub(super) fn freeze_indexed_input(store: &Session, snapshot: &mut RequestSnapshot) {
     let history = store.projected_history().unwrap();
-    let (messages, selected) = rustx_types::model::selected_input::assemble_selected_model_input(
+    let (messages, selected) = rustx_model::selected_input::assemble_selected_model_input(
         store.conversation_id(),
         &history.messages,
         &history.input_manifest,
@@ -94,11 +88,11 @@ pub(super) fn freeze_indexed_input(
     )
     .unwrap();
     let request = ModelRequest {
-        prompt_fallback_authorization: crate::model::types::PromptFallbackAuthorization::default(),
+        prompt_fallback_authorization: rustx_model::types::PromptFallbackAuthorization::default(),
         response_schema: None,
         response_byte_limit: None,
         continuation_source: None,
-        images: rustx_types::model::images::ResolvedImages::new(),
+        images: rustx_model::images::ResolvedImages::new(),
         invocation: snapshot.invocation.clone(),
         messages,
         tools: snapshot.tool_definitions.clone(),
@@ -106,7 +100,7 @@ pub(super) fn freeze_indexed_input(
         continuation: snapshot.continuation.clone(),
     };
     snapshot.history_cut = history.cut.clone();
-    snapshot.tool_associations = crate::durable::model::occurrence::freeze_associations(
+    snapshot.tool_associations = rustx_session::model::occurrence::freeze_associations(
         &history,
         &snapshot.request_id,
         &request,
@@ -118,17 +112,25 @@ pub(super) fn freeze_indexed_input(
         .unwrap();
 }
 
-pub(super) fn terminal(
-    store: &SqliteConversationStore,
-    retry: u32,
-    measured: bool,
-) -> RuntimeEventEnvelope {
+pub(super) fn terminal(store: &Session, retry: u32, measured: bool) -> RuntimeEventEnvelope {
     let mut snapshot = test_request_snapshot(store.load_head().unwrap().revision, invocation());
     snapshot.identity.turn = TurnId::new(format!("terminal-step-{retry}"));
     snapshot.identity.retry_number = 0;
     snapshot.request_id = snapshot.identity.request_id();
     snapshot.provisional_message_id = snapshot.identity.provisional_message_id();
     freeze_indexed_input(store, &mut snapshot);
+    if retry == 0 {
+        store.open_request_turn(&snapshot).unwrap();
+    } else {
+        let mut turn = envelope(
+            store.conversation_id(),
+            "",
+            Some(snapshot.identity.attempt_id.clone()),
+            RuntimeEvent::TurnStarted,
+        );
+        turn.turn_id = Some(snapshot.identity.turn.clone());
+        store.append_fixture_event(turn).unwrap();
+    }
     store
         .commit_model_turn_start(&[], &snapshot, Utc::now())
         .unwrap();
@@ -137,12 +139,12 @@ pub(super) fn terminal(
         &format!("terminal-{retry}"),
         Some(snapshot.identity.attempt_id.clone()),
         RuntimeEvent::ModelRequestCompleted {
-            owner: crate::durable::model::snapshot::ModelRequestOwner::Agent {
+            owner: rustx_model::snapshot::ModelRequestOwner::Agent {
                 identity: snapshot.identity.clone(),
             },
             request_id: snapshot.request_id,
             finish_reason: ModelFinishReason::Stop,
-            usage: measured.then_some(rustx_types::model::types::ModelUsage {
+            usage: measured.then_some(rustx_model::types::ModelUsage {
                 input_tokens: Some(12),
                 output_tokens: Some(3),
                 total_tokens: Some(15),
@@ -152,16 +154,16 @@ pub(super) fn terminal(
         },
     );
     terminal.turn_id = Some(snapshot.identity.turn);
-    store.append_event(terminal).unwrap()
+    store.append_fixture_event(terminal).unwrap()
 }
-pub(super) fn unrelated_history(store: &SqliteConversationStore, count: u32, after: u32) {
+pub(super) fn unrelated_history(store: &Session, count: u32, after: u32) {
     for index in after..after + count {
         terminal(store, index, false);
     }
     unrelated_assistants(store, count, after);
 }
 
-pub(super) fn unrelated_assistants(store: &SqliteConversationStore, count: u32, after: u32) {
+pub(super) fn unrelated_assistants(store: &Session, count: u32, after: u32) {
     let history = (after..after + count)
         .map(|index| {
             let message_id = MessageId::new(format!("unrelated-{index}"));
@@ -253,19 +255,19 @@ mod scale {
         }
         assert_eq!(execution_cost(&connection, &occupancy(cut)).0, 1);
         assert_eq!(execution_cost(&connection, &message(cut)).0, 1);
-        for predicate in [
-            concat!(
-                "event_kind_key",
-                " = x'0005' AND json_type(event_json, '$.event.usage') = 'object'"
+        for (kind, predicate) in [
+            (
+                "model_request_completed",
+                "json_type(event_json, '$.event.usage') = 'object'",
             ),
-            concat!(
-                "event_kind_key",
-                " = x'0006' AND event_message_id = 'target'"
-            ),
+            ("assistant_message_committed", "event_message_id = 'target'"),
         ] {
-            let mut statement = connection.prepare(&format!("SELECT event_json FROM entries INDEXED BY entries_journal_kind_idx WHERE wire_sequence IS NOT NULL AND {predicate} ORDER BY wire_sequence DESC LIMIT 1")).unwrap();
+            let mut statement = connection.prepare(&format!("SELECT event_json FROM entries INDEXED BY entries_journal_kind_idx WHERE wire_sequence IS NOT NULL AND event_kind_key=?1 AND {predicate} ORDER BY wire_sequence DESC LIMIT 1")).unwrap();
             let rows = statement
-                .query_map([], |row| row.get::<_, String>(0))
+                .query_map(
+                    [rustx_session::sqlite::event_kind_key::parameter(kind)],
+                    |row| row.get::<_, String>(0),
+                )
                 .unwrap()
                 .collect::<Result<Vec<_>, _>>()
                 .unwrap();
@@ -287,7 +289,7 @@ fn indexed_occupancy_propagates_missing_and_corrupt_evidence() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE document_revisions SET content=json_set(content,'$.snapshot',json('{}')) WHERE kind='request'",
+            "UPDATE documents SET content=json_set(content,'$.snapshot',json('{}')) WHERE kind='request'",
             [],
         )
         .unwrap();
@@ -296,7 +298,7 @@ fn indexed_occupancy_propagates_missing_and_corrupt_evidence() {
         .lock()
         .unwrap()
         .execute_batch(
-            "PRAGMA foreign_keys=OFF; DELETE FROM document_revisions WHERE kind='request'; PRAGMA foreign_keys=ON",
+            "PRAGMA foreign_keys=OFF; DELETE FROM documents WHERE kind='request'; PRAGMA foreign_keys=ON",
         )
         .unwrap();
     assert!(crate::context::occupancy::read(&store, event.sequence).is_err());
@@ -335,7 +337,7 @@ fn transcript_attempts_seek_only_selected_identities_at_the_finite_cut() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("history.sqlite");
     let id = ConversationId::generate();
-    let store = SqliteConversationStore::in_memory(id.clone()).unwrap();
+    let store = Session::in_memory(id.clone()).unwrap();
     for (message, attempt) in [
         ("early", "selected-attempt"),
         ("same", "selected-attempt"),
@@ -365,7 +367,7 @@ fn transcript_attempts_seek_only_selected_identities_at_the_finite_cut() {
     let cut = store.presentation_frontier().unwrap();
     assert_eq!(
         store.transcript_attempts(&selected, 0).unwrap(),
-        [] as [rustx_types::runtime::identity::AttemptId; 0]
+        [] as [rustx_identity::AttemptId; 0]
     );
     unrelated_assistants(&store, 8, 1);
     let small = attempt_lookup_cost(&store.lock().unwrap(), "early", 1_000_000);
@@ -388,13 +390,13 @@ fn transcript_attempts_seek_only_selected_identities_at_the_finite_cut() {
     );
     assert_eq!(
         store.transcript_attempts(&[], cut).unwrap(),
-        [] as [rustx_types::runtime::identity::AttemptId; 0]
+        [] as [rustx_identity::AttemptId; 0]
     );
     assert_eq!(
         store
             .transcript_attempts(&[MessageId::new("absent")], cut)
             .unwrap(),
-        [] as [rustx_types::runtime::identity::AttemptId; 0]
+        [] as [rustx_identity::AttemptId; 0]
     );
     store
         .lock()
@@ -402,8 +404,8 @@ fn transcript_attempts_seek_only_selected_identities_at_the_finite_cut() {
         .execute("VACUUM INTO ?1", [path.to_str().unwrap()])
         .unwrap();
     drop(store);
-    drop(SqliteConversationStore::open(id.clone(), &path).unwrap());
-    let store = SqliteConversationStore::open_existing(id.clone(), &path).unwrap();
+    drop(Session::open(id.clone(), &path).unwrap());
+    let store = Session::open_existing(id.clone(), &path).unwrap();
     assert_eq!(store.transcript_attempts(&selected, cut).unwrap(), expected);
     drop(store);
     let connection = Connection::open(&path).unwrap();
@@ -414,11 +416,11 @@ fn transcript_attempts_seek_only_selected_identities_at_the_finite_cut() {
         )
         .unwrap();
     drop(connection);
-    let store = SqliteConversationStore::open_existing(id, &path).unwrap();
+    let store = Session::open_existing(id, &path).unwrap();
     assert!(store.transcript_attempts(&selected, cut).is_err());
 }
 
-pub(super) fn inherited_lookup_cost(store: &SqliteConversationStore) -> (i32, usize) {
+pub(super) fn inherited_lookup_cost(store: &Session) -> (i32, usize) {
     let connection = store.lock().unwrap();
     let plan = connection
         .prepare(&format!("EXPLAIN QUERY PLAN {INHERITED_OCCUPANCY_SQL}"))
@@ -443,17 +445,17 @@ pub(super) fn inherited_lookup_cost(store: &SqliteConversationStore) -> (i32, us
 
 #[test]
 fn inherited_occupancy_is_constant_cost_after_large_atomic_bootstrap_and_cold_reopen() {
-    let small = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+    let small = Session::in_memory(ConversationId::generate()).unwrap();
     small.initialize_lineage(&inherited_seed(8, true)).unwrap();
     let small_cost = inherited_lookup_cost(&small);
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("destination.sqlite");
     let id = ConversationId::generate();
-    let destination = SqliteConversationStore::open(id.clone(), &path).unwrap();
+    let destination = Session::open(id.clone(), &path).unwrap();
     let seed = inherited_seed(2048, true);
-    assert_eq!(seed.surface_history().len(), 2048);
+    assert_eq!(seed.canonical().len(), 2048);
     destination.initialize_lineage(&seed).unwrap();
-    let expected = crate::durable::context_resources::inherit(
+    let expected = rustx_session::context_resources::inherit(
         seed.turns(),
         seed.canonical(),
         seed.projections(),
@@ -468,18 +470,17 @@ fn inherited_occupancy_is_constant_cost_after_large_atomic_bootstrap_and_cold_re
     let selected = destination
         .read_lineage_cut(destination.load_head().unwrap().revision)
         .unwrap();
-    let second_seed = LineageSeed::replayed(selected.canonical, selected.surface_history)
-        .unwrap()
+    let second_seed = LineageSeed::history(selected.canonical)
         .with_turns(selected.turns)
         .unwrap();
     let second_path = directory.path().join("second.sqlite");
     let second_id = ConversationId::generate();
-    let second = SqliteConversationStore::open(second_id.clone(), &second_path).unwrap();
+    let second = Session::open(second_id.clone(), &second_path).unwrap();
     second.initialize_lineage(&second_seed).unwrap();
     drop(second);
     drop(destination);
     std::fs::remove_file(&path).unwrap();
-    let second = SqliteConversationStore::open_existing(second_id, &second_path).unwrap();
+    let second = Session::open_existing(second_id, &second_path).unwrap();
     assert_eq!(second.load_inherited_occupancy().unwrap(), expected);
     assert_eq!(
         crate::context::occupancy::read(&second, 0).unwrap(),
@@ -492,14 +493,14 @@ fn inherited_occupancy_is_constant_cost_after_large_atomic_bootstrap_and_cold_re
 
 #[test]
 fn inherited_occupancy_absence_and_selected_projection_are_authoritative() {
-    use crate::durable::sqlite::test_support::{checkpoint_commit_fixture, checkpoint_fixture};
+    use rustx_session::sqlite::test_support::{checkpoint_commit_fixture, checkpoint_fixture};
     for (compacted, measured, present) in [
         (false, true, true),
         (false, false, false),
         (true, true, false),
         (true, false, false),
     ] {
-        let source = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+        let source = Session::in_memory(ConversationId::generate()).unwrap();
         let seed = inherited_seed(8, measured);
         source.initialize_lineage(&seed).unwrap();
         if compacted {
@@ -511,10 +512,10 @@ fn inherited_occupancy_absence_and_selected_projection_are_authoritative() {
                 ))
                 .unwrap();
         }
-        let destination = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+        let destination = Session::in_memory(ConversationId::generate()).unwrap();
         let inherited = source
             .projection_timeline(
-                rustx_types::context::checkpoint::ProjectionActivationId(0),
+                rustx_model::context::checkpoint::ProjectionActivationId(0),
                 64,
             )
             .unwrap();
@@ -529,21 +530,21 @@ fn inherited_occupancy_absence_and_selected_projection_are_authoritative() {
         for checkpoint in &mut inherited {
             checkpoint.candidate.read_cut.conversation_id = destination.conversation_id().clone();
             checkpoint.candidate.read_cut.journal =
-                rustx_types::context::resources::JournalFrontier(0);
-            checkpoint.candidate.read_cut.transcript = crate::durable::TranscriptCursor::new(0);
-            checkpoint.activation.destination_installation =
-                Some(rustx_types::runtime::identity::LineageInstallationId::new(
-                    "installation:occupancy",
-                ));
+                rustx_model::context::resources::JournalFrontier(0);
+            checkpoint.candidate.read_cut.transcript =
+                rustx_transcript::durable::canonical::TranscriptCursor::new(0);
+            checkpoint.activation.destination_installation = Some(
+                rustx_identity::LineageInstallationId::new("installation:occupancy"),
+            );
             checkpoint.candidate.items.edit_fixture(|items| {
                 for item in items {
                     match &mut item.message {
-                        rustx_types::context::checkpoint::CheckpointMessage::Original(
+                        rustx_model::context::checkpoint::CheckpointMessage::Original(
                             reference,
                         ) => {
                             reference.conversation_id = destination.conversation_id().clone();
                         }
-                        rustx_types::context::checkpoint::CheckpointMessage::Derived(derived) => {
+                        rustx_model::context::checkpoint::CheckpointMessage::Derived(derived) => {
                             for reference in derived.sources.fixture_mut() {
                                 reference.conversation_id = destination.conversation_id().clone();
                             }
@@ -574,7 +575,7 @@ fn inherited_occupancy_absence_and_selected_projection_are_authoritative() {
 
 #[test]
 fn inherited_occupancy_corruption_missing_metadata_and_bootstrap_rollback_fail_closed() {
-    let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+    let store = Session::in_memory(ConversationId::generate()).unwrap();
     assert_eq!(store.load_inherited_occupancy().unwrap(), None);
     let seed = inherited_seed(4, true);
     // SQLite aborts after earlier canonical and Surface writes have staged.
@@ -582,7 +583,7 @@ fn inherited_occupancy_corruption_missing_metadata_and_bootstrap_rollback_fail_c
     assert!(store.initialize_lineage(&seed).is_err());
     assert_eq!(
         store.load_canonical().unwrap(),
-        [] as [rustx_types::message::types::MessageBlock; 0]
+        [] as [rustx_transcript::message::types::MessageBlock; 0]
     );
     assert_eq!(store.load_inherited_occupancy().unwrap(), None);
     assert_eq!(
@@ -590,7 +591,7 @@ fn inherited_occupancy_corruption_missing_metadata_and_bootstrap_rollback_fail_c
             .lock()
             .unwrap()
             .query_row(
-                "SELECT count(*) FROM entries WHERE kind='message'",
+                "SELECT count(*) FROM entries WHERE message_ordinal IS NOT NULL",
                 [],
                 |row| row.get::<_, i64>(0)
             )
@@ -659,18 +660,17 @@ fn inherited_occupancy_rejects_invalid_seed_and_missing_durable_shape() {
         .unwrap()
         .context_window_tokens = 0;
     assert!(
-        LineageSeed::replayed(seed.canonical().to_vec(), seed.surface_history().to_vec())
-            .unwrap()
+        LineageSeed::history(seed.canonical().to_vec())
             .with_turns(turns)
             .is_err()
     );
-    let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+    let store = Session::in_memory(ConversationId::generate()).unwrap();
     store.lock().unwrap().execute_batch("CREATE TRIGGER reject_marker BEFORE UPDATE OF record ON conversations WHEN (NEW.record->>'$.initialized')=1 AND (OLD.record->>'$.initialized')=0 BEGIN SELECT RAISE(ABORT,'scripted marker failure'); END;").unwrap();
     assert!(store.initialize_lineage(&seed).is_err());
     assert_eq!(store.load_inherited_occupancy().unwrap(), None);
     assert_eq!(
         store.load_canonical().unwrap(),
-        [] as [rustx_types::message::types::MessageBlock; 0]
+        [] as [rustx_transcript::message::types::MessageBlock; 0]
     );
     assert_eq!(
         store
@@ -708,32 +708,31 @@ fn bootstrap_reinitialization_rejects_changed_canonical_bytes_with_the_same_read
     message.content = vec![AssistantContentBlock::Text(TextBlock {
         text: "changed immutable input".into(),
     })];
-    let other = LineageSeed::replayed(canonical, seed.surface_history().to_vec())
-        .unwrap()
+    let other = LineageSeed::history(canonical)
         .with_turns(seed.turns().to_vec())
         .unwrap();
     assert_eq!(
-        crate::durable::context_resources::inherit(
+        rustx_session::context_resources::inherit(
             seed.turns(),
             seed.canonical(),
             seed.projections()
         ),
-        crate::durable::context_resources::inherit(
+        rustx_session::context_resources::inherit(
             other.turns(),
             other.canonical(),
             other.projections()
         )
     );
-    let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+    let store = Session::in_memory(ConversationId::generate()).unwrap();
     store.initialize_lineage(&seed).unwrap();
     assert!(matches!(
         store.initialize_lineage(&other),
-        Err(ConversationStoreError::InitialHistoryMismatch)
+        Err(StoreError::InitialHistoryMismatch)
     ));
     store.initialize(seed.canonical()).unwrap();
     assert_eq!(
         store.load_inherited_occupancy().unwrap(),
-        crate::durable::context_resources::inherit(
+        rustx_session::context_resources::inherit(
             seed.turns(),
             seed.canonical(),
             seed.projections()
@@ -744,8 +743,8 @@ fn bootstrap_reinitialization_rejects_changed_canonical_bytes_with_the_same_read
 #[test]
 fn assistant_history_fixture_matches_native_appends_and_rolls_back_invalid_pairs() {
     let id = ConversationId::generate();
-    let ordinary = SqliteConversationStore::in_memory(id.clone()).unwrap();
-    let bulk = SqliteConversationStore::in_memory(id).unwrap();
+    let ordinary = Session::in_memory(id.clone()).unwrap();
+    let bulk = Session::in_memory(id).unwrap();
     let history = (0..4)
         .map(|index| {
             let message_id = MessageId::new(format!("fixture-{index}"));
@@ -821,12 +820,11 @@ fn assistant_history_fixture_matches_native_appends_and_rolls_back_invalid_pairs
 }
 
 pub(super) fn response_seed(count: usize) -> LineageSeed {
-    use crate::durable::response::{
+    use rustx_session::response::{
         CompletedResponseProvenance, CompletedResponseTiming, ResponseOrigin,
     };
     let base = inherited_seed(count, true);
     let mut canonical = base.canonical().to_vec();
-    let mut history = base.surface_history().to_vec();
     let mut turns = base.turns().to_vec();
     let call = ToolCall {
         id: ToolCallId::new("early-call"),
@@ -841,7 +839,7 @@ pub(super) fn response_seed(count: usize) -> LineageSeed {
     first.content = vec![AssistantContentBlock::ToolCall(call.clone())];
     let result = MessageBlock::Tool(ToolMessageBlock {
         id: MessageId::new("early-result"),
-        occurrence: rustx_types::message::types::ToolCallOccurrenceRef::new(
+        occurrence: rustx_transcript::message::types::ToolCallOccurrenceRef::new(
             MessageId::new("inherited-0"),
             ContentBlockIndex::new(0),
         ),
@@ -865,24 +863,10 @@ pub(super) fn response_seed(count: usize) -> LineageSeed {
         1..1,
         [result, assistant_message("early-closing", "final answer")],
     );
-    history.splice(
-        1..1,
-        [
-            SurfaceOp::Append {
-                message_id: MessageId::new("early-result"),
-            },
-            SurfaceOp::Append {
-                message_id: MessageId::new("early-closing"),
-            },
-        ],
-    );
     turns[0]
         .process_message_ids
         .push(MessageId::new("early-closing"));
-    let seed = LineageSeed::replayed(canonical, history)
-        .unwrap()
-        .with_turns(turns)
-        .unwrap();
+    let seed = LineageSeed::history(canonical).with_turns(turns).unwrap();
     let responses = seed
         .turns()
         .iter()
@@ -898,7 +882,7 @@ pub(super) fn response_seed(count: usize) -> LineageSeed {
                 },
                 completed_at: chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
                 retry_message_id: None,
-                usage: Some(rustx_types::model::types::ModelUsage {
+                usage: Some(rustx_model::types::ModelUsage {
                     input_tokens: Some(12),
                     output_tokens: Some(3),
                     total_tokens: Some(15),
@@ -915,14 +899,11 @@ pub(super) fn response_seed(count: usize) -> LineageSeed {
     seed.with_completed_responses(responses).unwrap()
 }
 
-pub(super) fn measured_vm<T>(
-    store: &SqliteConversationStore,
-    read: impl FnOnce() -> T,
-) -> (T, usize) {
+pub(super) fn measured_vm<T>(store: &Session, read: impl FnOnce() -> T) -> (T, usize) {
     let count = Arc::new(AtomicUsize::new(0));
     let progress = count.clone();
     store
-        .conn
+        .connection_owner()
         .lock()
         .unwrap()
         .progress_handler(
@@ -935,7 +916,7 @@ pub(super) fn measured_vm<T>(
         .unwrap();
     let result = read();
     store
-        .conn
+        .connection_owner()
         .lock()
         .unwrap()
         .progress_handler(0, None::<fn() -> bool>)
@@ -944,34 +925,34 @@ pub(super) fn measured_vm<T>(
 }
 
 pub(super) fn decorate_original_window(
-    store: &SqliteConversationStore,
-    window: crate::durable::reading::DurableConversationWindow,
-) -> crate::durable::observation::transcript::RuntimeClientTranscriptPage {
+    store: &Session,
+    window: rustx_session::reading::DurableConversationWindow,
+) -> rustx_session::observation::transcript::ViewTranscriptPage {
     let inherited_through = window.page.inherited_through;
     let read = window.cut;
     let through = read.journal;
     let mut page =
-        crate::durable::observation::transcript::transcript_page_view(window.page).unwrap();
-    page.source_cut = Some(crate::durable::observation::ObservationReadCut {
+        rustx_session::observation::transcript::transcript_page_view(window.page).unwrap();
+    page.source_cut = Some(rustx_session::observation::ObservationReadCut {
         ledger_through: read.ledger_through,
         transcript_total: read.transcript_total,
         surface_revision: read.surface_revision,
         inherited_through,
         read,
     });
-    crate::durable::response_completed::decorate_window(store, &mut page, through).unwrap();
+    rustx_session::response_completed::decorate_window(store, &mut page, through).unwrap();
     page
 }
 
 #[test]
 #[allow(clippy::too_many_lines)]
 fn inherited_provenance_identity_queries_and_real_window_cost_are_constant() {
-    use crate::durable::reading::ConversationWindowAt;
+    use rustx_session::reading::ConversationWindowAt;
     let mut costs = Vec::new();
     let mut expected = None;
     for count in [8, 128, 2048] {
         let seed = response_seed(count);
-        let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+        let store = Session::in_memory(ConversationId::generate()).unwrap();
         store.initialize_lineage(&seed).unwrap();
         let wanted = [
             MessageId::new("inherited-0"),
@@ -998,13 +979,13 @@ fn inherited_provenance_identity_queries_and_real_window_cost_are_constant() {
         );
         assert_eq!(
             store.inherited_turns_for(&[]).unwrap(),
-            [] as [crate::durable::reading::TurnReadingProvenance; 0]
+            [] as [rustx_session::reading::TurnReadingProvenance; 0]
         );
         assert_eq!(
             store
                 .inherited_responses_for(&[MessageId::new("summary-0")])
                 .unwrap(),
-            [] as [crate::durable::response::CompletedResponseProvenance; 0]
+            [] as [rustx_session::response::CompletedResponseProvenance; 0]
         );
 
         for sql in [provenance::TURN_LOOKUP, provenance::RESPONSE_LOOKUP] {
@@ -1024,11 +1005,10 @@ fn inherited_provenance_identity_queries_and_real_window_cost_are_constant() {
                 "{plan}"
             );
             assert!(
-                plan.contains("SEARCH d USING")
-                    && plan.lines().any(|line| {
-                        line.contains("SEARCH p USING")
-                            && line.contains("(document_id=? AND seq=?)")
-                    }),
+                plan.lines().any(|line| {
+                    line.contains("SEARCH p USING")
+                        && line.contains("(scope=? AND kind=? AND key=? AND seq=?)")
+                }),
                 "{plan}"
             );
             assert!(
@@ -1068,7 +1048,7 @@ fn inherited_provenance_identity_queries_and_real_window_cost_are_constant() {
         }
         assert_eq!(
             store.transcript_attempts(&wanted, 0).unwrap(),
-            [] as [rustx_types::runtime::identity::AttemptId; 0]
+            [] as [rustx_identity::AttemptId; 0]
         );
         assert_eq!(store.presentation_frontier().unwrap(), 0);
         println!(
@@ -1089,20 +1069,16 @@ fn inherited_provenance_identity_queries_and_real_window_cost_are_constant() {
 fn inherited_provenance_bootstrap_failures_roll_back_every_native_authority() {
     let seed = response_seed(8);
     for (table, mutation, predicate) in [
+        ("documents", "INSERT", " WHEN NEW.kind='turn_provenance'"),
         (
-            "document_revisions",
-            "INSERT",
-            " WHEN NEW.kind='turn_provenance'",
-        ),
-        (
-            "document_revisions",
+            "documents",
             "INSERT",
             " WHEN NEW.kind='response_provenance'",
         ),
         (
             "entries",
-            "UPDATE OF record",
-            " WHEN NEW.membership_digest IS NOT NULL",
+            "INSERT",
+            " WHEN NEW.membership_digest IS NOT NULL AND NEW.message_ordinal=4",
         ),
         (
             "conversations",
@@ -1110,14 +1086,17 @@ fn inherited_provenance_bootstrap_failures_roll_back_every_native_authority() {
             " WHEN (NEW.record->>'$.initialized')=1 AND (OLD.record->>'$.initialized')=0",
         ),
     ] {
-        let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+        let store = Session::in_memory(ConversationId::generate()).unwrap();
         store.lock().unwrap().execute_batch(&format!("CREATE TRIGGER reject_stage BEFORE {mutation} ON {table}{predicate} BEGIN SELECT RAISE(ABORT,'scripted failure'); END;")).unwrap();
-        assert!(store.initialize_lineage(&seed).is_err());
+        assert!(
+            store.initialize_lineage(&seed).is_err(),
+            "{table} {mutation} {predicate}"
+        );
         for authority in [
             "SELECT count(*) FROM entries",
             "SELECT count(*) FROM visible_transcript",
             "SELECT count(*) FROM conversations WHERE json_type(record,'$.seed') IS NOT NULL",
-            "SELECT count(*) FROM document_revisions",
+            "SELECT count(*) FROM documents",
         ] {
             assert_eq!(
                 store
@@ -1148,15 +1127,15 @@ fn inherited_provenance_corruption_and_mismatched_reinitialization_fail_closed()
         "UPDATE entries SET record=json_remove(record,'$.inherited') WHERE message_id='inherited-0'",
         "UPDATE entries SET record=json_set(record,'$.inherited.turn',NULL) WHERE message_id='inherited-0'",
         "UPDATE entries SET record=json_set(record,'$.inherited.response',999) WHERE message_id='inherited-0'",
-        "DELETE FROM document_revisions WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0",
-        "DELETE FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0",
-        "UPDATE document_revisions SET content=json_set(content,'$.payload',json('{}')) WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0",
-        "UPDATE document_revisions SET content=json_set(content,'$.payload',json('{}')) WHERE kind='response_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0",
+        "DELETE FROM documents WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0",
+        "DELETE FROM documents WHERE kind='response_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0",
+        "UPDATE documents SET content=json_set(content,'$.payload',json('{}')) WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0",
+        "UPDATE documents SET content=json_set(content,'$.payload',json('{}')) WHERE kind='response_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0",
         "UPDATE conversations SET record=json_remove(record,'$.seed') WHERE rowid=1",
         "UPDATE conversations SET record=json_set(record,'$.seed.turns',(record->>'$.seed.turns')+1) WHERE rowid=1",
         "UPDATE conversations SET record=json_set(record,'$.seed.responses',(record->>'$.seed.responses')+1) WHERE rowid=1",
     ] {
-        let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+        let store = Session::in_memory(ConversationId::generate()).unwrap();
         store.initialize_lineage(&seed).unwrap();
         store
             .lock()
@@ -1170,34 +1149,30 @@ fn inherited_provenance_corruption_and_mismatched_reinitialization_fail_closed()
         );
         assert!(store.initialize_lineage(&seed).is_err(), "{damage}");
     }
-    let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+    let store = Session::in_memory(ConversationId::generate()).unwrap();
     store.initialize_lineage(&seed).unwrap();
     assert!(store.lock().unwrap().execute("INSERT INTO entries(conversation_id,id,context,kind,at,record) SELECT conversation_id,position+100,context,kind,at,record FROM entries WHERE message_id='inherited-0'",[]).is_err());
     let mut turns = seed.turns().to_vec();
     turns[0].started_at = chrono::DateTime::from_timestamp(1_700_000_002, 0);
-    let different =
-        LineageSeed::replayed(seed.canonical().to_vec(), seed.surface_history().to_vec())
-            .unwrap()
-            .with_turns(turns)
-            .unwrap()
-            .with_completed_responses(seed.completed_responses().to_vec())
-            .unwrap();
+    let different = LineageSeed::history(seed.canonical().to_vec())
+        .with_turns(turns)
+        .unwrap()
+        .with_completed_responses(seed.completed_responses().to_vec())
+        .unwrap();
     assert!(matches!(
         store.initialize_lineage(&different),
-        Err(ConversationStoreError::InitialHistoryMismatch)
+        Err(StoreError::InitialHistoryMismatch)
     ));
     let mut responses = seed.completed_responses().to_vec();
     responses[0].models.push("other/model".into());
-    let different =
-        LineageSeed::replayed(seed.canonical().to_vec(), seed.surface_history().to_vec())
-            .unwrap()
-            .with_turns(seed.turns().to_vec())
-            .unwrap()
-            .with_completed_responses(responses)
-            .unwrap();
+    let different = LineageSeed::history(seed.canonical().to_vec())
+        .with_turns(seed.turns().to_vec())
+        .unwrap()
+        .with_completed_responses(responses)
+        .unwrap();
     assert!(matches!(
         store.initialize_lineage(&different),
-        Err(ConversationStoreError::InitialHistoryMismatch)
+        Err(StoreError::InitialHistoryMismatch)
     ));
 }
 
@@ -1207,7 +1182,7 @@ fn bootstrap_marker_and_provenance_are_atomic_before_inherited_index_reads() {
     let path = directory.path().join("bootstrap-order.sqlite");
     let id = ConversationId::generate();
     let seed = response_seed(2);
-    let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
+    let store = Session::open(id.clone(), &path).unwrap();
     store.initialize_lineage(&seed).unwrap();
     assert_eq!(store.load_inherited_turns().unwrap(), seed.turns());
     assert_eq!(
@@ -1216,7 +1191,7 @@ fn bootstrap_marker_and_provenance_are_atomic_before_inherited_index_reads() {
     );
     store.initialize_lineage(&seed).unwrap();
     drop(store);
-    let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
+    let store = Session::open(id.clone(), &path).unwrap();
     assert_eq!(store.load_inherited_turns().unwrap(), seed.turns());
     drop(store);
     let connection = Connection::open(&path).unwrap();
@@ -1227,14 +1202,14 @@ fn bootstrap_marker_and_provenance_are_atomic_before_inherited_index_reads() {
         )
         .unwrap();
     drop(connection);
-    let store = SqliteConversationStore::open(id, &path).unwrap();
+    let store = Session::open(id, &path).unwrap();
     assert!(matches!(
         store.load_inherited_occupancy(),
-        Err(ConversationStoreError::Storage(_))
+        Err(StoreError::Storage(_))
     ));
     assert!(matches!(
         store.initialize_lineage(&seed),
-        Err(ConversationStoreError::Storage(_))
+        Err(StoreError::Storage(_))
     ));
 }
 
@@ -1245,33 +1220,27 @@ fn inherited_provenance_selected_cuts_survive_destination_only_cold_reopen() {
         let source_path = directory
             .path()
             .join(format!("source-{revision}-{incomplete}.sqlite"));
-        let source =
-            SqliteConversationStore::open(ConversationId::generate(), &source_path).unwrap();
+        let source = Session::open(ConversationId::generate(), &source_path).unwrap();
         let original = response_seed(128);
         let mut turns = original.turns().to_vec();
         let mut responses = original.completed_responses().to_vec();
         if incomplete {
-            turns[0].outcome = crate::durable::reading::InheritedTurnOutcome::IncompleteAtCut;
+            turns[0].outcome = rustx_session::reading::InheritedTurnOutcome::IncompleteAtCut;
             responses.remove(0);
         }
-        let original = LineageSeed::replayed(
-            original.canonical().to_vec(),
-            original.surface_history().to_vec(),
-        )
-        .unwrap()
-        .with_turns(turns)
-        .unwrap()
-        .with_completed_responses(responses)
-        .unwrap();
+        let original = LineageSeed::history(original.canonical().to_vec())
+            .with_turns(turns)
+            .unwrap()
+            .with_completed_responses(responses)
+            .unwrap();
         source.initialize_lineage(&original).unwrap();
         let selected = source
             .read_lineage_cut(SurfaceRevision::new(revision))
             .unwrap();
         let destination_id = ConversationId::generate();
-        let seed = crate::durable::lineage_remap::remap_seed(
+        let seed = rustx_session::lineage_remap::remap_seed(
             &destination_id,
             &selected.canonical,
-            &selected.surface_history,
             &selected.completed_responses,
             &selected.turns,
             &selected.raw_tool_arguments,
@@ -1285,20 +1254,20 @@ fn inherited_provenance_selected_cuts_survive_destination_only_cold_reopen() {
         assert_eq!(
             seed.turns()[0].outcome,
             if incomplete {
-                crate::durable::reading::InheritedTurnOutcome::IncompleteAtCut
+                rustx_session::reading::InheritedTurnOutcome::IncompleteAtCut
             } else {
-                crate::durable::reading::InheritedTurnOutcome::Completed
+                rustx_session::reading::InheritedTurnOutcome::Completed
             }
         );
         let path = directory
             .path()
             .join(format!("destination-{revision}-{incomplete}.sqlite"));
-        let destination = SqliteConversationStore::open(destination_id.clone(), &path).unwrap();
+        let destination = Session::open(destination_id.clone(), &path).unwrap();
         destination.initialize_lineage(&seed).unwrap();
         drop(destination);
         drop(source);
         std::fs::remove_file(source_path).unwrap();
-        let destination = SqliteConversationStore::open_existing(destination_id, &path).unwrap();
+        let destination = Session::open_existing(destination_id, &path).unwrap();
         assert_eq!(destination.load_inherited_turns().unwrap(), seed.turns());
         assert_eq!(
             destination.load_inherited_responses().unwrap(),
@@ -1331,20 +1300,12 @@ fn inherited_provenance_selected_cuts_survive_destination_only_cold_reopen() {
 #[test]
 #[allow(clippy::too_many_lines)] // One captured-cut contract across inherited, Tool, Human and local windows.
 fn inherited_window_membership_is_independent_of_local_finite_execution_cuts() {
-    use crate::durable::reading::ConversationWindowAt;
-    let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+    use rustx_session::reading::ConversationWindowAt;
+    let store = Session::in_memory(ConversationId::generate()).unwrap();
     let base = response_seed(8);
     let mut canonical = base.canonical().to_vec();
     canonical.insert(0, user_message("human-input", "input"));
-    let mut history = base.surface_history().to_vec();
-    history.insert(
-        0,
-        SurfaceOp::Append {
-            message_id: MessageId::new("human-input"),
-        },
-    );
-    let seed = LineageSeed::replayed(canonical, history)
-        .unwrap()
+    let seed = LineageSeed::history(canonical)
         .with_turns(base.turns().to_vec())
         .unwrap()
         .with_completed_responses(base.completed_responses().to_vec())
@@ -1386,7 +1347,7 @@ fn inherited_window_membership_is_independent_of_local_finite_execution_cuts() {
     }
 
     store
-        .append_event(envelope(
+        .append_fixture_event(envelope(
             store.conversation_id(),
             "local-start",
             Some(AttemptId::new("local")),
@@ -1414,7 +1375,7 @@ fn inherited_window_membership_is_independent_of_local_finite_execution_cuts() {
         store
             .transcript_attempts(&[MessageId::new("local-answer")], cut.journal)
             .unwrap(),
-        [] as [rustx_types::runtime::identity::AttemptId; 0]
+        [] as [rustx_identity::AttemptId; 0]
     );
     assert_eq!(
         store
@@ -1451,7 +1412,7 @@ fn inherited_window_membership_is_independent_of_local_finite_execution_cuts() {
     );
     assert!(mixed.statistics.is_none());
     for entry in &mixed.entries {
-        if let crate::durable::observation::transcript::RuntimeClientTranscriptItem::Message {
+        if let rustx_session::observation::transcript::ViewTranscriptItem::Message {
             message: MessageBlock::Assistant(message),
         } = &entry.item
         {
@@ -1468,14 +1429,14 @@ fn inherited_window_membership_is_independent_of_local_finite_execution_cuts() {
         store
             .inherited_turns_for(&[MessageId::new("local-answer")])
             .unwrap(),
-        [] as [crate::durable::reading::TurnReadingProvenance; 0]
+        [] as [rustx_session::reading::TurnReadingProvenance; 0]
     );
 }
 
 pub(super) fn materialized_member_process(
-    store: &SqliteConversationStore,
+    store: &Session,
     id: &str,
-) -> Result<Option<crate::durable::observation::turn::TurnProcessView>, ConversationStoreError> {
+) -> Result<Option<rustx_session::observation::turn::TurnProcessView>, StoreError> {
     let transcript: u64 = store
         .lock()
         .unwrap()
@@ -1499,7 +1460,7 @@ pub(super) fn deny_unloaded_turn_members(
             column_name: "turn_ordinal" | "response_ordinal" | "membership_digest" | "message_json",
         }
         | AuthAction::Read {
-            table_name: "document_revisions",
+            table_name: "documents",
             column_name: "provenance_payload",
         } => Authorization::Deny,
         _ => Authorization::Allow,
@@ -1517,12 +1478,10 @@ fn inherited_turn_descriptors_validate_finite_evidence_without_enumerating_owner
             .iter()
             .flat_map(|turn| turn.process_message_ids.clone())
             .collect();
-        let seed =
-            LineageSeed::replayed(base.canonical().to_vec(), base.surface_history().to_vec())
-                .unwrap()
-                .with_turns(vec![turn])
-                .unwrap();
-        let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+        let seed = LineageSeed::history(base.canonical().to_vec())
+            .with_turns(vec![turn])
+            .unwrap();
+        let store = Session::in_memory(ConversationId::generate()).unwrap();
         store.initialize_lineage(&seed).unwrap();
         store
             .lock()
@@ -1573,12 +1532,12 @@ fn inherited_turn_descriptors_validate_finite_evidence_without_enumerating_owner
     assert!(costs.iter().all(|work| *work == costs[0]), "{costs:?}");
 }
 
-pub(super) fn tamper_finite_turn_headers(store: &SqliteConversationStore, damage: &str) {
+pub(super) fn tamper_finite_turn_headers(store: &Session, damage: &str) {
     let connection = store.lock().unwrap();
     for column in ["observation_json", "observation_turn_display"] {
         let bytes: Vec<u8> = connection
             .query_row(
-                &format!("SELECT {column} FROM document_revisions WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0"),
+                &format!("SELECT {column} FROM documents WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0"),
                 [],
                 |row| row.get(0),
             )
@@ -1597,7 +1556,7 @@ pub(super) fn tamper_finite_turn_headers(store: &SqliteConversationStore, damage
         }
         connection
             .execute(
-                &format!("UPDATE document_revisions SET {column}=?1 WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0"),
+                &format!("UPDATE documents SET {column}=?1 WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0"),
                 [changed],
             )
             .unwrap();
@@ -1608,12 +1567,12 @@ pub(super) fn tamper_finite_turn_headers(store: &SqliteConversationStore, damage
 fn inherited_turn_row_witness_rejects_changed_owner_preview_cursor_and_encoded_bytes() {
     let seed = inherited_seed(8, true);
     for damage in ["owner", "preview", "cursor", "bytes"] {
-        let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+        let store = Session::in_memory(ConversationId::generate()).unwrap();
         store.initialize_lineage(&seed).unwrap();
         let cut = store.observation_read_cut().unwrap();
         let evidence = || {
             store.lock().unwrap().query_row(
-            "SELECT provenance_ordinal,provenance_digest,observation_json_witness,observation_turn_display_witness FROM document_revisions WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0",
+            "SELECT provenance_ordinal,provenance_digest,observation_json_witness,observation_turn_display_witness FROM documents WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0",
             [], |row| Ok((row.get::<_,i64>(0)?,row.get::<_,String>(1)?,row.get::<_,Vec<u8>>(2)?,row.get::<_,Vec<u8>>(3)?)),
         ).unwrap()
         };
@@ -1687,7 +1646,7 @@ fn inherited_turn_evidence_sql_bounds_precede_rust_metadata_allocation() {
             rusqlite::types::Value::Blob(vec![0; 1_048_576]),
         ),
     ] {
-        let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+        let store = Session::in_memory(ConversationId::generate()).unwrap();
         store.initialize_lineage(&seed).unwrap();
         store
             .lock()
@@ -1699,7 +1658,7 @@ fn inherited_turn_evidence_sql_bounds_precede_rust_metadata_allocation() {
             .unwrap()
             .execute(
                 &format!(
-                    "UPDATE document_revisions SET {} WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0",
+                    "UPDATE documents SET {} WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0",
                     if column == "provenance_digest" {
                         "content=json_set(content,'$.digest',?1)".to_owned()
                     } else {
@@ -1746,9 +1705,9 @@ fn inherited_turn_header_row_witness_failure_preserves_original_bootstrap() {
         "observation_json_witness",
         "observation_turn_display_witness",
     ] {
-        let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+        let store = Session::in_memory(ConversationId::generate()).unwrap();
         store.lock().unwrap().execute_batch(&format!(
-            "CREATE TRIGGER optional_turn_witness BEFORE UPDATE OF {column} ON document_revisions WHEN NEW.kind='turn_provenance' BEGIN SELECT RAISE(FAIL,'optional turn witness'); END;"
+            "CREATE TRIGGER optional_turn_witness BEFORE UPDATE OF {column} ON documents WHEN NEW.kind='turn_provenance' BEGIN SELECT RAISE(FAIL,'optional turn witness'); END;"
         )).unwrap();
         store.initialize_lineage(&seed).unwrap();
         assert_eq!(store.load_canonical().unwrap(), seed.canonical());
@@ -1760,10 +1719,8 @@ fn inherited_turn_header_row_witness_failure_preserves_original_bootstrap() {
             store.observation_turns(None, Some(0), 1).map(|_| ())
         };
         assert!(matches!(
-            crate::runtime_client::types::RuntimeClientError::observation_store_error(
-                result.unwrap_err()
-            ),
-            crate::runtime_client::types::RuntimeClientError::ObservationUnavailable { .. },
+            crate::session_view::types::ViewError::observation_store_error(result.unwrap_err()),
+            crate::session_view::types::ViewError::ObservationUnavailable { .. },
         ));
     }
 }
@@ -1775,10 +1732,10 @@ fn turn_directory_validates_only_selected_payloads_across_large_cold_lineages() 
         let seed = inherited_seed(count, true);
         let id = ConversationId::generate();
         let path = directory.path().join(format!("directory-{count}.sqlite"));
-        let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
+        let store = Session::open(id.clone(), &path).unwrap();
         store.initialize_lineage(&seed).unwrap();
         drop(store);
-        let store = SqliteConversationStore::open_existing(id, &path).unwrap();
+        let store = Session::open_existing(id, &path).unwrap();
         for (offset, limit) in [
             (0, 1),
             (count / 2, 1),
@@ -1812,15 +1769,15 @@ fn turn_directory_validates_only_selected_payloads_across_large_cold_lineages() 
                 counts.0, counts.1
             );
         }
-        let plan=store.lock().unwrap().prepare("EXPLAIN QUERY PLAN SELECT observation_json,provenance_digest FROM document_revisions WHERE kind IN ('turn_provenance','response_provenance') AND kind='turn_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1").unwrap().query_map([0],|row|row.get::<_,String>(3)).unwrap().collect::<Result<Vec<_>,_>>().unwrap().join("\n");
+        let plan=store.lock().unwrap().prepare("EXPLAIN QUERY PLAN SELECT observation_json,provenance_digest FROM documents WHERE kind IN ('turn_provenance','response_provenance') AND kind='turn_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1").unwrap().query_map([0],|row|row.get::<_,String>(3)).unwrap().collect::<Result<Vec<_>,_>>().unwrap().join("\n");
         assert!(
-            plan.contains("SEARCH document_revisions USING INDEX documents_provenance_by_ordinal (scope=? AND kind=? AND provenance_ordinal=?)"),
+            plan.contains("SEARCH documents USING INDEX documents_provenance_by_ordinal (scope=? AND kind=? AND provenance_ordinal=?)"),
             "{plan}"
         );
         assert!(!plan.contains("SCAN"), "{plan}");
         assert_eq!(store.load_inherited_turns().unwrap(), seed.turns());
     }
-    let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+    let store = Session::in_memory(ConversationId::generate()).unwrap();
     provenance::take_turn_validation_counts();
     assert_eq!(store.conversation_turns(99, 64).unwrap().total, 0);
     assert!(store.conversation_turns(0, 0).is_err());
@@ -1843,17 +1800,17 @@ fn turn_directory_selected_corruption_fails_without_hydrating_unrelated_turns() 
     let hash = digest(format!("rustx-inherited-turn\n0\n{invalid}").as_bytes());
     let wrong_owner_hash = digest(b"rustx-inherited-member\ninherited-0\nSome(1)\nNone");
     for damage in [
-        "UPDATE document_revisions SET content=json_set(content,'$.digest','bad') WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0".to_string(),
-        format!("UPDATE document_revisions SET content=json_set(content,'$.payload',json('{{}}'),'$.digest','{hash}') WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0"),
+        "UPDATE documents SET content=json_set(content,'$.digest','bad') WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0".to_string(),
+        format!("UPDATE documents SET content=json_set(content,'$.payload',json('{{}}'),'$.digest','{hash}') WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0"),
         "UPDATE entries SET record=json_remove(record,'$.inherited') WHERE message_id='inherited-0'".into(),
         format!("UPDATE entries SET record=json_set(record,'$.inherited.turn',1,'$.inherited.digest','{wrong_owner_hash}') WHERE message_id='inherited-0'"),
         "UPDATE entries SET record=json_set(record,'$.inherited.turn',999) WHERE message_id='inherited-0'".into(),
-        "UPDATE document_revisions SET content=json_set(content,'$.provenance_ordinal',999) WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0".into(),
+        "UPDATE documents SET content=json_set(content,'$.provenance_ordinal',999) WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0".into(),
         "UPDATE conversations SET record=json_remove(record,'$.seed') WHERE rowid=1".into(),
         "UPDATE conversations SET record=json_set(record,'$.seed.turns',9) WHERE rowid=1".into(),
-        "DELETE FROM document_revisions WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=7".into(),
+        "DELETE FROM documents WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=7".into(),
     ] {
-        let store=SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+        let store=Session::in_memory(ConversationId::generate()).unwrap();
         store.initialize_lineage(&seed).unwrap();
         store.lock().unwrap().execute_batch(&format!("PRAGMA foreign_keys=OFF; {damage};")).unwrap();
         provenance::take_turn_validation_counts();
@@ -1868,14 +1825,14 @@ fn turn_directory_selected_corruption_fails_without_hydrating_unrelated_turns() 
         assert!(store.load_inherited_turns().is_err(),"{damage}");
         assert!(store.initialize_lineage(&seed).is_err(),"{damage}");
     }
-    let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+    let store = Session::in_memory(ConversationId::generate()).unwrap();
     store.initialize_lineage(&seed).unwrap();
     let expected = store.conversation_turns(0, 1).unwrap();
     store
         .lock()
         .unwrap()
         .execute(
-            "UPDATE document_revisions SET content=json_set(content,'$.payload',json('{}')) WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=7",
+            "UPDATE documents SET content=json_set(content,'$.payload',json('{}')) WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=7",
             [],
         )
         .unwrap();
@@ -1891,7 +1848,7 @@ fn turn_directory_selected_corruption_fails_without_hydrating_unrelated_turns() 
         .lock()
         .unwrap()
         .execute(
-            "UPDATE document_revisions SET observation_json=NULL WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=7",
+            "UPDATE documents SET observation_json=NULL WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=7",
             [],
         )
         .unwrap();
@@ -1900,7 +1857,7 @@ fn turn_directory_selected_corruption_fails_without_hydrating_unrelated_turns() 
 
 #[test]
 fn inherited_terminal_only_transcript_seats_resolve_finite_native_owners_without_local_j() {
-    use crate::durable::reading::{InheritedTurnOutcome, TurnProcessOutcome};
+    use rustx_session::reading::{InheritedTurnOutcome, TurnProcessOutcome};
     let base = response_seed(8);
     let mut turns = base.turns().to_vec();
     let mut terminal = turns[0].clone();
@@ -1910,13 +1867,12 @@ fn inherited_terminal_only_transcript_seats_resolve_finite_native_owners_without
     terminal.outcome = InheritedTurnOutcome::Cancelled;
     let original_id = terminal.id.clone();
     turns.push(terminal);
-    let seed = LineageSeed::replayed(base.canonical().to_vec(), base.surface_history().to_vec())
-        .unwrap()
+    let seed = LineageSeed::history(base.canonical().to_vec())
         .with_turns(turns)
         .unwrap()
         .with_completed_responses(base.completed_responses().to_vec())
         .unwrap();
-    let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+    let store = Session::in_memory(ConversationId::generate()).unwrap();
     store.initialize_lineage(&seed).unwrap();
     let transcript: u64 = store.lock().unwrap().query_row(
         "SELECT position FROM entries WHERE transcript_kind='inherited_turn' AND CAST(record->>'$.provenance_id' AS TEXT)='8'",
@@ -1977,7 +1933,7 @@ fn inherited_terminal_only_transcript_seats_resolve_finite_native_owners_without
         )
         .unwrap();
     store.lock().unwrap().execute(
-        "UPDATE document_revisions SET observation_turn_display_witness=NULL WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=8", [],
+        "UPDATE documents SET observation_turn_display_witness=NULL WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=8", [],
     ).unwrap();
     assert!(
         store
@@ -1988,7 +1944,7 @@ fn inherited_terminal_only_transcript_seats_resolve_finite_native_owners_without
 
 #[test]
 fn turn_directory_mixed_terminal_and_local_turns_reuse_exact_validated_navigation() {
-    use crate::durable::reading::{ConversationWindowAt, InheritedTurnOutcome};
+    use rustx_session::reading::{ConversationWindowAt, InheritedTurnOutcome};
     let base = response_seed(8);
     let mut turns = base.turns().to_vec();
     let mut terminal = turns[0].clone();
@@ -1997,13 +1953,12 @@ fn turn_directory_mixed_terminal_and_local_turns_reuse_exact_validated_navigatio
     terminal.preceding_message_id = Some(MessageId::new("inherited-0"));
     terminal.outcome = InheritedTurnOutcome::Failed;
     turns.push(terminal);
-    let seed = LineageSeed::replayed(base.canonical().to_vec(), base.surface_history().to_vec())
-        .unwrap()
+    let seed = LineageSeed::history(base.canonical().to_vec())
         .with_turns(turns)
         .unwrap()
         .with_completed_responses(base.completed_responses().to_vec())
         .unwrap();
-    let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+    let store = Session::in_memory(ConversationId::generate()).unwrap();
     store.initialize_lineage(&seed).unwrap();
     let old = store.conversation_turns(8, 1).unwrap();
     assert_eq!(old.turns[0].id, seed.turns()[8].id);
@@ -2028,7 +1983,7 @@ fn turn_directory_mixed_terminal_and_local_turns_reuse_exact_validated_navigatio
     ));
     for attempt in ["settled", "running"] {
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 store.conversation_id(),
                 &format!("start-{attempt}"),
                 Some(AttemptId::new(attempt)),
@@ -2039,7 +1994,7 @@ fn turn_directory_mixed_terminal_and_local_turns_reuse_exact_validated_navigatio
             .unwrap();
         if attempt == "settled" {
             store
-                .append_event(envelope(
+                .append_fixture_event(envelope(
                     store.conversation_id(),
                     "terminal-settled",
                     Some(AttemptId::new(attempt)),
@@ -2104,7 +2059,7 @@ fn inherited_turn_membership_is_exact_in_both_directions_with_valid_payload_dige
         "missing",
         "reverse-extra",
     ] {
-        let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+        let store = Session::in_memory(ConversationId::generate()).unwrap();
         store.initialize_lineage(&seed).unwrap();
         assert_eq!(
             store
@@ -2146,7 +2101,7 @@ fn inherited_turn_membership_is_exact_in_both_directions_with_valid_payload_dige
         let digest = hash(&format!("rustx-inherited-turn\n0\n{payload}"));
         connection
             .execute(
-                "UPDATE document_revisions SET content=json_set(content,'$.payload',json(?1),'$.digest',?2) WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0",
+                "UPDATE documents SET content=json_set(content,'$.payload',json(?1),'$.digest',?2) WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0",
                 params![payload, digest],
             )
             .unwrap();
@@ -2196,7 +2151,7 @@ fn inherited_turn_reverse_corruption_is_scoped_to_materialized_records() {
         result
     }
     let seed = response_seed(8);
-    let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+    let store = Session::in_memory(ConversationId::generate()).unwrap();
     store.initialize_lineage(&seed).unwrap();
     let expected = store.conversation_turns(0, 1).unwrap();
     let mut turn = seed.turns()[7].clone();
@@ -2207,7 +2162,7 @@ fn inherited_turn_reverse_corruption_is_scoped_to_materialized_records() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE document_revisions SET content=json_set(content,'$.payload',json(?1),'$.digest',?2) WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=7",
+            "UPDATE documents SET content=json_set(content,'$.payload',json(?1),'$.digest',?2) WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=7",
             params![payload, digest],
         )
         .unwrap();
@@ -2232,7 +2187,7 @@ fn inherited_turn_reverse_membership_seeks_only_the_selected_ordinal() {
     let mut costs = Vec::new();
     for count in [8, 128, 2048] {
         let seed = response_seed(count);
-        let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+        let store = Session::in_memory(ConversationId::generate()).unwrap();
         store.initialize_lineage(&seed).unwrap();
         let plan = store
             .lock()
@@ -2344,7 +2299,7 @@ fn native_metadata_cached_statements_keep_historical_cuts_and_read_errors() {
         let started = |name: &str| {
             let attempt = AttemptId::new(name);
             store
-                .append_event(envelope(
+                .append_fixture_event(envelope(
                     store.conversation_id(),
                     name,
                     Some(attempt.clone()),
@@ -2356,6 +2311,7 @@ fn native_metadata_cached_statements_keep_historical_cuts_and_read_errors() {
                 .sequence
         };
         let first = started("cache-first");
+        response_complete(&store, &AttemptId::new("cache-first"));
         let last = started("cache-last");
         let connection = store.lock().unwrap();
         connection.set_prepared_statement_cache_capacity(capacity);
@@ -2376,13 +2332,12 @@ fn native_metadata_cached_statements_keep_historical_cuts_and_read_errors() {
             }))
             .unwrap();
         assert_eq!(
-            crate::durable::sqlite::observation_statistics::trace_total(&connection, first)
-                .unwrap(),
+            rustx_session::sqlite::observation_statistics::trace_total(&connection, first).unwrap(),
             1
         );
         assert!(prepares.swap(0, Ordering::SeqCst) > 0);
         assert_eq!(
-            crate::durable::sqlite::observation_statistics::trace_total(&connection, last).unwrap(),
+            rustx_session::sqlite::observation_statistics::trace_total(&connection, last).unwrap(),
             2
         );
         let repeated = prepares.swap(0, Ordering::SeqCst);
@@ -2395,8 +2350,7 @@ fn native_metadata_cached_statements_keep_historical_cuts_and_read_errors() {
             );
         }
         assert_eq!(
-            crate::durable::sqlite::observation_statistics::trace_total(&connection, first)
-                .unwrap(),
+            rustx_session::sqlite::observation_statistics::trace_total(&connection, first).unwrap(),
             1
         );
         // SQLite invalidates a prepared statement when its authorizer changes.
@@ -2417,7 +2371,7 @@ fn native_metadata_cached_statements_keep_historical_cuts_and_read_errors() {
             }))
             .unwrap();
         assert!(
-            crate::durable::sqlite::observation_statistics::trace_total(&connection, last).is_err()
+            rustx_session::sqlite::observation_statistics::trace_total(&connection, last).is_err()
         );
     }
 }
@@ -2428,7 +2382,7 @@ fn latest_event_heads_read_binary_witnesses_without_obsolete_display_or_original
     store.initialize(&[]).unwrap();
     let attempt = AttemptId::new("latest-native-head");
     let started = store
-        .append_event(envelope(
+        .append_fixture_event(envelope(
             store.conversation_id(),
             "latest-native-attempt",
             Some(attempt.clone()),
@@ -2438,13 +2392,13 @@ fn latest_event_heads_read_binary_witnesses_without_obsolete_display_or_original
         ))
         .unwrap();
     let compaction = store
-        .append_event(envelope(
+        .append_fixture_event(envelope(
             store.conversation_id(),
             "latest-native-compaction",
             None,
             RuntimeEvent::CompactionStarted {
                 operation_id: crate::runtime::identity::CompactionOperationId::new("latest-native"),
-                mode: crate::context::operation::CompactionMode::Manual,
+                mode: rustx_events::context::operation::CompactionMode::Manual,
             },
         ))
         .unwrap();

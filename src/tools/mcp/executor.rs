@@ -4,9 +4,9 @@ use std::time::Instant;
 use sha2::Digest;
 
 use crate::runtime::identity::{McpServerId, ToolId};
-use crate::tools::deadline::ToolProgressCapability;
 use crate::tools::executor::{ToolExecutionContext, ToolExecutor};
-use crate::tools::types::{
+use rustx_transcript::tools::deadline::ToolProgressCapability;
+use rustx_transcript::tools::types::{
     McpToolAnnotations, PluginToolOrigin, ToolDefinition, ToolInvocation, ToolInvocationPolicy,
     ToolOrigin, ToolReplayPolicy,
 };
@@ -30,7 +30,7 @@ pub struct CanonicalMcpTool {
     pub title: Option<String>,
     /// Bounded display metadata supplied by the peer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub icons: Vec<super::catalog::McpIcon>,
+    pub icons: Vec<rustx_transcript::tools::invocation::McpIcon>,
     /// Server-declared behavior hints for the selected tool.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub annotations: Option<McpToolAnnotations>,
@@ -126,11 +126,11 @@ impl ToolExecutor for McpToolExecutor {
     /// cancellation path (local HTTP request termination, its release proof,
     /// and the best-effort `notifications/cancelled`), and post-frontier
     /// classification — lives inside the single operation future of
-    /// [`ToolExecutionHandle::settled_by_operation`](crate::tools::executor::ToolExecutionHandle::settled_by_operation), and the settlement
+    /// [`ToolExecutionHandle::settled_by_operation`](rustx_host::tools::ToolExecutionHandle::settled_by_operation), and the settlement
     /// plane takes exclusive ownership of that future and drives it to its
     /// terminal end.
     ///
-    /// [`ToolExecutionHandle::settled_by_operation`](crate::tools::executor::ToolExecutionHandle::settled_by_operation) is therefore still the
+    /// [`ToolExecutionHandle::settled_by_operation`](rustx_host::tools::ToolExecutionHandle::settled_by_operation) is therefore still the
     /// honest abstraction after the Streamable HTTP request lifecycle: it is
     /// correct exactly when "the operation future returned" implies "all
     /// rustX-owned local execution for this invocation is over", and it does
@@ -173,12 +173,13 @@ impl ToolExecutor for McpToolExecutor {
         &'a self,
         invocation: ToolInvocation,
         context: ToolExecutionContext<'a>,
-    ) -> crate::tools::executor::ToolExecutionHandle<'a> {
+    ) -> rustx_host::tools::ToolExecutionHandle<'a> {
         let cancellation = context.cancellation.clone();
-        crate::tools::executor::ToolExecutionHandle::settled_by_operation(
+        rustx_host::tools::ToolExecutionHandle::settled_by_operation(
             Box::pin(async move {
                 let started = Instant::now();
-                if invocation.mode == crate::tools::types::ToolInvocationMode::Background {
+                if invocation.mode == rustx_transcript::tools::types::ToolInvocationMode::Background
+                {
                     return pre_dispatch_failure(
                         "MCP tools require foreground execution",
                         &context,
@@ -350,7 +351,7 @@ pub(crate) fn definitions_owned(
 }
 
 pub(crate) fn with_binding_permissions(
-    mut definition: crate::tools::types::ToolDefinition,
+    mut definition: rustx_transcript::tools::types::ToolDefinition,
     executor: std::sync::Arc<dyn crate::tools::executor::ToolExecutor>,
     binding: &super::McpServerBinding,
 ) -> crate::tools::executor::ToolRegistration {
@@ -407,10 +408,12 @@ fn hex_digest(bytes: &[u8]) -> String {
 /// Physical MCP-compatible binding key, derived from typed source provenance at
 /// the materialization boundary. Python remains owned by its preparation store.
 #[must_use]
-pub fn source_server_id(source: &crate::capabilities::ToolSourceId) -> McpServerId {
+pub fn source_server_id(
+    source: &rustx_declarations::capabilities::source::ToolSourceId,
+) -> McpServerId {
     match source {
-        crate::capabilities::ToolSourceId::Mcp(id) => id.clone(),
-        crate::capabilities::ToolSourceId::ManagedPython(package) => {
+        rustx_declarations::capabilities::source::ToolSourceId::Mcp(id) => id.clone(),
+        rustx_declarations::capabilities::source::ToolSourceId::ManagedPython(package) => {
             crate::tools::python::python_server_id(package)
         }
     }
@@ -420,7 +423,7 @@ pub fn source_server_id(source: &crate::capabilities::ToolSourceId) -> McpServer
 /// a transport namespace as capability provenance.
 #[must_use]
 pub fn source_tool_identity(
-    source: &crate::capabilities::ToolSourceId,
+    source: &rustx_declarations::capabilities::source::ToolSourceId,
     definition: &ToolDefinition,
 ) -> crate::runtime::identity::SourceToolIdentity {
     identity::mcp_tool_identity(
@@ -438,7 +441,7 @@ pub fn source_tool_identity(
 }
 
 pub(crate) fn definitions_owned_for_source(
-    source: &crate::capabilities::ToolSourceId,
+    source: &rustx_declarations::capabilities::source::ToolSourceId,
     server_id: &McpServerId,
     policy: ToolInvocationPolicy,
     binding: &McpRuntimeBinding,
@@ -450,12 +453,12 @@ pub(crate) fn definitions_owned_for_source(
         .into_iter()
         .map(|(mut definition, executor)| {
             match source {
-                crate::capabilities::ToolSourceId::Mcp(id) => {
+                rustx_declarations::capabilities::source::ToolSourceId::Mcp(id) => {
                     if let ToolOrigin::Mcp { server_id, .. } = &mut definition.origin {
                         server_id.clone_from(id);
                     }
                 }
-                crate::capabilities::ToolSourceId::ManagedPython(package) => {
+                rustx_declarations::capabilities::source::ToolSourceId::ManagedPython(package) => {
                     definition.origin = ToolOrigin::ManagedPython {
                         package: package.clone(),
                     };
@@ -470,12 +473,12 @@ fn pre_dispatch_failure(
     message: &str,
     context: &ToolExecutionContext<'_>,
     started: Instant,
-) -> crate::tools::types::ToolExecutionResult {
+) -> rustx_transcript::tools::types::ToolExecutionResult {
     if context.cancellation.is_cancelled() {
         mcp_empty_terminal(
-            crate::tools::types::ToolExecutionStatus::Cancelled {
+            rustx_transcript::tools::types::ToolExecutionStatus::Cancelled {
                 reason: context.cancellation.reason(),
-                phase: crate::tools::types::ToolCancellationPhase::DuringExecution,
+                phase: rustx_transcript::tools::types::ToolCancellationPhase::DuringExecution,
             },
             started,
         )

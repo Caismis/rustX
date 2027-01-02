@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { createElement } from 'react';
 import { SubagentChat } from '../src/app/agent/SubagentChat';
 import { installTurnNavigatorObserver } from './turn-navigator-fixture';
-import type { ObservedTurn, MethodResult, RuntimeClientSnapshot } from '../../protocol/app-server/v108';
+import type { ObservedTurn, MethodResult, ViewSnapshot } from '../../protocol/app-server/v109';
 import { AgentReading } from '../src/client/agent-reading';
 import { turnKey } from '../src/client/transcript';
 import { Server, snapshot } from './fixture';
@@ -12,7 +12,7 @@ const child = 'conversation-worker';
 const cut = { conversation_id: child, through: '300', journal: '300', transcript: '300', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'};
 const turn = (n: number): ObservedTurn => ({ id: { conversation_id: child, attempt_id: `child-${n}` }, ordinal: n, cursor: String(n), prompt: `Task ${n}`, response: `Report ${n}` });
 const entry = (n: number, text = `Report ${n}`) => ({ cursor: String(n), item: { type: 'message' as const, message: { role: 'assistant' as const, id: `reply-${n}`, content: [{ type: 'text' as const, text }] } }, turn_process: { ...turn(n).id, control_cursor: String(n), final_message_locator:null,final_message_id_deferred:false,final_message_id_source:null,final_message_id: `reply-${n}`, message_count: 1, tool_call_count: 0, outcome: 'completed' as const } });
-const live = (n: number): RuntimeClientSnapshot => ({ ...snapshot(), conversation_id: child, transcript: { entries: [entry(n)], next_cursor: String(n) } });
+const live = (n: number): ViewSnapshot => ({ ...snapshot(), conversation_id: child, transcript: { entries: [entry(n)], next_cursor: String(n) } });
 const window = (n: number): MethodResult => ({ type: 'transcript_window', window: { cut, page: { entries: [entry(n)], next_cursor: String(n) }, target: turn(n).id, target_cursor: String(n), newer_cursor: String(n) } });
 let server: Server, reader: AgentReading;
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); reader?.dispose(); server?.client.disconnect(); });
@@ -146,7 +146,7 @@ it('recovers the canonical streamed reply after resync skips to a settled child 
       definition_digest: 'd', profile_digest: 'p', workspace: '/workspace',
       observation: { attempt_id: null, revision: '1', activity: { type: 'awaiting_activity' as const }, counters: { model_requests: 0, model_retries: 0, tool_executions: 0 } } },
     visible: true };
-  const active: RuntimeClientSnapshot = { ...live(1), transcript: { entries: [entry(1)] }, attempt: {
+  const active: ViewSnapshot = { ...live(1), transcript: { entries: [entry(1)] }, attempt: {
     attempt_id: 'child-2', phase: { type: 'running' }, turn: 1,
     in_flight: { message_id: 'reply-2', blocks: [{ type: 'text', block_index: 0, text: streamed }] },
   } };
@@ -160,7 +160,7 @@ it('recovers the canonical streamed reply after resync skips to a settled child 
     return { type: 'transcript_window', window: { cut: { ...cut, transcript: '10', transcript_total: '10' },
       page: { entries: [entry(1), entry(2, streamed)], next_cursor: null }, newer_cursor: '2' } };
   });
-  const settled: RuntimeClientSnapshot = { ...live(10), transcript: {
+  const settled: ViewSnapshot = { ...live(10), transcript: {
     entries: [...Array.from({ length: 7 }, (_, i) => entry(i + 3)), entry(10, final)], next_cursor: '3',
   } };
   await act(async () => ui.rerender(createElement(SubagentChat, {

@@ -452,7 +452,7 @@ describe("presentation projection", () => {
 });
 
 it("retains Goal identity and version through activation and pause", () => {
-  const goal: import("../src/protocol/app-server.ts").RuntimeClientGoalSnapshot = {
+  const goal: import("../src/protocol/app-server.ts").ViewGoalSnapshot = {
     reference: { id: "goal-1", revision: "1" }, objective: "Deliver", phase: "active", activation: "armed",
     blocked_reason: null, autonomous_round_budget: 2, autonomous_rounds_consumed: 0,
     origin: { kind: "runtime_control" }, last_round_message_id: null,
@@ -475,7 +475,7 @@ it("retains Goal identity and version through activation and pause", () => {
 it('T14 T17 native Trace read-domain head remains in the locally Applied checkpoint', () => {
   const initial = snapshot();
   const state = replaceFromSnapshot(checkpointSnapshot(checkpoint(initial)), '0');
-  const trace: import('../../protocol/app-server/v108.ts').TracePage = {records: [{
+  const trace: import('../../protocol/app-server/v109.ts').TracePage = {records: [{
     id: 'request:J1', position: 'native-trace-1', kind: 'request', state: 'running', fields: [], collections: [],
     location: {attempt_id: 'attempt-1', step_id: 'turn-1'}, timing: {started_at: '2026-01-01T00:00:00Z'},
     calls: [], attachments: [], has_detail: true, truncated: false,

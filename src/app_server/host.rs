@@ -54,10 +54,9 @@ struct HostInner {
     manager: SessionRuntimeManager,
     state: Mutex<HostState>,
     requests: watch::Sender<usize>,
-    environment_stop: crate::runtime::CancellationSignal,
+    environment_stop: rustx_transcript::runtime::cancellation::CancellationSignal,
     execution_drain_plan: Mutex<Option<ExecutionDrain>>,
     execution_drain: watch::Sender<Option<Vec<String>>>,
-    submission_intent_tail: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     upload_operations: watch::Sender<usize>,
     transport: Arc<TransportResources>,
     archives: super::archive_download::ArchiveDownloads,
@@ -113,47 +112,6 @@ impl AppServerHost {
     pub(crate) fn callbacks(&self) -> &Arc<super::callbacks::Callbacks> {
         &self.0.callbacks
     }
-    pub(crate) fn enqueue_submission_intent(
-        &self,
-        session: &crate::local_runtime::session::SessionId,
-        node: &crate::local_runtime::session::SessionNodeId,
-        association: super::admission::Association,
-    ) -> Result<
-        tokio::sync::oneshot::Receiver<
-            Result<(), crate::local_runtime::session_runtime_manager::RuntimeManagerError>,
-        >,
-        HostAdmissionError,
-    > {
-        self.admit_request(super::RequestLane::Control, |request_owner| {
-            let mut tail = self
-                .0
-                .submission_intent_tail
-                .lock()
-                .expect("submission intent order");
-            let intent = crate::local_runtime::composition::SubmissionIntent::now();
-            let manager = self.manager().clone();
-            let receipt = manager.accept_submission_intent(session, node, intent);
-            let previous = tail.take();
-            let (complete, completed) = tokio::sync::oneshot::channel();
-            *tail = Some(completed);
-            let (reply, received) = tokio::sync::oneshot::channel();
-            tokio::spawn(async move {
-                let _request_owner = request_owner;
-                let _association = association;
-                if let Some(previous) = previous {
-                    let _ = previous.await;
-                }
-                let result = match receipt {
-                    Ok(receipt) => manager.record_submission_intent(receipt).await,
-                    Err(error) => Err(error),
-                };
-                let _ = reply.send(result);
-                let _ = complete.send(());
-            });
-            received
-        })
-    }
-
     #[cfg(test)]
     pub(crate) fn file_read_probe(&self) -> Arc<super::product_host::ReadProbe> {
         self.0.file_read_probe.clone()
@@ -251,7 +209,9 @@ impl AppServerHost {
             .unconfirmed_file_observer
             .store(true, Ordering::Release);
     }
-    pub(crate) fn environment_stop(&self) -> crate::runtime::CancellationSignal {
+    pub(crate) fn environment_stop(
+        &self,
+    ) -> rustx_transcript::runtime::cancellation::CancellationSignal {
         self.0.environment_stop.child()
     }
     pub(crate) fn authority_id(&self) -> &str {
@@ -281,16 +241,15 @@ impl AppServerHost {
             manager,
             state: Mutex::default(),
             requests: watch::channel(0).0,
-            environment_stop: crate::runtime::CancellationSignal::new(),
+            environment_stop: rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             execution_drain_plan: Mutex::default(),
             execution_drain: watch::channel(None).0,
-            submission_intent_tail: Mutex::new(None),
             upload_operations: watch::channel(0).0,
             transport: Arc::default(),
             archives: super::archive_download::ArchiveDownloads::default(),
             uploads: super::upload_transfer::UploadTransfers::default(),
             file_reads: Arc::new(tokio::sync::Semaphore::new(
-                crate::tools::session_files::SESSION_FILE_MAX_READS,
+                rustx_transcript::tools::session_files::SESSION_FILE_MAX_READS,
             )),
             file_previews: Arc::new(tokio::sync::Semaphore::new(2)),
             file_routes: Mutex::default(),

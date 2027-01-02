@@ -932,7 +932,10 @@ async fn plugin_listing_does_not_prepare_missing_dependencies() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn plug641_review_inventory_keeps_workflow_dependencies_unprepared() {
     use crate::capabilities::selection::{SourceResolutionFailure, ToolSelectionError};
-    use crate::runtime::workflow::{WorkflowDependencyFailure, WorkflowId, WorkflowRunError};
+    use {
+        crate::runtime::workflow::{WorkflowDependencyFailure, WorkflowRunError},
+        rustx_transcript::runtime::workflow::WorkflowId,
+    };
 
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(None, 1).await;

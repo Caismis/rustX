@@ -4,16 +4,19 @@ use std::sync::Arc;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::durable::wait::{Observation, ObservationClaim};
 use crate::runtime::identity::{JobId, ToolId};
 use crate::runtime::wait::{NativeWait, failure, remaining};
 use crate::tools::background::{ConversationBackgroundRegistry, JobControlError};
-use crate::tools::deadline::ToolProgressCapability;
-use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
 use crate::tools::managed_import::BufferedImport;
-use crate::tools::types::{
+use rustx_session::wait::{Observation, ObservationClaim};
+use rustx_transcript::tools::deadline::ToolProgressCapability;
+use rustx_transcript::tools::types::{
     ToolDefinition, ToolExecutionPolicy, ToolExecutionResult, ToolInvocation, ToolInvocationId,
     ToolOrigin, ToolReplayPolicy, ToolResultContent,
+};
+use {
+    crate::tools::executor::{ToolExecutionContext, ToolExecutor},
+    rustx_host::tools::ToolExecutionHandle,
 };
 
 use super::input::{decode, default_observation_timeout, positive_timeout};
@@ -23,10 +26,10 @@ use super::support::{cancelled_result, failed_result, render_list, success_json}
 pub(crate) const NAMES: [&str; 3] = ["job_list", "job_output", "job_kill"];
 
 pub(crate) fn reported_in_last_batch(
-    messages: &crate::conversation::selection::CanonicalSelection,
+    messages: &rustx_session::working_set::selection::CanonicalSelection,
 ) -> impl Fn(JobId) -> bool {
-    use crate::message::types::MessageBlock;
-    use crate::tools::types::ToolExecutionStatus;
+    use rustx_transcript::message::types::MessageBlock;
+    use rustx_transcript::tools::types::ToolExecutionStatus;
     let mut observed = std::collections::HashSet::new();
     for message in messages
         .iter()
@@ -126,9 +129,9 @@ struct KillInput {
 
 pub(super) fn definitions() -> Vec<ToolDefinition> {
     [
-        (NAMES[0], "List the Jobs owned by this Agent and its supervised descendants, including their current status and owner_agent_id.", input_schema::<ListInput>(), super::registration::output_schema::<rustx_types::tools::background::JobList>()),
-        (NAMES[1], "Read a repeatable snapshot of Job status and output. Set wait to true to wait for completion for up to timeout_seconds (default 30 seconds). Timing out leaves the Job running. Reading a terminal result consumes its pending completion notice.", input_schema::<OutputInput>(), super::registration::output_schema::<rustx_types::tools::background::JobOutput>()),
-        (NAMES[2], "Stop a Job and wait for physical settlement. Already finished Jobs keep their original outcome. A committed stop continues if this wait is cancelled.", input_schema::<KillInput>(), super::registration::output_schema::<rustx_types::tools::background::JobKill>()),
+        (NAMES[0], "List the Jobs owned by this Agent and its supervised descendants, including their current status and owner_agent_id.", input_schema::<ListInput>(), super::registration::output_schema::<rustx_transcript::tools::background::JobList>()),
+        (NAMES[1], "Read a repeatable snapshot of Job status and output. Set wait to true to wait for completion for up to timeout_seconds (default 30 seconds). Timing out leaves the Job running. Reading a terminal result consumes its pending completion notice.", input_schema::<OutputInput>(), super::registration::output_schema::<rustx_transcript::tools::background::JobOutput>()),
+        (NAMES[2], "Stop a Job and wait for physical settlement. Already finished Jobs keep their original outcome. A committed stop continues if this wait is cancelled.", input_schema::<KillInput>(), super::registration::output_schema::<rustx_transcript::tools::background::JobKill>()),
     ].into_iter().map(|(name, description, input_schema, output_schema)| ToolDefinition {
         output_schema: Some(output_schema.into()),
         id: ToolId::new(format!("tool-{name}")),
@@ -258,7 +261,7 @@ async fn observe_job(
     registry: &ConversationBackgroundRegistry,
     id: &ToolInvocationId,
     input: OutputInput,
-    cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+    cancellation: &rustx_transcript::runtime::cancellation::ExecutionCancellation,
 ) -> ToolExecutionResult {
     let mut deadline = match input.deadline() {
         Ok(deadline) => deadline,
@@ -315,7 +318,7 @@ fn collect_job(
     owner: Option<&NativeWait>,
     result: ToolExecutionResult,
     claim: Option<ObservationClaim>,
-    cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+    cancellation: &rustx_transcript::runtime::cancellation::ExecutionCancellation,
 ) -> ToolExecutionResult {
     if let Some(wait) = owner {
         if let Err(error) = registry.settle_job_observation(wait, &result, claim) {

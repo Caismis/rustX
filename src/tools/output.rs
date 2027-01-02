@@ -14,7 +14,7 @@
 //!
 //! The complete managed output is auxiliary execution output. Capture owns
 //! previews and typed continuation metadata;
-//! [`crate::tools::types::ToolExecutionResult::model_facing_projection`] is the
+//! [`rustx_transcript::tools::types::ToolExecutionResult::model_facing_projection`] is the
 //! single aggregate model-facing projection that combines those facts with
 //! status and tool-owned content.
 //! A native runtime consumer may additionally request a complete, separately
@@ -26,21 +26,18 @@ use std::io::Write;
 use std::path::PathBuf;
 
 #[cfg(any(test, feature = "test-support"))]
-use crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES;
-#[cfg(any(test, feature = "test-support"))]
 use crate::tools::managed_output::{BackgroundOutput, ManagedToolOutput, ResultSpill};
+#[cfg(any(test, feature = "test-support"))]
+use rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES;
 #[cfg(test)]
-use crate::tools::types::ManagedOutputContinuation;
-
-pub(crate) use rustx_types::tools::output::stdout;
-pub(crate) use stdout::BoundedStdoutCapture;
+use rustx_transcript::tools::types::ManagedOutputContinuation;
 
 /// Verify the exact Session original while streaming it to a bounded consumer.
 /// A successful read covers both the native seal and the pipe's raw digest.
 pub(crate) fn read_stdout(
     store: &crate::tools::ArtifactStore,
-    reference: &stdout::StdoutRef,
-    cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+    reference: &rustx_transcript::tools::output::stdout::StdoutRef,
+    cancellation: &rustx_transcript::runtime::cancellation::ExecutionCancellation,
     mut consume: impl FnMut(&[u8]) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     use crate::tools::artifacts::seal;
@@ -343,8 +340,8 @@ mod tests {
 
     use super::{ForegroundOutputCapture, TextPreviewCapture, ToolOutputWriter};
     use crate::runtime::identity::ConversationId;
-    use crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES;
     use crate::tools::managed_output::ManagedToolOutput;
+    use rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES;
 
     fn store(root: &std::path::Path) -> ManagedToolOutput {
         ManagedToolOutput::new(

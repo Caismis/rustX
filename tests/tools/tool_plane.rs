@@ -1,7 +1,7 @@
 use crate::common::{NativeFixture, native_fixture, native_fixture_with_execution, run_tool};
 #[cfg(feature = "test-support")]
 use rustx::runtime::identity::ToolExecutionId;
-use rustx::tools::types::{ToolExecutionResult, ToolExecutionStatus, ToolResultContent};
+use rustx_transcript::tools::types::{ToolExecutionResult, ToolExecutionStatus, ToolResultContent};
 
 fn text_content(result: &ToolExecutionResult) -> String {
     result
@@ -126,7 +126,7 @@ async fn run_tool_unchecked(
 ) -> ToolExecutionResult {
     use rustx::runtime::identity::ToolCallId;
     use rustx::tools::executor::ToolExecutionContext;
-    use rustx::tools::types::{ToolInvocation, ToolInvocationMode};
+    use rustx_transcript::tools::types::{ToolInvocation, ToolInvocationMode};
 
     let definition = fixture
         .registry
@@ -139,7 +139,7 @@ async fn run_tool_unchecked(
     executor
         .start(
             ToolInvocation {
-                id: rustx::tools::types::ToolInvocationId::Agent {
+                id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new("call-unchecked"),
                 },
                 tool_id: definition.id,
@@ -150,9 +150,9 @@ async fn run_tool_unchecked(
             ToolExecutionContext::new(
                 fixture.runtime.conversation_id(),
                 None,
-                rustx::runtime::ExecutionCancellation::detached(
-                    rustx::runtime::CancellationSignal::new(),
-                    rustx::runtime::types::CancellationReason::UserRequested,
+                rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+                    rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+                    rustx_transcript::runtime::types::CancellationReason::UserRequested,
                 ),
                 fixture.runtime.workspace(),
                 &reporter,
@@ -1391,7 +1391,7 @@ async fn grep_is_bounded_text_output_with_cwd_single_file_and_context() {
 }
 
 async fn saved_search(fixture: &NativeFixture, result: &ToolExecutionResult) -> String {
-    let Some(rustx::tools::ManagedOutputContinuation::Complete { locator }) =
+    let Some(rustx_transcript::tools::types::ManagedOutputContinuation::Complete { locator }) =
         result.managed_output.as_deref()
     else {
         panic!("expected complete search output: {result:?}");

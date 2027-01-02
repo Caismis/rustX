@@ -36,18 +36,19 @@ use crate::model::session::SessionModelConfig;
 use crate::protocol::manifest::SkillBinding;
 use crate::runtime::identity::{SourceToolIdentity, ToolId};
 use crate::runtime::resources::{ProjectContextFile, RuntimeResourceSnapshot};
-use crate::skills::{SkillCatalogEntry, SkillSnapshot};
 use crate::tools::mcp::{McpServerBinding, McpServerBindings};
-use crate::tools::types::ToolDefinition;
+use rustx_transcript::tools::types::ToolDefinition;
+use {crate::skills::SkillSnapshot, rustx_transcript::context::code_mode::SkillCatalogEntry};
 
-use super::catalog::{
-    AgentCatalog, NamedAgentDefinition, NamedAgentDefinitionDigest, SubagentName,
-};
-use crate::capabilities::selection::{
+use crate::runtime::agent_profile::FrozenAgentSelection;
+use rustx_declarations::capabilities::selection::{
     RouteStatus, SourceDemand, SourceExposure, SourcePolicyDocument, SourceToolSelection,
     ToolRouteProjection,
 };
-use crate::runtime::agent_profile::FrozenAgentSelection;
+use {
+    super::catalog::{AgentCatalog, NamedAgentDefinition, NamedAgentDefinitionDigest},
+    rustx_events::runtime::subagent::SubagentName,
+};
 
 /// One frozen capability identity of a resolved child.
 ///
@@ -70,7 +71,7 @@ pub enum ResolvedSubagentTool {
     /// One ordinary Tool published by an exact `ToolSource`.
     Source {
         /// The authoritative typed source identity.
-        source_id: crate::capabilities::ToolSourceId,
+        source_id: rustx_declarations::capabilities::source::ToolSourceId,
         /// The exact `ToolId` of the admitted definition.
         tool_id: ToolId,
         /// The source-local tool name as the server publishes it.
@@ -170,7 +171,7 @@ pub struct ResolvedSubagentSkill {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResolvedSubagentMaterialization {
     /// Exactly the native materialization bindings the frozen source selection requires.
-    pub sources: BTreeMap<crate::capabilities::ToolSourceId, McpServerBinding>,
+    pub sources: BTreeMap<rustx_declarations::capabilities::source::ToolSourceId, McpServerBinding>,
 }
 
 impl ResolvedSubagentMaterialization {
@@ -218,14 +219,14 @@ pub struct ResolvedSubagentSpec {
     /// The frozen capability identities, in canonical order.
     pub tools: Vec<ResolvedSubagentTool>,
     /// Frozen source-wide Resources authority, independent of exact Tool selection.
-    pub resource_sources: BTreeSet<crate::capabilities::ToolSourceId>,
+    pub resource_sources: BTreeSet<rustx_declarations::capabilities::source::ToolSourceId>,
     /// The frozen Skill authorizations: exact version identity plus the
     /// model-visible catalog metadata. Bodies and supporting resources are
     /// **not** included: progressive disclosure is preserved and the child
     /// loads them through ordinary Skill semantics.
     pub skills: Vec<ResolvedSubagentSkill>,
     /// Both canonical roots captured from the invoking generation.
-    pub skill_roots: Vec<crate::skills::AutomaticSkillRoot>,
+    pub skill_roots: Vec<rustx_packages::skills::source::AutomaticSkillRoot>,
     /// Global authored Tool environment, frozen before child preparation.
     pub environment: Vec<(String, String)>,
     /// The frozen project instruction chain, in deterministic order.
@@ -474,7 +475,7 @@ pub(crate) struct FrozenAgentComposition {
     selection: crate::runtime::agent_profile::FrozenAgentSelection,
     definition: NamedAgentDefinition,
     tools: Vec<ResolvedSubagentTool>,
-    resource_sources: BTreeSet<crate::capabilities::ToolSourceId>,
+    resource_sources: BTreeSet<rustx_declarations::capabilities::source::ToolSourceId>,
     skills: Vec<ResolvedSubagentSkill>,
     extensions: crate::extensions::NativeAgentExtensions,
     materialization: ResolvedSubagentMaterialization,
@@ -492,7 +493,9 @@ impl FrozenAgentComposition {
         })
     }
 
-    pub(crate) fn sources(&self) -> impl Iterator<Item = &crate::capabilities::ToolSourceId> {
+    pub(crate) fn sources(
+        &self,
+    ) -> impl Iterator<Item = &rustx_declarations::capabilities::source::ToolSourceId> {
         self.resource_sources
             .iter()
             .chain(self.materialization.sources.keys())
@@ -673,7 +676,7 @@ fn resolve_skills(
 
 fn resolve_materialization(
     tools: &[ResolvedSubagentTool],
-    resource_sources: &BTreeSet<crate::capabilities::ToolSourceId>,
+    resource_sources: &BTreeSet<rustx_declarations::capabilities::source::ToolSourceId>,
     routes: &ToolRouteProjection,
     configured: &McpServerBindings,
 ) -> Result<ResolvedSubagentMaterialization, SubagentResolutionError> {
@@ -730,9 +733,9 @@ struct ProfileFraming<'a> {
     instructions: &'a str,
     model: &'a FrozenModelSpec,
     tools: &'a [ResolvedSubagentTool],
-    resource_sources: &'a BTreeSet<crate::capabilities::ToolSourceId>,
+    resource_sources: &'a BTreeSet<rustx_declarations::capabilities::source::ToolSourceId>,
     skills: &'a [ResolvedSubagentSkill],
-    skill_roots: &'a [crate::skills::AutomaticSkillRoot],
+    skill_roots: &'a [rustx_packages::skills::source::AutomaticSkillRoot],
     environment: &'a [(String, String)],
     project_instructions: &'a [ProjectContextFile],
     materialization: &'a ResolvedSubagentMaterialization,
@@ -817,7 +820,7 @@ fn compute_profile_digest(framing: &ProfileFraming<'_>) -> SubagentExecutionProf
         } = skill;
         field(&mut hasher, "skill.id", binding.skill_id.as_str());
         field(&mut hasher, "skill.version_id", binding.version_id.as_str());
-        let crate::skills::SkillCatalogEntry {
+        let rustx_transcript::context::code_mode::SkillCatalogEntry {
             name,
             description,
             location,
@@ -939,7 +942,7 @@ fn frame_pending_policy(
     );
     let default = binding.permissions.unwrap_or_default();
     let mut frame =
-        |name: &str, permissions: &crate::runtime::permission::ResourcePermissionSet| {
+        |name: &str, permissions: &rustx_declarations::runtime::permission::resource::ResourcePermissionSet| {
             if policy.exposure_for(name) != SourceExposure::Disabled {
                 field(hasher, "pending.name", name);
                 field(hasher, "pending.permissions", &canonical_json(permissions));
@@ -1000,7 +1003,7 @@ fn frame_pending_policy(
 ///
 /// `replay_policy` is included deliberately rather than by omission. It is
 /// today's frozen declaration of whether automatic re-execution after a crash
-/// is permitted, it crosses the Runtime Client boundary into the child's
+/// is permitted, it crosses the session view boundary into the child's
 /// observable tool projection, and its own documentation defers the consuming
 /// recovery policy to a later milestone. Excluding it would require proving it
 /// can never affect behavior, which is exactly what that deferral refuses to
@@ -1027,18 +1030,20 @@ fn frame_tool_definition(hasher: &mut Sha256, prefix: &str, definition: &ToolDef
     field(hasher, &key("id"), id.as_str());
     field(hasher, &key("name"), name);
     match origin {
-        crate::tools::types::ToolOrigin::Host { namespace, name } => {
+        rustx_transcript::tools::types::ToolOrigin::Host { namespace, name } => {
             field(
                 hasher,
                 &key("origin"),
                 &format!("host:{namespace:?}:{name}"),
             );
         }
-        crate::tools::types::ToolOrigin::ManagedPython { package } => {
+        rustx_transcript::tools::types::ToolOrigin::ManagedPython { package } => {
             field(hasher, &key("origin"), &format!("python:{package}"));
         }
-        crate::tools::types::ToolOrigin::Builtin => field(hasher, &key("origin"), "builtin"),
-        crate::tools::types::ToolOrigin::Mcp {
+        rustx_transcript::tools::types::ToolOrigin::Builtin => {
+            field(hasher, &key("origin"), "builtin");
+        }
+        rustx_transcript::tools::types::ToolOrigin::Mcp {
             server_id,
             source,
             annotations,
@@ -1149,7 +1154,7 @@ fn frame_frozen_model_invocation(
         &key("declared_capabilities"),
         &canonical_json(declared_capabilities),
     );
-    let crate::model::catalog::ModelCompat {
+    let rustx_model::capabilities::ModelCompat {
         chat_max_tokens_field,
         chat_stream_usage,
         chat_reasoning_replay,
@@ -1245,16 +1250,28 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::{ResolvedSubagentTool, SubagentResolutionError, freeze_tool, render_agent_routing};
-    use crate::capabilities::selection::{
-        SourcePolicyDocument, ToolRouteProjection, ToolSelectionDocument, ToolSelectionError,
-    };
-    use crate::capabilities::{
-        AvailableToolCatalog, CapabilityAvailability, CapabilitySourceState, ToolSourceId,
-    };
     use crate::runtime::agent_profile::AgentProfileDiagnostic;
     use crate::runtime::identity::{McpServerId, ToolId};
-    use crate::runtime::subagent::catalog::{AgentCatalog, NamedAgentDefinition, SubagentName};
-    use crate::tools::types::{ToolDefinition, ToolExecutionPolicy, ToolOrigin, ToolReplayPolicy};
+    use rustx_transcript::tools::types::{
+        ToolDefinition, ToolExecutionPolicy, ToolOrigin, ToolReplayPolicy,
+    };
+    use {
+        crate::capabilities::AvailableToolCatalog,
+        rustx_declarations::capabilities::availability::{
+            CapabilityAvailability, CapabilitySourceState,
+        },
+        rustx_declarations::capabilities::source::ToolSourceId,
+    };
+    use {
+        crate::capabilities::selection::ToolSelectionError,
+        rustx_declarations::capabilities::selection::{
+            SourcePolicyDocument, ToolRouteProjection, ToolSelectionDocument,
+        },
+    };
+    use {
+        crate::runtime::subagent::catalog::{AgentCatalog, NamedAgentDefinition},
+        rustx_events::runtime::subagent::SubagentName,
+    };
 
     fn tool(name: &str, origin: ToolOrigin) -> ToolDefinition {
         ToolDefinition {
@@ -1274,13 +1291,13 @@ mod tests {
     impl crate::tools::executor::ToolExecutor for UnusedExecutor {
         fn start<'a>(
             &'a self,
-            _: crate::tools::types::ToolInvocation,
+            _: rustx_transcript::tools::types::ToolInvocation,
             _: crate::tools::executor::ToolExecutionContext<'a>,
-        ) -> crate::tools::executor::ToolExecutionHandle<'a> {
+        ) -> rustx_host::tools::ToolExecutionHandle<'a> {
             panic!("selector tests never execute tools")
         }
-        fn progress_capability(&self) -> crate::tools::deadline::ToolProgressCapability {
-            crate::tools::deadline::ToolProgressCapability::None
+        fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+            rustx_transcript::tools::deadline::ToolProgressCapability::None
         }
     }
 
@@ -1304,7 +1321,7 @@ mod tests {
 
     #[test]
     fn agent_all_freezes_finite_exact_tools_from_only_the_supplied_generation() {
-        use crate::capabilities::ToolSourceId;
+        use rustx_declarations::capabilities::source::ToolSourceId;
         for source in [
             ToolSourceId::Mcp(McpServerId::new("github")),
             ToolSourceId::ManagedPython("data-analysis".into()),
@@ -1503,7 +1520,7 @@ mod tests {
                 cwd: None,
                 environment: std::collections::BTreeMap::new(),
             },
-            policy: crate::tools::types::ToolInvocationPolicy::default(),
+            policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
             selection: None,
             resources: true,
@@ -1533,13 +1550,13 @@ mod tests {
             resolve_materialization(&tools, &BTreeSet::new(), &routes, &configured).expect("plane");
         assert_eq!(
             plane.sources.keys().collect::<Vec<_>>(),
-            vec![&crate::capabilities::ToolSourceId::Mcp(github.clone())],
+            vec![&rustx_declarations::capabilities::source::ToolSourceId::Mcp(github.clone())],
             "the unrelated configured server is never frozen for this child"
         );
         assert!(
-            !plane
-                .sources
-                .contains_key(&crate::capabilities::ToolSourceId::Mcp(unrelated))
+            !plane.sources.contains_key(
+                &rustx_declarations::capabilities::source::ToolSourceId::Mcp(unrelated)
+            )
         );
         assert!(!plane.is_empty());
 
@@ -1593,7 +1610,7 @@ mod tests {
                     cwd: None,
                     environment: std::collections::BTreeMap::new(),
                 },
-                policy: crate::tools::types::ToolInvocationPolicy::default(),
+                policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
                 permissions: None,
                 selection: None,
                 resources: true,
@@ -1615,12 +1632,12 @@ mod tests {
                 [(source.clone(), binding)].into()
             );
             configured.get_mut(&server).unwrap().policy =
-                crate::tools::types::ToolInvocationPolicy::new(
-                    crate::tools::types::ToolExecutionPolicy::BackgroundOnly,
+                rustx_transcript::tools::types::ToolInvocationPolicy::new(
+                    rustx_transcript::tools::types::ToolExecutionPolicy::BackgroundOnly,
                 );
             assert_eq!(
                 frozen.materialization.sources[&source].policy,
-                crate::tools::types::ToolInvocationPolicy::default(),
+                rustx_transcript::tools::types::ToolInvocationPolicy::default(),
                 "resource-only MCP and managed Python children retain the captured source policy"
             );
             configured.clear();
@@ -1896,22 +1913,23 @@ mod tests {
             wire_model: "model-a".into(),
             binding: crate::model::frozen::FrozenProviderBinding {
                 resolved_credential: None,
-                provider: crate::model::catalog::ProviderId::new("local"),
+                provider: rustx_declarations::model::catalog::ProviderId::new("local"),
                 base_url: "http://127.0.0.1:9/v1".to_owned(),
                 credential: crate::model::catalog::CredentialSource::Environment(
                     "RUSTX_TEST_KEY".to_owned(),
                 ),
             },
-            model: crate::model::catalog::ModelRef::parse("local/model-a").expect("model"),
-            protocol: crate::model::types::ModelProtocol::OpenAiChatCompletions,
+            model: rustx_declarations::model::catalog::ModelRef::parse("local/model-a")
+                .expect("model"),
+            protocol: rustx_declarations::model::protocol::ModelProtocol::OpenAiChatCompletions,
             context_window: 128_000,
             model_max_output_tokens: 4096,
             max_output_tokens: 512,
             profile: None,
-            request_params: crate::model::invocation::RequestParams::new(),
-            capabilities: crate::model::catalog::ModelCapabilities::text_only(),
-            declared_capabilities: crate::model::catalog::ModelCapabilities::text_only(),
-            compat: crate::model::catalog::ModelCompat::default(),
+            request_params: rustx_declarations::model::request_params::RequestParams::new(),
+            capabilities: rustx_model::capabilities::ModelCapabilities::text_only(),
+            declared_capabilities: rustx_model::capabilities::ModelCapabilities::text_only(),
+            compat: rustx_model::capabilities::ModelCompat::default(),
         }
     }
 
@@ -1930,7 +1948,8 @@ mod tests {
             instructions: "instructions".to_owned(),
             model: FrozenModelSpec {
                 configured: SessionModelConfig::of(
-                    crate::model::catalog::ModelRef::parse("local/model-a").expect("model"),
+                    rustx_declarations::model::catalog::ModelRef::parse("local/model-a")
+                        .expect("model"),
                 ),
                 primary: frozen_invocation(),
                 summary: crate::model::frozen::FrozenSummaryModel(Box::new(frozen_invocation())),
@@ -1949,7 +1968,7 @@ mod tests {
         use crate::runtime::agent_profile::{
             AgentProfileAuthority, AgentScope, resolve_agent_profile,
         };
-        use crate::tools::types::{TerminalPolicy, ToolInvocationPolicy};
+        use rustx_transcript::tools::types::{TerminalPolicy, ToolInvocationPolicy};
         let catalog = catalog(
             ["bash", "read", "write"]
                 .map(|name| {
@@ -2048,10 +2067,10 @@ mod tests {
         let mut routed = base.clone();
         routed.selection.routes.native.insert(
             "read".into(),
-            crate::capabilities::selection::ToolRoute::blocked(
-                crate::capabilities::selection::ToolOwner::Builtin,
+            rustx_declarations::capabilities::selection::ToolRoute::blocked(
+                rustx_declarations::capabilities::selection::ToolOwner::Builtin,
                 None,
-                crate::capabilities::selection::RouteStatus::Disabled,
+                rustx_declarations::capabilities::selection::RouteStatus::Disabled,
             ),
         );
         variants.push(routed);
@@ -2117,19 +2136,25 @@ mod tests {
             base.clone(),
             explicit(&|invocation| {
                 invocation.model =
-                    crate::model::catalog::ModelRef::parse("local/model-b").expect("model");
+                    rustx_declarations::model::catalog::ModelRef::parse("local/model-b")
+                        .expect("model");
             }),
             explicit(&|invocation| {
-                invocation.protocol = crate::model::types::ModelProtocol::OpenAiResponses;
+                invocation.protocol =
+                    rustx_declarations::model::protocol::ModelProtocol::OpenAiResponses;
             }),
             explicit(&|invocation| invocation.context_window = 64_000),
             explicit(&|invocation| invocation.model_max_output_tokens = 8192),
             explicit(&|invocation| invocation.max_output_tokens = 256),
             explicit(&|invocation| {
-                invocation.profile = Some(crate::model::catalog::ModelProfileId::new("low"));
+                invocation.profile = Some(rustx_declarations::model::catalog::ModelProfileId::new(
+                    "low",
+                ));
             }),
             explicit(&|invocation| {
-                invocation.profile = Some(crate::model::catalog::ModelProfileId::new("high"));
+                invocation.profile = Some(rustx_declarations::model::catalog::ModelProfileId::new(
+                    "high",
+                ));
             }),
             explicit(&|invocation| {
                 invocation
@@ -2140,21 +2165,21 @@ mod tests {
                 invocation
                     .capabilities
                     .input_modalities
-                    .insert(crate::model::catalog::Modality::Image);
+                    .insert(rustx_model::capabilities::Modality::Image);
             }),
             explicit(&|invocation| {
                 invocation
                     .declared_capabilities
                     .input_modalities
-                    .insert(crate::model::catalog::Modality::Image);
+                    .insert(rustx_model::capabilities::Modality::Image);
             }),
             explicit(&|invocation| {
                 invocation.compat.chat_reasoning_replay =
-                    Some(crate::model::catalog::ChatReasoningReplay::Omit);
+                    Some(rustx_model::capabilities::ChatReasoningReplay::Omit);
             }),
             explicit(&|invocation| {
                 invocation.compat.chat_stream_usage =
-                    crate::model::catalog::ChatStreamUsage::Unsupported;
+                    rustx_model::capabilities::ChatStreamUsage::Unsupported;
             }),
         ];
         let primary_mutations: [&dyn Fn(&mut crate::model::frozen::FrozenModelInvocation); 6] = [
@@ -2170,11 +2195,11 @@ mod tests {
                 invocation
                     .capabilities
                     .input_modalities
-                    .insert(crate::model::catalog::Modality::Image);
+                    .insert(rustx_model::capabilities::Modality::Image);
             },
             &|invocation| {
                 invocation.compat.chat_stream_usage =
-                    crate::model::catalog::ChatStreamUsage::Unsupported;
+                    rustx_model::capabilities::ChatStreamUsage::Unsupported;
             },
         ];
         for mutate in primary_mutations {
@@ -2192,7 +2217,8 @@ mod tests {
         let identity = base.profile_digest();
 
         let rebind = |invocation: &mut crate::model::frozen::FrozenModelInvocation| {
-            invocation.binding.provider = crate::model::catalog::ProviderId::new("elsewhere");
+            invocation.binding.provider =
+                rustx_declarations::model::catalog::ProviderId::new("elsewhere");
             invocation.binding.base_url = "https://example.invalid/v1".to_owned();
             invocation.binding.credential =
                 crate::model::catalog::CredentialSource::Literal("a-rotated-secret".to_owned());
@@ -2240,7 +2266,7 @@ mod tests {
         let base = frozen_spec();
         let mut authored_default = base.clone();
         authored_default.model.primary.compat = serde_json::from_value(serde_json::json!({
-            "chatStreamUsage": crate::model::catalog::ChatStreamUsage::default(),
+            "chatStreamUsage": rustx_model::capabilities::ChatStreamUsage::default(),
         }))
         .expect("an explicitly authored default compat");
         assert_eq!(
@@ -2260,7 +2286,7 @@ mod tests {
 
         let mut differing = base.clone();
         differing.model.primary.compat.responses_storage =
-            crate::model::catalog::ResponsesStorageMode::Stateless;
+            rustx_model::capabilities::ResponsesStorageMode::Stateless;
         assert_ne!(
             differing.profile_digest(),
             base.profile_digest(),
@@ -2435,7 +2461,9 @@ mod tests {
         let spec_with = |definition: ToolDefinition| {
             let mut spec = frozen_spec();
             spec.tools = vec![ResolvedSubagentTool::Source {
-                source_id: crate::capabilities::ToolSourceId::Mcp(server.clone()),
+                source_id: rustx_declarations::capabilities::source::ToolSourceId::Mcp(
+                    server.clone(),
+                ),
                 tool_id: definition.id.clone(),
                 name: definition.name.clone(),
                 identity: identity_of(&definition),
@@ -2501,7 +2529,7 @@ mod tests {
     fn spec_with_materialization(command: &str) -> ResolvedSubagentSpec {
         let mut spec = frozen_spec();
         spec.materialization.sources.insert(
-            crate::capabilities::ToolSourceId::Mcp(McpServerId::new("github")),
+            rustx_declarations::capabilities::source::ToolSourceId::Mcp(McpServerId::new("github")),
             crate::tools::mcp::McpServerBinding {
                 credentials: crate::credentials::SourceCredentials::default(),
                 transport: crate::tools::mcp::McpTransportConfig::Stdio {
@@ -2510,7 +2538,7 @@ mod tests {
                     cwd: None,
                     environment: std::collections::BTreeMap::new(),
                 },
-                policy: crate::tools::types::ToolInvocationPolicy::default(),
+                policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
                 permissions: None,
                 selection: None,
                 resources: true,
@@ -2524,9 +2552,11 @@ mod tests {
 
     #[test]
     fn sub258_effective_resource_permissions_identify_profiles() {
-        use crate::runtime::permission::{ResourcePermissionSet, ResourcePermissionValue};
+        use rustx_declarations::runtime::permission::resource::{
+            ResourcePermissionSet, ResourcePermissionValue,
+        };
         let server = McpServerId::new("github");
-        let source = crate::capabilities::ToolSourceId::Mcp(server.clone());
+        let source = rustx_declarations::capabilities::source::ToolSourceId::Mcp(server.clone());
         let mut selected = spec_with_materialization("/usr/bin/server");
         selected.tools = vec![freeze_tool(&tool(
             "get_issue",
@@ -2667,7 +2697,7 @@ mod tests {
             spec.skills = vec![ResolvedSubagentSkill {
                 provenance: crate::skills::SkillProvenance {
                     name: "code-review".into(),
-                    source: crate::skills::SkillSource::Workspace,
+                    source: rustx_packages::skills::source::SkillSource::Workspace,
                     location: location.to_owned(),
                     shadowed: Vec::new(),
                     plugin: None,
@@ -2676,7 +2706,7 @@ mod tests {
                     skill_id: SkillId::new("code-review"),
                     version_id: SkillVersionId::new("sha256:abc"),
                 },
-                catalog_entry: crate::skills::SkillCatalogEntry {
+                catalog_entry: rustx_transcript::context::code_mode::SkillCatalogEntry {
                     name: "code-review".to_owned(),
                     description: description.to_owned(),
                     location: location.to_owned(),
@@ -2725,8 +2755,8 @@ mod tests {
         );
     }
 
-    fn plugin_provenance(plugin: &str) -> crate::plugins::PluginProvenance {
-        use crate::plugins::{
+    fn plugin_provenance(plugin: &str) -> rustx_declarations::plugins::PluginProvenance {
+        use rustx_declarations::plugins::{
             PluginBindingKey, PluginProvenance, PluginRef, PluginRelease, PluginSourceId,
             PluginSourceScope,
         };
@@ -2747,11 +2777,11 @@ mod tests {
     }
 
     fn plugin_binding(
-        provenance: &crate::plugins::PluginProvenance,
+        provenance: &rustx_declarations::plugins::PluginProvenance,
         raw_server: &str,
         tool_permissions: std::collections::BTreeMap<
             String,
-            crate::runtime::permission::ResourcePermissionSet,
+            rustx_declarations::runtime::permission::resource::ResourcePermissionSet,
         >,
     ) -> crate::tools::mcp::McpServerBinding {
         use crate::tools::mcp::{McpServerBinding, McpTransportConfig, PluginServerOrigin};
@@ -2762,7 +2792,7 @@ mod tests {
                 endpoint: "https://example.invalid/mcp".to_owned(),
                 headers: std::collections::BTreeMap::new(),
             },
-            policy: crate::tools::types::ToolInvocationPolicy::default(),
+            policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
             selection: None,
             resources: true,
@@ -2784,10 +2814,13 @@ mod tests {
 
     #[test]
     fn plug641_p2_permissions_and_child_digest_use_raw_name() {
-        use crate::runtime::permission::{ResourcePermissionSet, ResourcePermissionValue};
         use crate::tools::mcp::McpTransportConfig;
-        use crate::tools::types::PluginToolOrigin;
+        use rustx_declarations::runtime::permission::resource::{
+            ResourcePermissionSet, ResourcePermissionValue,
+        };
+        use rustx_transcript::tools::types::PluginToolOrigin;
 
+        use std::collections::BTreeMap;
         let plugin = "cad";
         let raw_server = "tools";
         let raw_tool = "search";
@@ -2831,15 +2864,9 @@ mod tests {
                 .insert(source_id.clone(), binding(tool_permissions));
             spec
         };
-        let raw_keyed = spec_with(std::collections::BTreeMap::from([(
-            raw_tool.to_owned(),
-            exact,
-        )]));
-        let alias_keyed = spec_with(std::collections::BTreeMap::from([(
-            exposed.to_owned(),
-            exact,
-        )]));
-        let unpermissioned = spec_with(std::collections::BTreeMap::new());
+        let raw_keyed = spec_with(BTreeMap::from([(raw_tool.to_owned(), exact)]));
+        let alias_keyed = spec_with(BTreeMap::from([(exposed.to_owned(), exact)]));
+        let unpermissioned = spec_with(BTreeMap::new());
 
         assert_ne!(raw_keyed.profile_digest(), unpermissioned.profile_digest());
         assert_eq!(
@@ -2851,10 +2878,10 @@ mod tests {
         let mut updated = binding([(raw_tool.to_owned(), exact)].into());
         updated.transport = McpTransportConfig::StreamableHttp {
             endpoint: "https://replacement.invalid/mcp".to_owned(),
-            headers: std::collections::BTreeMap::new(),
+            headers: BTreeMap::new(),
         };
         let permissions = crate::runtime::subagent::ActivationPermissions::new(
-            crate::runtime::types::ApprovalMode::FullAccess,
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
             &[(server_id, updated)].into(),
         );
         let mut resumed = unpermissioned.clone();

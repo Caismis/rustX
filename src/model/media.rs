@@ -1,24 +1,24 @@
-use super::images::ImageRequestBudget;
-use crate::message::types::{MessageBlock, UserContentBlock};
-use crate::model::uploads::{UploadProjection, UploadProjectionResolver};
-use crate::model::{
-    input::ModelInputMessage,
-    projected::{ModelMessageView, SemanticTransformation},
-};
-use crate::runtime::{
-    CancellationSignal,
-    identity::{ArtifactId, ConversationId},
-};
 use crate::tools::artifacts::ArtifactStore;
+use rustx_model::images::ImageRequestBudget;
+use rustx_model::uploads::{UploadProjection, UploadProjectionResolver};
+use rustx_transcript::message::types::{MessageBlock, UserContentBlock};
 #[cfg(test)]
-use crate::tools::types::ToolResultContent;
+use rustx_transcript::tools::types::ToolResultContent;
 use std::collections::{BTreeMap, BTreeSet};
+use {
+    crate::runtime::identity::{ArtifactId, ConversationId},
+    rustx_transcript::runtime::cancellation::CancellationSignal,
+};
+use {
+    rustx_model::input::ModelInputMessage,
+    rustx_model::projected::{ModelMessageView, SemanticTransformation},
+};
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MediaSnapshot {
     complete_over_budget: bool,
     uploads: UploadProjection,
-    images: super::images::ResolvedImages,
+    images: rustx_model::images::ResolvedImages,
     budget: Option<ImageRequestBudget>,
     conversation: Option<ConversationId>,
 }
@@ -38,12 +38,14 @@ fn image_ids<'a>(
 ) -> BTreeSet<ArtifactId> {
     messages
         .into_iter()
-        .flat_map(super::images::image_ids)
+        .flat_map(rustx_model::images::image_ids)
         .cloned()
         .collect()
 }
-type UploadFiles =
-    BTreeMap<crate::message::content::UploadedFileRef, super::uploads::ResolvedUpload>;
+type UploadFiles = BTreeMap<
+    rustx_transcript::message::content::UploadedFileRef,
+    rustx_model::uploads::ResolvedUpload,
+>;
 
 impl MediaSnapshot {
     #[cfg(test)]
@@ -140,7 +142,7 @@ impl MediaSnapshot {
                     .read_bounded(id)
                     .map_err(|e| e.to_string())?;
                 check_cancelled(signal)?;
-                let image = super::images::FrozenImage::new(bytes)?;
+                let image = rustx_model::images::FrozenImage::new(bytes)?;
                 snapshot.images.insert(id.clone(), image.clone());
                 Ok(image)
             };
@@ -216,8 +218,8 @@ impl MediaSnapshot {
         owner: Option<&dyn UploadProjectionResolver>,
         signal: &CancellationSignal,
         mut frozen: impl FnMut(
-            &crate::message::content::UploadedFileRef,
-        ) -> Option<super::uploads::ResolvedUpload>,
+            &rustx_transcript::message::content::UploadedFileRef,
+        ) -> Option<rustx_model::uploads::ResolvedUpload>,
     ) -> Result<(), String> {
         self.uploads.files.clear();
         let mut needed = BTreeSet::new();
@@ -254,7 +256,7 @@ impl MediaSnapshot {
                 let content = match &mut message {
                     ModelInputMessage::Canonical(MessageBlock::User(user)) => &mut user.content,
                     ModelInputMessage::Derived(d) => match &mut d.message {
-                        super::projected::ProjectedMessage::User { content, .. } => content,
+                        rustx_model::projected::ProjectedMessage::User { content, .. } => content,
                         _ => continue,
                     },
                     _ => continue,
@@ -303,7 +305,7 @@ impl MediaSnapshot {
 
     pub(crate) fn summary_renderer<'a>(
         &'a self,
-        input: &'a super::SelectedModelInput,
+        input: &'a rustx_model::selected_input::SelectedModelInput,
         retired: usize,
         owner: Option<&'a dyn UploadProjectionResolver>,
         signal: &'a CancellationSignal,
@@ -316,7 +318,7 @@ impl MediaSnapshot {
             for rank in input.media_ranks() {
                 check_cancelled(signal)?;
                 let body = input.try_shared(rank).map_err(|e| e.to_string())?;
-                newer += super::images::image_ids(&body).count();
+                newer += rustx_model::images::image_ids(&body).count();
             }
             Some(budget.select(
                 input.media_ranks().map(|rank| input.try_shared(rank)),
@@ -364,10 +366,10 @@ impl MediaSnapshot {
                         .apply(std::slice::from_mut(std::sync::Arc::make_mut(body)))?;
                 }
                 if let Some(selection) = selection {
-                    let count = super::images::image_ids(body).count();
+                    let count = rustx_model::images::image_ids(body).count();
                     newer -= count;
                     if count != 0 {
-                        super::images::project_with_changes(
+                        rustx_model::images::project_with_changes(
                             std::slice::from_mut(std::sync::Arc::make_mut(body)),
                             selection.before(newer),
                             |_, _| {},
@@ -401,9 +403,11 @@ impl MediaSnapshot {
                     let bytes = match block {
                         UserContentBlock::UploadedFile(reference) => {
                             let file = files.get(reference).ok_or("unresolved Session upload")?;
-                            super::uploads::escaped_len(&file.path)
+                            rustx_model::uploads::escaped_len(&file.path)
                                 .and_then(|n| {
-                                    n.checked_add(super::uploads::escaped_len(&file.file.name)?)
+                                    n.checked_add(rustx_model::uploads::escaped_len(
+                                        &file.file.name,
+                                    )?)
                                 })
                                 .and_then(|n| n.checked_add(128))
                                 .ok_or("upload rendering exceeds byte budget")?
@@ -425,8 +429,8 @@ impl MediaSnapshot {
 
     pub(crate) fn capture_selected(
         previous: Option<&Self>,
-        historical: &super::SelectedModelInput,
-        complete: &super::SelectedModelInput,
+        historical: &rustx_model::selected_input::SelectedModelInput,
+        complete: &rustx_model::selected_input::SelectedModelInput,
         artifacts: Option<&ArtifactStore>,
         budget: Option<ImageRequestBudget>,
         owner: Option<&dyn UploadProjectionResolver>,
@@ -449,8 +453,8 @@ impl MediaSnapshot {
     }
     pub(crate) fn materialize_selected_with_changes(
         &self,
-        messages: &mut super::SelectedModelInput,
-        manifest: Option<&super::SelectedInputManifest>,
+        messages: &mut rustx_model::selected_input::SelectedModelInput,
+        manifest: Option<&rustx_model::selected_input::SelectedInputManifest>,
     ) -> Result<Vec<usize>, String> {
         if manifest.is_some_and(|manifest| manifest.len() != messages.len()) {
             return Err("media input manifest length changed".into());
@@ -483,12 +487,15 @@ impl MediaSnapshot {
     }
     pub(crate) fn selected_images_input(
         &self,
-        messages: &super::SelectedModelInput,
-    ) -> Result<super::images::ResolvedImages, String> {
+        messages: &rustx_model::selected_input::SelectedModelInput,
+    ) -> Result<rustx_model::images::ResolvedImages, String> {
         let ranks = messages.media_indices();
         self.selected_bindings(ranks.iter().map(|index| &messages[*index]))
     }
-    fn selected_bindings<'a, I>(&self, messages: I) -> Result<super::images::ResolvedImages, String>
+    fn selected_bindings<'a, I>(
+        &self,
+        messages: I,
+    ) -> Result<rustx_model::images::ResolvedImages, String>
     where
         I: Clone + IntoIterator<Item = &'a ModelInputMessage>,
         I::IntoIter: DoubleEndedIterator,
@@ -508,14 +515,17 @@ impl MediaSnapshot {
         }
         Ok(images)
     }
-    pub(crate) fn image_cost_input(&self, messages: &super::SelectedModelInput) -> u64 {
+    pub(crate) fn image_cost_input(
+        &self,
+        messages: &rustx_model::selected_input::SelectedModelInput,
+    ) -> u64 {
         if self.budget.is_none() {
             return 0;
         }
         image_cost_input(messages, |id| {
             self.images
                 .get(id)
-                .and_then(super::images::FrozenImage::input_tokens)
+                .and_then(rustx_model::images::FrozenImage::input_tokens)
         })
     }
     #[cfg(test)]
@@ -527,14 +537,14 @@ impl MediaSnapshot {
     pub(crate) fn materialize_with_changes(
         &self,
         messages: &mut [ModelInputMessage],
-        manifest: Option<&super::SelectedInputManifest>,
+        manifest: Option<&rustx_model::selected_input::SelectedInputManifest>,
     ) -> Result<Vec<usize>, String> {
         self.materialize_indexed(messages, manifest, None)
     }
     fn materialize_indexed(
         &self,
         messages: &mut [ModelInputMessage],
-        manifest: Option<&super::SelectedInputManifest>,
+        manifest: Option<&rustx_model::selected_input::SelectedInputManifest>,
         ranks: Option<&[usize]>,
     ) -> Result<Vec<usize>, String> {
         if ranks.is_none() && manifest.is_some_and(|manifest| manifest.len() != messages.len()) {
@@ -569,7 +579,7 @@ impl MediaSnapshot {
                     .cloned()
                     .ok_or_else(|| "image is outside frozen media resources".to_owned())
             })?;
-            super::images::project_with_changes(messages, selection, |index, before| {
+            rustx_model::images::project_with_changes(messages, selection, |index, before| {
                 changed.insert(index);
                 match self.original_source(
                     ranks.map_or(index, |ranks| ranks[index]),
@@ -601,15 +611,15 @@ impl MediaSnapshot {
         &self,
         index: usize,
         message: &ModelInputMessage,
-        manifest: Option<&super::SelectedInputManifest>,
-    ) -> Result<Option<super::projected::CanonicalMessageRef>, String> {
+        manifest: Option<&rustx_model::selected_input::SelectedInputManifest>,
+    ) -> Result<Option<rustx_model::projected::CanonicalMessageRef>, String> {
         let (Some(conversation), Some(message)) = (&self.conversation, message.as_canonical())
         else {
             return Ok(None);
         };
         if let Some(manifest) = manifest {
             return match manifest.get(index) {
-                Some(super::projected::FrozenModelInput::Original(source))
+                Some(rustx_model::projected::FrozenModelInput::Original(source))
                     if &source.message_id == message.id() =>
                 {
                     Ok(Some(source.clone()))
@@ -623,7 +633,7 @@ impl MediaSnapshot {
             current.original_hashes += 1;
             work.set(current);
         });
-        Ok(Some(super::projected::CanonicalMessageRef::of(
+        Ok(Some(rustx_model::projected::CanonicalMessageRef::of(
             conversation,
             message,
         )))
@@ -632,7 +642,7 @@ impl MediaSnapshot {
     pub(crate) fn selected_images(
         &self,
         messages: &[ModelInputMessage],
-    ) -> Result<super::images::ResolvedImages, String> {
+    ) -> Result<rustx_model::images::ResolvedImages, String> {
         self.selected_bindings(messages)
     }
     #[cfg(test)]
@@ -643,13 +653,13 @@ impl MediaSnapshot {
         image_cost(messages, |id| {
             self.images
                 .get(id)
-                .and_then(super::images::FrozenImage::input_tokens)
+                .and_then(rustx_model::images::FrozenImage::input_tokens)
         })
     }
 }
 fn mark_transformed(
     messages: &mut [ModelInputMessage],
-    originals: BTreeMap<usize, super::projected::CanonicalMessageRef>,
+    originals: BTreeMap<usize, rustx_model::projected::CanonicalMessageRef>,
     transformation: SemanticTransformation,
 ) {
     #[cfg(test)]
@@ -664,12 +674,13 @@ fn mark_transformed(
                 }
                 count_item_copy(&messages[index]);
             }
-            messages[index] = ModelInputMessage::Derived(super::projected::DerivedModelMessage {
-                message: super::projected::ProjectedMessage::from(message),
-                sources: [source].into(),
-                checkpoint_sources: [].into(),
-                transformations: vec![transformation],
-            });
+            messages[index] =
+                ModelInputMessage::Derived(rustx_model::projected::DerivedModelMessage {
+                    message: rustx_model::projected::ProjectedMessage::from(message),
+                    sources: [source].into(),
+                    checkpoint_sources: [].into(),
+                    transformations: vec![transformation],
+                });
         }
     }
 }
@@ -682,7 +693,7 @@ pub(crate) fn image_cost(
     image_cost_iter(messages, cost)
 }
 pub(crate) fn image_cost_input(
-    messages: &super::SelectedModelInput,
+    messages: &rustx_model::selected_input::SelectedModelInput,
     cost: impl FnMut(&ArtifactId) -> Option<u64>,
 ) -> u64 {
     let ranks = messages.media_indices();
@@ -694,7 +705,7 @@ fn image_cost_iter<'a>(
 ) -> u64 {
     messages
         .into_iter()
-        .flat_map(super::images::image_ids)
+        .flat_map(rustx_model::images::image_ids)
         .fold(0u64, |total, id| {
             total.saturating_add(cost(id).unwrap_or(u64::MAX))
         })
@@ -750,21 +761,25 @@ fn count_item_copy(message: &ModelInputMessage) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::durable::{CanonicalStore, ProjectionStore};
+
     mod selected_tests {
         use super::*;
         include!("media/selected_tests.rs");
     }
-    use crate::context::{ContextConfig, ContextEngine, DefaultTokenEstimator, TokenEstimator};
-    use crate::durable::SqliteConversationStore;
-    use crate::message::{
-        content::{ImageReference, TextBlock, UploadedFileRef},
-        types::{InboundKind, UserMessageBlock, UserSource},
-    };
     use crate::runtime::identity::MessageId;
+    use rustx_session::Session;
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
+    };
+    use {
+        crate::context::ContextEngine,
+        rustx_host::tokens::{DefaultTokenEstimator, TokenEstimator},
+        rustx_model::context::engine::ContextConfig,
+    };
+    use {
+        rustx_transcript::message::content::{ImageReference, TextBlock, UploadedFileRef},
+        rustx_transcript::message::types::{InboundKind, UserMessageBlock, UserSource},
     };
     fn png() -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -813,7 +828,7 @@ mod tests {
                     .flat_map(|c| c.iter())
                     .filter_map(|b| match b {
                         UserContentBlock::UploadedFile(file) if seen.insert(file.clone()) => {
-                            Some(super::super::uploads::ResolvedUpload {
+                            Some(rustx_model::uploads::ResolvedUpload {
                                 file: file.clone(),
                                 path: self.path.clone(),
                             })
@@ -837,7 +852,7 @@ mod tests {
             signal: None,
             path: format!("/{}", "&".repeat(4095)),
         };
-        let history: crate::model::SelectedModelInput = (0..4097)
+        let history: rustx_model::selected_input::SelectedModelInput = (0..4097)
             .map(|n| {
                 user(
                     n,
@@ -881,12 +896,15 @@ mod tests {
 
     #[tokio::test]
     async fn upload_history_compacts_and_reopens_with_only_live_media() {
-        use crate::context::{CompactionBudgets, CompactionConstraints, ContextRuntime};
         use crate::scripted_suites::support::context::{FakeContextSummarizer, FakeSummaryStep};
+        use {
+            crate::context::{CompactionConstraints, ContextRuntime},
+            rustx_model::context::engine::CompactionBudgets,
+        };
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("history.sqlite");
         let id = ConversationId::generate();
-        let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
+        let store = Session::open(id.clone(), &path).unwrap();
         let history = (0..257)
             .map(|n| {
                 let blocks = (0..16)
@@ -901,7 +919,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         store.initialize(&history).unwrap();
-        let mut state = crate::conversation::ConversationState::from_messages(history).unwrap();
+        let mut state = rustx_session::working_set::WorkingSet::from_messages(history).unwrap();
         let engine = || {
             ContextEngine::new(
                 ContextConfig {
@@ -948,7 +966,7 @@ mod tests {
             .append_canonical(user(300, vec![reference()]).as_canonical().unwrap())
             .unwrap();
         drop(store);
-        let reopened = SqliteConversationStore::open(id, &path).unwrap();
+        let reopened = Session::open(id, &path).unwrap();
         let history = reopened.projected_history().unwrap();
         assert_eq!(history.messages.len(), 2);
         let mut next = engine();
@@ -1062,7 +1080,7 @@ mod tests {
             let captured = take_work();
             assert_eq!(captured.reads, if enabled { 17 } else { 0 });
             assert_eq!(captured.resolutions, 1);
-            let selected = crate::model::SelectedModelInput::from(complete.clone());
+            let selected = rustx_model::selected_input::SelectedModelInput::from(complete.clone());
             let signal = CancellationSignal::new();
             let mut render = snapshot
                 .summary_renderer(&selected, history.len(), None, &signal)
@@ -1090,7 +1108,7 @@ mod tests {
                     let mut oracle = input.clone();
                     owner.resolve(&oracle).unwrap().apply(&mut oracle).unwrap();
                     let images =
-                        super::super::images::resolve_and_project(&mut oracle, budget, |id| {
+                        rustx_model::images::resolve_and_project(&mut oracle, budget, |id| {
                             artifacts.read_bounded(id).map_err(|e| e.to_string())
                         })
                         .unwrap();
@@ -1099,7 +1117,7 @@ mod tests {
                         .map(|(id, b)| {
                             (
                                 id.clone(),
-                                super::super::images::measure_png(b).unwrap().input_tokens(),
+                                rustx_model::images::measure_png(b).unwrap().input_tokens(),
                             )
                         })
                         .collect();
@@ -1167,9 +1185,9 @@ mod tests {
         let ModelInputMessage::Canonical(source) = original else {
             unreachable!()
         };
-        let derived = ModelInputMessage::Derived(crate::model::projected::DerivedModelMessage {
-            message: crate::model::projected::ProjectedMessage::from(&source),
-            sources: [crate::model::projected::CanonicalMessageRef::of(
+        let derived = ModelInputMessage::Derived(rustx_model::projected::DerivedModelMessage {
+            message: rustx_model::projected::ProjectedMessage::from(&source),
+            sources: [rustx_model::projected::CanonicalMessageRef::of(
                 &conversation,
                 &source,
             )]
@@ -1183,7 +1201,7 @@ mod tests {
             signal: None,
             path: "/session/file.txt".into(),
         });
-        let store = SqliteConversationStore::in_memory(conversation).unwrap();
+        let store = Session::in_memory(conversation).unwrap();
         store.append_canonical(&source).unwrap();
         let ModelInputMessage::Derived(body) = derived else {
             unreachable!()
@@ -1191,24 +1209,24 @@ mod tests {
         let cut = store.compaction_resource_cut().unwrap();
         let operation = crate::runtime::identity::CompactionOperationId::new("derived-media");
         store
-            .commit_projection(crate::durable::projection::ProjectionCommitInput {
-                direct: crate::durable::DirectDeclarations::default(),
+            .commit_projection(rustx_session::projection::ProjectionCommitInput {
+                direct: rustx_session::DirectDeclarations::default(),
                 code_mode: None,
                 prefix_proof: None,
                 grant: CancellationSignal::new()
                     .authorize_compaction_commit(operation.clone())
                     .unwrap(),
                 operation_id: operation,
-                candidate: crate::context::checkpoint::CheckpointCandidate {
+                candidate: rustx_model::context::checkpoint::CheckpointCandidate {
                     prefix_coverage: None,
                     checkpoint_id: crate::runtime::identity::CheckpointId::new("derived-media"),
                     expected_head: None,
                     base_frontier: cut.ledger,
                     read_cut: cut,
-                    items: vec![crate::context::checkpoint::CheckpointItem {
-                        message: crate::context::checkpoint::CheckpointMessage::Derived(Box::new(
-                            body,
-                        )),
+                    items: vec![rustx_model::context::checkpoint::CheckpointItem {
+                        message: rustx_model::context::checkpoint::CheckpointMessage::Derived(
+                            Box::new(body),
+                        ),
                         call_sources: vec![],
                         result_call: None,
                     }]
@@ -1218,9 +1236,9 @@ mod tests {
                     summary_generation: None,
                 },
                 owner: store.projection_owner(None).unwrap(),
-                tokens_before: crate::runtime::types::TokenMeasurement {
+                tokens_before: rustx_transcript::runtime::types::TokenMeasurement {
                     input_tokens: 100,
-                    source: crate::runtime::types::TokenMeasurementSource::Estimated,
+                    source: rustx_transcript::runtime::types::TokenMeasurementSource::Estimated,
                 },
                 estimated_tokens_after: 10,
                 occupancy: None,
@@ -1258,7 +1276,7 @@ mod tests {
         assert_eq!(images.len(), 1);
         let mut arbitrary = ContextEngine::new(
             *engine.config(),
-            Arc::new(crate::context::ClosureTokenEstimator::new(|m, _, _| {
+            Arc::new(rustx_host::tokens::ClosureTokenEstimator::new(|m, _, _| {
                 if m.len() % 2 == 0 { 0 } else { 100 }
             })),
         )
@@ -1442,10 +1460,12 @@ mod tests {
     }
     #[test]
     fn bounded_tool_media_suffix_accounting_matches_exact_projection_and_is_monotone() {
-        use crate::context::tokens::{DefaultTokenEstimator, TokenEstimator};
-        use crate::message::types::{ContentBlockIndex, ToolCallOccurrenceRef, ToolMessageBlock};
         use crate::runtime::identity::{ToolCallId, ToolId};
-        use crate::tools::types::{ToolExecutionStatus, ToolResultContent};
+        use rustx_host::tokens::{DefaultTokenEstimator, TokenEstimator};
+        use rustx_transcript::message::types::{
+            ContentBlockIndex, ToolCallOccurrenceRef, ToolMessageBlock,
+        };
+        use rustx_transcript::tools::types::{ToolExecutionStatus, ToolResultContent};
         let root = tempfile::tempdir().unwrap();
         let artifacts = ArtifactStore::new(ConversationId::generate(), root.path()).unwrap();
         let id = artifacts.put_bounded(&png()).unwrap();
@@ -1498,7 +1518,7 @@ mod tests {
             let mut previous = u64::MAX;
             for boundary in 0..=history.len() {
                 let mut oracle = history[boundary..].to_vec();
-                let images = crate::model::images::resolve_and_project(&mut oracle, budget, |id| {
+                let images = rustx_model::images::resolve_and_project(&mut oracle, budget, |id| {
                     artifacts.read_bounded(id).map_err(|e| e.to_string())
                 })
                 .unwrap();
@@ -1507,7 +1527,7 @@ mod tests {
                     .map(|(id, bytes)| {
                         (
                             id.clone(),
-                            crate::model::images::measure_png(bytes)
+                            rustx_model::images::measure_png(bytes)
                                 .unwrap()
                                 .input_tokens(),
                         )

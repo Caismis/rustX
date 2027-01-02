@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from formal_checks import DURABLE_MODELS, REQUEST_MODELS, check_lean, check_tlc, theorem_lines
+from record_cargo_tests import successful_tests
 from verify_lifecycles import CASES, MODELS, SKILLS, load_model, require_witnesses, witnesses
 
 
@@ -66,6 +67,17 @@ class FormalSkills(unittest.TestCase):
         with patch.dict(CASES, {"Empty": ("empty", [])}):
             with self.assertRaisesRegex(SystemExit, "Empty"):
                 witnesses(["Empty"])
+
+    def test_workspace_witness_requires_a_passing_libtest_result(self):
+        case = "committed_start_wins_over_concurrent_cancellation"
+        path = f"cancellation::tests::{case}"
+        results = successful_tests(
+            f"test {path} ... ignored\ntest {path} ... FAILED\ntest {path} ... ok\n"
+        )
+        self.assertEqual(results, [path])
+        require_witnesses([case], results)
+        with self.assertRaisesRegex(SystemExit, case):
+            require_witnesses([case], results + results)
 
     def test_inline_attribute_requires_audit_and_control(self):
         source = (

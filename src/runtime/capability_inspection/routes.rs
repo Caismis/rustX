@@ -1,18 +1,21 @@
 use std::collections::BTreeMap;
 
-use crate::capabilities::ToolSourceId;
-use crate::capabilities::selection::{
-    RouteStatus, SourceDemand, SourceExposure, ToolOwner, ToolRoute, ToolRouteProjection,
-};
 use crate::local_runtime::config::CurrentRuntimeConfig;
 use crate::runtime::identity::ToolId;
-use crate::runtime::permission::{
-    ExecutionPermissionMode, ResourcePermissionSet, resolve_resource_permission,
-};
 use crate::runtime::resources::ManagedPythonCatalog;
 use crate::tools::mcp::McpServerBindings;
-use rustx_types::plugins::PluginProvenance;
+use rustx_declarations::capabilities::selection::{
+    RouteStatus, SourceDemand, SourceExposure, ToolOwner, ToolRoute, ToolRouteProjection,
+};
+use rustx_declarations::capabilities::source::ToolSourceId;
+use rustx_declarations::plugins::PluginProvenance;
 use serde::{Deserialize, Serialize};
+use {
+    rustx_declarations::runtime::permission::mode::ExecutionPermissionMode,
+    rustx_declarations::runtime::permission::resource::{
+        ResourcePermissionSet, resolve_resource_permission,
+    },
+};
 
 use super::{AgentInspection, CapabilityInspection};
 

@@ -5,10 +5,10 @@ and configuration identity. A native historical read can acquire its own
 finite storage lease. The live attachment binds a specific runtime
 incarnation, read source, and subscription cursor.
 
-Today `ManagedRuntimeClient::attach` acquires a `RuntimeResidencyPin`
+Today `ManagedView::attach` acquires a `RuntimeResidencyPin`
 under the registry lock. `SessionRuntimeManager::reap_idle` releases
 idle SQLite page and statement caches, then excludes external pins from
-unload. `ResidentRuntime` still owns its composition, Runtime Client host
+unload. `ResidentRuntime` still owns its composition, session view host
 and projection, publication workers, executable capabilities, and
 connection-local evidence. Thread status already observes loaded and
 unloaded state at the instance level. Sharing HTTP pools, schema owners,

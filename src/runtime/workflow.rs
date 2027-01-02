@@ -16,15 +16,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::durable::ConversationStore;
-use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 #[cfg(test)]
 use crate::runtime::identity::SubagentId;
 use crate::runtime::identity::{EventId, ToolCallId};
-pub use crate::tools::executor::WORKFLOW_OUTPUT_TOOL_NAME;
-pub use rustx_types::runtime::workflow::WorkflowPort;
+use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
+use rustx_workflow::syntax::WorkflowPort;
 
-use super::subagent::SubagentName;
+use rustx_events::runtime::subagent::SubagentName;
 
 mod admission;
 pub(crate) use admission::InvocationResources;
@@ -68,19 +66,16 @@ pub(crate) mod model;
 pub(crate) mod tool;
 #[cfg(test)]
 use expressions::evaluate_predicate;
-use expressions::{evaluate_value, valid_local_key, validate_predicate, value_schema};
 pub use tool::{WorkflowToolChoice, WorkflowToolResult, selectable_builtin_tools};
-
-pub use rustx_types::runtime::workflow::{
-    MAX_BLOCK_DEPTH, MAX_LOCAL_BYTES, MAX_REFERENCE_COMPONENTS, MAX_RUN_ID_COMPONENT_BYTES,
-    MAX_VALUE_BYTES, MAX_VALUE_DEPTH, MAX_WORKFLOW_BYTES, MAX_WORKFLOW_DIAGNOSTIC_BYTES,
-    MAX_WORKFLOW_NODES, WORKFLOW_TOOL_ID_PREFIX, WorkflowBlockInstance, WorkflowCompilePolicy,
-    WorkflowDefinitionPath, WorkflowExecutionOutcome, WorkflowId, WorkflowIdError, WorkflowLimit,
-    WorkflowLoopExit, WorkflowNodeInstance, WorkflowPolicy, WorkflowRunId, WorkflowRunOrigin,
-    WorkflowRunPolicy, WorkflowToolIdentity,
+use {
+    expressions::{evaluate_value, validate_predicate, value_schema},
+    rustx_workflow::syntax::valid_local_key,
 };
-#[cfg(test)]
-pub(crate) use rustx_types::runtime::workflow::{test_body, test_instance};
+
+use rustx_transcript::runtime::workflow::{
+    MAX_VALUE_BYTES, MAX_WORKFLOW_DIAGNOSTIC_BYTES, WorkflowId, WorkflowLimit,
+    WorkflowNodeInstance, WorkflowPolicy, WorkflowRunId, WorkflowToolIdentity,
+};
 pub use rustx_workflow::definition::*;
 pub use rustx_workflow::nav::*;
 
@@ -90,18 +85,18 @@ pub struct WorkflowProgram {
     digest: String,
     id: WorkflowId,
     description: String,
-    exposure: crate::capabilities::selection::ToolExposure,
+    exposure: rustx_declarations::capabilities::selection::ToolExposure,
     block: WorkflowBlockProgram,
     execution_bound: usize,
     agent_bound: usize,
     model_call_bound: usize,
     retained_bound: usize,
-    tools: BTreeSet<crate::capabilities::selection::ExactToolSelector>,
+    tools: BTreeSet<rustx_declarations::capabilities::selection::ExactToolSelector>,
     frozen_tools: BTreeMap<
-        crate::capabilities::selection::ExactToolSelector,
-        crate::tools::types::ToolDefinition,
+        rustx_declarations::capabilities::selection::ExactToolSelector,
+        rustx_transcript::tools::types::ToolDefinition,
     >,
-    permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
+    permissions: Option<rustx_declarations::runtime::permission::resource::ResourcePermissionSet>,
     snapshot: Arc<WorkflowRunDefinitionSnapshot>,
 }
 
@@ -162,7 +157,7 @@ impl WorkflowProgram {
     #[must_use]
     pub(crate) const fn permissions(
         &self,
-    ) -> Option<crate::runtime::permission::ResourcePermissionSet> {
+    ) -> Option<rustx_declarations::runtime::permission::resource::ResourcePermissionSet> {
         self.permissions
     }
 
@@ -192,15 +187,15 @@ impl WorkflowProgram {
 
     pub(crate) fn required_sources(
         &self,
-    ) -> impl Iterator<Item = &crate::capabilities::ToolSourceId> {
+    ) -> impl Iterator<Item = &rustx_declarations::capabilities::source::ToolSourceId> {
         self.tools
             .iter()
-            .filter_map(crate::capabilities::selection::ExactToolSelector::source)
+            .filter_map(rustx_declarations::capabilities::selection::ExactToolSelector::source)
     }
 
     pub(crate) fn frozen_tools(
         &self,
-    ) -> impl Iterator<Item = &crate::tools::types::ToolDefinition> {
+    ) -> impl Iterator<Item = &rustx_transcript::tools::types::ToolDefinition> {
         self.frozen_tools.values()
     }
 
@@ -294,7 +289,7 @@ pub enum WorkflowNodeProgram {
         timeout: std::time::Duration,
     },
     Tool {
-        selector: crate::capabilities::selection::ExactToolSelector,
+        selector: rustx_declarations::capabilities::selection::ExactToolSelector,
         arguments: tool::WorkflowToolArguments,
         result: tool::WorkflowToolProjection,
         retry: Option<WorkflowRetry>,
@@ -317,7 +312,7 @@ pub enum WorkflowNodeProgram {
 pub struct WorkflowModelProgram {
     /// Classifier exits; ordinary Model calls have none.
     pub classes: Vec<WorkflowClassifierClass>,
-    pub model: crate::model::session::DirectModelPolicy,
+    pub model: rustx_declarations::model::session::DirectModelPolicy,
     pub messages: Vec<WorkflowModelMessage>,
     pub output: WorkflowModelOutput,
     pub retry: Option<WorkflowRetry>,
@@ -337,7 +332,8 @@ pub struct WorkflowAgentProgram {
     /// The exits the child chooses among; empty for one `next` exit.
     pub routes: Vec<WorkflowAgentRoute>,
     /// Authored node permissions. The admitted profile retains its own requirements.
-    pub resource_permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
+    pub resource_permissions:
+        Option<rustx_declarations::runtime::permission::resource::ResourcePermissionSet>,
     pub on_error: WorkflowValueErrorStrategy,
 }
 
@@ -363,7 +359,9 @@ impl WorkflowAgentProgram {
     }
 
     pub(super) fn chosen_route(value: &Value) -> WorkflowPort {
-        WorkflowPort::case(value[AGENT_ROUTE_FIELD].as_str().unwrap_or_default())
+        rustx_workflow::syntax::WorkflowPort::case(
+            value[AGENT_ROUTE_FIELD].as_str().unwrap_or_default(),
+        )
     }
 }
 
@@ -413,14 +411,14 @@ pub trait WorkflowOutputTerminal: Send + Sync {
     fn submit(&self, value: Value) -> WorkflowOutputSubmission;
     /// Attempts the cancellation transition. A committed output cannot be
     /// rewritten by a later cancellation.
-    fn cancel(&self, reason: crate::runtime::types::CancellationReason) -> bool;
+    fn cancel(&self, reason: rustx_transcript::runtime::types::CancellationReason) -> bool;
 }
 
 #[derive(Debug)]
 enum WorkflowOutputState {
     Pending,
     Committed(Value),
-    Cancelled(crate::runtime::types::CancellationReason),
+    Cancelled(rustx_transcript::runtime::types::CancellationReason),
 }
 
 #[derive(Clone)]
@@ -532,7 +530,7 @@ impl WorkflowOutputTerminal for WorkflowOutputLatch {
         WorkflowOutputSubmission::Committed
     }
 
-    fn cancel(&self, reason: crate::runtime::types::CancellationReason) -> bool {
+    fn cancel(&self, reason: rustx_transcript::runtime::types::CancellationReason) -> bool {
         let mut state = self.state.lock().expect("workflow output latch lock");
         if !matches!(*state, WorkflowOutputState::Pending) {
             return false;
@@ -550,7 +548,7 @@ pub enum WorkflowTerminalState {
     /// The workflow failed before producing a result.
     Failed(WorkflowRunError),
     /// Cancellation won the workflow terminal race.
-    Cancelled(crate::runtime::types::CancellationReason),
+    Cancelled(rustx_transcript::runtime::types::CancellationReason),
 }
 
 /// Dynamic execution state and ownership of one immutable program run.
@@ -568,8 +566,8 @@ pub struct WorkflowRun {
     effects: Option<Arc<scheduled::effects::ScheduledEffects>>,
     terminal: Option<WorkflowTerminalState>,
     tools: BTreeMap<
-        crate::capabilities::selection::ExactToolSelector,
-        crate::tools::types::ToolDefinition,
+        rustx_declarations::capabilities::selection::ExactToolSelector,
+        rustx_transcript::tools::types::ToolDefinition,
     >,
 }
 
@@ -627,7 +625,7 @@ impl WorkflowRun {
 pub struct WorkflowRuntime {
     read_model: read_model::WorkflowReadModel,
     subagents: crate::runtime::subagent::SubagentRegistry,
-    event_store: Arc<dyn ConversationStore>,
+    event_store: Arc<rustx_session::Session>,
     next_run: Arc<std::sync::atomic::AtomicU64>,
     #[cfg(test)]
     node_frontier: Arc<std::sync::Mutex<Option<execution::NodeFrontierHook>>>,
@@ -658,7 +656,7 @@ impl WorkflowRuntime {
     #[must_use]
     pub fn new(
         subagents: crate::runtime::subagent::SubagentRegistry,
-        event_store: Arc<dyn ConversationStore>,
+        event_store: Arc<rustx_session::Session>,
         read_model: read_model::WorkflowReadModel,
     ) -> Self {
         Self {
@@ -682,7 +680,7 @@ impl WorkflowRuntime {
         run_id: ToolCallId,
         context: WorkflowExecutionContext,
         input: Value,
-        cancellation: crate::runtime::cancellation::ExecutionCancellation,
+        cancellation: rustx_transcript::runtime::cancellation::ExecutionCancellation,
     ) -> Result<Value, WorkflowRunError> {
         let context = context.with_test_workflow(&program);
         self.run_foreground(program.id().clone(), run_id, context, input, cancellation)
@@ -696,7 +694,7 @@ impl WorkflowRuntime {
         run_id: impl Into<Option<ToolCallId>>,
         context: WorkflowExecutionContext,
         input: Value,
-        cancellation: crate::runtime::cancellation::ExecutionCancellation,
+        cancellation: rustx_transcript::runtime::cancellation::ExecutionCancellation,
     ) -> Result<Value, WorkflowRunError> {
         let mut context = context;
         let attempt_id = context.agent.attempt_id().ok_or_else(|| {
@@ -771,11 +769,11 @@ impl WorkflowRuntime {
 
     pub(crate) async fn run_scheduled(
         &self,
-        store: Arc<crate::durable::SqliteConversationStore>,
+        store: Arc<rustx_session::Session>,
         claim: scheduled::lifecycle::ClaimedScheduledWorkflow,
         prepared: scheduled::PreparedScheduledWorkflow,
         context: WorkflowExecutionContext,
-        cancellation: crate::runtime::cancellation::ExecutionCancellation,
+        cancellation: rustx_transcript::runtime::cancellation::ExecutionCancellation,
     ) -> Result<Value, WorkflowRunError> {
         if context.agent.origin() != &claim.start.head.run_id.origin
             || prepared.binding != claim.start.head.binding
@@ -818,12 +816,12 @@ impl WorkflowRuntime {
         tool_call_id: Option<ToolCallId>,
         context: WorkflowExecutionContext,
         input: Value,
-        cancellation: crate::runtime::cancellation::ExecutionCancellation,
+        cancellation: rustx_transcript::runtime::cancellation::ExecutionCancellation,
         effects: Option<Arc<scheduled::effects::ScheduledEffects>>,
     ) -> Result<Value, WorkflowRunError> {
         #[cfg(test)]
-        crate::local_runtime::static_effects::observe(
-            crate::local_runtime::static_effects::Effect::WorkflowRun,
+        rustx_transcript::static_effects::observe(
+            rustx_transcript::static_effects::Effect::WorkflowRun,
         );
         let model_invocations = model::freeze_models(&program.block, &context)?;
         let mut run = WorkflowRun::new(program.clone(), native_id);
@@ -878,7 +876,7 @@ impl WorkflowRuntime {
                 self.read_model.update(&run.run_id, |view| {
                     if !matches!(view.state, read_model::WorkflowState::Draining) {
                         view.state = read_model::WorkflowState::Waiting {
-                            reason: read_model::WorkflowWait::Settlement,
+                            reason: rustx_transcript::runtime::workflow::read_model::WorkflowWait::Settlement,
                         };
                     }
                 });
@@ -914,7 +912,7 @@ impl WorkflowRuntime {
                             chrono::Utc::now().timestamp_millis().try_into().ok();
                     }
                     view.state = read_model::WorkflowState::Settled {
-                        outcome: WorkflowExecutionOutcome::Completed,
+                        outcome: rustx_transcript::runtime::workflow::WorkflowExecutionOutcome::Completed,
                     }
                 });
                 self.emit_observability(
@@ -998,7 +996,7 @@ impl WorkflowRuntime {
 
     fn emit_observability(&self, _run: &WorkflowRun, event: RuntimeEvent) {
         let envelope = self.build_observability_envelope(event);
-        if let Ok(committed) = self.event_store.append_event(envelope) {
+        if let Ok(committed) = self.event_store.record_workflow_progress(envelope) {
             self.read_model.publish_committed(committed.sequence);
         }
     }
@@ -1012,7 +1010,7 @@ impl WorkflowRuntime {
         task: String,
         node_id: &WorkflowNodeInstance,
         agent: &WorkflowAgentProgram,
-        cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+        cancellation: &rustx_transcript::runtime::cancellation::ExecutionCancellation,
     ) -> Result<crate::runtime::identity::SubagentId, WorkflowRunError> {
         let frozen = agent
             .resolved
@@ -1044,7 +1042,7 @@ impl WorkflowRuntime {
                 attachments: Vec::new(),
                 task: task.into(),
                 context: None,
-                origin: crate::runtime::subagent::AgentActivationOrigin::Workflow {
+                origin: rustx_events::runtime::subagent::AgentActivationOrigin::Workflow {
                     node_id: Box::new(node_id.clone()),
                 },
                 terminal: crate::runtime::subagent::SubagentTerminalMode::WorkflowOutput {
@@ -1061,8 +1059,8 @@ impl WorkflowRuntime {
         let services = &context.native;
         let tool_id =
             crate::runtime::identity::ToolId::new(format!("workflow-agent-{}", agent.profile));
-        let origin = crate::tools::types::ToolOrigin::Builtin;
-        let invocation_id = crate::tools::types::ToolInvocationId::Workflow {
+        let origin = rustx_transcript::tools::types::ToolOrigin::Builtin;
+        let invocation_id = rustx_transcript::tools::types::ToolInvocationId::Workflow {
             node: Box::new(node_id.clone()),
             retry: 0,
         };
@@ -1076,7 +1074,7 @@ impl WorkflowRuntime {
             tool_id: &tool_id,
             tool_name: crate::tools::native::subagent::SUBAGENT_TOOL_NAME,
             origin: &origin,
-            mode: crate::tools::types::ToolInvocationMode::Foreground,
+            mode: rustx_transcript::tools::types::ToolInvocationMode::Foreground,
             arguments: &arguments,
             audit_arguments: &arguments,
             workspace_root: Some(workspace_root),
@@ -1085,16 +1083,16 @@ impl WorkflowRuntime {
         };
         self.read_model.node(node_id, |view| {
             view.state = read_model::WorkflowState::Waiting {
-                reason: read_model::WorkflowWait::Approval,
+                reason: rustx_transcript::runtime::workflow::read_model::WorkflowWait::Approval,
             }
         });
         if let crate::tools::invocation::Authorization::Stopped(result) =
-            crate::tools::invocation::authorize(&services.lifecycle, &view, cancellation)
+            crate::tools::invocation::authorize(&services.lifecycle, &view, cancellation, None)
                 .await
                 .map_err(|error| WorkflowRunError::InvocationAuthority(error.to_string()))?
         {
             let detail = match result.status {
-                crate::tools::types::ToolExecutionStatus::Denied { reason } => reason,
+                rustx_transcript::tools::types::ToolExecutionStatus::Denied { reason } => reason,
                 other => format!("agent entry blocked: {other:?}"),
             };
             return Err(WorkflowRunError::ChildStart {
@@ -1104,7 +1102,7 @@ impl WorkflowRuntime {
         }
         self.read_model.node(node_id, |view| {
             view.state = read_model::WorkflowState::Waiting {
-                reason: read_model::WorkflowWait::Capacity,
+                reason: rustx_transcript::runtime::workflow::read_model::WorkflowWait::Capacity,
             }
         });
         let mut prepared = self
@@ -1163,7 +1161,7 @@ impl WorkflowRuntime {
         {
             let _ = self.subagents.cancel(
                 &accepted.subagent_id,
-                crate::runtime::types::CancellationReason::ParentCancelled,
+                rustx_transcript::runtime::types::CancellationReason::ParentCancelled,
             );
             let settled = self
                 .subagents
@@ -1181,7 +1179,7 @@ impl WorkflowRuntime {
             view.child = Some(accepted.subagent_id.clone());
             view.child_agent_id = Some(accepted.child_agent_id.clone());
             view.state = read_model::WorkflowState::Waiting {
-                reason: read_model::WorkflowWait::Agent,
+                reason: rustx_transcript::runtime::workflow::read_model::WorkflowWait::Agent,
             };
         });
         self.emit_observability(
@@ -1203,15 +1201,15 @@ impl WorkflowRuntime {
         subagent_id: crate::runtime::identity::SubagentId,
         node_id: &WorkflowNodeInstance,
         agent: &WorkflowAgentProgram,
-        cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+        cancellation: &rustx_transcript::runtime::cancellation::ExecutionCancellation,
     ) -> Result<Value, WorkflowRunError> {
         let mut wait = Box::pin(self.subagents.wait_until_settled(&subagent_id));
         let snapshot = tokio::select! {
             biased;
             () = cancellation.cancelled() => {
                 let reason = match cancellation.native_cause() {
-                    crate::tools::deadline::ToolCancellationCause::Attempt(reason) => reason,
-                    crate::tools::deadline::ToolCancellationCause::Deadline(_) => crate::runtime::types::CancellationReason::ParentCancelled,
+                    rustx_transcript::tools::deadline::ToolCancellationCause::Attempt(reason) => reason,
+                    rustx_transcript::tools::deadline::ToolCancellationCause::Deadline(_) => rustx_transcript::runtime::types::CancellationReason::ParentCancelled,
                 };
                 let _ = self.subagents.cancel(&subagent_id, reason);
                 (&mut wait).await
@@ -1223,7 +1221,7 @@ impl WorkflowRuntime {
         }
         let snapshot = snapshot.ok_or_else(|| WorkflowRunError::ChildOutcome {
             node: node_id.to_string(),
-            status: crate::tools::types::ToolExecutionStatus::OutcomeUnknown {
+            status: rustx_transcript::tools::types::ToolExecutionStatus::OutcomeUnknown {
                 detail: "the native SubagentRegistry lost the child record".to_owned(),
             },
         })?;
@@ -1237,9 +1235,11 @@ impl WorkflowRuntime {
         subagent_id: &crate::runtime::identity::SubagentId,
         node_id: &WorkflowNodeInstance,
         agent: &WorkflowAgentProgram,
-        cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+        cancellation: &rustx_transcript::runtime::cancellation::ExecutionCancellation,
     ) -> Result<Value, WorkflowRunError> {
-        use crate::tools::types::{ToolCancellationPhase, ToolExecutionStatus as Status};
+        use rustx_transcript::tools::types::{
+            ToolCancellationPhase, ToolExecutionStatus as Status,
+        };
         if !snapshot.is_settled()
             && let Some(effects) = &run.effects
         {
@@ -1295,8 +1295,8 @@ impl WorkflowRuntime {
             }
             crate::runtime::subagent::SubagentState::Cancelled => {
                 let status = match snapshot.cancel_reason {
-                    Some(crate::runtime::types::CancellationReason::SubagentExecutionDeadlineExceeded) => Status::TimedOut,
-                    Some(crate::runtime::types::CancellationReason::ParentCancelled)
+                    Some(rustx_transcript::runtime::types::CancellationReason::SubagentExecutionDeadlineExceeded) => Status::TimedOut,
+                    Some(rustx_transcript::runtime::types::CancellationReason::ParentCancelled)
                         if cancellation.is_cancelled() => cancellation.native_status(ToolCancellationPhase::DuringExecution),
                     Some(reason) => Status::Cancelled { reason, phase: ToolCancellationPhase::DuringExecution },
                     None => Status::OutcomeUnknown { detail: "native child cancellation has no committed cause".into() },
@@ -1384,7 +1384,7 @@ pub enum WorkflowRunError {
     LimitExceeded(WorkflowLimit),
     ChildOutcome {
         node: String,
-        status: crate::tools::types::ToolExecutionStatus,
+        status: rustx_transcript::tools::types::ToolExecutionStatus,
     },
     ChildSettlement {
         node: String,
@@ -1397,12 +1397,12 @@ pub enum WorkflowRunError {
     /// A native leaf settled without successful business output.
     ToolFailed {
         node: String,
-        status: crate::tools::types::ToolExecutionStatus,
+        status: rustx_transcript::tools::types::ToolExecutionStatus,
     },
     /// An Auxiliary Model Call failed without committing a local value.
     ModelFailed {
         node: String,
-        status: crate::tools::types::ToolExecutionStatus,
+        status: rustx_transcript::tools::types::ToolExecutionStatus,
     },
     /// Input did not satisfy the frozen workflow schema.
     InvalidInput(String),
@@ -1429,28 +1429,32 @@ pub enum WorkflowRunError {
         failures: BTreeMap<String, WorkflowRunError>,
     },
     /// Cancellation won terminal settlement.
-    Cancelled(crate::runtime::types::CancellationReason),
+    Cancelled(rustx_transcript::runtime::types::CancellationReason),
     /// An ancestor native deadline interrupted this scope.
-    Deadline(crate::tools::deadline::ToolDeadlineKind),
+    Deadline(rustx_transcript::tools::deadline::ToolDeadlineKind),
     /// A terminal transition was attempted twice.
     TerminalAlreadySettled,
 }
 
 impl WorkflowRunError {
     fn from_cancellation(
-        cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+        cancellation: &rustx_transcript::runtime::cancellation::ExecutionCancellation,
     ) -> Self {
         match cancellation.native_cause() {
-            crate::tools::deadline::ToolCancellationCause::Attempt(reason) => {
+            rustx_transcript::tools::deadline::ToolCancellationCause::Attempt(reason) => {
                 Self::Cancelled(reason)
             }
-            crate::tools::deadline::ToolCancellationCause::Deadline(kind) => Self::Deadline(kind),
+            rustx_transcript::tools::deadline::ToolCancellationCause::Deadline(kind) => {
+                Self::Deadline(kind)
+            }
         }
     }
     /// Preserve native execution certainty at every composite boundary.
     #[must_use]
-    pub fn execution_status(&self) -> crate::tools::types::ToolExecutionStatus {
-        use crate::tools::types::{ToolCancellationPhase, ToolExecutionStatus as Status};
+    pub fn execution_status(&self) -> rustx_transcript::tools::types::ToolExecutionStatus {
+        use rustx_transcript::tools::types::{
+            ToolCancellationPhase, ToolExecutionStatus as Status,
+        };
         match self {
             Self::ToolFailed { status, .. }
             | Self::ModelFailed { status, .. }
@@ -1487,7 +1491,7 @@ impl WorkflowRunError {
     pub fn is_cancelled(&self) -> bool {
         matches!(
             self.execution_status(),
-            crate::tools::types::ToolExecutionStatus::Cancelled { .. }
+            rustx_transcript::tools::types::ToolExecutionStatus::Cancelled { .. }
         )
     }
 }

@@ -1,9 +1,9 @@
 use super::*;
-use crate::durable::{InboxStore, JournalStore};
-use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
-use crate::local_runtime::session::deletion::SessionDeleteResult;
 
-fn activation(parent: &SqliteConversationStore, ordinal: u64) -> RuntimeEventEnvelope {
+use crate::local_runtime::session::deletion::SessionDeleteResult;
+use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
+
+fn activation(parent: &Session, ordinal: u64) -> RuntimeEventEnvelope {
     let mut event = parent
         .read_events(None, 256)
         .unwrap()
@@ -22,14 +22,14 @@ fn activation(parent: &SqliteConversationStore, ordinal: u64) -> RuntimeEventEnv
     {
         *subagent_id = id.clone();
         *admitted_authority = None;
-        *origin = crate::runtime::subagent::AgentActivationOrigin::ClientControl;
+        *origin = rustx_events::runtime::subagent::AgentActivationOrigin::ClientControl;
         parent
-            .append_event(crate::runtime::subagent::admission_event(
+            .append_fixture_event(crate::runtime::subagent::admission_event(
                 parent.conversation_id(),
                 child_agent_id,
                 &id,
                 origin,
-                crate::events::types::AgentActivationAdmissionPhase::Reserved,
+                rustx_events::types::AgentActivationAdmissionPhase::Reserved,
                 Utc::now(),
             ))
             .unwrap();
@@ -48,15 +48,15 @@ fn resumed_agent_is_one_session_ownership_edge() {
     let before = DeletionTargetSnapshot::inspect(root.path(), &session).unwrap();
     let revision = *before.ownership_revision();
     drop(before);
-    parent.append_event(activation(&parent, 2)).unwrap();
+    parent.append_fixture_event(activation(&parent, 2)).unwrap();
     let id = SubagentId::for_conversation(parent.conversation_id(), 2);
     let (draft, terminal) = crate::runtime::subagent::terminal_publication(
         parent.conversation_id(),
         &id,
         &AgentId::new(format!("agent-{child_id}")),
-        crate::events::types::SubagentTerminalState::Interrupted,
-        vec![crate::message::types::UserContentBlock::Text(
-            crate::message::content::TextBlock {
+        rustx_events::types::SubagentTerminalState::Interrupted,
+        vec![rustx_transcript::message::types::UserContentBlock::Text(
+            rustx_transcript::message::content::TextBlock {
                 text: "fixture physical settlement proven".into(),
             },
         )],
@@ -99,7 +99,7 @@ fn activation_replay_rejects_agent_conversation_aliases_and_authority_readmissio
         let session = first_session(&catalog);
         let (node, _) = catalog.lineage(&session, None).unwrap();
         let parent = store_for(&catalog, &session, &node.conversation_id);
-        child(root.path(), &parent, 1, false);
+        child(root.path(), &parent, 1, true);
         let mut next = activation(&parent, 2);
         if let RuntimeEvent::SubagentOwnershipCommitted {
             child_agent_id,
@@ -116,20 +116,20 @@ fn activation_replay_rejects_agent_conversation_aliases_and_authority_readmissio
         if case == "readmitted-authority" {
             let (next, authority) = admit_agent(next);
             assert!(
-                parent.append_agent_admission(next, &authority).is_err(),
+                parent.admit_agent_fixture(next, &authority).is_err(),
                 "frozen credential ownership cannot be readmitted"
             );
-            assert_eq!(parent.read_events(None, 256).unwrap().events.len(), 2);
+            assert_eq!(parent.read_events(None, 256).unwrap().events.len(), 3);
             continue;
         }
         if case == "different-agent" {
             assert!(
-                parent.append_event(next).is_err(),
+                parent.append_fixture_event(next).is_err(),
                 "reservation cannot authorize another Agent"
             );
             continue;
         }
-        parent.append_event(next).unwrap();
+        parent.append_fixture_event(next).unwrap();
         let error = DeletionTargetSnapshot::inspect(root.path(), &session).unwrap_err();
         assert!(
             error.to_string().contains("invalid or ambiguous"),
@@ -140,8 +140,8 @@ fn activation_replay_rejects_agent_conversation_aliases_and_authority_readmissio
 
 #[test]
 fn resumed_admission_deletion_requires_exact_generation_settlement_proof() {
-    use crate::events::types::AgentActivationAdmissionPhase;
-    use crate::runtime::subagent::AgentActivationOrigin;
+    use rustx_events::runtime::subagent::AgentActivationOrigin;
+    use rustx_events::types::AgentActivationAdmissionPhase;
     for proof in [None, Some(false), Some(true)] {
         let (root, catalog, _) = open_catalog();
         let session = first_session(&catalog);
@@ -162,11 +162,11 @@ fn resumed_admission_deletion_requires_exact_generation_settlement_proof() {
             )
         };
         parent
-            .append_event(fact(AgentActivationAdmissionPhase::Reserved))
+            .append_fixture_event(fact(AgentActivationAdmissionPhase::Reserved))
             .unwrap();
         if let Some(physical_settlement_proven) = proof {
             parent
-                .append_event(fact(AgentActivationAdmissionPhase::RolledBack {
+                .append_fixture_event(fact(AgentActivationAdmissionPhase::RolledBack {
                     physical_settlement_proven,
                 }))
                 .unwrap();
@@ -189,11 +189,7 @@ fn resumed_admission_deletion_requires_exact_generation_settlement_proof() {
     }
 }
 
-fn publish_unproven_terminal(
-    parent: &SqliteConversationStore,
-    activation_id: &SubagentId,
-    agent_id: &AgentId,
-) {
+fn publish_unproven_terminal(parent: &Session, activation_id: &SubagentId, agent_id: &AgentId) {
     let (draft, terminal) = crate::runtime::subagent::recovery_terminal_publication(
         parent.conversation_id(),
         activation_id,
@@ -230,9 +226,7 @@ fn cold_shared_agent_deletion_retains_unproven_terminal_evidence() {
     ));
     assert!(parent.load_agent_authority(&agent_id).is_ok());
     assert!(catalog.allocation_path(&session, &child_id).is_dir());
-    assert!(
-        SqliteConversationStore::open_existing(child_id, &catalog.database_path(&session)).is_ok()
-    );
+    assert!(Session::open_existing(child_id, &catalog.database_path(&session)).is_ok());
 }
 
 #[test]

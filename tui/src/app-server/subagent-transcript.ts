@@ -1,6 +1,6 @@
 import {traceFields,traceFieldKey} from '../../../protocol/app-server/trace-identity.ts';
 import {traceInspectionMessage,validateCanonicalInspectionPage} from '../../../protocol/app-server/trace-inspection.ts';
-import type {TraceInspectionHead,TraceInspectionMessage,CheckpointPage,RuntimeClientAgent} from '../../../protocol/app-server/v108.ts';
+import type {TraceInspectionHead,TraceInspectionMessage,CheckpointPage,ViewAgent} from '../../../protocol/app-server/v109.ts';
 import { attemptIdentitySourceKey } from '../../../protocol/app-server/attempt-identity.ts';
 import { deferredAttemptIdentities } from '../presentation/message-descriptors.ts';
 import { extendsLiveText } from '../../../protocol/app-server/live-text.ts';
@@ -10,9 +10,9 @@ import { ChildObservation } from '../../../protocol/app-server/child-observation
 import { ContentCache } from '../../../protocol/app-server/content-cache.ts';
 import { replaceFromSnapshot } from '../presentation/projection.ts';
 import type { AppServerSession } from './session.ts';
-import type { RuntimeClientTranscriptPage } from '../protocol/app-server.ts';
+import type { ViewTranscriptPage } from '../protocol/app-server.ts';
 
-type Inspection={generation:number;agent:RuntimeClientAgent;id:string;head?:TraceInspectionHead;page?:CheckpointPage;messages?:TraceInspectionMessage[];next?:number;messageIndex?:number;message?:TraceInspectionMessage;collection?:CheckpointPage;collectionIndex?:number};
+type Inspection={generation:number;agent:ViewAgent;id:string;head?:TraceInspectionHead;page?:CheckpointPage;messages?:TraceInspectionMessage[];next?:number;messageIndex?:number;message?:TraceInspectionMessage;collection?:CheckpointPage;collectionIndex?:number};
 type Session = Pick<AppServerSession, 'state' | 'agentTranscriptPage' | 'observeAgent' | 'readContent' | 'agentStatus' | 'onState' | 'checkpoint' | 'readChildJournalField' | 'readAttemptIdentity' | 'agentTraceRecords' | 'agentTraceInspection' | 'agentInspectionPage' | 'readAgentTraceField'>;
 export class SubagentTranscript {
   readonly #session: Session;
@@ -21,19 +21,19 @@ export class SubagentTranscript {
   #generation = 0;
   #contentRead = 0;
   #closed = false;
-  #historical?: RuntimeClientTranscriptPage;
+  #historical?: ViewTranscriptPage;
   #observation?: ChildObservation;
   #controller?: AbortController;
   #following?: Promise<void>;
   #opening?: Promise<void>;
-  #agent?:import('../../../protocol/app-server/v108.ts').RuntimeClientAgent;
+  #agent?:import('../../../protocol/app-server/v109.ts').ViewAgent;
   #agentStamp?:string;
   #refreshing?:Promise<void>;
   #stopState:()=>void;
 
   #error?: string;
   #content?: { index: number; text: string; next?: number };
-  #attemptCut?:{identity:string;generation:number;cut:import('../../../protocol/app-server/v108.ts').ViewSources};
+  #attemptCut?:{identity:string;generation:number;cut:import('../../../protocol/app-server/v109.ts').ViewSources};
   readonly #cache: ContentCache;
   #decoder = new TextDecoder('utf-8', {ignoreBOM: true});
   #decoding?: { identity: string; end: number };

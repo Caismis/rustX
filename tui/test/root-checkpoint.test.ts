@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
-import type { RuntimeClientCheckpoint } from '../../protocol/app-server/v108.ts';
+import type { ViewCheckpoint } from '../../protocol/app-server/v109.ts';
 import { AppServerSession } from '../src/app-server/session.ts';
 import { harness, nextRequest } from './support/app-server-harness.ts';
 import { checkpoint, sessionView, snapshot } from './support/fixtures.ts';
 
-function withSource(value: RuntimeClientCheckpoint): RuntimeClientCheckpoint {
+function withSource(value: ViewCheckpoint): ViewCheckpoint {
   value.read_cut.source_cut = {
     read: { conversation_id: value.snapshot.conversation_id, through: value.read_cut.through, journal: value.read_cut.through,
       transcript: '0', mutation_revision: '0', ledger_through: '0', surface_revision: '0',
@@ -14,7 +14,7 @@ function withSource(value: RuntimeClientCheckpoint): RuntimeClientCheckpoint {
   };
   return value;
 }
-const corruptions: [string, (value: RuntimeClientCheckpoint) => void][] = [
+const corruptions: [string, (value: ViewCheckpoint) => void][] = [
   ['snapshot CID', value => { value.snapshot.conversation_id = 'conv_01900000-0000-7000-8000-000000000003'; }],
   ['cut CID', value => { value.read_cut.conversation_id = 'conv_01900000-0000-7000-8000-000000000003'; }],
   ['Child activation', value => { value.read_cut.activation_id = 'child-activation'; }],

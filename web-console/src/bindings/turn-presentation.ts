@@ -1,15 +1,15 @@
 import { attemptOwnerKey } from '../../../protocol/app-server/attempt-identity';
-import type { TurnProcessView, CompletedResponseView, RuntimeClientTranscriptEntry } from '../../../protocol/app-server/v108';
+import type { TurnProcessView, CompletedResponseView, ViewTranscriptEntry } from '../../../protocol/app-server/v109';
 
 export type TurnNode =
   | { kind: 'process'; key: string; process: TurnProcessView }
-  | { kind: 'entry'; entry: RuntimeClientTranscriptEntry }
+  | { kind: 'entry'; entry: ViewTranscriptEntry }
   | { kind: 'tail'; key: string; response: CompletedResponseView; text: string };
 
 /** Completion evidence, not Assistant placement, owns the tail. The native
  * closing cursor is its insertion boundary; origin identity survives paging
  * and lineage. No completion or usage is inferred from visible message rows. */
-export function turnPresentation(entries: readonly RuntimeClientTranscriptEntry[]): TurnNode[] {
+export function turnPresentation(entries: readonly ViewTranscriptEntry[]): TurnNode[] {
   const nodes: TurnNode[] = [];
   const emitted = new Set<string>();
   for (const entry of entries) {

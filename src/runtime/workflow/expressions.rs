@@ -1,11 +1,13 @@
-use super::{
-    BTreeMap, MAX_REFERENCE_COMPONENTS, MAX_VALUE_BYTES, MAX_VALUE_DEPTH, SchemaMap, Value,
-    WorkflowCompileError, WorkflowPredicate, WorkflowRunError, WorkflowValue, schema_type,
+use {
+    super::{
+        BTreeMap, SchemaMap, Value, WorkflowCompileError, WorkflowPredicate, WorkflowRunError,
+        WorkflowValue, schema_type,
+    },
+    rustx_transcript::runtime::workflow::MAX_VALUE_BYTES,
+    rustx_workflow::syntax::{MAX_REFERENCE_COMPONENTS, MAX_VALUE_DEPTH},
 };
 mod inference;
 pub(super) use inference::{InferenceError, Schema, SchemaBudget, SchemaInference};
-
-pub use rustx_types::runtime::workflow::valid_local_key;
 
 fn invalid(detail: impl Into<String>) -> WorkflowCompileError {
     WorkflowCompileError::InvalidReference(detail.into())

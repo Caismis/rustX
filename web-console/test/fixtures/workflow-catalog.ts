@@ -1,9 +1,9 @@
 import { childConversation, type Server } from '../fixture';
-import type { RuntimeClientSnapshot } from '../../../protocol/app-server/v108';
+import type { ViewSnapshot } from '../../../protocol/app-server/v109';
 import { installWorkflowChildStatus, workflowCatalogSnapshot, workflowChildHeader } from '../workflow-catalog-data';
 import { agentMetrics } from '../agent-statistics-fixture';
 
-export function workflowCatalogFixture(server: Server, current: RuntimeClientSnapshot) {
+export function workflowCatalogFixture(server: Server, current: ViewSnapshot) {
   current.attempt = null; current.agents = []; current.workflows = workflowCatalogSnapshot().workflows;
   installWorkflowChildStatus(server);
   server.handlers.set('agent/statistics', () => ({ type: 'agent_statistics', metrics: agentMetrics }));

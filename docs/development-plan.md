@@ -12,7 +12,7 @@ define this implementation; no dynamic plugin SDK or alternate config owner is i
 
 M9.6 (#84) composes the root-only Goal extension over revisioned durable state,
 following #256/#258/#259. Its [admission contract](goal-extension.md) uses ordinary
-ConversationRuntime ownership and keeps Scheduler #85's WHEN semantics
+SessionDriver ownership and keeps Scheduler #85's WHEN semantics
 out of Goal. Workflow finite AgentRuns and durable native Agent activation semantics remain independent.
 
 This plan prioritizes proving the execution kernel locally before integrating rustX into production infrastructure.
@@ -490,7 +490,7 @@ Implemented in the current architecture:
   compaction keeps the pending `FreshInboundTurn` constraint while reusing
   the accepted context generation.
 - Structural `ModelRequest` reconstruction from historical Surface plus the
-  frozen snapshot, checked before provider adapter translation.
+  frozen snapshot for historical reads and interrupted generation recovery.
 - Mechanically derived `ContextCompatibilityManifest` and deterministic
   fake-provider regression coverage.
 
@@ -565,49 +565,46 @@ Implemented in the current architecture:
 
 Implemented in the current architecture:
 
-- `ConversationRuntime` (`src/runtime/conversation_runtime.rs`) is the
+- `SessionDriver` (`src/runtime/driver.rs`) is the
   semantic conversation coordinator: session model authority, attempt-id
   allocation, the current-attempt slot, attempt admission, between-attempt
   `ConversationState`, `RequestHistory` (now `src/runtime/request_history.rs`),
   the shared lifecycle/drain authority, the mailbox/admission relationship,
   and settlement handoff through quiescence. It installs no client-bound
   observation seams, so a conversation
-  executes identically with zero Runtime Client attachments and with no
-  Runtime Client host at all (headless composition is the same
+  executes identically with zero session view attachments and with no
+  session view host at all (headless composition is the same
   `AgentExecution`/Context Assembly/ToolRuntime/Capability/provider path).
-- `RuntimeClientHost` is the projection + control + attachment adapter over
+- `ViewHost` is the projection + control + attachment adapter over
   the coordinator. It owns the current view, cursor, subscribers and
   protocol adaptation. It forwards controls such as `model_set`, `shutdown`,
   `cancel_current_attempt` and background queries to the coordinator.
   The runtime owns Conversation state and admission.
-- One admission authority: every ordinary inbound producer (human submit
-  through the Runtime Client, runtime/agent inbound, background terminal
-  notifications) publishes into the conversation inbound mailbox; the
-  mailbox's shared wake handle notifies the coordinator's admission worker,
-  so an idle asynchronous enqueue is admitted without any client request.
-  `admit_next_attempt` owns the admission linearization (idle + gate
-  observation, finite drain, canonical commit, attempt-id allocation, model
-  freeze, current-attempt publication) under the one coordinator lock.
+- [Admission and dispatch](session-kernel.md) use a durable foreground
+  task and a queue. An idle human input can start in its acceptance
+  transaction. The Host also dispatches queued work on a mailbox wake
+  without requiring a connected client. On activation it selects any
+  work left by the preceding process.
 - Runtime-owned observation contract: `src/runtime/observation.rs` defines
   `ConversationObservation` (semantic source types only), the primary
   `PendingObservations` queue, and a bounded fan-out for existing local
-  observers. There is exactly **one** full Runtime Client fold of that
+  observers. There is exactly **one** full session view fold of that
   vocabulary; the runtime keeps no mirrored client read model and local
   observer queues are disposable, not history. The runtime never imports
-  Runtime Client projection/snapshot types.
+  session view projection/snapshot types.
 - The coordinator queues semantic observations before the projection
   captures a checkpoint. Registration after version C can deliver a later
   complete view without sending every intermediate version. Durable reads
   resolve the original facts independently of display progress.
-- Runtime lifecycle: `ConversationRuntime::new` constructs the runtime
-  **inactive** through one `ConversationToolRuntime -> ConversationRuntime`
+- Runtime lifecycle: `SessionDriver::new` constructs the runtime
+  **inactive** through one `ConversationToolRuntime -> SessionDriver`
   ownership transfer: under the background registry lock it requires a
   pristine background plane (no prepared dispatch, no committed record),
   claims the one-time coordinator binding, and binds the canonical mailbox
   runtime-owned with a fresh `Inactive` shared lifecycle at one
   linearization point — so a standalone background commit
   either wins first (construction fails typed with
-  `ConversationRuntimeError::ToolRuntimeNotQuiescent` and consumes
+  `SessionDriverError::ToolRuntimeNotQuiescent` and consumes
   nothing) or loses to the transfer (a later commit fails
   `BackgroundDispatchError::ConversationInactive`). The inactive phase is
   then structurally inert, not merely documented: the mailbox refuses
@@ -622,7 +619,7 @@ Implemented in the current architecture:
   `ConversationLifecycle` token composed by the runtime, read by the
   mailbox (runtime ownership is the handle itself), the background
   registry (through its mailbox), the capability coordinator (attached at
-  its claim), and the coordinator itself. `ConversationRuntime::activate`
+  its claim), and the coordinator itself. `SessionDriver::activate`
   performs the single `Inactive -> Running` transition of that one token
   under the one coordinator lock — the activation linearization point —
   and the one winning caller spawns the admission worker and performs the
@@ -632,15 +629,15 @@ Implemented in the current architecture:
   conversation admits new work. The ownership transfer
   (`standalone -> runtime-owned/inactive`) and activation
   (`Inactive -> Running`) are two distinct commit points.
-  A `RuntimeClientHost` may then optionally bind;
-  `ConversationRuntime::activate` is the one explicit composition boundary
+  A `ViewHost` may then optionally bind;
+  `SessionDriver::activate` is the one explicit composition boundary
   after which semantic execution may begin. Binding a client host is a
   pre-activation decision — a late bind fails with the typed
-  `HostConstructionError::RuntimeAlreadyActivated` — while Runtime Client
+  `HostConstructionError::RuntimeAlreadyActivated` — while session view
   *attachments* remain fully dynamic afterwards. Headless runtimes
   (Issue #60 subagents, every zero-client regression) never construct a
   host at all.
-- One global bootstrap cut: `ConversationRuntime::install_observation_bridge`
+- One global bootstrap cut: `SessionDriver::install_observation_bridge`
   runs entirely under the one coordinator lock over an inert runtime,
   installing the queue and every subsystem seam and capturing the seed as
   `coordinator facts → background → mailbox → capability (= the cut R)`.
@@ -653,20 +650,20 @@ Implemented in the current architecture:
   combined seed is one real global state, not four independent cuts. The
   projection installs every seeded fact as snapshot state: bootstrap
   publishes nothing and allocates no cursor, so the first
-  `RuntimeClientCursor` always belongs to a real post-activation
-  transition. `RuntimeClientHost::new` performs all
+  `ViewCursor` always belongs to a real post-activation
+  transition. `ViewHost::new` performs all
   fallible work before/at the binding claim, releases the claim if the
   handshake fails, and never leaves a claimed-but-invalid binding.
 - Identity claims: one conversation runtime coordinator per
   `ConversationToolRuntime` identity — claimed by the ownership transfer
   at coordinator construction, transactional on failure — and
-  one Runtime Client host per coordinator (claim at host construction);
+  one session view host per coordinator (claim at host construction);
   both are one-time lifetime bindings with typed already-bound rejections.
 - Two-layer production composition: `LocalConversationCore` assembles the
   semantic composition (catalog, session model, tool runtime, capability,
-  context) once and constructs the `ConversationRuntime` inactive;
-  `LocalConversationRuntime::compose` (interactive) binds the Runtime
-  Client host then activates, and `HeadlessConversationRuntime::compose`
+  context) once and constructs the `SessionDriver` inactive;
+  `LocalSessionDriver::compose` (interactive) binds the Runtime
+  Client host then activates, and `HeadlessSessionDriver::compose`
   (headless) activates the same core with no host ever constructed. Both
   final paths return already-active runtimes.
 - Deterministic regressions: headless full turn (no attachment), headless
@@ -766,7 +763,7 @@ these distinct authorities:
   sequence, with references and terminal uniqueness;
 - current Surface/checkpoint metadata: bounded bootstrap/index state only.
 
-The mailbox is process-local coordination/wakeup, and Runtime Client state is
+The mailbox is process-local coordination/wakeup, and session view state is
 projection/control only. There is no full transcript, `ConversationRecord`,
 request-message copy, generic repository, or client recovery cache.
 
@@ -794,8 +791,8 @@ hot-state installation/reload:
 - background terminal publication commits the terminal inbound delivery and
   its reference fact atomically.
 
-The live provider-neutral request is independently reconstructed from the
-just-committed exact snapshot and immutable dependency manifest before dispatch. Historical reconstruction never reruns contributors,
+The loop passes the prepared primary request to the adapter after the
+start commit. Historical reconstruction never reruns contributors,
 Skills, extension/DSH logic, current status, workspace reads, or current
 configuration. Current runtime bootstrap hydrates only the current Surface
 working set; old requests, events, Ledger rows, and Surface revisions are
@@ -811,7 +808,7 @@ Ledger identity/order, every retained Surface revision, exact started-request
 reconstruction, and Event Journal ordering; injected pre-commit failures
 expose either the complete old state or the complete new state; active
 durability failure degrades the owning runtime explicitly; and headless and
-Runtime Client paths use the same store semantics.
+session view paths use the same store semantics.
 
 The #63 contracts retained in M8 are durable acceptance, shared sequence and
 correlation semantics, finite watermark selection, shutdown ordering,
@@ -820,8 +817,8 @@ fail-closed behavior, and registry-owned background terminal settlement.
 The temporary #63 compaction-surface fail-close seam and the inbound-only
 store façade are superseded by atomic Surface revisions and the unified
 ConversationStore. Startup recovery over that evidence is M9a (Issue #12,
-below); startup never resends a request. Live bounded model retry orchestration
-is owned by the Agent Loop under Issue #134.
+below). The Agent Loop owns bounded retries, including eligible interrupted
+generations under the [current recovery rules](invariants.md#recovery).
 
 ## Milestone 9 — Recovery, cancellation, and runtime supervision
 
@@ -838,7 +835,7 @@ M9c — foreground/background/process supervision + runtime quiescence
 
 ### M9a — durable startup recovery (delivered)
 
-M9a reconstructs one coherent `ConversationRuntime` from rustX-owned durable
+M9a reconstructs one coherent `SessionDriver` from rustX-owned durable
 authority, deterministically classifies crash-time non-terminal work,
 reconciles only what can be stated honestly, and resumes only work proven safe
 to continue. It builds on the completed #61 (conversation runtime ownership),
@@ -876,8 +873,8 @@ non-terminal.
 Exit criteria (met): accepted Pending Inbound survives a crash unchanged and
 is auto-admitted headlessly; a crash after the adoption commit leaves the
 `UserMessage` canonical exactly once; a committed request start with an unknown
-outcome reconstructs exactly, classifies as indeterminate, and resends nothing
-(proven at the real provider boundary against the #47 emulator); an
+outcome reconstructs exactly and classifies as indeterminate. The provider
+emulator now checks both frozen retry and refusal after a model change. An
 interrupted foreground tool becomes a typed canonical unknown-outcome result
 (`ToolExecutionStatus::Interrupted` at delivery, renamed `OutcomeUnknown` by
 Issue #202) in one atomic sibling batch; non-terminal background work is
@@ -907,11 +904,10 @@ first:
 - cancellation before the arbitration ⇒ no request-scoped context, no
   Surface advancement, no snapshot, no start fact, no provider request;
 - the start commit first ⇒ the request is durably started: rustX has
-  crossed the no-resend / external-start boundary, so a later cancellation
+  committed the external start, so a later cancellation
   is post-start and settles that started request — it can never be
-  reclassified as never-started. Provider execution may or may not have
-  actually occurred (the loop still reconstructs and verifies before adapter
-  invocation, and a process may crash in between);
+  reclassified as never-started. A crash can occur between commit and
+  adapter entry, so the start alone leaves provider execution uncertain.
 - a start-commit failure ⇒ the whole transaction rolls back (no
   half-committed request-scoped context) and the attempt settles with the
   honest durable-store failure.
@@ -945,7 +941,7 @@ supervisor framework. `ConversationLifecycle` is the one authority:
 Inactive -> Running -> Draining -> Quiescent
 ```
 
-`ConversationRuntime::shutdown()` linearizes `Running -> Draining` under the
+`SessionDriver::shutdown()` linearizes `Running -> Draining` under the
 coordinator lock shared with inbound acceptance and attempt admission. It
 requests `RuntimeShutdown` on the current `AgentCancellation`, closes new
 semantic admission, and awaits one shared idempotent drain completion. It
@@ -996,7 +992,7 @@ The current-attempt slot and the attempt task are distinct ownership facts.
 The slot hands conversation state back to the coordinator; the task still
 owes its final admission callback, so it holds its own counted admission
 until its body has fully returned. `AgentExecution` remains the execution and
-terminal semantic authority; `ConversationRuntime` remains the task/runtime
+terminal semantic authority; `SessionDriver` remains the task/runtime
 lifetime composition authority.
 
 The M9b `arbitrate_model_turn_start` gate remains the model-start
@@ -1032,9 +1028,9 @@ Retained conversation-owned MCP stdio runtimes close through their existing
 physical settlement contract before quiescence; a late runtime capability
 commit is refused at its lifecycle boundary.
 
-Runtime Client remains a projection/control/attachment adapter. Detach,
+session view remains a projection/control/attachment adapter. Detach,
 stdio EOF, TUI exit, and attachment drop do not drain the conversation. The
-async client shutdown request awaits `ConversationRuntime::shutdown`; its
+async client shutdown request awaits `SessionDriver::shutdown`; its
 `shutdown_completed` result therefore means quiescence, while the
 `RuntimeShutdown` event only reports that new admission has closed.
 
@@ -1062,7 +1058,7 @@ contract; subagents (#60) and the DSH sidecar (#57) remain separate work.
 
 M9.2 adds one provider-independent, conversation-owned interaction plane.
 `InteractionCoordinator` owns non-reused interaction identities, the live
-pending registry, typed Runtime Client projection, and the one response vs
+pending registry, typed session view projection, and the one response vs
 owner-cancellation terminal transition. It owns rendezvous only; the Agent
 Loop still owns cancellation checks, tool scheduling, tool start, and result
 settlement.
@@ -1087,11 +1083,11 @@ before any executor starts.
 After the asynchronous policy future settles, the Agent Loop checks
 cancellation before consuming any Allow, Deny, Ask, or policy error. An Ask
 response is checked again before the start frontier; Responded(Allow) is not a
-tool-start capability. The real ConversationRuntime shutdown path proves that
+tool-start capability. The real SessionDriver shutdown path proves that
 pending-map removal is not waiter or attempt settlement: Quiescent waits for
 the waiter handoff, projection callback, AgentExecution, and attempt task.
 
-The Runtime Client protocol carries `interaction_respond`, typed acceptance/errors,
+The session view protocol carries `interaction_respond`, typed acceptance/errors,
 pending/settled events, and `snapshot.pending_interactions`. It also projects
 authoritative effective and pending ApprovalMode state and accepts mode
 changes through runtime control. The TUI remains a projection/client: it
@@ -1111,8 +1107,7 @@ no filesystem/network/process authority, no attempt-cancellation authority,
 and no recursive approval path. Availability, activation, approval,
 ApprovalMode, execution, and concurrency remain separate facts.
 
-Interaction IDs derive from the already non-reused `AttemptId` domain plus a
-per-attempt ordinal. Pending interactions are process-owned observations, not
+Live interaction IDs are unique across attempts and process restarts. Pending interactions are process-owned observations, not
 durable workflow records. Crash recovery does not replay them or reconstruct
 them from current policy/configuration; delayed old responses are rejected.
 
@@ -1125,7 +1120,7 @@ Exit criteria (met): deterministic coordinator identity/publication and stale
 response tests; both answer/cancel winner orders with explicit parked
 transitions; exact PreparedInvocation identity/argument preservation; denial
 without executor start; preflight-before-policy; parallel start-frontier and
-canonical-order tests; provider detach/unavailable behavior; Runtime Client
+canonical-order tests; provider detach/unavailable behavior; session view
 snapshot/event/resync projection; crash/non-reuse tests; lifecycle drain and
 waiter-settlement tests; and TUI projection/render/typed-response tests.
 No permission framework, durable human workflow, provider-specific payload,
@@ -1197,9 +1192,10 @@ and no compatibility layer.
 
 Exit criteria (met): durable-before-prompt proved inside the publication
 callback; `requested < settled(approved) < ToolExecutionStarted` proved on
-durable sequences through the real Agent Loop; approval durable plus crash
-before tool start executes nothing after restart; a historical approval cannot
-be replayed as current authority; denial keeps its canonical denied
+durable sequences through the real Agent Loop. An approval audit alone cannot
+authorize execution after restart. A durable wait can resume the original
+invocation
+under current policy. Denial keeps its canonical denied
 `ToolResult` with matching audit; one Questionnaire produces one durable
 requested/settled pair and exactly one submitted or declined response;
 exactly-once settlement at both
@@ -1216,7 +1212,7 @@ not have produced. The store contract suite is `tests/issue109_interaction_audit
 (17 tests) and the Agent-Loop-facing half is
 `tests/scripted/issue109_interaction_audit.rs` (6 tests), with unit coverage in
 `src/events/interaction.rs`, `src/runtime/interaction.rs`,
-`src/tools/native/ask_user.rs`, and `src/runtime/conversation_runtime.rs`.
+`src/tools/native/ask_user.rs`, and `src/runtime/driver.rs`.
 No durable pending waiter, unanswered-Questionnaire replay, durable TUI state,
 human-task workflow engine, scheduler, or resource-watcher lifecycle change
 was added.
@@ -1228,7 +1224,7 @@ activation runs in a supervised child rustX runtime; completing or interrupting
 it retains the same AgentId, child conversation and frozen authority for resume.
 See [Jobs and continuable Agents](jobs-and-agents.md) for the current contract.
 The `subagent` native tool delegates a bounded task; the child is a real
-separate OS process running the same `ConversationRuntime`/Agent
+separate OS process running the same `SessionDriver`/Agent
 Loop/Context/Tool/Model stack headlessly, composed from the typed
 `SubagentChildSpec` that arrives over the control channel — never from a
 temporary configuration file.
@@ -1250,7 +1246,7 @@ sole OS-handle owner after the handoff; the registry never retains a
 cancellation race or durable failure rolls the staged child back
 completely, including conclusive direct-child reap, before returning.
 
-`ConversationRuntime::new` validates the registry's typed ownership domain
+`SessionDriver::new` validates the registry's typed ownership domain
 before anything is claimed — the same `ConversationId`, the same parent
 `AgentId`, the exact same canonical mailbox — and then makes the
 **authoritative** pristine check only after the mailbox ownership transfer
@@ -1289,14 +1285,14 @@ candidate and durably accepts the parent terminal inbound plus
 `SubagentTerminalPublished` before exposing `Succeeded`, `Failed`, or
 `Cancelled`. `PublishingTerminal` remains capacity-owning while unresolved.
 The first publication error receives the bounded retry; only exhausted retry
-invokes the sink owned by `ConversationRuntime`, which enters
+invokes the sink owned by `SessionDriver`, which enters
 `DurabilityFailed` and leaves the candidate observable rather than claiming
 healthy or successful settlement. `DurabilityFailed` is the fail-closed
 frontier for **new** conversation-owned durable ownership: the runtime-owned
 `DurabilityGate` is the **single authoritative storage of the absorbing
 failure fact** (committed through its one mutation API) and the
 synchronization frontier shared with both the subagent and background
-registries; `ConversationRuntime` owns the durability policy and the
+registries; `SessionDriver` owns the durability policy and the
 coordinator keeps only transient admission-cycle retry bookkeeping, never a
 second failed-state authority. Every new ownership commit
 holds that gate across its durable write and record publication, giving the
@@ -1405,11 +1401,11 @@ isolation, cancellation/drain, Tool exposure, and configuration binding behavior
 ## Milestone 10 — Local runtime product
 
 The spawnable local runtime *process* and its composition ownership already
-exist (Issue #42): `LocalConversationRuntime::compose` builds one conversation
+exist (Issue #42): `LocalSessionDriver::compose` builds one conversation
 session — session model authority, `ConversationToolRuntime`, native
 registry, `CapabilityCoordinator` (prepared and committed before serving),
-  context policy/Surface pieces, one `ConversationRuntime` (Issue #61, the
-  semantic conversation coordinator), and one `RuntimeClientHost`
+  context policy/Surface pieces, one `SessionDriver` (Issue #61, the
+  semantic conversation coordinator), and one `ViewHost`
   projection/control adapter over it — and serves its endpoint over the
   Issue #38 stdio/JSONL transport with a protocol-only stdout.
 CFG3 (#332) supplies one validated `AdmittedSessionConfig` from two fixed source
@@ -1467,7 +1463,7 @@ Four test layers are required:
 
 1. Unit tests for pure state machines, transformations, ordering, and validation.
 2. Deterministic runtime fixtures using mock model and tool executors.
-3. Deterministic composed conformance through the real provider boundary: the real catalog, adapter, HTTP client, stream parser, Agent Loop, context engine, tool runtime, capability plane, and Runtime Client projection, against the external scripted provider emulator (`test-support/fake-provider`, Issue #47). Scenarios are strict ordered scripts; race-sensitive tests are ordered by provider-side gates rather than sleeps.
+3. Deterministic composed conformance through the real provider boundary: the real catalog, adapter, HTTP client, stream parser, Agent Loop, context engine, tool runtime, capability plane, and session view projection, against the external scripted provider emulator (`test-support/fake-provider`, Issue #47). Scenarios are strict ordered scripts; race-sensitive tests are ordered by provider-side gates rather than sleeps.
 4. Live integration tests using real model endpoints, MCP servers, and process environments.
 
 Core semantics must never depend exclusively on nondeterministic live-model tests.
@@ -1492,11 +1488,11 @@ single model stream
 ```
 ## WF-03 — candidate-bound workspace handoff (#219)
 
-Implemented run-scoped managed workspace declaration, one generalized native owner, retained leases with serialized node borrowing, exact dirty-source version identity, native Tool context binding, mutation invalidation and failure handoff. Durable resource inspection/disposal remains distinct from execution recovery. SQLite/IPC/Runtime Client development contracts are 28/18/20. Deterministic regressions cover cross-node bytes, frozen baseline/resources, physical-user gates, stale authority, acquisition cancellation, mutation, retention and idempotent disposal. Review (#220), Loop (#221), inspector (#222) and reference suite (#223) remain separate. See [WF-03 contract](workflow-programs.md#run-scoped-candidate-workspace-wf-03).
+Implemented run-scoped managed workspace declaration, one generalized native owner, retained leases with serialized node borrowing, exact dirty-source version identity, native Tool context binding, mutation invalidation and failure handoff. Durable resource inspection/disposal remains distinct from execution recovery. SQLite/IPC/session view development contracts are 28/18/20. Deterministic regressions cover cross-node bytes, frozen baseline/resources, physical-user gates, stale authority, acquisition cancellation, mutation, retention and idempotent disposal. Review (#220), Loop (#221), inspector (#222) and reference suite (#223) remain separate. See [WF-03 contract](workflow-programs.md#run-scoped-candidate-workspace-wf-03).
 
 ## WF-06 — native foreground run details (#222)
 
-Runtime Client development protocol 22 carries authoritative process-local
+session view development protocol 22 carries authoritative process-local
 Workflow cuts and concrete execution instances. Journal/SQLite and child IPC
 contracts are unchanged by this read-model addition. The foreground Tool card
 projects native waits, cancellation draining, candidate applicability, finite

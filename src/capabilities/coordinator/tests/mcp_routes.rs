@@ -4,28 +4,42 @@ use std::sync::atomic::Ordering;
 use serde_json::{Value, json};
 
 use super::{NoProgress, PeerServer, RAW_TOOL, build_coordinator, native_binding, plugin_binding};
-use crate::capabilities::selection::{
-    CodeMode, RouteStatus, SourceExposure, SourcePolicyDocument, SourceToolSelection,
-};
-use crate::capabilities::{CapabilityResourceInputs, CapabilitySnapshot, ToolSourceId};
-use crate::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
 use crate::runtime::identity::{AttemptId, McpServerId, MessageId, ToolCallId, ToolId};
-use crate::runtime::interaction::InteractionExecution;
-use crate::runtime::permission::{ResourcePermissionSet, ResourcePermissionValue};
-use crate::runtime::types::{ApprovalMode, CancellationReason};
-use crate::runtime::{CancellationSignal, ExecutionCancellation, ManualMonotonicClock};
 use crate::tools::code_mode::Directory;
 use crate::tools::executor::{
     PreflightOutcome, ToolExecutionContext, ToolRegistration, ToolRegistry,
 };
-use crate::tools::invocation::{
-    FixedLeafArguments, NativeInvocationFact, NativeInvocationScope, NativeInvocationServices,
-    ProgrammaticInvocationScope, invoke_fixed_leaf, resource_permission,
-};
 use crate::tools::mcp::fixture::FixtureServer;
 use crate::tools::mcp::{RESOURCE_TOOL_NAMES, mcp_tool_id};
 use crate::tools::runtime::ConversationToolRuntime;
-use crate::tools::types::{ToolCall, ToolExecutionStatus};
+use rustx_declarations::capabilities::selection::{
+    CodeMode, RouteStatus, SourceExposure, SourcePolicyDocument, SourceToolSelection,
+};
+use rustx_declarations::runtime::permission::resource::{
+    ResourcePermissionSet, ResourcePermissionValue,
+};
+use rustx_events::runtime::interaction::InteractionExecution;
+use rustx_transcript::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
+use rustx_transcript::tools::types::{ToolCall, ToolExecutionStatus};
+use {
+    crate::capabilities::{CapabilityResourceInputs, CapabilitySnapshot},
+    rustx_declarations::capabilities::source::ToolSourceId,
+};
+use {
+    crate::tools::invocation::{
+        FixedLeafArguments, NativeInvocationScope, NativeInvocationServices,
+        ProgrammaticInvocationScope, invoke_fixed_leaf, resource_permission,
+    },
+    rustx_transcript::tools::invocation::NativeInvocationFact,
+};
+use {
+    rustx_declarations::runtime::permission::mode::ExecutionPermissionMode as ApprovalMode,
+    rustx_transcript::runtime::types::CancellationReason,
+};
+use {
+    rustx_transcript::runtime::cancellation::{CancellationSignal, ExecutionCancellation},
+    rustx_transcript::runtime::monotonic::ManualMonotonicClock,
+};
 
 fn select(inputs: &mut CapabilityResourceInputs, mode: CodeMode) {
     let tools = &mut inputs.agent_activation.profile.tools;
@@ -67,12 +81,12 @@ fn services(runtime: &ConversationToolRuntime, mode: ApprovalMode) -> NativeInvo
         ),
         runtime: runtime.clone(),
         clock: Arc::new(ManualMonotonicClock::new()),
-        leaf_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
+        leaf_policy: rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy::default(),
         execution: InteractionExecution::Attempt {
             attempt_id: AttemptId::new("attempt"),
             turn: 1,
         },
-        descendants: crate::tools::invocation::NativeChildScope::default(),
+        descendants: rustx_host::tools::NativeChildScope::default(),
     }
 }
 
@@ -449,7 +463,7 @@ async fn mixed_sources(mode: CodeMode, plugin: bool) {
 async fn mixed_mcp_routes_share_one_catalog_and_keep_resources_server_scoped() {
     for mode in [CodeMode::Direct, CodeMode::Hybrid, CodeMode::CodeOnly] {
         for plugin in [false, true] {
-            mixed_sources(mode, plugin).await;
+            Box::pin(mixed_sources(mode, plugin)).await;
         }
     }
 }
@@ -487,7 +501,7 @@ async fn missing_exact_name_blocks_admission_or_first_use_without_partial_dispat
                 .await;
             if exposure == SourceExposure::Direct {
                 assert!(
-                    matches!(result, Err(crate::capabilities::CapabilityPreparationError::ToolActivation(reason))
+                    matches!(result, Err(rustx_transcript::capabilities::error::CapabilityPreparationError::ToolActivation(reason))
                     if reason.contains("ExactToolAbsent") && reason.contains("stale"))
                 );
             } else {

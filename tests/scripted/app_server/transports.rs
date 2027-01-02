@@ -186,10 +186,10 @@ pub(crate) async fn cached_python_catalog_disconnect_scenario(uv: std::path::Pat
         let scope = fixture.manager.execution_scope(&session);
         let endpoint = scope.endpoint().unwrap();
         let frozen = tokio::task::spawn_blocking(move || crate::local_runtime::managed_python_resources::discover_bound(
-            &endpoint, &crate::runtime::CancellationSignal::new(),
+            &endpoint, &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
         )).await.unwrap().unwrap();
         let (_, package) = frozen.packages().iter().next().unwrap();
-        package.as_ref().unwrap().prepare_on_client(&crate::runtime::CancellationSignal::new()).await.unwrap().unwrap();
+        package.as_ref().unwrap().prepare_on_client(&rustx_transcript::runtime::cancellation::CancellationSignal::new()).await.unwrap().unwrap();
         let catalog_execution = crate::local_runtime::session_runtime_manager::SourceCatalogExecution::Session(Some(session.clone()));
         let catalog = fixture.manager.workflow_tool_catalog(target.clone(), catalog_execution, crate::local_runtime::workflow_tools::ToolCatalogQuery { source: Some("python:demo".into()), cursor: None, expected_scope: None, refresh: false }, ()).await.unwrap();
         assert_eq!(catalog.sources[0].tools.iter().map(|tool| tool.name.as_str()).collect::<Vec<_>>(), ["hello"]);
@@ -598,8 +598,8 @@ async fn t12_workflow_scratch_disconnect_retains_physical_request_until_settleme
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn t08_t12_content_range_error_is_typed_correlated_and_keeps_connection_following() {
-    use crate::observation::content::{CanonicalContentComponent, ContentSource};
     use base64::Engine as _;
+    use rustx_observation::content::{CanonicalContentComponent, ContentSource};
     bounded(async {
         // TCP WebSocket and the production Stdio framing use the same read contract.
         for ws in [false, true] {
@@ -612,8 +612,8 @@ async fn t08_t12_content_range_error_is_typed_correlated_and_keeps_connection_fo
                 &client,
                 46_780,
                 Method::TurnStart { input_id: uuid::Uuid::new_v4().to_string(),
-                    target: target.clone(),
-                    content: vec![UserInputBlock::Text(crate::message::content::TextBlock {
+                    target: target.input_target(),
+                    content: vec![UserInputBlock::Text(rustx_transcript::message::content::TextBlock {
                         text: text.clone(),
                     })],
                 },
@@ -741,11 +741,11 @@ async fn adapter_disconnect_preserves_active_execution_and_replacement_authority
                 2,
                 Method::TurnStart {
                     input_id: uuid::Uuid::new_v4().to_string(),
-                    target: old.clone(),
+                    target: old.input_target(),
                     content: (input("request-A"))
                         .into_iter()
                         .map(|block| match block {
-                            crate::message::types::UserContentBlock::Text(text) => {
+                            rustx_transcript::message::types::UserContentBlock::Text(text) => {
                                 crate::app_server::protocol::UserInputBlock::Text(text)
                             }
                             _ => panic!("client fixtures must use text or issued receipts"),
@@ -784,7 +784,7 @@ async fn adapter_disconnect_preserves_active_execution_and_replacement_authority
                     && view.snapshot.attempt.as_ref().is_some_and(|attempt| {
                         matches!(
                             attempt.phase,
-                            crate::runtime_client::snapshot::RuntimeClientAttemptPhase::Settled { .. }
+                            crate::session_view::snapshot::ViewAttemptPhase::Settled { .. }
                         )
                     })
                 {
@@ -804,7 +804,8 @@ async fn adapter_disconnect_cannot_settle_approval_or_questionnaire() {
         for ws in [false, true] {
             for tool in ["read", "ask_user_question"] {
                 let mut f = Fixture::with_tool(Some(tool)).await;
-                let clock = Arc::new(crate::runtime::monotonic::ManualMonotonicClock::new());
+                let clock =
+                    Arc::new(rustx_transcript::runtime::monotonic::ManualMonotonicClock::new());
                 f.manager.clock = clock.clone();
                 let (client, serving) = connected(&f, ws).await;
                 initialize(&client).await;
@@ -820,11 +821,11 @@ async fn adapter_disconnect_cannot_settle_approval_or_questionnaire() {
                     2,
                     Method::TurnStart {
                         input_id: uuid::Uuid::new_v4().to_string(),
-                        target,
+                        target: target.input_target(),
                         content: (input("request-A"))
                             .into_iter()
                             .map(|block| match block {
-                                crate::message::types::UserContentBlock::Text(text) => {
+                                rustx_transcript::message::types::UserContentBlock::Text(text) => {
                                     crate::app_server::protocol::UserInputBlock::Text(text)
                                 }
                                 _ => panic!("client fixtures must use text or issued receipts"),
@@ -890,11 +891,11 @@ async fn blocked_pipe_overflows_and_drops_writer_while_runtime_progresses() {
             2,
             Method::TurnStart {
                 input_id: uuid::Uuid::new_v4().to_string(),
-                target: target.clone(),
+                target: target.input_target(),
                 content: (input("request-A"))
                     .into_iter()
                     .map(|block| match block {
-                        crate::message::types::UserContentBlock::Text(text) => {
+                        rustx_transcript::message::types::UserContentBlock::Text(text) => {
                             crate::app_server::protocol::UserInputBlock::Text(text)
                         }
                         _ => panic!("client fixtures must use text or issued receipts"),
@@ -945,7 +946,7 @@ async fn blocked_websocket_overflows_with_controlled_duplex_capacity() {
         request.headers_mut().insert(
             "sec-websocket-protocol",
             format!(
-                "rustx.app-server.v108, {}",
+                "rustx.app-server.v109, {}",
                 driver::credential_offer(driver::TOKEN)
             )
             .parse()
@@ -1139,24 +1140,25 @@ async fn request_admission_overflow_is_correlated_and_disconnect_retains_server_
 
 pub(super) struct BackgroundGate {
     pub(super) gate: Arc<super::AsyncGate>,
-    pub(super) cancellation:
-        Arc<std::sync::Mutex<Option<crate::runtime::cancellation::ExecutionCancellation>>>,
+    pub(super) cancellation: Arc<
+        std::sync::Mutex<Option<rustx_transcript::runtime::cancellation::ExecutionCancellation>>,
+    >,
 }
 impl crate::tools::executor::ToolExecutor for BackgroundGate {
     fn start<'a>(
         &'a self,
-        _: crate::tools::types::ToolInvocation,
+        _: rustx_transcript::tools::types::ToolInvocation,
         context: crate::tools::executor::ToolExecutionContext<'a>,
-    ) -> crate::tools::executor::ToolExecutionHandle<'a> {
+    ) -> rustx_host::tools::ToolExecutionHandle<'a> {
         *self.cancellation.lock().unwrap() = Some(context.cancellation.clone());
         let gate = self.gate.clone();
-        crate::tools::executor::ToolExecutionHandle::settled_by_operation(
+        rustx_host::tools::ToolExecutionHandle::settled_by_operation(
             Box::pin(async move {
                 gate.park().await;
-                crate::tools::types::ToolExecutionResult {
+                rustx_transcript::tools::types::ToolExecutionResult {
                     todo_effects: Vec::new(),
                     deliveries: Vec::new(),
-                    status: crate::tools::types::ToolExecutionStatus::Success,
+                    status: rustx_transcript::tools::types::ToolExecutionStatus::Success,
                     content: Vec::new(),
                     duration_ms: 0,
                     exit_code: None,
@@ -1169,8 +1171,8 @@ impl crate::tools::executor::ToolExecutor for BackgroundGate {
             context.cancellation.clone(),
         )
     }
-    fn progress_capability(&self) -> crate::tools::deadline::ToolProgressCapability {
-        crate::tools::deadline::ToolProgressCapability::None
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::None
     }
 }
 
@@ -1179,7 +1181,7 @@ async fn adapter_disconnect_does_not_cancel_server_owned_background_execution() 
     bounded(async {
         for ws in [false, true] {
             let mut f = Fixture::new().await;
-            let clock = Arc::new(crate::runtime::monotonic::ManualMonotonicClock::new());
+            let clock = Arc::new(rustx_transcript::runtime::monotonic::ManualMonotonicClock::new());
             f.manager.clock = clock.clone();
             let (client, serving) = connected(&f, ws).await;
             initialize(&client).await;
@@ -1194,13 +1196,13 @@ async fn adapter_disconnect_does_not_cancel_server_owned_background_execution() 
                     gate: gate.clone(),
                     cancellation: cancellation.clone(),
                 });
-            let invocation = crate::tools::types::ToolInvocation {
-                id: crate::tools::types::ToolInvocationId::Agent {
+            let invocation = rustx_transcript::tools::types::ToolInvocation {
+                id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                     call_id: crate::runtime::identity::ToolCallId::new("background-transport"),
                 },
                 tool_id: crate::runtime::identity::ToolId::new("background-transport"),
                 tool_name: "background-transport".into(),
-                mode: crate::tools::types::ToolInvocationMode::Background,
+                mode: rustx_transcript::tools::types::ToolInvocationMode::Background,
                 arguments: serde_json::json!({}),
             };
             let background = native.tool_runtime().background();
@@ -1214,7 +1216,10 @@ async fn adapter_disconnect_does_not_cancel_server_owned_background_execution() 
             let crate::tools::background::BackgroundDispatchOutcome::Accepted {
                 execution_id, ..
             } = background
-                .commit_dispatch(prepared, &crate::runtime::CancellationSignal::new())
+                .commit_dispatch(
+                    prepared,
+                    &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+                )
                 .unwrap()
             else {
                 panic!("accepted");
@@ -1358,7 +1363,7 @@ async fn authenticated_websocket_capacity_is_released_after_client_reaping() {
         request.headers_mut().insert(
             "sec-websocket-protocol",
             format!(
-                "rustx.app-server.v108, {}",
+                "rustx.app-server.v109, {}",
                 driver::credential_offer(driver::TOKEN)
             )
             .parse()
@@ -1392,7 +1397,7 @@ async fn authenticated_websocket_capacity_is_released_after_client_reaping() {
     .await;
 }
 
-fn replenish_observation(native: &crate::runtime::ConversationRuntime) {
+fn replenish_observation(native: &crate::runtime::SessionDriver) {
     native.installed_observation_bridge().unwrap().push(
         crate::runtime::observation::ConversationObservation::SessionModelChanged {
             model: native.model_read_source(),
@@ -1401,7 +1406,7 @@ fn replenish_observation(native: &crate::runtime::ConversationRuntime) {
 }
 
 struct ReplenishingWriter {
-    native: crate::runtime::ConversationRuntime,
+    native: crate::runtime::SessionDriver,
     record: Vec<u8>,
     notifications: usize,
     stop: CancellationToken,
@@ -1548,7 +1553,7 @@ async fn authenticated_clients_share_ordinary_delivery_api_eligibility() {
                     call: Method::DeliveryRead {
                         target,
                         locator:
-                            crate::observation::content::CanonicalContentLocator::ByMessageId {
+                            rustx_observation::content::CanonicalContentLocator::ByMessageId {
                                 message_id: crate::runtime::identity::MessageId::new("absent"),
                             },
                         delivery_index: 0,
@@ -1561,7 +1566,7 @@ async fn authenticated_clients_share_ordinary_delivery_api_eligibility() {
                     error: RpcError {
                         data: Some(ErrorData::SessionFileRead {
                             reason:
-                                crate::tools::session_files::SessionFileReadFailure::Unavailable
+                                rustx_transcript::tools::session_files::SessionFileReadFailure::Unavailable
                         }),
                         ..
                     },
@@ -1890,7 +1895,7 @@ async fn delivery_publication_linearizes_at_the_transports_first_accepted_byte()
         DELIVERED, cancel_delivery, committed_delivery, delivered_bytes, delivery_request,
         failed_with,
     };
-    use crate::tools::session_files::{SESSION_FILE_MAX_READS, SessionFileReadFailure};
+    use rustx_transcript::tools::session_files::{SESSION_FILE_MAX_READS, SessionFileReadFailure};
     bounded(Box::pin(async {
         let f = Fixture::with_session_count(Some("present"), 1).await;
         let tool = committed_delivery(&f).await;
@@ -2078,7 +2083,7 @@ async fn delivery_revocation_overlapping_a_hand_off_is_ordered_after_its_accepta
         DELIVERED, cancel_delivery, committed_delivery, delivered_bytes, delivery_request,
         failed_with,
     };
-    use crate::tools::session_files::{SESSION_FILE_MAX_READS, SessionFileReadFailure};
+    use rustx_transcript::tools::session_files::{SESSION_FILE_MAX_READS, SessionFileReadFailure};
     bounded(Box::pin(async {
         let f = Fixture::with_session_count(Some("present"), 1).await;
         let tool = committed_delivery(&f).await;
@@ -2227,8 +2232,8 @@ async fn delivery_revocation_overlapping_a_hand_off_is_ordered_after_its_accepta
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn websocket_writer_stages_nothing_while_the_reader_holds_the_stream() {
     use super::protocol::delivery::{committed_delivery, delivery_request, failed_with};
-    use crate::tools::session_files::{SESSION_FILE_MAX_READS, SessionFileReadFailure};
     use futures_util::StreamExt;
+    use rustx_transcript::tools::session_files::{SESSION_FILE_MAX_READS, SessionFileReadFailure};
     use tokio_tungstenite::{
         WebSocketStream,
         tungstenite::{Message, protocol::Role},
@@ -2349,8 +2354,8 @@ async fn revocations_waiting(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn product_host_credential_rotation_is_one_transition_ordered_against_publication() {
     use super::protocol::delivery::{DELIVERED, committed_delivery};
-    use crate::tools::session_files::SESSION_FILE_MAX_READS;
     use futures_util::StreamExt;
+    use rustx_transcript::tools::session_files::SESSION_FILE_MAX_READS;
     use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
     bounded(Box::pin(async {
         let f = Fixture::with_session_count(Some("present"), 1).await;
@@ -2394,17 +2399,16 @@ async fn product_host_credential_rotation_is_one_transition_ordered_against_publ
         socket
             .send(Message::Text(
                 serde_json::to_string(&crate::app_server::product_host::FileRead {
-                    read: crate::tools::session_files::preview::ReadOptions::Bytes {
-                        max_bytes: crate::tools::session_files::preview::FILE_BYTES,
+                    read: rustx_transcript::tools::session_files::preview::ReadOptions::Bytes {
+                        max_bytes: rustx_transcript::tools::session_files::preview::FILE_BYTES,
                         range: None,
                     },
                     target: target.clone(),
                     source: crate::app_server::product_host::ReadSource::SessionFile {
                         agent_id: None,
-                        locator:
-                            crate::observation::content::CanonicalContentLocator::ByMessageId {
-                                message_id: tool,
-                            },
+                        locator: rustx_observation::content::CanonicalContentLocator::ByMessageId {
+                            message_id: tool,
+                        },
                         delivery_index: 0,
                     },
                     roots: vec![f.workspaces[0].clone()],
@@ -2613,8 +2617,9 @@ async fn t16_pending_receipt_supersession_and_stale_queue_progression() {
             panic!("new receipt")
         };
         let registration = slot.following().unwrap().0;
-        let cursor = checkpoint.cursor;
-        let queued = slot.following().unwrap().0.view(cursor);
+        let registration_id = registration.id.clone();
+        let publication = registration.view(&checkpoint);
+        let queued = slot.following().unwrap().0.view(&checkpoint);
         let resync = slot.following().unwrap().0.recovery();
         assert!(matches!(
             queued.hand_off("ordinary", |_| panic!(
@@ -2639,12 +2644,12 @@ async fn t16_pending_receipt_supersession_and_stale_queue_progression() {
             Notification {
                 jsonrpc: JsonRpcVersion::V2,
                 notification: NotificationMethod::View {
-                    registration_id: registration.id.clone(),
+                    registration_id,
                     target: target.clone(),
                     view: std::sync::Arc::from(checkpoint),
                 },
             },
-            Some(registration.view(cursor)),
+            Some(publication),
         ))
         .unwrap();
         socket.send(stale).await.unwrap();
@@ -2695,7 +2700,7 @@ async fn t16_physical_acceptance_wins_before_replacement_no_lock_cycle() {
         .await;
         let slot = connection.registration_for_test(&target);
         let registration = slot.following().unwrap().0;
-        let guard = registration.view(checkpoint.cursor);
+        let guard = registration.view(&checkpoint);
         let mut blocked = slot.install_wait_probe();
         // Parallel process fixtures must not inherit this pipe and postpone EOF.
         let (read, write) = std::io::pipe().unwrap();
@@ -3247,7 +3252,6 @@ async fn t16_pending_physical_pipe_replacement_advances_without_readiness() {
         else {
             panic!("checkpoint");
         };
-        let cursor = checkpoint.cursor;
         let mut outbound = transport::Outbound::notification((
             Notification {
                 jsonrpc: JsonRpcVersion::V2,
@@ -3257,7 +3261,7 @@ async fn t16_pending_physical_pipe_replacement_advances_without_readiness() {
                     view: std::sync::Arc::new(*checkpoint.clone()),
                 },
             },
-            Some(registration.view(cursor)),
+            Some(registration.view(&checkpoint)),
         ))
         .unwrap();
         // Parallel process fixtures must not inherit this pipe and postpone EOF.
@@ -3353,10 +3357,12 @@ async fn t17_partial_event_disconnect_replays_from_locally_applied_cursor() {
             703,
             Method::TurnStart {
                 input_id: uuid::Uuid::new_v4().to_string(),
-                target: target.clone(),
-                content: vec![UserInputBlock::Text(crate::message::content::TextBlock {
-                    text: "partial event recovery".into(),
-                })],
+                target: target.input_target(),
+                content: vec![UserInputBlock::Text(
+                    rustx_transcript::message::content::TextBlock {
+                        text: "partial event recovery".into(),
+                    },
+                )],
             },
         )
         .await;
@@ -3591,7 +3597,7 @@ async fn await_effective_read_execution(
             && view.snapshot.attempt.as_ref().is_some_and(|attempt| {
                 matches!(
                     attempt.phase,
-                    crate::runtime_client::snapshot::RuntimeClientAttemptPhase::Settled { .. }
+                    crate::session_view::snapshot::ViewAttemptPhase::Settled { .. }
                 )
             })
         {
@@ -3641,10 +3647,12 @@ async fn start_effective_read_secondary(
         109,
         Method::TurnStart {
             input_id: uuid::Uuid::new_v4().to_string(),
-            target: target.clone(),
-            content: vec![UserInputBlock::Text(crate::message::content::TextBlock {
-                text: "request-B: unrelated execution across configuration reads".into(),
-            })],
+            target: target.input_target(),
+            content: vec![UserInputBlock::Text(
+                rustx_transcript::message::content::TextBlock {
+                    text: "request-B: unrelated execution across configuration reads".into(),
+                },
+            )],
         },
     )
     .await;
@@ -3655,7 +3663,7 @@ async fn start_effective_read_secondary(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn t11_t15_effective_configuration_ranges_survive_model_commit_on_real_websocket() {
     use crate::local_runtime::configuration::effective_observation::EffectiveFieldName;
-    use crate::model::{catalog::ModelRef, session::SessionModelConfig};
+    use {crate::model::session::SessionModelConfig, rustx_declarations::model::catalog::ModelRef};
     bounded(Box::pin(async {
         let f = Fixture::new().await;
         let (client, serving) = connected(&f, true).await;

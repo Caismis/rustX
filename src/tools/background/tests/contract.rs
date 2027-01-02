@@ -12,16 +12,19 @@ use tokio::time::{Instant, timeout};
 use super::{
     TEST_LIVENESS_GUARD, TestRegistry, background_invocation, registry, wait_for_terminal,
 };
-use crate::agent::cancellation::AgentCancellation;
-use crate::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
 use crate::runtime::identity::{AgentId, AttemptId, JobId, MessageId};
-use crate::runtime::types::{CancellationReason, DurabilityGate};
 use crate::session_execution_support::ExecutionFixture;
-use crate::tools::background::{JobKillOutcome, JobStatus, live_job_output};
 use crate::tools::environment::ToolEnvironment;
-use crate::tools::types::{
+use rustx_host::cancellation::AgentCancellation;
+use rustx_transcript::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
+use rustx_transcript::runtime::types::{CancellationReason, DurabilityGate};
+use rustx_transcript::tools::types::{
     ToolExecutionResult, ToolExecutionStatus, ToolInvocation, ToolInvocationId, ToolInvocationMode,
     ToolResultContent,
+};
+use {
+    crate::tools::background::live_job_output,
+    rustx_transcript::tools::background::{JobKillOutcome, JobStatus},
 };
 
 fn shell() -> (TestRegistry, ExecutionFixture, pipe::Receiver, File) {
@@ -106,7 +109,7 @@ async fn race_at_handoff(winner: Winner) {
         &environment,
         attempt.execution_cancellation(),
         (
-            crate::tools::types::TerminalPolicy::Background,
+            rustx_transcript::tools::types::TerminalPolicy::Background,
             Arc::new(move || live.load(std::sync::atomic::Ordering::Acquire)),
         ),
     );
@@ -156,7 +159,7 @@ async fn race_at_handoff(winner: Winner) {
         assert_eq!(output.output, format!("done-{pid}\n"));
         assert_eq!(jobs.job_list().unwrap().jobs, [output.job]);
         let batch = fixture.mailbox.select_pending_batch().unwrap().unwrap();
-        assert_eq!(batch.items().len(), 1);
+        assert_eq!(batch.items.len(), 1);
     } else {
         assert_eq!(jobs.job_list().unwrap().jobs.len(), 0);
         assert!(fixture.mailbox.select_pending_batch().unwrap().is_none());
@@ -193,9 +196,9 @@ async fn shell_finishing_at_the_threshold_returns_only_its_foreground_exit() {
 
 #[tokio::test]
 async fn client_exit_before_the_next_poll_cannot_be_promoted() {
-    use crate::tools::invocation::ForegroundHandoff;
     use crate::tools::native::{PreparedBash, drive_private_bash};
     use rustx_execution_protocol::process::OperationState;
+    use rustx_host::tools::ForegroundHandoff;
 
     let (fixture, execution, mut ready, mut release) = shell();
     let jobs = &fixture.registry;
@@ -293,7 +296,7 @@ async fn script_timeout_settles_the_process_tree_without_creating_a_job() {
             &environment,
             attempt.execution_cancellation(),
             (
-                crate::tools::types::TerminalPolicy::Background,
+                rustx_transcript::tools::types::TerminalPolicy::Background,
                 Arc::new(|| true),
             ),
         ),
@@ -343,7 +346,7 @@ async fn explicit_job_outlives_deadlines_and_keeps_its_growing_log_across_reads(
                 &ToolEnvironment::new(),
                 attempt.execution_cancellation(),
                 (
-                    crate::tools::types::TerminalPolicy::Background,
+                    rustx_transcript::tools::types::TerminalPolicy::Background,
                     std::sync::Arc::new(|| true),
                 ),
             )

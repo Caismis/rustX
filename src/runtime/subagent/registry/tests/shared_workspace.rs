@@ -1,6 +1,6 @@
 use super::*;
-use crate::durable::InboxStore;
-use crate::events::types::{AgentActivationAdmissionPhase, RuntimeEvent};
+
+use rustx_events::types::{AgentActivationAdmissionPhase, RuntimeEvent};
 
 fn git(root: &std::path::Path, args: &[&str]) -> String {
     let output = std::process::Command::new("git")
@@ -126,7 +126,7 @@ async fn a_workflow_child_cannot_be_resumed_through_agent_controls() {
                 "continue as an ordinary Agent",
                 AgentActivationOrigin::ClientControl,
                 crate::runtime::subagent::ActivationPermissions::new(
-                    crate::runtime::types::ApprovalMode::FullAccess,
+                    rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                     &std::collections::BTreeMap::new()
                 ),
                 CancellationSignal::new(),
@@ -189,7 +189,7 @@ async fn resume_workspace_preflight_rejects_missing_and_file_bindings_without_al
         assert_resume_workspace_preflight(regular_file, Vec::new()).await;
         assert_resume_workspace_preflight(
             regular_file,
-            vec![crate::message::content::UploadedFileRef {
+            vec![rustx_transcript::message::content::UploadedFileRef {
                 batch_id: "admitted-batch".into(),
                 name: "input.txt".into(),
             }],
@@ -201,7 +201,7 @@ async fn resume_workspace_preflight_rejects_missing_and_file_bindings_without_al
 #[allow(clippy::too_many_lines)]
 async fn assert_resume_workspace_preflight(
     regular_file: bool,
-    attachments: Vec<crate::message::content::UploadedFileRef>,
+    attachments: Vec<rustx_transcript::message::content::UploadedFileRef>,
 ) {
     let plane = plane(4);
     let child = stage_exit0(&plane);
@@ -238,7 +238,7 @@ async fn assert_resume_workspace_preflight(
             &attachments,
             AgentActivationOrigin::ClientControl,
             crate::runtime::subagent::ActivationPermissions::new(
-                crate::runtime::types::ApprovalMode::FullAccess,
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                 &std::collections::BTreeMap::new(),
             ),
             CancellationSignal::new(),
@@ -281,7 +281,7 @@ async fn assert_resume_workspace_preflight(
             &attachments,
             AgentActivationOrigin::ClientControl,
             crate::runtime::subagent::ActivationPermissions::new(
-                crate::runtime::types::ApprovalMode::FullAccess,
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                 &std::collections::BTreeMap::new()
             ),
             CancellationSignal::new()
@@ -342,7 +342,7 @@ async fn resume_workspace_preflight_arbitrates_competitors_and_preallocation_int
         "cancelled winner",
         AgentActivationOrigin::ClientControl,
         crate::runtime::subagent::ActivationPermissions::new(
-            crate::runtime::types::ApprovalMode::FullAccess,
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
             &std::collections::BTreeMap::new(),
         ),
         CancellationSignal::new(),
@@ -365,7 +365,7 @@ async fn resume_workspace_preflight_arbitrates_competitors_and_preallocation_int
                 "competitor",
                 AgentActivationOrigin::ClientControl,
                 crate::runtime::subagent::ActivationPermissions::new(
-                    crate::runtime::types::ApprovalMode::FullAccess,
+                    rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                     &std::collections::BTreeMap::new()
                 ),
                 CancellationSignal::new()
@@ -397,7 +397,7 @@ async fn resume_workspace_preflight_arbitrates_competitors_and_preallocation_int
             "next winner",
             AgentActivationOrigin::ClientControl,
             crate::runtime::subagent::ActivationPermissions::new(
-                crate::runtime::types::ApprovalMode::FullAccess,
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                 &std::collections::BTreeMap::new()
             ),
             CancellationSignal::new()
@@ -440,7 +440,7 @@ async fn resume_workspace_preflight_does_not_replace_execution_time_validation()
         "workspace disappears after preflight",
         AgentActivationOrigin::ClientControl,
         crate::runtime::subagent::ActivationPermissions::new(
-            crate::runtime::types::ApprovalMode::FullAccess,
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
             &std::collections::BTreeMap::new(),
         ),
         CancellationSignal::new(),

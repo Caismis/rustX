@@ -4,12 +4,12 @@ import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { TurnUsage, ConversationStats } from '../src/app/agent/UsageStats';
 import { localeController } from '../src/locale/controller';
 import { prependTranscript, refreshTranscript, replaceTranscript } from '../src/client/transcript';
-import type { CompletedResponseView, RuntimeClientSnapshot } from '../../protocol/app-server/v108';
+import type { CompletedResponseView, ViewSnapshot } from '../../protocol/app-server/v109';
 import { snapshot } from './fixture';
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); act(() => localeController.setLocale('en')); });
 const response: CompletedResponseView = {closing_locator:{type:'by_message_id',message_id:'final-a'},deferred_fields:[],retry_locator:{type:'by_message_id',message_id:'input-a'}, closing_message_id: 'final-a', origin: {attempt_id_source:null, conversation_id: 'origin-conversation', closing_message_id: 'final-a', attempt_id: 'attempt-a' }, completed_at: '2026-09-19T08:00:00Z', surface_revision: '42', retry_message_id: 'input-a', usage: { input_tokens: "100", output_tokens: "20", total_tokens: "120" } };
-function conversation(): RuntimeClientSnapshot {
+function conversation(): ViewSnapshot {
   return { ...snapshot(), transcript: { entries: [
     { cursor: '1', item: { type: 'message', message: { role: 'user', id: 'input-a', source: 'human', timestamp: '2026-09-19T07:59:00Z', content: [{ type: 'text', text: 'Question' }] } } },
     { cursor: '2', item: { type: 'message', message: { role: 'assistant', id: 'internal-a', content: [{ type: 'text', text: 'Intermediate prose' }] } } },

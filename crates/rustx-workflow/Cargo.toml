@@ -7,7 +7,8 @@ license = "MIT"
 publish = false
 
 [dependencies]
-rustx-types = { path = "../rustx-types" }
+rustx-declarations = { path = "../rustx-declarations" }
+rustx-execution-protocol = { path = "../execution-protocol" }
 rustx-identity = { path = "../rustx-identity" }
 rustx-bounded-file = { path = "../rustx-bounded-file" }
 rustx-bounded-json = { path = "../rustx-bounded-json" }
@@ -16,7 +17,6 @@ serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "
 serde_yaml_ng = "0.10.0"
 schemars = { version = "1", features = ["chrono04"] }
 sha2 = "0.10"
-imbl = { version = "7.0.0", features = ["serde"] }
 
 [lints]
 workspace = true

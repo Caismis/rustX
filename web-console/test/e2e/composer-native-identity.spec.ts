@@ -4,7 +4,7 @@ import { AppServerClient } from '../../src/client/app-server';
 import { ComposerDraft } from '../../src/app/composer/draft';
 import { AttachmentIntake } from '../../src/client/uploads';
 import { CommandSession } from '../../src/app/commands/native';
-import type { Request } from '../../../protocol/app-server/v108';
+import type { Request } from '../../../protocol/app-server/v109';
 
 function barrier<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
 for (const replacement of ['reattach', 'switch'] as const) test(`real native ${replacement} settles old input by canonical Conversation, not attachment`, async () => {
@@ -40,11 +40,6 @@ for (const replacement of ['reattach', 'switch'] as const) test(`real native ${r
     await client.request({ method: 'session/name', params: { session_id: sessionId, name: 'New session' } }, 'session'); await client.attach(sessionId, created.session.active_node);
     const firstDone = terminal(); await client.send(sessionId, 'Composer identity 0'); await firstDone;
     const target = client.target(sessionId);
-    let branch: typeof created | undefined;
-    if (replacement === 'switch') {
-      const cut = await client.request({ method: 'session/boundaries', params: { target, offset: 0, limit: 32 } }, 'boundaries');
-      branch = await client.request({ method: 'session/branch', params: { session_id: sessionId, node_id: created.session.active_node, surface_revision: cut.surface_revision, boundary: cut.boundaries[0].locator, side: 'before' } }, 'session_transition');
-    }
     const owner = new ComposerDraft(), intake = new AttachmentIntake();
     const editor = owner.activate('same-editor', [], 'old-proof', target);
     owner.edit(editor.incarnation, 'Composer identity 1'); const ticket = owner.submit(editor.incarnation, intake, 'send', target)!;
@@ -53,14 +48,19 @@ for (const replacement of ['reattach', 'switch'] as const) test(`real native ${r
     expect(typeof previousAttempt).toBe('string');
     if (typeof previousAttempt !== 'string') throw new Error('Settled Composer fixture lacks its native Attempt identity.');
     const secondDone = terminal(previousAttempt);
-    const work = client.send(sessionId, ticket.text, [], 'send', ticket.accepted);
+    const work = client.send(sessionId, ticket.text, [], 'send', { acknowledged: ticket.accepted });
     const deliver = await received.promise;
     await secondDone;
     expect(client.getSnapshot().views[sessionId].inboundRequests).toBe(1);
     if (replacement === 'switch') {
-      await expect(new CommandSession(client, sessionId, () => true).openNode(branch!.session.active_node, branch!.session.active_conversation_id)).rejects.toThrow('accepted inbound');
+      // Creating a sibling selects it. Only do so after the original input
+      // was accepted and its turn settled, with its response still held.
+      await expect.poll(() => client.isAttachmentControlCurrent(sessionId!, client.getSnapshot().views[sessionId!].attachmentObservation)).toBe(true);
+      const cut = await client.request({ method: 'session/boundaries', params: { target, offset: 0, limit: 32 } }, 'boundaries');
+      const branch = await client.request({ method: 'session/branch', params: { session_id: sessionId, node_id: created.session.active_node, surface_revision: cut.surface_revision, boundary: cut.boundaries[0].locator, side: 'before' } }, 'session_transition');
+      await expect(new CommandSession(client, sessionId, () => true).openNode(branch.session.active_node, branch.session.active_conversation_id)).rejects.toThrow('accepted inbound');
       expect(requests.filter(request => request.method === 'session/switchNode')).toHaveLength(0);
-      await client.switchNode(sessionId, branch!.session.active_node); await client.attach(sessionId, branch!.session.active_node);
+      await client.switchNode(sessionId, branch.session.active_node); await client.attach(sessionId, branch.session.active_node);
     } else { await client.release(sessionId); await client.attach(sessionId, created.session.active_node); }
     const next = client.target(sessionId), revision = owner.snapshot()!.revision;
     owner.activate('same-editor', [], 'new-proof', next); const before = requests.length;

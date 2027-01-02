@@ -1,7 +1,7 @@
 import { expect, test, type Locator } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { EditorPage, UserInputBlock } from '../../../protocol/app-server/v108';
+import type { EditorPage, UserInputBlock } from '../../../protocol/app-server/v109';
 import { startDogfood, stopDogfoodPage } from './dogfood-server';
 import { connectRemote, openEmptySession } from './shell-actions';
 import { wireProbe } from './wire-probe';
@@ -102,7 +102,7 @@ test('edits and retries a user message, then pages through durable conversation 
     expect(readFileSync(attachmentPath, 'utf8')).toBe(attachment.text);
     const fileContext = `<user_uploaded_files>\n  <file name="${attachment.name}" path="${attachmentPath}" />\n</user_uploaded_files>\n\n`;
     const expectPrompts = async (...prompts: string[]) => {
-      expect(submissions()).toEqual(prompts.map(text => [upload, { type: 'text', text }]));
+      expect(submissions()).toEqual([[upload, { type: 'text', text: original.prompt }]]);
       expect((await providerRequests()).map(userPrompts)).toEqual(prompts.map(prompt => [fileContext + prompt]));
     };
     await expectPrompts(original.prompt);
@@ -119,25 +119,28 @@ test('edits and retries a user message, then pages through durable conversation 
     await userMessage.getByRole('button', { name: 'Edit message', exact: true }).click();
     await expect(editor).toHaveValue(original.prompt);
     await editor.fill(edited.prompt);
-    wire.holdNext('session/branch');
+    wire.holdNext('session/submitBranch');
     try {
       await userMessage.getByRole('button', { name: 'Retry', exact: true }).click();
       await expect.poll(wire.held).toBe(1);
-      expect(wire.requests.filter(request => request.method === 'session/branch').map(request => request.params))
-        .toEqual([expect.objectContaining({ session_id: sessionId, side: 'before' })]);
+      expect(wire.requests.filter(request => request.method === 'session/submitBranch').map(request => request.params))
+        .toEqual([expect.objectContaining({ target: expect.objectContaining({session_id: sessionId}), replacement: edited.prompt, correlation: expect.any(String) })]);
       await expect(userMessage.getByText(edited.prompt, { exact: true })).toBeVisible();
       await expect(userMessage.getByText(original.prompt, { exact: true })).toBeHidden();
       await expect(answer(original.answer)).toBeHidden();
       await expect(attachedFile).toBeVisible();
-      await expectPrompts(original.prompt);
+      await expectInference(2);
+      await expectPrompts(original.prompt, edited.prompt);
       await expect(misleadingBanner).toHaveCount(0);
     } finally {
-      wire.releaseHeld('session/branch');
+      wire.releaseHeld('session/submitBranch');
     }
     await expectInference(2);
     await fixture.gate('edited-stream');
     try {
+      await expect(previous).toBeDisabled();
       await trajectoryTab.click();
+      await expect(previousVersion(traceUserMessage)).toBeDisabled();
       await expect(traceUserMessage).toBeVisible();
       await traceUserMessage.click();
       await expect(inspector).toContainText(edited.prompt.split('\n')[0]);
@@ -147,7 +150,7 @@ test('edits and retries a user message, then pages through durable conversation 
       await fixture.release('edited-stream');
     }
     await expectPrompts(original.prompt, edited.prompt);
-    expect(editorReceipts()).toEqual([receipt]);
+    expect(editorReceipts()).toEqual([]);
     await expectVersion(edited, 2, 2);
     await expect(answer(original.answer)).toBeHidden();
     await expect(misleadingBanner).toHaveCount(0);
@@ -178,7 +181,7 @@ test('edits and retries a user message, then pages through durable conversation 
     await chat.getByRole('button', { name: 'Regenerate', exact: true }).click();
     await expectInference(3);
     await expectPrompts(original.prompt, edited.prompt, edited.prompt);
-    expect(editorReceipts()).toEqual([receipt, receipt]);
+    expect(editorReceipts()).toEqual([]);
     await expectVersion(regenerated, 3, 3);
     await trajectoryTab.click();
     await expectTraceVersion(regenerated, 3, 3);

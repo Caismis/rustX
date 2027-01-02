@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { RuntimeClientTranscriptEntry } from '../../protocol/app-server/v108';
+import type { ViewTranscriptEntry } from '../../protocol/app-server/v109';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { CompactionCheckpoint } from '../src/app/agent/CompactionCheckpoint';
 import { useCompactionHistory } from '../src/app/agent/useCompactionHistory';
@@ -8,7 +8,7 @@ import { installTranscriptWindow } from '../src/client/transcript';
 import { projectionHead, readingWindow, Server, snapshot } from './fixture';
 
 afterEach(cleanup);
-const entry = (cursor: string, text: string): RuntimeClientTranscriptEntry => ({ cursor, item: { type: 'message', message: { role: 'assistant', id: `message-${cursor}`, content: [{ type: 'text', text }] } } });
+const entry = (cursor: string, text: string): ViewTranscriptEntry => ({ cursor, item: { type: 'message', message: { role: 'assistant', id: `message-${cursor}`, content: [{ type: 'text', text }] } } });
 const marker = (id: string, anchor: string) => {
   const head = { ...projectionHead(`Summary ${id}`), checkpoint_id: id, activation_id: id, transcript_anchor: anchor };
   return { head, content: <CompactionCheckpoint head={head}/> };

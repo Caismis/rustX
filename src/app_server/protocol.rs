@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::local_runtime::session::{SessionId, SessionNodeId, SessionPersistentState};
 use crate::runtime::identity::{ConversationId, MessageId};
-use crate::runtime::interaction::InteractionRef;
-use crate::runtime_client::types::{AttachmentId, RuntimeClientCursor};
+use crate::session_view::types::{AttachmentId, ViewCursor};
+use rustx_events::runtime::interaction::InteractionRef;
 
 mod job_timeout {
     use rustx_execution_protocol::Seconds;
@@ -37,7 +37,7 @@ mod job_timeout {
 
 /// Independent of crate, journal, manifest and local stdio protocol versions.
 /// One version identifies the complete mandatory method vocabulary. No compatibility mode.
-pub const APP_SERVER_PROTOCOL_VERSION: u16 = 108;
+pub const APP_SERVER_PROTOCOL_VERSION: u16 = 109;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum JsonRpcVersion {
@@ -113,10 +113,24 @@ pub struct InitializeParams {
     pub presentation: PresentationCapabilities,
 }
 
+pub use crate::local_runtime::session::SessionInputTarget;
+
+impl AttachmentTarget {
+    #[must_use]
+    pub fn input_target(&self) -> SessionInputTarget {
+        SessionInputTarget {
+            session_id: self.session_id.clone(),
+            node_id: self.node_id.clone(),
+            conversation_id: self.conversation_id.clone(),
+        }
+    }
+}
+
 /// Every attached operation addresses all routing domains explicitly.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AttachmentTarget {
+    pub node_id: SessionNodeId,
     pub session_id: SessionId,
     pub conversation_id: ConversationId,
     pub runtime_incarnation: crate::local_runtime::session_runtime_manager::RuntimeIncarnationId,
@@ -228,7 +242,7 @@ pub struct SessionSearchMessagesResult {
     pub indexing: bool,
 }
 
-/// A single public method space, with no nested Runtime Client envelope.
+/// A single public method space, with no nested session view envelope.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "method", content = "params", deny_unknown_fields)]
 #[allow(clippy::large_enum_variant)]
@@ -296,7 +310,7 @@ pub enum Method {
     FsReadToolFile {
         target: AttachmentTarget,
         agent_id: Option<crate::runtime::identity::AgentId>,
-        occurrence: crate::observation::tool::RuntimeClientToolOccurrence,
+        occurrence: crate::observation::tool::ViewToolOccurrence,
         #[schemars(range(min = 1))]
         child_sequence: Option<u32>,
         path: String,
@@ -478,7 +492,7 @@ pub enum Method {
         target: AttachmentTarget,
         correlation: crate::runtime::auxiliary::submission::CorrelationId,
         #[serde(default)]
-        scope: Option<crate::model::AuxiliaryAttribution>,
+        scope: Option<rustx_model::auxiliary::AuxiliaryAttribution>,
     },
 
     #[serde(rename = "agent/artifactRead")]
@@ -493,7 +507,7 @@ pub enum Method {
     AgentDeliveryRead {
         target: AttachmentTarget,
         agent_id: crate::runtime::identity::AgentId,
-        locator: crate::observation::content::CanonicalContentLocator,
+        locator: rustx_observation::content::CanonicalContentLocator,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
         delivery_index: usize,
     },
@@ -501,7 +515,7 @@ pub enum Method {
     AgentDeliveryLocate {
         target: AttachmentTarget,
         agent_id: crate::runtime::identity::AgentId,
-        locator: crate::observation::content::CanonicalContentLocator,
+        locator: rustx_observation::content::CanonicalContentLocator,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
         delivery_index: usize,
     },
@@ -517,7 +531,7 @@ pub enum Method {
     DeliveryRange {
         target: AttachmentTarget,
         agent_id: Option<crate::runtime::identity::AgentId>,
-        locator: crate::observation::content::CanonicalContentLocator,
+        locator: rustx_observation::content::CanonicalContentLocator,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
         delivery_index: usize,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
@@ -533,7 +547,7 @@ pub enum Method {
     #[serde(rename = "delivery/read")]
     DeliveryRead {
         target: AttachmentTarget,
-        locator: crate::observation::content::CanonicalContentLocator,
+        locator: rustx_observation::content::CanonicalContentLocator,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
         delivery_index: usize,
     },
@@ -544,7 +558,7 @@ pub enum Method {
     #[serde(rename = "delivery/locate")]
     DeliveryLocate {
         target: AttachmentTarget,
-        locator: crate::observation::content::CanonicalContentLocator,
+        locator: rustx_observation::content::CanonicalContentLocator,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
         delivery_index: usize,
     },
@@ -580,7 +594,7 @@ pub enum Method {
     #[serde(rename = "session/projections")]
     Projections {
         target: AttachmentTarget,
-        after: crate::context::checkpoint::ProjectionActivationId,
+        after: rustx_model::context::checkpoint::ProjectionActivationId,
         limit: usize,
     },
     #[serde(rename = "session/trace")]
@@ -597,7 +611,7 @@ pub enum Method {
     TraceLive {
         target: AttachmentTarget,
         request_id: Option<crate::runtime::identity::RequestId>,
-        tool: Option<crate::observation::tool::RuntimeClientToolOccurrence>,
+        tool: Option<crate::observation::tool::ViewToolOccurrence>,
         after: Option<u64>,
     },
     /// Heavy inspection detail for one exact Trace record identity.
@@ -616,12 +630,12 @@ pub enum Method {
     #[serde(rename = "session/traceLocateWorkflow")]
     TraceLocateWorkflow {
         target: AttachmentTarget,
-        run_id: crate::runtime::workflow::WorkflowRunId,
+        run_id: rustx_transcript::runtime::workflow::WorkflowRunId,
     },
     #[serde(rename = "session/traceLocateTool")]
     TraceLocateTool {
         target: AttachmentTarget,
-        locator: crate::runtime_client::trace::TraceToolLocator,
+        locator: crate::session_view::trace::TraceToolLocator,
     },
     #[serde(rename = "session/turns")]
     ConversationTurns {
@@ -666,7 +680,8 @@ pub enum Method {
     WorkflowScheduledRecovery {
         session_id: SessionId,
         node_id: SessionNodeId,
-        start_id: crate::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowStartId,
+        start_id:
+            rustx_transcript::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowStartId,
         after_effect_ordinal: u64,
         #[schemars(range(min = 1, max = 100))]
         limit: u32,
@@ -675,13 +690,15 @@ pub enum Method {
     WorkflowScheduledCancel {
         session_id: SessionId,
         node_id: SessionNodeId,
-        start_id: crate::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowStartId,
+        start_id:
+            rustx_transcript::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowStartId,
     },
     #[serde(rename = "workflow/scheduled/reconcile")]
     WorkflowScheduledReconcile {
         session_id: SessionId,
         node_id: SessionNodeId,
-        start_id: crate::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowStartId,
+        start_id:
+            rustx_transcript::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowStartId,
         after_effect_ordinal: u64,
         #[schemars(range(min = 1, max = 100))]
         limit: u32,
@@ -724,7 +741,7 @@ pub enum Method {
     #[serde(rename = "goal/control")]
     Goal {
         target: AttachmentTarget,
-        control: crate::goal::GoalControl,
+        control: rustx_events::goal_lifecycle::GoalControl,
     },
     #[serde(rename = "job/supervised")]
     SupervisedJobs {
@@ -791,7 +808,7 @@ pub enum Method {
     AgentObserve {
         target: AttachmentTarget,
         agent_id: crate::runtime::identity::AgentId,
-        after: Option<crate::runtime_client::agent_observation::AgentObservationCursor>,
+        after: Option<crate::session_view::agent_observation::AgentObservationCursor>,
     },
     #[serde(rename = "agent/statistics")]
     AgentStatistics {
@@ -836,20 +853,20 @@ pub enum Method {
     AgentTraceLocateWorkflow {
         target: AttachmentTarget,
         agent_id: crate::runtime::identity::AgentId,
-        run_id: crate::runtime::workflow::WorkflowRunId,
+        run_id: rustx_transcript::runtime::workflow::WorkflowRunId,
     },
     #[serde(rename = "agent/traceLocateTool")]
     AgentTraceLocateTool {
         target: AttachmentTarget,
         agent_id: crate::runtime::identity::AgentId,
-        locator: crate::runtime_client::trace::TraceToolLocator,
+        locator: crate::session_view::trace::TraceToolLocator,
     },
     /// Read the exact child's bounded canonical history; never accepts a child path.
     #[serde(rename = "agent/transcript")]
     AgentTranscript {
         target: AttachmentTarget,
         agent_id: crate::runtime::identity::AgentId,
-        at: crate::durable::reading::ConversationWindowAt,
+        at: rustx_session::reading::ConversationWindowAt,
         #[schemars(range(min = 1, max = 32))]
         limit: usize,
     },
@@ -929,8 +946,7 @@ pub enum Method {
         offset: usize,
         limit: usize,
     },
-    /// Commit Session identity and validated initial settings. With `submission`,
-    /// start the initial loading flight and acknowledge creation before it completes.
+    /// Commit Session identity and validated initial settings without loading a runtime.
     /// An acknowledged identity remains committed when `durability_diagnostic` is present.
     #[serde(rename = "thread/start")]
     SessionCreate {
@@ -939,17 +955,21 @@ pub enum Method {
         settings: SessionPersistentState,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         input_references: Option<crate::local_runtime::session_inputs::SessionInputReferences>,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        submission: bool,
     },
     #[serde(rename = "session/read")]
-    SessionRead { session_id: SessionId },
+    SessionRead {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        browse: bool,
+    },
     /// Read durable history without loading runtime resources or acquiring control.
     #[serde(rename = "session/history")]
     SessionHistory {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        statistics: bool,
         session_id: SessionId,
         node_id: Option<SessionNodeId>,
-        at: crate::durable::reading::ConversationWindowAt,
+        at: rustx_session::reading::ConversationWindowAt,
         limit: usize,
     },
     /// Inspect durable trace without composing a runtime or acquiring control.
@@ -965,7 +985,7 @@ pub enum Method {
     SessionTraceHistoryLocateTool {
         session_id: SessionId,
         node_id: SessionNodeId,
-        locator: crate::runtime_client::trace::TraceToolLocator,
+        locator: crate::session_view::trace::TraceToolLocator,
     },
     #[serde(rename = "session/traceSearch")]
     SessionTraceSearch {
@@ -1012,7 +1032,7 @@ pub enum Method {
         session_id: SessionId,
         node_id: Option<SessionNodeId>,
         cut: crate::observation::cut::ViewSources,
-        content_ref: crate::observation::content::ContentRef,
+        content_ref: rustx_observation::content::ContentRef,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
         offset: u64,
         #[schemars(range(min = 1, max = 65_536))]
@@ -1023,14 +1043,14 @@ pub enum Method {
         session_id: SessionId,
         node_id: Option<SessionNodeId>,
         cut: crate::observation::cut::ViewSources,
-        run_id: crate::runtime::workflow::WorkflowRunId,
+        run_id: rustx_transcript::runtime::workflow::WorkflowRunId,
     },
     #[serde(rename = "session/workflowRunSnapshotChunk")]
     SessionWorkflowRunSnapshotChunk {
         session_id: SessionId,
         node_id: Option<SessionNodeId>,
         cut: crate::observation::cut::ViewSources,
-        run_id: crate::runtime::workflow::WorkflowRunId,
+        run_id: rustx_transcript::runtime::workflow::WorkflowRunId,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
         offset: u64,
         #[schemars(range(min = 1, max = 65_536))]
@@ -1041,14 +1061,14 @@ pub enum Method {
         session_id: SessionId,
         node_id: Option<SessionNodeId>,
         cut: crate::observation::cut::ViewSources,
-        instance: crate::runtime::workflow::WorkflowNodeInstance,
+        instance: rustx_transcript::runtime::workflow::WorkflowNodeInstance,
     },
     #[serde(rename = "session/historyContentRead")]
     SessionHistoryContentRead {
         session_id: SessionId,
         node_id: Option<SessionNodeId>,
-        cut: crate::durable::reading::EntryReadCut,
-        content_ref: crate::observation::content::ContentRef,
+        cut: rustx_session::reading::EntryReadCut,
+        content_ref: rustx_observation::content::ContentRef,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
         offset: u64,
         #[schemars(range(min = 1, max = 65_536))]
@@ -1059,7 +1079,7 @@ pub enum Method {
     SessionHistoryPage {
         session_id: SessionId,
         node_id: Option<SessionNodeId>,
-        cut: crate::durable::reading::EntryReadCut,
+        cut: rustx_session::reading::EntryReadCut,
         domain: String,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
         offset: u64,
@@ -1071,7 +1091,7 @@ pub enum Method {
     SessionHistoryValueRead {
         session_id: SessionId,
         node_id: Option<SessionNodeId>,
-        cut: crate::durable::reading::EntryReadCut,
+        cut: rustx_session::reading::EntryReadCut,
         domain: String,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
         item_offset: u64,
@@ -1123,13 +1143,6 @@ pub enum Method {
         offset: usize,
         limit: usize,
     },
-    /// Resolve an ordinary human message at its original Surface append.
-    #[serde(rename = "session/messageBoundary")]
-    SessionMessageBoundary {
-        session_id: SessionId,
-        node_id: SessionNodeId,
-        boundary: crate::observation::content::CanonicalContentLocator,
-    },
     /// Page the retry families visible in the selected native node.
     #[serde(rename = "session/messageVersions")]
     SessionMessageVersions {
@@ -1142,25 +1155,47 @@ pub enum Method {
     },
     #[serde(rename = "session/forkProjection")]
     SessionForkProjection {
+        correlation: String,
         session_id: SessionId,
         node_id: Option<SessionNodeId>,
-        ledger: crate::context::resources::LedgerFrontier,
-        activation: crate::context::checkpoint::ProjectionActivationId,
+        ledger: rustx_model::context::resources::LedgerFrontier,
+        activation: rustx_model::context::checkpoint::ProjectionActivationId,
     },
     #[serde(rename = "thread/fork")]
     SessionFork {
+        numbered_title: bool,
+        correlation: String,
         session_id: SessionId,
         node_id: Option<SessionNodeId>,
-        surface_revision: crate::conversation::SurfaceRevision,
-        boundary: crate::observation::content::CanonicalContentLocator,
+        surface_revision: rustx_session::working_set::SurfaceRevision,
+        boundary: rustx_observation::content::CanonicalContentLocator,
         side: crate::local_runtime::session::LineageSide,
+    },
+    #[serde(rename = "session/forkReceipt")]
+    SessionForkReceipt {
+        session_id: SessionId,
+        correlation: String,
+    },
+    #[serde(rename = "session/submitBranch")]
+    SessionSubmitBranch {
+        target: SessionInputTarget,
+        ownership_generation: String,
+        surface_revision: Option<rustx_session::working_set::SurfaceRevision>,
+        boundary: rustx_observation::content::CanonicalContentLocator,
+        correlation: String,
+        replacement: Option<String>,
+    },
+    #[serde(rename = "session/branchReceipt")]
+    SessionBranchReceipt {
+        session_id: SessionId,
+        correlation: String,
     },
     #[serde(rename = "session/branch")]
     SessionBranch {
         session_id: SessionId,
         node_id: SessionNodeId,
-        surface_revision: crate::conversation::SurfaceRevision,
-        boundary: crate::observation::content::CanonicalContentLocator,
+        surface_revision: rustx_session::working_set::SurfaceRevision,
+        boundary: rustx_observation::content::CanonicalContentLocator,
         side: crate::local_runtime::session::LineageSide,
     },
     #[serde(rename = "session/deletePreview")]
@@ -1183,13 +1218,6 @@ pub enum Method {
     SessionRetryInitialization {
         session_id: SessionId,
         node_id: Option<SessionNodeId>,
-    },
-    /// Record an actual first submission before waiting for attachment. Native
-    /// time arms the existing preparation owner; this admits no user content.
-    #[serde(rename = "session/submissionIntent")]
-    SessionSubmissionIntent {
-        session_id: SessionId,
-        node_id: SessionNodeId,
     },
     #[serde(rename = "session/editorRead")]
     SessionEditorRead {
@@ -1221,7 +1249,7 @@ pub enum Method {
         target: AttachmentTarget,
         #[serde(default)]
         agent_id: Option<crate::runtime::identity::AgentId>,
-        content_ref: crate::observation::content::ContentRef,
+        content_ref: rustx_observation::content::ContentRef,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
         offset: u64,
         #[schemars(range(min = 1, max = 65_536))]
@@ -1271,7 +1299,7 @@ pub enum Method {
         agent_id: Option<crate::runtime::identity::AgentId>,
         #[serde(default)]
         cut: Option<crate::observation::cut::ViewSources>,
-        run_id: crate::runtime::workflow::WorkflowRunId,
+        run_id: rustx_transcript::runtime::workflow::WorkflowRunId,
     },
     #[serde(rename = "conversation/workflowRunSnapshotChunk")]
     ConversationWorkflowRunSnapshotChunk {
@@ -1280,7 +1308,7 @@ pub enum Method {
         agent_id: Option<crate::runtime::identity::AgentId>,
         #[serde(default)]
         cut: Option<crate::observation::cut::ViewSources>,
-        run_id: crate::runtime::workflow::WorkflowRunId,
+        run_id: rustx_transcript::runtime::workflow::WorkflowRunId,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
         offset: u64,
         #[schemars(range(min = 1, max = 65_536))]
@@ -1292,7 +1320,7 @@ pub enum Method {
         #[serde(default)]
         agent_id: Option<crate::runtime::identity::AgentId>,
         cut: crate::observation::cut::ViewSources,
-        instance: crate::runtime::workflow::WorkflowNodeInstance,
+        instance: rustx_transcript::runtime::workflow::WorkflowNodeInstance,
     },
     #[serde(rename = "session/checkpoint")]
     SessionCheckpoint {
@@ -1305,18 +1333,18 @@ pub enum Method {
     #[serde(rename = "session/subscribe")]
     SessionSubscribe {
         target: AttachmentTarget,
-        after_cursor: RuntimeClientCursor,
+        after_cursor: ViewCursor,
     },
     #[serde(rename = "turn/start")]
     TurnStart {
-        target: AttachmentTarget,
+        target: SessionInputTarget,
         #[serde(rename = "inputId")]
         input_id: String,
         content: Vec<UserInputBlock>,
     },
     #[serde(rename = "turn/steer")]
     TurnSteer {
-        target: AttachmentTarget,
+        target: SessionInputTarget,
         #[serde(rename = "inputId")]
         input_id: String,
         #[serde(rename = "expectedTurnId")]
@@ -1325,14 +1353,14 @@ pub enum Method {
     },
     #[serde(rename = "inbound/queue")]
     InboundQueue {
-        target: AttachmentTarget,
+        target: SessionInputTarget,
         #[serde(rename = "inputId")]
         input_id: String,
         content: Vec<UserInputBlock>,
     },
     #[serde(rename = "inbound/submissionLookup")]
     InboundSubmissionLookup {
-        target: AttachmentTarget,
+        target: SessionInputTarget,
         #[serde(rename = "inputId")]
         input_id: String,
     },
@@ -1341,13 +1369,13 @@ pub enum Method {
         target: AttachmentTarget,
         #[serde(rename = "editId")]
         edit_id: String,
-        expected: crate::durable::PendingInboundRef,
+        expected: rustx_session::PendingInboundRef,
         text: String,
     },
     #[serde(rename = "inbound/remove")]
     InboundRemove {
         target: AttachmentTarget,
-        expected: crate::durable::PendingInboundRef,
+        expected: rustx_session::PendingInboundRef,
     },
     /// Promote one expected queued row, or every currently queued row, into the running attempt.
     #[serde(rename = "inbound/steer")]
@@ -1355,7 +1383,7 @@ pub enum Method {
         target: AttachmentTarget,
         #[serde(rename = "expectedTurnId")]
         expected_turn_id: crate::runtime::identity::AttemptId,
-        scope: crate::durable::PendingSteerScope,
+        scope: rustx_session::PendingSteerScope,
     },
     #[serde(rename = "turn/interrupt")]
     TurnCancel {
@@ -1392,7 +1420,7 @@ pub enum Method {
     #[serde(rename = "model/probe")]
     ModelProbe {
         target: crate::local_runtime::configuration::settings::SourceTarget,
-        model: crate::model::catalog::ModelRef,
+        model: rustx_declarations::model::catalog::ModelRef,
         source: crate::local_runtime::model_probe::ModelProbeSource,
     },
     #[serde(rename = "hooks/list")]
@@ -1526,7 +1554,7 @@ pub enum Method {
     #[serde(rename = "workflow/read")]
     WorkflowRead {
         target: crate::local_runtime::configuration::settings::SourceTarget,
-        id: crate::runtime::workflow::WorkflowId,
+        id: rustx_transcript::runtime::workflow::WorkflowId,
     },
     /// Bounded, revision-fenced registered Model/Profile choices. No execution.
     #[serde(rename = "workflow/modelChoices")]
@@ -1559,7 +1587,7 @@ pub enum Method {
     #[serde(rename = "workflow/analyze")]
     WorkflowAnalyze {
         target: crate::local_runtime::configuration::settings::SourceTarget,
-        id: crate::runtime::workflow::WorkflowId,
+        id: rustx_transcript::runtime::workflow::WorkflowId,
         document: Box<super::workflow_documents::WorkflowDocumentRef>,
         generation: String,
         #[serde(default)]
@@ -1568,7 +1596,7 @@ pub enum Method {
     #[serde(rename = "workflow/check")]
     WorkflowCheck {
         target: crate::local_runtime::configuration::settings::SourceTarget,
-        id: crate::runtime::workflow::WorkflowId,
+        id: rustx_transcript::runtime::workflow::WorkflowId,
         document: Box<super::workflow_documents::WorkflowDocumentRef>,
         /// A User (Global) file's explicit Workspace dependency context. A
         /// Workspace file is always checked in its own Workspace.
@@ -1650,7 +1678,9 @@ impl Method {
     #[allow(clippy::too_many_lines)]
     pub(crate) const fn may_commit(&self) -> bool {
         match self {
-            Self::Goal { control, .. } => !matches!(control, crate::goal::GoalControl::Show),
+            Self::Goal { control, .. } => {
+                !matches!(control, rustx_events::goal_lifecycle::GoalControl::Show)
+            }
             Self::McpCatalog { .. }
             | Self::PluginList(_)
             | Self::SkillsList { .. }
@@ -1729,6 +1759,8 @@ impl Method {
             | Self::SessionStatistics { .. }
             | Self::SessionSummary { .. }
             | Self::SessionNode { .. }
+            | Self::SessionForkReceipt { .. }
+            | Self::SessionBranchReceipt { .. }
             | Self::SessionNodeValueRead { .. }
             | Self::SessionNodeOriginHistory { .. }
             | Self::SessionHistoryContentRead { .. }
@@ -1736,7 +1768,6 @@ impl Method {
             | Self::SessionHistoryValueRead { .. }
             | Self::SessionTree { .. }
             | Self::SessionBoundaries { .. }
-            | Self::SessionMessageBoundary { .. }
             | Self::SessionMessageVersions { .. }
             | Self::SessionDeletePreview { .. }
             | Self::SessionCheckpoint { .. }
@@ -1824,6 +1855,7 @@ impl Method {
             | Self::SessionName { .. }
             | Self::SessionFork { .. }
             | Self::SessionForkProjection { .. }
+            | Self::SessionSubmitBranch { .. }
             | Self::SessionBranch { .. }
             | Self::FleetTask { .. }
             | Self::FleetCard { .. }
@@ -1834,7 +1866,6 @@ impl Method {
             | Self::SessionDelete { .. }
             | Self::SessionRecoverDeletion { .. }
             | Self::SessionAttach { .. }
-            | Self::SessionSubmissionIntent { .. }
             | Self::SessionRetryInitialization { .. }
             | Self::SessionDetach { .. }
             | Self::SessionSubscribe { .. }
@@ -1872,7 +1903,7 @@ pub enum ErrorData {
         reason: crate::runtime::auxiliary::submission::AuxiliaryFailure,
     },
     SessionFileRead {
-        reason: crate::tools::session_files::SessionFileReadFailure,
+        reason: rustx_transcript::tools::session_files::SessionFileReadFailure,
     },
     /// A newer Session binding superseded the model selection's fence.
     ModelSelectionConflict,
@@ -2071,7 +2102,7 @@ pub enum ServerRequestMethod {
     Interaction {
         #[serde(rename = "threadId")]
         thread_id: ConversationId,
-        interaction: Box<crate::observation::interaction::RuntimeClientInteractionHeader>,
+        interaction: Box<crate::observation::interaction::ViewInteractionHeader>,
     },
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -2195,7 +2226,7 @@ pub enum MethodResult {
     Threads { data: Vec<super::thread_status::ThreadSummary>, next_offset: Option<usize> },
     ThreadStatuses { data: Vec<Option<super::thread_status::ThreadStatusEntry>> },
     LoadedThreads { data: Vec<super::thread_status::ThreadStatusEntry>, next_offset: Option<usize> },
-    InboundSubmission { acceptance: Option<crate::durable::inbox::InboundAcceptance>, gate: Option<crate::durable::hooks::HookSubmissionStatus> },
+    InboundSubmission { acceptance: Option<rustx_session::inbox::InboundAcceptance>, gate: Option<rustx_session::hooks::HookSubmissionStatus> },
     TurnInputAccepted {
         #[serde(rename = "turnId")]
         turn_id: crate::runtime::identity::AttemptId,
@@ -2225,7 +2256,7 @@ pub enum MethodResult {
     AuxiliaryDiscarded { discarded: bool },
 
     SessionFileRange {
-        file: crate::tools::session_files::SessionFileReference,
+        file: rustx_transcript::tools::session_files::SessionFileReference,
         version: String,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
         bytes: u64,
@@ -2235,14 +2266,14 @@ pub enum MethodResult {
         data: String,
     },
     SessionFileBytes {
-        file: crate::tools::session_files::SessionFileReference,
+        file: rustx_transcript::tools::session_files::SessionFileReference,
         data: String,
     },
     DeliveryCancel {
         accepted: bool,
     },
     SessionFileLocation {
-        file: crate::tools::session_files::SessionFileReference,
+        file: rustx_transcript::tools::session_files::SessionFileReference,
         /// Absolute path in the server's filesystem namespace.
         path: String,
         /// Lossless decimal device/inode of the verified regular leaf.
@@ -2253,7 +2284,7 @@ pub enum MethodResult {
         download: super::archive_download::ArchiveDownloadDescriptor,
     },
     InboundMutation {
-        outcome: crate::durable::PendingMutationOutcome,
+        outcome: rustx_session::PendingMutationOutcome,
     },
     ArtifactBytes {
         data: String,
@@ -2273,12 +2304,12 @@ pub enum MethodResult {
         snapshot: crate::app_server::host::ServerDiagnostics,
     },
     ContextCompacted {
-        compaction: Option<crate::observation::head::RuntimeClientCompactionView>,
+        compaction: Option<crate::observation::head::ViewCompaction>,
     },
     /// No eligible historical material was available to compact.
     ContextCompactionSkipped,
     Projections {
-        page: crate::runtime_client::projection_history::ProjectionPage,
+        page: crate::session_view::projection_history::ProjectionPage,
     },
     Trace {
         page: crate::observation::trace::TracePage,
@@ -2287,23 +2318,23 @@ pub enum MethodResult {
         refreshed: usize,
     },
     TraceLive {
-        observation: crate::runtime_client::trace::live_inspection::TraceLiveInspection,
+        observation: crate::session_view::trace::live_inspection::TraceLiveInspection,
     },
     TraceToolLocation {
-        location: Option<crate::runtime_client::trace::TraceToolLocation>,
+        location: Option<crate::session_view::trace::TraceToolLocation>,
     },
     TraceWorkflowLocation {
-        location: Option<crate::runtime_client::trace::TraceWorkflowLocation>,
+        location: Option<crate::session_view::trace::TraceWorkflowLocation>,
     },
     SessionHistory {
         conversation_id: ConversationId,
-        window: crate::runtime_client::snapshot::ConversationWindow,
+        window: crate::session_view::snapshot::ConversationWindow,
     },
     SessionStatistics {
         conversation_id: ConversationId,
         read_cut: crate::observation::cut::ViewSources,
         statistics: crate::observation::statistics::ConversationStatistics,
-        occupancy: Option<crate::observation::occupancy::RuntimeClientContextOccupancy>,
+        occupancy: Option<crate::observation::occupancy::ViewContextOccupancy>,
     },
     SessionTraceHistory {
         conversation_id: ConversationId,
@@ -2311,32 +2342,32 @@ pub enum MethodResult {
     },
     SessionTraceHistoryDetail {
         conversation_id: ConversationId,
-        page: crate::runtime_client::checkpoint::CheckpointPage,
+        page: crate::session_view::checkpoint::CheckpointPage,
     },
     TranscriptWindow {
-        window: crate::runtime_client::snapshot::ConversationWindow,
+        window: crate::session_view::snapshot::ConversationWindow,
     },
     ConversationTurns {
         page: crate::observation::turn::ObservedTurnPage,
     },
     GoalMutation {
-        reference: Option<crate::goal::GoalRef>,
+        reference: Option<rustx_transcript::goal::GoalRef>,
     },
-    SupervisedJobs { jobs: Vec<crate::tools::background::JobSnapshot>, next_offset: Option<usize> },
-    JobOutput { result: Box<crate::tools::background::JobOutput> },
-    JobKill { result: Box<crate::tools::background::JobKill> },
-    JobPage { page: crate::runtime_client::snapshot::RuntimeClientJobPage },
+    SupervisedJobs { jobs: Vec<rustx_transcript::tools::background::JobSnapshot>, next_offset: Option<usize> },
+    JobOutput { result: Box<rustx_transcript::tools::background::JobOutput> },
+    JobKill { result: Box<rustx_transcript::tools::background::JobKill> },
+    JobPage { page: crate::session_view::snapshot::ViewJobPage },
     JobCancellationAccepted { job_id: crate::runtime::identity::ToolExecutionId },
     AgentInterruptionAccepted { agent_id: crate::runtime::identity::AgentId, activation_id: Option<crate::runtime::identity::SubagentId> },
     JobOutcome {
         job_id: crate::runtime::identity::ToolExecutionId,
-        state: crate::tools::background::BackgroundLifecycle,
+        state: rustx_transcript::tools::background::BackgroundLifecycle,
     },
     AgentObserveCancelled {
         accepted: bool,
     },
     AgentObserve {
-        observation: crate::runtime_client::agent_observation::AgentObservation,
+        observation: crate::session_view::agent_observation::AgentObservation,
     },
     AgentAnswer { receipt: serde_json::Value },
     AgentStatistics {
@@ -2363,12 +2394,19 @@ pub enum MethodResult {
     },
     Session {
         session: crate::local_runtime::session::SessionSnapshot,
-        #[serde(default,skip_serializing_if="std::ops::Not::not")]
-        idle_history: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        idle_history_generation: Option<String>,
     },
     EditorPage {
         page: super::editor_read::EditorPage,
     },
+    BranchAccepted {
+        session: crate::local_runtime::session::SessionSnapshot,
+        message_id: MessageId,
+        inbound_sequence: crate::runtime::inbound::InboundSequence,
+    },
+    ForkReceiptMissing {},
+    BranchReceiptMissing {},
     SessionTransition {
         thread: super::thread_status::Thread,
         session: crate::local_runtime::session::SessionSnapshot,
@@ -2392,12 +2430,9 @@ pub enum MethodResult {
     },
     Boundaries {
         /// The exact committed head the page was selected against.
-        surface_revision: crate::conversation::SurfaceRevision,
+        surface_revision: rustx_session::working_set::SurfaceRevision,
         boundaries: Vec<crate::local_runtime::session::observation::SessionUserMessageBoundaryObservation>,
         next_offset: Option<usize>,
-    },
-    SessionMessageBoundary {
-        boundary: Option<crate::local_runtime::session::observation::SessionMessageVersion>,
     },
     SessionMessageVersions {
         page: crate::local_runtime::session::observation::SessionMessageVersionsPage,
@@ -2415,12 +2450,12 @@ pub enum MethodResult {
         target: Option<AttachmentTarget>,
         configuration_revision: Option<u64>,
     },
-    SubmissionIntentAccepted {},
+    InitializationRetryAccepted {},
     ContentChunk {
-        chunk: crate::observation::content::ContentChunk,
+        chunk: rustx_observation::content::ContentChunk,
     },
     DomainPage {
-        page: crate::runtime_client::checkpoint::CheckpointPage,
+        page: crate::session_view::checkpoint::CheckpointPage,
     },
     InteractionValueChunk {
         interaction: InteractionRef,
@@ -2434,10 +2469,10 @@ pub enum MethodResult {
         next_offset: Option<u64>,
     },
     CheckpointValueChunk {
-        chunk: crate::runtime_client::checkpoint::CheckpointValueChunk,
+        chunk: crate::session_view::checkpoint::CheckpointValueChunk,
     },
     CheckpointPage {
-        page: crate::runtime_client::checkpoint::CheckpointPage,
+        page: crate::session_view::checkpoint::CheckpointPage,
     },
     WorkflowRunSnapshotHeader {
         header: Option<crate::runtime::workflow::WorkflowRunSnapshotHeader>,
@@ -2446,16 +2481,16 @@ pub enum MethodResult {
         chunk: Option<crate::runtime::workflow::WorkflowRunSnapshotChunk>,
     },
     WorkflowTraceNode {
-        node: Option<crate::durable::observation::WorkflowTraceNode>,
+        node: Option<rustx_session::observation::WorkflowTraceNode>,
     },
     Checkpoint {
-        checkpoint: Box<crate::runtime_client::checkpoint::RuntimeClientCheckpoint>,
+        checkpoint: Box<crate::session_view::checkpoint::ViewCheckpoint>,
     },
     Detached {},
     Subscribed {
         registration_id: String,
         target: AttachmentTarget,
-        after_cursor: RuntimeClientCursor,
+        after_cursor: ViewCursor,
         /// Durable Journal frontier captured before subscription. Absent for an empty Journal.
         #[serde(skip_serializing_if = "Option::is_none")]
         journal_through: Option<u64>,
@@ -2627,7 +2662,7 @@ pub enum NotificationMethod {
     Auxiliary {
         target: AttachmentTarget,
         registration_id: String,
-        segment: crate::runtime::auxiliary::observer::AuxiliarySegment,
+        segment: rustx_transcript::runtime::auxiliary::observer::AuxiliarySegment,
     },
     /// Retire this Session's execution generations through the inclusive native watermark.
     #[serde(rename = "session/ownershipRetired")]
@@ -2674,7 +2709,7 @@ pub enum NotificationMethod {
     View {
         registration_id: String,
         target: AttachmentTarget,
-        view: std::sync::Arc<crate::runtime_client::checkpoint::RuntimeClientCheckpoint>,
+        view: std::sync::Arc<crate::session_view::checkpoint::ViewCheckpoint>,
     },
     /// Source preparation failed. This registration is fenced without consuming a Cursor;
     /// recovery requires an explicit checkpoint/subscription after the source is serviceable.

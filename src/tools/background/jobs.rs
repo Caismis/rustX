@@ -1,13 +1,17 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::{
-    AgentId, BACKGROUND_CANCEL_REASON, BackgroundDispatchError, BackgroundLifecycle,
-    BackgroundRecord, BackgroundWaitError, ConversationBackgroundRegistry, JobId, JobKill,
-    JobKillOutcome, JobList, JobOutput, JobSnapshot, JobStatus, ToolExecutionId,
-    ToolExecutionResult, ToolExecutionStatus, ToolResultContent,
+use rustx_transcript::tools::types::ManagedOutputContinuation;
+use {
+    super::{
+        AgentId, BACKGROUND_CANCEL_REASON, BackgroundDispatchError, BackgroundRecord,
+        BackgroundWaitError, ConversationBackgroundRegistry, JobId, ToolExecutionId,
+        ToolExecutionResult, ToolExecutionStatus, ToolResultContent,
+    },
+    rustx_transcript::tools::background::{
+        BackgroundLifecycle, JobKill, JobKillOutcome, JobList, JobOutput, JobSnapshot, JobStatus,
+    },
 };
-use crate::tools::types::ManagedOutputContinuation;
 
 type ChildName = Arc<dyn Fn(&AgentId) -> Option<String> + Send + Sync>;
 
@@ -112,7 +116,7 @@ impl ConversationBackgroundRegistry {
             .expect("supervised Job owner")
             .model_name;
         let job = record.job_id.expect("a settled Job committed its handle");
-        let notice = crate::durable::InboundDraft {
+        let notice = rustx_session::InboundDraft {
             message_id: None,
             correlation: Some(format!("child-job-terminal:{job}")),
             content: vec![super::UserContentBlock::Text(super::TextBlock {
@@ -122,7 +126,7 @@ impl ConversationBackgroundRegistry {
                 ),
             })],
             source: super::UserSource::Runtime,
-            kind: rustx_types::message::types::ProducerTrigger::Information.inbound_kind(),
+            kind: rustx_transcript::message::types::ProducerTrigger::Information.inbound_kind(),
             timestamp: self.resources.clock.now(),
         };
         mailbox
@@ -149,10 +153,12 @@ impl ConversationBackgroundRegistry {
     pub(crate) fn valid_child_call(
         invocation: &super::ToolInvocation,
         budget: Option<std::time::Duration>,
-        terminal: crate::tools::types::TerminalPolicy,
+        terminal: rustx_transcript::tools::types::TerminalPolicy,
     ) -> bool {
         use crate::tools::native::{BASH_TOOL_NAME, jobs};
-        use crate::tools::types::{TerminalPolicy, ToolInvocationId, ToolInvocationMode};
+        use rustx_transcript::tools::types::{
+            TerminalPolicy, ToolInvocationId, ToolInvocationMode,
+        };
         let name = invocation.tool_name.as_str();
         if invocation.tool_id.as_str() != format!("tool-{name}") {
             return false;
@@ -196,7 +202,7 @@ impl ConversationBackgroundRegistry {
         environment: &super::ToolEnvironment,
         cancellation: super::ExecutionCancellation,
         (terminal, authority): (
-            crate::tools::types::TerminalPolicy,
+            rustx_transcript::tools::types::TerminalPolicy,
             crate::tools::invocation::JobAuthority,
         ),
     ) -> (ToolExecutionResult, bool) {
@@ -216,7 +222,9 @@ impl ConversationBackgroundRegistry {
         );
         let bash = invocation.tool_name == crate::tools::native::BASH_TOOL_NAME;
         if !Self::valid_child_call(&invocation, budget, terminal)
-            || (bash && terminal == crate::tools::types::TerminalPolicy::Background && !authority())
+            || (bash
+                && terminal == rustx_transcript::tools::types::TerminalPolicy::Background
+                && !authority())
         {
             return (
                 crate::tools::native::support::failed_result(
@@ -307,8 +315,8 @@ impl ConversationBackgroundRegistry {
     pub(crate) fn settle_job_observation(
         &self,
         wait: &crate::runtime::wait::NativeWait,
-        result: &crate::tools::types::ToolExecutionResult,
-        claim: Option<crate::durable::wait::ObservationClaim>,
+        result: &rustx_transcript::tools::types::ToolExecutionResult,
+        claim: Option<rustx_session::wait::ObservationClaim>,
     ) -> Result<bool, crate::runtime::inbound::MailboxError> {
         self.resources
             .mailbox

@@ -22,7 +22,7 @@ it('opens the 33rd live block and foreground call and retires both on commit', a
   const readContent = vi.fn(async () => ({content_ref,offset:0,end_offset:delta.length,readable_end:delta.length,complete:true,data_base64:btoa(delta)}));
   const collections = ['attempt.in_flight.blocks','attempt.foreground'].map(domain=>({domain,revision:'0',loaded:'32',total:'33',next_offset:'32'}));
   const request = vi.fn(async ({params:{domain,offset}}) => ({page:{domain,read_cut:live.read_cut,total:'33',items:[{offset:String(offset),identity:'tool_call:32',content:[{path:['payload'],content_ref,deferred:true}],value:{kind:'tool_call',block_index:32}}]}}));
-  const source = {client:{request,reads:{readContent},getSnapshot:()=>({})} as unknown as AppServerClient,target:{runtime_incarnation:'r',attachment_id:'one',session_id:'A',conversation_id:live.snapshot.conversation_id},cut:()=>live.read_cut,owned:()=>true,collections};
+  const source = {client:{request,reads:{readContent},getSnapshot:()=>({})} as unknown as AppServerClient,target:{runtime_incarnation:'r',attachment_id:'one',node_id: 'node_00000000-0000-7000-8000-000000000001', session_id:'A',conversation_id:live.snapshot.conversation_id},cut:()=>live.read_cut,owned:()=>true,collections};
   const show = (value:typeof live.snapshot) => <JournalSourceProvider source={source}><AgentTranscript snapshot={value}/></JournalSourceProvider>;
   const ui = render(show(live.snapshot));
   for (const name of [/live blocks/i,/foreground calls/i]) {
@@ -45,9 +45,9 @@ it('opens the 33rd live block and foreground call and retires both on commit', a
   expect(screen.getAllByText('Committed reply')).toHaveLength(1);
   expect(screen.queryByText(/tool_call:32/)).toBeNull();
 });
-import type { RuntimeClientTranscriptEntry } from '../../protocol/app-server/v108';
+import type { ViewTranscriptEntry } from '../../protocol/app-server/v109';
 
-const entry = (cursor: string, text: string): RuntimeClientTranscriptEntry => ({ cursor, item: { type: 'message', message: { id: `m-${cursor}`, role: 'assistant', content: [{ type: 'text', text }] } } });
+const entry = (cursor: string, text: string): ViewTranscriptEntry => ({ cursor, item: { type: 'message', message: { id: `m-${cursor}`, role: 'assistant', content: [{ type: 'text', text }] } } });
 afterEach(cleanup);
 const paint = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
 
@@ -62,7 +62,7 @@ it('shows an aborted tool proposal without looking for an execution', () => {
 
 it('lets the user copy a stopped reply and shows its stop time', async () => {
   const ended = '2026-12-06T12:00:00Z';
-  const stopped: RuntimeClientTranscriptEntry = {
+  const stopped: ViewTranscriptEntry = {
     cursor: '5',
     item: { type: 'message', message: { role: 'assistant', id: 'partial', aborted: true, content: [{ type: 'text', text: 'Unfinished reply' }] } },
     turn_process: {

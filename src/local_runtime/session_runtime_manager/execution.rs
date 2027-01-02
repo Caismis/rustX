@@ -47,11 +47,11 @@ use rustx_execution_protocol::{
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use crate::runtime::ExecutionCancellation;
 use rustx_execution_server::{
     Binding, DirectoryListing, DocumentPage, LinesPage, LocalConnection, RangeRead, Reservation,
     SearchResult,
 };
+use rustx_transcript::runtime::cancellation::ExecutionCancellation;
 
 use super::super::session::SessionId;
 use super::{RuntimeManagerError, SessionRuntimeManager, error};
@@ -70,7 +70,7 @@ pub(crate) use package_sync::RetainedPlugin;
 /// and dispatches through [`read_range`](Self::read_range).
 pub struct LocalExecutionEndpoint {
     authority: EndpointAuthority,
-    lifetime: crate::runtime::CancellationSignal,
+    lifetime: rustx_transcript::runtime::cancellation::CancellationSignal,
     connection: Mutex<Option<LocalConnection>>,
     connection_released: Arc<tokio::sync::Notify>,
     accept_stop: tokio_util::sync::CancellationToken,
@@ -447,7 +447,7 @@ impl LocalExecutionEndpoint {
     fn from_authority(workspace: PathBuf, authority: EndpointAuthority) -> Self {
         Self {
             authority,
-            lifetime: crate::runtime::CancellationSignal::new(),
+            lifetime: rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             connection: Mutex::new(None),
             connection_released: Arc::default(),
             accept_stop: tokio_util::sync::CancellationToken::new(),
@@ -739,7 +739,9 @@ impl LocalExecutionEndpoint {
         }
     }
 
-    pub(crate) fn workspace_lifetime(&self) -> crate::runtime::CancellationSignal {
+    pub(crate) fn workspace_lifetime(
+        &self,
+    ) -> rustx_transcript::runtime::cancellation::CancellationSignal {
         self.lifetime.clone()
     }
 
@@ -1046,7 +1048,7 @@ impl LocalExecutionEndpoint {
     fn with_bounded_data_connection_cancellable<T>(
         &self,
         deadline: Instant,
-        cancellation: Option<&crate::runtime::CancellationSignal>,
+        cancellation: Option<&rustx_transcript::runtime::cancellation::CancellationSignal>,
         dispatch: impl FnMut(&mut LocalConnection) -> io::Result<T>,
     ) -> io::Result<T> {
         tokio::runtime::Handle::current().block_on(async {
@@ -1179,7 +1181,7 @@ impl LocalExecutionEndpoint {
         &self,
         request: &rustx_execution_protocol::mcp_environment::Request,
         admission_deadline: Instant,
-        cancellation: &crate::runtime::CancellationSignal,
+        cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
     ) -> io::Result<std::collections::BTreeMap<String, String>> {
         self.with_bounded_data_connection_cancellable(
             admission_deadline,
@@ -1342,7 +1344,7 @@ impl LocalExecutionEndpoint {
         &self,
         key: rustx_execution_protocol::process::ProcessOperationKey,
         deadline: Instant,
-        cancellation: &crate::runtime::CancellationSignal,
+        cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
     ) -> io::Result<rustx_execution_protocol::mcp::PythonSourceReply> {
         let request = rustx_execution_protocol::mcp::PythonSourceRequest::Prepare { key };
         self.with_bounded_data_connection_cancellable(deadline, Some(cancellation), |connection| {
@@ -1366,7 +1368,7 @@ impl LocalExecutionEndpoint {
     async fn wait_for_connection_cancellable<T>(
         &self,
         deadline: Instant,
-        cancellation: Option<&crate::runtime::CancellationSignal>,
+        cancellation: Option<&rustx_transcript::runtime::cancellation::CancellationSignal>,
         mut dispatch: impl FnMut(&mut LocalConnection) -> io::Result<T>,
     ) -> io::Result<T> {
         let limit = tokio::time::Instant::from_std(deadline);
@@ -1374,14 +1376,18 @@ impl LocalExecutionEndpoint {
             let released = self.connection_released.notified();
             tokio::pin!(released);
             released.as_mut().enable();
-            if cancellation.is_some_and(crate::runtime::CancellationSignal::is_cancelled) {
+            if cancellation.is_some_and(
+                rustx_transcript::runtime::cancellation::CancellationSignal::is_cancelled,
+            ) {
                 return Err(cancelled_before_dispatch());
             }
             if Instant::now() >= deadline {
                 return Err(execution_wait_timeout());
             }
             match self.with_connection_slot(false, deadline, |connection| {
-                if cancellation.is_some_and(crate::runtime::CancellationSignal::is_cancelled) {
+                if cancellation.is_some_and(
+                    rustx_transcript::runtime::cancellation::CancellationSignal::is_cancelled,
+                ) {
                     return Err(cancelled_before_dispatch());
                 }
                 dispatch(connection)
@@ -1899,7 +1905,7 @@ impl LocalExecutionEndpoint {
             connection
                 .read_bounded_file(
                     &relative,
-                    crate::model::images::MAX_IMAGE_SOURCE_BYTES as u64,
+                    rustx_model::images::MAX_IMAGE_SOURCE_BYTES as u64,
                     deadline,
                     || {
                         cancellation
@@ -2899,7 +2905,7 @@ async fn wait_for_execution_permit(
 async fn wait_for_execution_permit_cancellable(
     slots: Arc<Semaphore>,
     deadline: Instant,
-    cancellation: Option<&crate::runtime::CancellationSignal>,
+    cancellation: Option<&rustx_transcript::runtime::cancellation::CancellationSignal>,
 ) -> io::Result<OwnedSemaphorePermit> {
     let Some(signal) = cancellation else {
         return wait_for_execution_permit(slots, deadline).await;
@@ -6668,7 +6674,7 @@ model = "local/a"
         assert!(selected.credentials.resolve().is_err());
         assert!(unselected.credentials.resolve().is_err());
 
-        let no_cancel = crate::runtime::CancellationSignal::new();
+        let no_cancel = rustx_transcript::runtime::cancellation::CancellationSignal::new();
         assert!(
             crate::tools::mcp::hydrate_client_credentials(
                 &selected_id,
@@ -6803,7 +6809,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
                 endpoint: String::from("http://workspace-fixture.invalid/mcp"),
                 headers: std::collections::BTreeMap::new(),
             },
-            policy: crate::tools::types::ToolInvocationPolicy::default(),
+            policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
             selection: None,
             resources: true,
@@ -6823,7 +6829,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         let expired = Instant::now()
             .checked_sub(Duration::from_millis(1))
             .unwrap();
-        let no_cancel = crate::runtime::CancellationSignal::new();
+        let no_cancel = rustx_transcript::runtime::cancellation::CancellationSignal::new();
         assert!(
             crate::tools::mcp::hydrate_client_credentials_with_scope_until(
                 &server_id,
@@ -6881,7 +6887,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
                     &mut binding,
                     &scope,
                     deadline,
-                    &crate::runtime::CancellationSignal::new(),
+                    &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
                 )
                 .await
             );
@@ -6958,7 +6964,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         let initial_slots = endpoint.data_slots.available_permits();
         let scope = scope_for(&registry, &session);
         let server_id = crate::runtime::identity::McpServerId::new("busy");
-        let cancellation = crate::runtime::CancellationSignal::new();
+        let cancellation = rustx_transcript::runtime::cancellation::CancellationSignal::new();
         let hydration_cancel = cancellation.clone();
         let hydration = tokio::spawn(async move {
             let mut binding = client_workspace_http_mcp_binding("BUSY_TOKEN");
@@ -7015,14 +7021,17 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
             client
         });
 
-        let reason = crate::runtime::types::CancellationReason::UserRequested;
+        let reason = rustx_transcript::runtime::types::CancellationReason::UserRequested;
         let mut tasks = Vec::new();
         let mut signals = Vec::new();
         for index in 0..MAX_DATA_RECORDS_PER_CONNECTION {
             let scope = scope_for(&registry, &session);
-            let signal = crate::runtime::CancellationSignal::new();
+            let signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
             signals.push(signal.clone());
-            let cancellation = crate::runtime::ExecutionCancellation::detached(signal, reason);
+            let cancellation =
+                rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+                    signal, reason,
+                );
             let path = PathBuf::from(format!("p{index}"));
             tasks.push(tokio::spawn(async move {
                 (
@@ -7036,10 +7045,11 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         assert_eq!(endpoint.data_slots.available_permits(), 0);
 
         let ninth_scope = scope_for(&registry, &session);
-        let ninth_cancellation = crate::runtime::ExecutionCancellation::detached(
-            crate::runtime::CancellationSignal::new(),
-            reason,
-        );
+        let ninth_cancellation =
+            rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+                rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+                reason,
+            );
         let error = ninth_scope
             .read_page(Path::new("p9"), 1, None, false, &ninth_cancellation)
             .await
@@ -7117,14 +7127,15 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
             client
         });
 
-        let reason = crate::runtime::types::CancellationReason::UserRequested;
+        let reason = rustx_transcript::runtime::types::CancellationReason::UserRequested;
         let mut tasks = Vec::new();
         for index in 0..MAX_DATA_RECORDS_PER_CONNECTION {
             let scope = scope_for(&registry, &session);
-            let cancellation = crate::runtime::ExecutionCancellation::detached(
-                crate::runtime::CancellationSignal::new(),
-                reason,
-            );
+            let cancellation =
+                rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+                    rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+                    reason,
+                );
             let path = PathBuf::from(format!("p{index}"));
             tasks.push(tokio::spawn(async move {
                 scope.read_page(&path, 1, None, false, &cancellation).await
@@ -7139,10 +7150,11 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
             .expect("one exchange is on the wire");
         assert_eq!(endpoint.data_slots.available_permits(), 0);
         let ninth_scope = scope_for(&registry, &session);
-        let ninth_cancellation = crate::runtime::ExecutionCancellation::detached(
-            crate::runtime::CancellationSignal::new(),
-            reason,
-        );
+        let ninth_cancellation =
+            rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+                rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+                reason,
+            );
         let error = ninth_scope
             .read_page(Path::new("p9"), 1, None, false, &ninth_cancellation)
             .await
@@ -7251,10 +7263,10 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
             client
         });
         let scope = scope_for(&registry, &session);
-        let cancelled = crate::runtime::CancellationSignal::new();
+        let cancelled = rustx_transcript::runtime::cancellation::CancellationSignal::new();
         let cancellation = ExecutionCancellation::detached(
             cancelled.clone(),
-            crate::runtime::types::CancellationReason::UserRequested,
+            rustx_transcript::runtime::types::CancellationReason::UserRequested,
         );
         let owner = scope.clone();
         let preparation = tokio::spawn(async move {
@@ -7412,7 +7424,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
     async fn context_resume_rechecks_cancellation_after_acknowledgement() {
         use rustx_execution_protocol::machine::MachineRequest;
         let (endpoint, mut peer, _dir) = recovering_context();
-        let cancellation = crate::runtime::CancellationSignal::new();
+        let cancellation = rustx_transcript::runtime::cancellation::CancellationSignal::new();
         let signal = cancellation.clone();
         let answer = std::thread::spawn(move || {
             assert!(matches!(
@@ -7507,8 +7519,8 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
 
     fn detached_cancellation() -> ExecutionCancellation {
         ExecutionCancellation::detached(
-            crate::runtime::CancellationSignal::new(),
-            crate::runtime::types::CancellationReason::UserRequested,
+            rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+            rustx_transcript::runtime::types::CancellationReason::UserRequested,
         )
     }
 
@@ -7549,7 +7561,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
     #[tokio::test]
     async fn an_oversized_image_source_reads_one_range_and_stays_live() {
         let (registry, session, endpoint, mut client, workspace, _dir) = admitted_ranges_endpoint();
-        let oversized = crate::model::images::MAX_IMAGE_SOURCE_BYTES as u64 + 1;
+        let oversized = rustx_model::images::MAX_IMAGE_SOURCE_BYTES as u64 + 1;
         let peer = std::thread::spawn(move || {
             let request: ClientRequest = read_session_request(&mut client).unwrap();
             let ClientRequest::ReadRange {

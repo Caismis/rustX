@@ -6,10 +6,13 @@ use rustx_execution_protocol::{
 use rustx_execution_server::SearchResult;
 
 use super::support::{cancelled_result, failed_result, interpret_file_path, success_text};
-use crate::tools::deadline::ToolProgressCapability;
-use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
-use crate::tools::types::{
+use rustx_transcript::tools::deadline::ToolProgressCapability;
+use rustx_transcript::tools::types::{
     ManagedOutputContinuation, ToolExecutionResult, ToolInvocation, TruncationState,
+};
+use {
+    crate::tools::executor::{ToolExecutionContext, ToolExecutor},
+    rustx_host::tools::ToolExecutionHandle,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -246,8 +249,8 @@ fn search_failure(root: &Path, error: &std::io::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::types::ToolResultContent;
     use rustx_execution_protocol::{SearchIncomplete, SearchSpec, save::SaveCode};
+    use rustx_transcript::tools::types::ToolResultContent;
     use serde_json::json;
 
     #[test]

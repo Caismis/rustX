@@ -1,12 +1,8 @@
 //! Deterministic Model-node tests use the real compiler, Workflow owner,
 //! SQLite Call audit and Auxiliary Executor. Channels establish every race.
 use super::*;
-use crate::durable::{JournalStore, ObservationStore};
-use crate::message::types::ContentBlockIndex;
-use crate::model::{
-    ModelAdapter, ModelEvent, ModelFinishReason, ModelProtocol, ModelRequest, ModelStream,
-    ModelStreamItem,
-};
+use rustx_transcript::runtime::workflow::WorkflowExecutionOutcome;
+
 use crate::runtime::auxiliary::executor::AuxiliaryExecutor;
 use crate::runtime::workflow::WorkflowExecutionContext;
 use crate::runtime::workflow::model::{ModelFrontier, ModelFrontierHook};
@@ -14,7 +10,16 @@ use crate::scripted_suites::support::model::{
     FixtureModel, ScriptedAdapterFactory, fixture_catalog_document,
 };
 use futures_util::StreamExt as _;
+use rustx_transcript::message::types::ContentBlockIndex;
 use tokio::sync::{mpsc, oneshot};
+use {
+    rustx_declarations::model::protocol::ModelProtocol,
+    rustx_host::adapter::ModelAdapter,
+    rustx_model::event::ModelEvent,
+    rustx_model::stream::{ModelStream, ModelStreamItem},
+    rustx_model::types::ModelRequest,
+    rustx_transcript::model::finish::ModelFinishReason,
+};
 
 #[path = "model_capacity.rs"]
 mod capacity_admission;
@@ -117,7 +122,7 @@ async fn classifier_uses_one_auxiliary_call_and_only_the_validated_class_path() 
         let request = entry(&mut entries).await;
         assert_eq!(
             request.request.tools,
-            [] as [crate::tools::types::ModelToolDefinition; 0]
+            [] as [rustx_transcript::tools::types::ModelToolDefinition; 0]
         );
         request.release.send(()).unwrap();
         let result = run.await.unwrap();
@@ -297,7 +302,7 @@ struct Entry {
 struct Adapter {
     items: Vec<ModelStreamItem>,
     entries: mpsc::UnboundedSender<Entry>,
-    first_failure: Option<crate::model::ModelError>,
+    first_failure: Option<rustx_model::error::ModelError>,
     attempts: std::sync::atomic::AtomicUsize,
 }
 impl ModelAdapter for Adapter {
@@ -307,7 +312,7 @@ impl ModelAdapter for Adapter {
     fn stream(&self, request: ModelRequest, _: CancellationSignal) -> ModelStream {
         assert_eq!(
             request.tools,
-            [] as [crate::tools::types::ModelToolDefinition; 0]
+            [] as [rustx_transcript::tools::types::ModelToolDefinition; 0]
         );
         assert!(request.continuation.is_none() && request.continuation_source.is_none());
         let ordinal = self
@@ -327,8 +332,8 @@ impl ModelAdapter for Adapter {
             if let ModelStreamItem::Event(ModelEvent::TextDelta { text, .. }) = item
                 && text == "$task"
             {
-                let Some(crate::model::ModelInputMessage::RequestOnly(
-                    crate::model::RequestOnlyModelContext::AuxiliaryQuestion { text: task },
+                let Some(rustx_model::input::ModelInputMessage::RequestOnly(
+                    rustx_model::input::RequestOnlyModelContext::AuxiliaryQuestion { text: task },
                 )) = request.messages.get(0)
                 else {
                     panic!("one rendered user message")
@@ -365,7 +370,7 @@ fn completed(text: &str, reason: ModelFinishReason) -> Vec<ModelStreamItem> {
 }
 fn model_definition(
     output: WorkflowModelOutput,
-    policy: crate::model::DirectModelPolicy,
+    policy: rustx_declarations::model::session::DirectModelPolicy,
 ) -> WorkflowDefinition {
     let answer = match &output {
         WorkflowModelOutput::Text {} => "generate.text",
@@ -397,7 +402,7 @@ fn model_definition(
 }
 fn model_program(
     output: WorkflowModelOutput,
-    policy: crate::model::DirectModelPolicy,
+    policy: rustx_declarations::model::session::DirectModelPolicy,
 ) -> WorkflowProgram {
     compile_test(model_definition(output, policy)).unwrap()
 }
@@ -418,7 +423,7 @@ fn setup(
         items,
         native,
         None,
-        Arc::new(crate::runtime::ManualMonotonicClock::new()),
+        Arc::new(rustx_transcript::runtime::monotonic::ManualMonotonicClock::new()),
     )
 }
 
@@ -427,8 +432,8 @@ fn setup_with_retry(
     program: &WorkflowProgram,
     items: Vec<ModelStreamItem>,
     native: bool,
-    first_failure: Option<crate::model::ModelError>,
-    clock: Arc<crate::runtime::ManualMonotonicClock>,
+    first_failure: Option<rustx_model::error::ModelError>,
+    clock: Arc<rustx_transcript::runtime::monotonic::ManualMonotonicClock>,
 ) -> (
     WorkflowExecutionContext,
     AuxiliaryExecutor,
@@ -444,7 +449,7 @@ fn setup_with_executor(
     program: &WorkflowProgram,
     items: Vec<ModelStreamItem>,
     native: bool,
-    first_failure: Option<crate::model::ModelError>,
+    first_failure: Option<rustx_model::error::ModelError>,
     executor: AuxiliaryExecutor,
 ) -> (
     WorkflowExecutionContext,
@@ -510,13 +515,13 @@ fn setup_with_executor(
             plane.dir.path().join("artifacts"),
         )
         .unwrap(),
-        clock: Arc::new(crate::runtime::ManualMonotonicClock::new()),
-        leaf_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
-        execution: crate::runtime::interaction::InteractionExecution::Attempt {
+        clock: Arc::new(rustx_transcript::runtime::monotonic::ManualMonotonicClock::new()),
+        leaf_policy: rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy::default(),
+        execution: rustx_events::runtime::interaction::InteractionExecution::Attempt {
             attempt_id: agent.attempt_id().unwrap().clone(),
             turn: 1,
         },
-        descendants: crate::tools::invocation::NativeChildScope::default(),
+        descendants: rustx_host::tools::NativeChildScope::default(),
     });
     (
         WorkflowExecutionContext::new(agent, services),
@@ -586,10 +591,10 @@ async fn capacity_wait(runtime: &WorkflowRuntime) {
                 .iter()
                 .flat_map(|run| &run.instances)
                 .any(|node| {
-                    node.state
-                        == (read_model::WorkflowState::Waiting {
-                            reason: read_model::WorkflowWait::Capacity,
-                        })
+                    node.state == (read_model::WorkflowState::Waiting {
+                        reason:
+                            rustx_transcript::runtime::workflow::read_model::WorkflowWait::Capacity,
+                    })
                 })
             {
                 return;
@@ -608,7 +613,8 @@ async fn model_settlements(runtime: &WorkflowRuntime, expected: usize) {
                 .instances
                 .iter()
                 .filter(|node| {
-                    node.kind == read_model::WorkflowNodeKind::Model
+                    node.kind
+                        == rustx_transcript::runtime::workflow::read_model::WorkflowNodeKind::Model
                         && matches!(
                             node.state,
                             read_model::WorkflowState::Settled {
@@ -667,7 +673,10 @@ async fn text_preserves_exact_bytes_and_structured_native_and_prompt_publish_onl
         ),
     ] {
         let plane = workflow_test_plane(1);
-        let program = model_program(output.clone(), crate::model::DirectModelPolicy::Session);
+        let program = model_program(
+            output.clone(),
+            rustx_declarations::model::session::DirectModelPolicy::Session,
+        );
         let (context, executor, mut entries, _) = setup(
             &plane,
             &program,
@@ -778,7 +787,7 @@ async fn invalid_model_results_never_commit_or_advance() {
                 event(ModelEvent::Started),
                 event(ModelEvent::ToolCallStarted {
                     block_index: ContentBlockIndex::new(0),
-                    call: crate::tools::types::ToolCallStart {
+                    call: rustx_transcript::tools::types::ToolCallStart {
                         id: ToolCallId::new("forbidden"),
                         tool_id: crate::runtime::identity::ToolId::new("forbidden"),
                         name: "forbidden".into(),
@@ -806,14 +815,17 @@ async fn invalid_model_results_never_commit_or_advance() {
         ),
     ] {
         let plane = workflow_test_plane(1);
-        let program = model_program(output, crate::model::DirectModelPolicy::Session);
+        let program = model_program(
+            output,
+            rustx_declarations::model::session::DirectModelPolicy::Session,
+        );
         let (context, executor, mut entries, _) = setup(&plane, &program, items, false);
         let runtime = workflow_runtime(&plane);
         let run = start(&runtime, context, workflow_cancellation().1);
         entry(&mut entries).await.release.send(()).unwrap();
         assert!(matches!(
             run.await.unwrap().unwrap_err().execution_status(),
-            crate::tools::types::ToolExecutionStatus::Failed { .. }
+            rustx_transcript::tools::types::ToolExecutionStatus::Failed { .. }
         ));
         assert_no_successor(&runtime);
         assert!(
@@ -830,7 +842,7 @@ async fn cancellation_before_admission_and_before_commit_has_no_late_success() {
         let plane = workflow_test_plane(1);
         let program = model_program(
             WorkflowModelOutput::Text {},
-            crate::model::DirectModelPolicy::Session,
+            rustx_declarations::model::session::DirectModelPolicy::Session,
         );
         let (context, executor, mut entries, _) = setup(
             &plane,
@@ -871,7 +883,7 @@ async fn cancelled_wait_drains_confirmed_settlement_before_releasing_capacity() 
     let plane = workflow_test_plane(1);
     let program = model_program(
         WorkflowModelOutput::Text {},
-        crate::model::DirectModelPolicy::Session,
+        rustx_declarations::model::session::DirectModelPolicy::Session,
     );
     let (context, executor, mut entries, _) = setup(
         &plane,
@@ -925,7 +937,7 @@ fn parallel_model_program() -> WorkflowProgram {
     nodes.insert("done".into(), return_node(fields));
     compile_test(WorkflowDefinition {
         description: "Concurrent Model calls".into(),
-        timeout_seconds: rustx_types::Seconds::from_millis(600_000),
+        timeout_seconds: rustx_execution_protocol::Seconds::from_millis(600_000),
         permissions: None,
         block: WorkflowBlock {
             input: schema(json!({"task":{"type":"string"}}), &["task"]),
@@ -1030,13 +1042,15 @@ async fn fourth_parallel_capacity_wait_is_cancelled_without_dispatch() {
 
 #[tokio::test]
 async fn session_and_explicit_profile_remain_frozen_while_a_node_is_pending() {
-    use crate::model::DirectModelPolicy;
+    use rustx_declarations::model::session::DirectModelPolicy;
     for explicit in [false, true] {
         let policy = if explicit {
             DirectModelPolicy::Explicit {
                 model: ModelRef::parse("fixture/explicit").unwrap(),
-                profile: Some(crate::model::catalog::ModelProfileId::new("precise")),
-                request_params: crate::model::invocation::RequestParams::default(),
+                profile: Some(rustx_declarations::model::catalog::ModelProfileId::new(
+                    "precise",
+                )),
+                request_params: rustx_declarations::model::request_params::RequestParams::default(),
                 max_output_tokens: None,
             }
         } else {
@@ -1082,7 +1096,7 @@ async fn cancellation_after_confirmed_request_start_prevents_provider_dispatch()
     let plane = workflow_test_plane(1);
     let program = model_program(
         WorkflowModelOutput::Text {},
-        crate::model::DirectModelPolicy::Session,
+        rustx_declarations::model::session::DirectModelPolicy::Session,
     );
     let (context, executor, mut entries, _) = setup(
         &plane,
@@ -1130,7 +1144,7 @@ async fn abandoned_workflow_wait_keeps_descendant_until_auxiliary_confirmation()
     let plane = workflow_test_plane(1);
     let program = model_program(
         WorkflowModelOutput::Text {},
-        crate::model::DirectModelPolicy::Session,
+        rustx_declarations::model::session::DirectModelPolicy::Session,
     );
     let (context, executor, mut entries, _) = setup(
         &plane,
@@ -1166,7 +1180,7 @@ async fn required_write_failure_is_unknown_and_never_business_success() {
     let plane = workflow_test_plane(1);
     let program = model_program(
         WorkflowModelOutput::Text {},
-        crate::model::DirectModelPolicy::Session,
+        rustx_declarations::model::session::DirectModelPolicy::Session,
     );
     let (context, executor, mut entries, _) = setup(
         &plane,
@@ -1181,7 +1195,7 @@ async fn required_write_failure_is_unknown_and_never_business_success() {
     let run = start(&runtime, context, workflow_cancellation().1);
     assert!(matches!(
         run.await.unwrap().unwrap_err().execution_status(),
-        crate::tools::types::ToolExecutionStatus::OutcomeUnknown { .. }
+        rustx_transcript::tools::types::ToolExecutionStatus::OutcomeUnknown { .. }
     ));
     assert_eq!(observed.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert!(entries.try_recv().is_err());
@@ -1209,12 +1223,14 @@ async fn ancestor_timeout_stops_capacity_wait_with_its_distinct_status() {
         entry(&mut entries).await,
     ];
     capacity_wait(&runtime).await;
-    trigger.cancel(crate::tools::deadline::ToolCancellationCause::Deadline(
-        crate::tools::deadline::ToolDeadlineKind::Hard,
-    ));
+    trigger.cancel(
+        rustx_transcript::tools::deadline::ToolCancellationCause::Deadline(
+            rustx_transcript::tools::deadline::ToolDeadlineKind::Hard,
+        ),
+    );
     assert_eq!(
         run.await.unwrap().unwrap_err().execution_status(),
-        crate::tools::types::ToolExecutionStatus::TimedOut
+        rustx_transcript::tools::types::ToolExecutionStatus::TimedOut
     );
     assert!(entries.try_recv().is_err());
     drop(held);
@@ -1227,12 +1243,15 @@ async fn physical_retry_keeps_one_call_identity_and_identical_frozen_request() {
     let output = WorkflowModelOutput::JsonSchema {
         schema: schema(json!({"ok":{"type":"boolean"}}), &["ok"]),
     };
-    let program = model_program(output, crate::model::DirectModelPolicy::Session);
-    let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
-    let transient = crate::model::ModelError {
-        kind: crate::model::ModelErrorKind::Transport,
+    let program = model_program(
+        output,
+        rustx_declarations::model::session::DirectModelPolicy::Session,
+    );
+    let clock = Arc::new(rustx_transcript::runtime::monotonic::ManualMonotonicClock::new());
+    let transient = rustx_model::error::ModelError {
+        kind: rustx_model::error::ModelErrorKind::Transport,
         message: "connection reset".into(),
-        retry_disposition: crate::model::ModelRetryDisposition::Transient,
+        retry_disposition: rustx_model::error::ModelRetryDisposition::Transient,
         retry_after_ms: None,
         provider_code: None,
         context_overflow: None,
@@ -1312,7 +1331,7 @@ async fn capacity_wait_observes_owner_closure_without_a_permit_release() {
     let plane = workflow_test_plane(1);
     let program = model_program(
         WorkflowModelOutput::Text {},
-        crate::model::DirectModelPolicy::Session,
+        rustx_declarations::model::session::DirectModelPolicy::Session,
     );
     let (context, executor, mut entries, _) = setup(
         &plane,
@@ -1334,7 +1353,7 @@ async fn capacity_wait_observes_owner_closure_without_a_permit_release() {
         .unwrap();
     assert!(matches!(
         result.unwrap_err().execution_status(),
-        crate::tools::types::ToolExecutionStatus::Failed { .. }
+        rustx_transcript::tools::types::ToolExecutionStatus::Failed { .. }
     ));
     assert!(entries.try_recv().is_err());
     assert_no_successor(&runtime);
@@ -1385,7 +1404,8 @@ fn assert_model_admitted_once(runtime: &WorkflowRuntime, steps: usize) {
     assert_eq!(
         run.instances
             .iter()
-            .filter(|node| node.kind == read_model::WorkflowNodeKind::Model)
+            .filter(|node| node.kind
+                == rustx_transcript::runtime::workflow::read_model::WorkflowNodeKind::Model)
             .count(),
         1,
         "retrying native admission does not admit another node visit"
@@ -1397,7 +1417,7 @@ async fn lifecycle_contention_waits_for_commit_release_without_capacity_wake() {
     let plane = workflow_test_plane(1);
     let program = model_program(
         WorkflowModelOutput::Text {},
-        crate::model::DirectModelPolicy::Session,
+        rustx_declarations::model::session::DirectModelPolicy::Session,
     );
     let (context, executor, mut entries, _) = setup(
         &plane,
@@ -1443,7 +1463,7 @@ async fn lifecycle_contention_cancellation_dispatches_no_call() {
     let plane = workflow_test_plane(1);
     let program = model_program(
         WorkflowModelOutput::Text {},
-        crate::model::DirectModelPolicy::Session,
+        rustx_declarations::model::session::DirectModelPolicy::Session,
     );
     let (context, executor, mut entries, _) = setup(
         &plane,
@@ -1487,7 +1507,7 @@ async fn lifecycle_contention_owner_close_exits_without_commit_release() {
     let plane = workflow_test_plane(1);
     let program = model_program(
         WorkflowModelOutput::Text {},
-        crate::model::DirectModelPolicy::Session,
+        rustx_declarations::model::session::DirectModelPolicy::Session,
     );
     let (context, executor, mut entries, _) = setup(
         &plane,
@@ -1507,7 +1527,7 @@ async fn lifecycle_contention_owner_close_exits_without_commit_release() {
         .unwrap();
     assert!(matches!(
         result.unwrap_err().execution_status(),
-        crate::tools::types::ToolExecutionStatus::Failed { .. }
+        rustx_transcript::tools::types::ToolExecutionStatus::Failed { .. }
     ));
     assert!(entries.try_recv().is_err());
     assert_no_successor(&runtime);

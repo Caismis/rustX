@@ -1,7 +1,7 @@
-import type { AttachmentTarget, MethodResult, RuntimeClientCheckpoint, ViewSources } from './v108.ts';
+import type { AttachmentTarget, MethodResult, ViewCheckpoint, ViewSources } from './v109.ts';
 import { sameTarget } from './attachment-identity.ts';
 
-export function validateRootCheckpoint(target: AttachmentTarget, view: RuntimeClientCheckpoint, applied?: string) {
+export function validateRootCheckpoint(target: AttachmentTarget, view: ViewCheckpoint, applied?: string) {
   if (view.snapshot.conversation_id !== target.conversation_id) throw new Error('Mismatched Root checkpoint identity.');
   validateObservationCut(view.read_cut, target.conversation_id, null);
   const version = checkpointCursor(view.cursor);
@@ -50,7 +50,7 @@ export class ViewSubscription {
     return this.phase === 'following' && registration === this.registrationId;
   }
 
-  deliver(registration: string, view: RuntimeClientCheckpoint, install: (view: RuntimeClientCheckpoint) => void) {
+  deliver(registration: string, view: ViewCheckpoint, install: (view: ViewCheckpoint) => void) {
     if (!this.follows(registration) || checkpointCursor(view.cursor) <= BigInt(this.applied)) return;
     validateRootCheckpoint(this.target, view);
     install(view);

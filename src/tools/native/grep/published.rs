@@ -7,7 +7,7 @@ use rustx_search::{Collector, Grep, Page};
 
 use crate::tools::executor::ToolExecutionContext;
 use crate::tools::native::support::{cancelled_result, failed_result};
-use crate::tools::types::ToolExecutionResult;
+use rustx_transcript::tools::types::ToolExecutionResult;
 
 pub(in crate::tools::native) async fn published(
     context: &ToolExecutionContext<'_>,

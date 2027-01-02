@@ -408,12 +408,14 @@ with socket.socket(socket.AF_UNIX) as peer:
                     "child failed: {agent:?}"
                 );
             }
-            let root_completed = snapshot.attempt.as_ref().is_some_and(|attempt| matches!(
-                attempt.phase,
-                rustx::runtime_client::snapshot::RuntimeClientAttemptPhase::Settled {
-                    outcome: rustx::runtime_client::event::RuntimeClientOutcome::Completed { .. },
-                }
-            ));
+            let root_completed = snapshot.attempt.as_ref().is_some_and(|attempt| {
+                matches!(
+                    attempt.phase,
+                    rustx::session_view::snapshot::ViewAttemptPhase::Settled {
+                        outcome: rustx::session_view::event::ViewOutcome::Completed { .. },
+                    }
+                )
+            });
             if root_completed
                 && snapshot.agents.iter().any(|agent| {
                     agent.activation_state == rustx::runtime::subagent::SubagentState::Succeeded

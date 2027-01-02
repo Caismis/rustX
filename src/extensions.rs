@@ -7,7 +7,7 @@ pub(crate) mod probe;
 
 pub(crate) struct NativeContextComposition {
     status: Option<AgentStatusEngine>,
-    delegates: Arc<dyn Fn() -> Vec<rustx_types::context::status::DelegatedWork> + Send + Sync>,
+    delegates: Arc<dyn Fn() -> Vec<rustx_transcript::context::status::DelegatedWork> + Send + Sync>,
 }
 
 impl NativeContextComposition {
@@ -20,7 +20,9 @@ impl NativeContextComposition {
 
     pub(crate) fn with_delegates(
         &mut self,
-        delegates: Arc<dyn Fn() -> Vec<rustx_types::context::status::DelegatedWork> + Send + Sync>,
+        delegates: Arc<
+            dyn Fn() -> Vec<rustx_transcript::context::status::DelegatedWork> + Send + Sync,
+        >,
     ) {
         self.delegates = delegates;
     }
@@ -84,9 +86,11 @@ use crate::context::{
     TimeStatusConfig,
 };
 
-use crate::capabilities::selection::{SourceExposure, ToolOwner, ToolSelectionDocument};
-pub use rustx_types::capabilities::selection::{
+use rustx_declarations::capabilities::selection::{
     AgentContextDocument, TimePreference, ToolExposure,
+};
+use rustx_declarations::capabilities::selection::{
+    SourceExposure, ToolOwner, ToolSelectionDocument,
 };
 
 /// Presence represents domain composition. Omission retains the owning group's default.
@@ -131,8 +135,12 @@ impl NativeAgentExtensions {
             }
             Some(ToolExtensionConfig {
                 exposure: Some(match route.configured? {
-                    SourceExposure::Direct => ToolExposure::Direct,
-                    SourceExposure::CodeMode => ToolExposure::CodeMode,
+                    SourceExposure::Direct => {
+                        rustx_declarations::capabilities::selection::ToolExposure::Direct
+                    }
+                    SourceExposure::CodeMode => {
+                        rustx_declarations::capabilities::selection::ToolExposure::CodeMode
+                    }
                     SourceExposure::Disabled => return None,
                 }),
             })
@@ -156,12 +164,13 @@ impl NativeAgentExtensions {
     #[must_use]
     pub fn context(&self) -> AgentContextDocument {
         AgentContextDocument {
-            time: self
-                .agent_status()
-                .map_or_else(TimePreference::default, |status| TimePreference {
+            time: self.agent_status().map_or_else(
+                rustx_declarations::capabilities::selection::TimePreference::default,
+                |status| TimePreference {
                     enabled: status.time.enabled,
                     timezone: status.time.timezone,
-                }),
+                },
+            ),
         }
     }
 }
@@ -178,7 +187,7 @@ impl NativeAgentExtensions {
 /// is the seam a future extension author has to visit, and it is a compile
 /// error to add a member without deciding this question. Both members of
 /// today's vocabulary are supported: a child is an ordinary
-/// `ConversationRuntime` whose Agent Loop composes the same status engine and
+/// `SessionDriver` whose Agent Loop composes the same status engine and
 /// the same conversation-owned task list a root does.
 #[must_use]
 pub fn unsupported_child_scope(
@@ -586,15 +595,26 @@ impl NativeAgentExtensions {
             };
             match config.exposure.or(effective.then_some(default)) {
                 None => "default",
-                Some(ToolExposure::Direct) => "direct",
-                Some(ToolExposure::CodeMode) => "code_mode",
+                Some(rustx_declarations::capabilities::selection::ToolExposure::Direct) => "direct",
+                Some(rustx_declarations::capabilities::selection::ToolExposure::CodeMode) => {
+                    "code_mode"
+                }
             }
         };
         format!(
             "{agent_status}|todo={}|goal={}|scheduler={}",
-            exposure(self.todo, ToolExposure::Direct),
-            exposure(self.goal, ToolExposure::CodeMode),
-            exposure(self.scheduler, ToolExposure::CodeMode)
+            exposure(
+                self.todo,
+                rustx_declarations::capabilities::selection::ToolExposure::Direct
+            ),
+            exposure(
+                self.goal,
+                rustx_declarations::capabilities::selection::ToolExposure::CodeMode
+            ),
+            exposure(
+                self.scheduler,
+                rustx_declarations::capabilities::selection::ToolExposure::CodeMode
+            )
         )
     }
 }
@@ -725,7 +745,7 @@ impl ExtensionToolPlane {
 /// The composition-identifying shape of one extension Tool surface.
 ///
 /// One `bool` per Tool-providing extension. It exists so the
-/// `ConversationRuntime` ownership-transfer boundary can compare Tool
+/// `SessionDriver` ownership-transfer boundary can compare Tool
 /// surfaces against *what the conversation's frozen composition says they
 /// must be*, without comparing executors.
 ///
@@ -765,9 +785,9 @@ impl ExtensionToolPlaneShape {
 
     pub(crate) fn for_routes(
         mut self,
-        routes: Option<&crate::capabilities::selection::ToolRouteProjection>,
+        routes: Option<&rustx_declarations::capabilities::selection::ToolRouteProjection>,
     ) -> Self {
-        use crate::capabilities::selection::RouteStatus;
+        use rustx_declarations::capabilities::selection::RouteStatus;
         let suppressed = |name: &str| {
             routes
                 .and_then(|routes| routes.native.get(name))
@@ -786,13 +806,13 @@ impl ExtensionToolPlaneShape {
     #[must_use]
     pub(crate) fn of_published_registry(registry: &crate::tools::executor::ToolRegistry) -> Self {
         let published = registry.definitions();
-        let carries = |canonical: &crate::tools::types::ToolDefinition| {
+        let carries = |canonical: &rustx_transcript::tools::types::ToolDefinition| {
             published.iter().any(|definition| definition == canonical)
         };
         let goal_tools = crate::tools::native::goal_tool_registrations();
         let goal = goal_tools.iter().all(|tool| carries(&tool.definition));
-        let claims_goal = |definition: &crate::tools::types::ToolDefinition| {
-            definition.origin == crate::tools::types::ToolOrigin::Builtin
+        let claims_goal = |definition: &rustx_transcript::tools::types::ToolDefinition| {
+            definition.origin == rustx_transcript::tools::types::ToolOrigin::Builtin
                 && goal_tools.iter().any(|tool| {
                     tool.definition.id == definition.id || tool.definition.name == definition.name
                 })
@@ -828,8 +848,8 @@ mod tests {
 
     #[test]
     fn group_membership_follows_mode_and_time_is_opt_in() {
-        use crate::capabilities::selection::CodeMode::*;
         use SourceExposure::{CodeMode, Disabled};
+        use rustx_declarations::capabilities::selection::CodeMode::*;
         for (mode, exposure, active) in [
             (Direct, SourceExposure::Direct, true),
             (Direct, CodeMode, false),
@@ -848,7 +868,10 @@ mod tests {
                     .into(),
                 ..Default::default()
             };
-            let resolved = NativeAgentExtensions::resolve(&tools, &AgentContextDocument::default());
+            let resolved = NativeAgentExtensions::resolve(
+                &tools,
+                &rustx_declarations::capabilities::selection::AgentContextDocument::default(),
+            );
             assert_eq!(resolved.todo().is_some(), active);
             assert_eq!(resolved.goal().is_some(), active);
             assert_eq!(resolved.scheduler().is_some(), active);
@@ -976,7 +999,10 @@ mod tests {
             "an absent zone renders the UTC label the Time contributor emits"
         );
         assert_eq!(
-            crate::context::effective_status_timezone(Some(zone("Asia/Shanghai"))).name(),
+            rustx_transcript::context::status::effective_status_timezone(Some(zone(
+                "Asia/Shanghai"
+            )))
+            .name(),
             "Asia/Shanghai"
         );
     }

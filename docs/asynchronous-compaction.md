@@ -1,6 +1,6 @@
 # Independent asynchronous compaction
 
-The active ConversationRuntime owns one Session-scoped proactive Compaction
+The active SessionDriver owns one Session-scoped proactive Compaction
 Operation, including any completed result awaiting installation. One blocking
 recovery or idle manual operation may compete with it. The triggering Attempt
 is attribution; an Attempt waiting for a result is a consumer. Neither owns
@@ -111,7 +111,7 @@ checks pending terminal publication after joining the physical worker, so a
 cancellation received during that join cannot disappear. It removes a terminal
 registry entry only after the exact current status has reached the Journal.
 
-`ConversationRuntime::cancel_compaction(OperationId)` targets only the matching
+`SessionDriver::cancel_compaction(OperationId)` targets only the matching
 independent operation. An accepted cancellation request does not claim physical
 settlement or revoke an earlier commit grant. Unknown and settled identities
 cannot cancel a current Attempt or its blocking/manual competitor.
@@ -157,7 +157,7 @@ Session changes. Fingerprints and current configuration are not substitutes for
 historical source evidence. Format strategy, predecessor linkage, usage and
 uncertainty remain the existing native audit facts.
 
-Runtime Client retains at most two operation records and operation-matched
+session view retains at most two operation records and operation-matched
 foreground progress. Indexed frozen-cut reads recover historical observations
 without replaying work. Process-local generation and ready bodies are not a
 persistent queue. Reopening reconciles an actual committed receipt or records
@@ -165,7 +165,7 @@ interruption without asserting that unresolved provider work never executed.
 Primary occupancy and separately attributed Auxiliary usage retain their
 measurement provenance; absent usage is unknown.
 
-The integrated contract uses App Server v108, Runtime Client v101, SQLite Session
-format 4 and Child IPC v45.
+The integrated contract uses App Server v109, SQLite Session
+format 5 and Child IPC v48.
 Web and TUI consume the same native facts; presentation owns no policy,
 retry decision or installation permission.

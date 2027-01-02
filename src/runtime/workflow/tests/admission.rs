@@ -1,5 +1,4 @@
 use super::*;
-use crate::durable::JournalStore;
 
 fn cfg274_agent_source() -> WorkflowProgram {
     workflow_agent_with(json!({}))
@@ -23,11 +22,13 @@ fn cfg274_agents(document: &str) -> crate::runtime::subagent::AgentCatalog {
     if document.capabilities.as_ref().is_some_and(|list| {
         list.contains(&crate::local_runtime::config::RoleCapability::Extensions)
     }) {
-        use crate::capabilities::selection::{SourcePolicyDocument, SourceToolSelection};
+        use rustx_declarations::capabilities::selection::{
+            SourcePolicyDocument, SourceToolSelection,
+        };
         role.tools.sources.insert(
-            crate::capabilities::ToolSourceId::Mcp(crate::runtime::identity::McpServerId::new(
-                "github",
-            )),
+            rustx_declarations::capabilities::source::ToolSourceId::Mcp(
+                crate::runtime::identity::McpServerId::new("github"),
+            ),
             SourcePolicyDocument::direct(SourceToolSelection::All),
         );
     }
@@ -44,7 +45,7 @@ fn cfg274_admit_child(
     source: WorkflowProgram,
     agents: &crate::runtime::subagent::AgentCatalog,
     available: &crate::capabilities::AvailableToolCatalog,
-    availability: &crate::capabilities::CapabilityAvailability,
+    availability: &rustx_declarations::capabilities::availability::CapabilityAvailability,
     skills: &SkillSnapshot,
 ) -> WorkflowCatalog {
     let mut catalog = WorkflowCatalog::new([source]).unwrap();
@@ -58,7 +59,7 @@ fn cfg274_admit_child(
                 cwd: None,
                 environment: BTreeMap::new(),
             },
-            policy: crate::tools::types::ToolInvocationPolicy::default(),
+            policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
             selection: None,
             resources: true,
@@ -98,7 +99,7 @@ fn release_check_reports_both_blockers_before_dispatch() {
             source.clone(),
             agents,
             &crate::capabilities::AvailableToolCatalog::default(),
-            &crate::capabilities::CapabilityAvailability::default(),
+            &rustx_declarations::capabilities::availability::CapabilityAvailability::default(),
             &SkillSnapshot::default(),
         );
         assert!(catalog.executable(&id).is_err());
@@ -118,7 +119,11 @@ fn release_check_reports_both_blockers_before_dispatch() {
 
 #[test]
 fn release_check_rejects_incompatible_fixed_contracts_before_any_call() {
-    use crate::capabilities::{AvailableToolCatalog, CapabilitySourceState, ToolSourceId};
+    use {
+        crate::capabilities::AvailableToolCatalog,
+        rustx_declarations::capabilities::availability::CapabilitySourceState,
+        rustx_declarations::capabilities::source::ToolSourceId,
+    };
     let git = crate::runtime::identity::McpServerId::new("git");
     let mut method = definition();
     method.name = "get_pull_request".into();
@@ -192,7 +197,8 @@ fn release_check_rejects_incompatible_fixed_contracts_before_any_call() {
 fn missing_roles_block_admission_but_offline_optional_extensions_do_not() {
     let skills = SkillSnapshot::default();
     let available = crate::capabilities::AvailableToolCatalog::default();
-    let availability = crate::capabilities::CapabilityAvailability::new();
+    let availability =
+        rustx_declarations::capabilities::availability::CapabilityAvailability::new();
     let absent = cfg274_admit_child(
         cfg274_agent_source(),
         &crate::runtime::subagent::AgentCatalog::empty(),
@@ -241,10 +247,14 @@ fn cfg274_all_freezes_exact_source_set_and_recovery_readmits_only_new_catalog() 
     let plane = workflow_test_plane(1);
     let context = workflow_test_context(&plane);
     let agents = cfg274_agents("---\ndescription: Review\ncapabilities: [extensions]\n---\nReview");
-    let source = crate::capabilities::ToolSourceId::Mcp(
+    let source = rustx_declarations::capabilities::source::ToolSourceId::Mcp(
         crate::runtime::identity::McpServerId::new("github"),
     );
-    let ready = [(source, crate::capabilities::CapabilitySourceState::Ready)].into();
+    let ready = [(
+        source,
+        rustx_declarations::capabilities::availability::CapabilitySourceState::Ready,
+    )]
+    .into();
     let available = |names: &[&str]| {
         crate::capabilities::AvailableToolCatalog::metadata(names.iter().map(|name| {
             let mut tool = definition();
@@ -297,7 +307,7 @@ fn cfg274_all_freezes_exact_source_set_and_recovery_readmits_only_new_catalog() 
         program(),
         &agents,
         &available(&[]),
-        &crate::capabilities::CapabilityAvailability::new(),
+        &rustx_declarations::capabilities::availability::CapabilityAvailability::new(),
         &skills,
     );
     assert_eq!(frozen(&lost).tools.len(), 0);
@@ -404,7 +414,7 @@ async fn cfg274_disabled_direct_start_runs_zero_nodes_tools_and_children() {
     else {
         panic!()
     };
-    *selector = crate::capabilities::selection::ExactToolSelector::Builtin {
+    *selector = rustx_declarations::capabilities::selection::ExactToolSelector::Builtin {
         name: "missing".into(),
     }
     .into();
@@ -536,12 +546,16 @@ fn named_children_do_not_inherit_automatic_skill_visibility() {
     let workspace = crate::tools::workspace::Workspace::new(&workspace_root).unwrap();
     let skills = SkillSnapshot::from_discovery(
         crate::skills::SkillDiscovery::with_config(crate::skills::SkillDiscoveryConfig {
-            automatic: crate::skills::automatic_skill_roots(Some(&home), workspace.root()),
+            automatic: rustx_packages::skills::source::automatic_skill_roots(
+                Some(&home),
+                workspace.root(),
+            ),
         })
         .discover(),
     );
     let available = crate::capabilities::AvailableToolCatalog::default();
-    let availability = crate::capabilities::CapabilityAvailability::new();
+    let availability =
+        rustx_declarations::capabilities::availability::CapabilityAvailability::new();
     let agents = cfg274_agents("---\ndescription: Review\ncapabilities: []\n---\nReview");
     let plane = workflow_test_plane(1);
     let context = workflow_test_context(&plane);
@@ -660,7 +674,7 @@ fn workflow_exposure_requires_native_admission() {
     )
     .unwrap();
     assert!(matches!(
-        root_registry.preflight(&crate::tools::types::ToolCall {
+        root_registry.preflight(&rustx_transcript::tools::types::ToolCall {
             id: ToolCallId::new("main-cannot-call-internal"),
             tool_id: definition().id,
             name: "check".into(),
@@ -676,7 +690,8 @@ fn workflow_exposure_requires_native_admission() {
         ..Default::default()
     };
     let skills = SkillSnapshot::default();
-    let availability = crate::capabilities::CapabilityAvailability::new();
+    let availability =
+        rustx_declarations::capabilities::availability::CapabilityAvailability::new();
     let select = |activation: &crate::capabilities::AgentActivation| {
         let profile =
             crate::capabilities::inspect_profile(&definitions, activation, &skills, &availability)
@@ -686,7 +701,10 @@ fn workflow_exposure_requires_native_admission() {
             .copied()
             .filter(|tool| {
                 crate::capabilities::selection::definition_route(&profile.routes, tool).is_some_and(
-                    |route| route.script == crate::capabilities::selection::RouteStatus::Allowed,
+                    |route| {
+                        route.script
+                            == rustx_declarations::capabilities::selection::RouteStatus::Allowed
+                    },
                 )
             })
             .collect::<Vec<_>>()
@@ -720,7 +738,7 @@ fn cfg275_disabled_workflow_metadata_never_becomes_an_ordinary_agent_tool() {
     let mut profile = crate::local_runtime::config::AgentProfileDocument::default();
     profile.tools.native.insert(
         metadata.name.clone(),
-        crate::capabilities::selection::SourceExposure::Direct,
+        rustx_declarations::capabilities::selection::SourceExposure::Direct,
     );
     assert!(
         crate::capabilities::inspect_profile(
@@ -730,7 +748,7 @@ fn cfg275_disabled_workflow_metadata_never_becomes_an_ordinary_agent_tool() {
                 ..Default::default()
             },
             &SkillSnapshot::default(),
-            &crate::capabilities::CapabilityAvailability::new(),
+            &rustx_declarations::capabilities::availability::CapabilityAvailability::new(),
         )
         .is_err()
     );
@@ -738,9 +756,12 @@ fn cfg275_disabled_workflow_metadata_never_becomes_an_ordinary_agent_tool() {
 
 #[test]
 fn tool_node_admission_is_capability_plane_selection_without_agents() {
-    use crate::capabilities::selection::{ExactToolSelector, ToolSelectionError, resolve_selector};
+    use {
+        crate::capabilities::selection::{ToolSelectionError, resolve_selector},
+        rustx_declarations::capabilities::selection::ExactToolSelector,
+    };
     let github = crate::runtime::identity::McpServerId::new("github");
-    let source = crate::capabilities::ToolSourceId::Mcp(github.clone());
+    let source = rustx_declarations::capabilities::source::ToolSourceId::Mcp(github.clone());
     let mut tool = definition();
     tool.name = "check".into();
     tool.id = crate::runtime::identity::ToolId::new("github-check");
@@ -769,14 +790,14 @@ fn tool_node_admission_is_capability_plane_selection_without_agents() {
                 },"edges": [{"from":"workflow_start","to":"check"},{"from":"check","to":"done"}],}
         })).unwrap()).unwrap()
     };
-    let ready: crate::capabilities::CapabilityAvailability = [(
+    let ready: rustx_declarations::capabilities::availability::CapabilityAvailability = [(
         source.clone(),
-        crate::capabilities::CapabilitySourceState::Ready,
+        rustx_declarations::capabilities::availability::CapabilitySourceState::Ready,
     )]
     .into();
-    let offline: crate::capabilities::CapabilityAvailability = [(
+    let offline: rustx_declarations::capabilities::availability::CapabilityAvailability = [(
         source.clone(),
-        crate::capabilities::CapabilitySourceState::Unavailable {
+        rustx_declarations::capabilities::availability::CapabilitySourceState::Unavailable {
             reason: "offline".into(),
         },
     )]
@@ -828,14 +849,17 @@ fn tool_node_admission_is_capability_plane_selection_without_agents() {
 #[cfg(feature = "mcp-fixture")]
 #[tokio::test]
 async fn plug641_p2_workflow_source_selector_calls_raw_tool() {
-    use crate::capabilities::selection::{ExactToolSelector, ToolSelectionError, resolve_selector};
+    use {
+        crate::capabilities::selection::{ToolSelectionError, resolve_selector},
+        rustx_declarations::capabilities::selection::ExactToolSelector,
+    };
     let plane = workflow_test_plane(1);
     let (peer, candidate) = crate::capabilities::prepare_workflow_plugin(&plane.dir).await;
     let available = candidate.available_tools();
     let ready = candidate.availability();
-    let source = crate::capabilities::ToolSourceId::Mcp(crate::tools::mcp::plugin_registration(
-        "cad", "tools",
-    ));
+    let source = rustx_declarations::capabilities::source::ToolSourceId::Mcp(
+        crate::tools::mcp::plugin_registration("cad", "tools"),
+    );
     let raw_tool = "search";
     let exposed = "mcp__cad__tools__search";
     let program = |name: &str| {
@@ -901,10 +925,10 @@ async fn plug641_p2_workflow_source_selector_calls_raw_tool() {
 fn resource_authority_follows_effective_workflow_agent_selection_and_frozen_generation() {
     let plane = workflow_test_plane(1);
     let context = workflow_test_context(&plane);
-    let source = crate::capabilities::ToolSourceId::Mcp(
+    let source = rustx_declarations::capabilities::source::ToolSourceId::Mcp(
         crate::runtime::identity::McpServerId::new("github"),
     );
-    let root_only = crate::capabilities::ToolSourceId::Mcp(
+    let root_only = rustx_declarations::capabilities::source::ToolSourceId::Mcp(
         crate::runtime::identity::McpServerId::new("root-only"),
     );
     let resources = crate::capabilities::AvailableToolCatalog::default()
@@ -912,9 +936,12 @@ fn resource_authority_follows_effective_workflow_agent_selection_and_frozen_gene
     let availability = [
         (
             source.clone(),
-            crate::capabilities::CapabilitySourceState::Ready,
+            rustx_declarations::capabilities::availability::CapabilitySourceState::Ready,
         ),
-        (root_only, crate::capabilities::CapabilitySourceState::Ready),
+        (
+            root_only,
+            rustx_declarations::capabilities::availability::CapabilitySourceState::Ready,
+        ),
     ]
     .into();
     let skills = SkillSnapshot::default();

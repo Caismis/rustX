@@ -3,7 +3,7 @@ import {canonicalLocatorKey} from '../../../../protocol/app-server/content-ident
 import { traceStateLabel } from '../../bindings/status-labels';
 import type { Translate } from '../../locale/translation';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted from pinned Harness ui-trajectory/layout.ts; see PROVENANCE.md. */
-import type { AttemptId, CompactionMode, TraceContextKind, TraceContextPresentation, TraceRecord } from '../../../../protocol/app-server/v108';
+import type { AttemptId, CompactionMode, TraceContextKind, TraceContextPresentation, TraceRecord } from '../../../../protocol/app-server/v109';
 import { workflowKey } from '../../bindings/workflow-children';
 import { workflowCalls, type WorkflowNodes, type WorkflowTraceNode } from './workflow';
 
@@ -288,7 +288,7 @@ export function trajectoryItems(tx: Translate, projection: TrajectoryProjection,
   return items;
 }
 
-function callScope(record:TraceRecord,call:{occurrence?:import('../../../../protocol/app-server/v108').RuntimeClientToolOccurrence|null}):string|undefined {
+function callScope(record:TraceRecord,call:{occurrence?:import('../../../../protocol/app-server/v109').ViewToolOccurrence|null}):string|undefined {
  const owner=traceAttemptKey(record.location),step=traceStepKey(record.location);
  if(owner==null||step==null||!call.occurrence)return;
  return displayKey(owner,step,traceOccurrenceKey(call.occurrence));

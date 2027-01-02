@@ -11,7 +11,7 @@ import { RpcFailure } from '../src/client/errors';
 const connected = { connection: 'connected' as const, uncertain: [] };
 const activeStatus = {threadId:'conversation-A',revision:'1',runtimeIncarnation:'native-incarnation',status:{type:'active' as const,activeFlags:[]}};
 const base = (): SessionView => ({ threadStatus:{...activeStatus,status:{type:'idle'}}, id: 'A', attachment: 'attached', attachmentIntent: 'wanted',
-  target: { session_id: 'A', conversation_id: 'conversation-A', runtime_incarnation: 'native-incarnation', attachment_id: 'native-attachment' }, snapshot: snapshot() });
+  target: { node_id: 'node_00000000-0000-7000-8000-000000000001', session_id: 'A', conversation_id: 'conversation-A', runtime_incarnation: 'native-incarnation', attachment_id: 'native-attachment' }, snapshot: snapshot() });
 const running = () => ({ attempt_id: 'private-attempt', phase: { type: 'running' as const }, turn: 1 });
 const uncertain = { id: 'lost-request', method: 'turn/interrupt' as const, sessionId: 'A', generation: 7 };
 

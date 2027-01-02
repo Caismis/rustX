@@ -153,7 +153,7 @@ test('native Workflow Agent child composes with Chat, Trace, reload and resource
     const resumes = () => wire.requests.slice(idleStart).filter(row => row.method === 'thread/resume');
     await openCompletedChild();
     expect(resumes().map(row => row.params.threadId)).toEqual([attached.conversation_id]);
-    expect(wire.requests.slice(idleStart).filter(row => ['turn/start', 'session/submissionIntent'].includes(row.method))).toEqual([]);
+    expect(wire.requests.slice(idleStart).filter(row => ['turn/start'].includes(row.method))).toEqual([]);
     await expect(childView).toContainText('One-shot subagent record');
     await expect(childView.getByRole('textbox')).toHaveCount(0);
     await page.getByRole('button', { name: parentTitle, exact: true }).click();

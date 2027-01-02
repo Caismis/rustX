@@ -1,3 +1,4 @@
+import { nativeBinary } from './native-binary';
 import { chooseWorkspace, openConnectionSettings, returnHome } from './shell-actions';
 import { test, expect } from '@playwright/test';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
@@ -36,7 +37,7 @@ compat = { chat_reasoning_replay = "omit" }
   });
   let scratch: string | undefined;
   try {
-    const ready = await launcher.start(parseArguments(['web', '--no-open', '--port', '0', '--app-server-port', '0', '--config', settings,
+    const ready = await launcher.start(parseArguments(['web', '--binary', nativeBinary, '--no-open', '--port', '0', '--app-server-port', '0', '--config', settings,
       '--runtime-root', join(directory, 'runtime'), '--workspace', workspace], root));
     expect(ready).toBeDefined();
     if (!ready) throw new Error(`Launcher failed: ${await launcher.done}`);
@@ -46,7 +47,7 @@ compat = { chat_reasoning_replay = "omit" }
     expect(launchToken).not.toBe(token);
     // Real native admission: browser credentials cannot enter the v9 transport.
     await new Promise<void>((resolve, reject) => {
-      const socket = new WebSocket(ready.endpoint, ['rustx.app-server.v108', `rustx-token.${btoa(launchToken!).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')}`]);
+      const socket = new WebSocket(ready.endpoint, ['rustx.app-server.v109', `rustx-token.${btoa(launchToken!).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')}`]);
       socket.onopen = () => { socket.close(); reject(new Error('Browser token admitted by native App Server')); };
       socket.onerror = () => resolve();
     });
@@ -63,7 +64,7 @@ compat = { chat_reasoning_replay = "omit" }
     const proof = await page.evaluate(key => sessionStorage.getItem(key), BROWSER_SESSION_STORAGE);
     expect(proof).toMatch(/^[A-Za-z0-9_-]{43}$/); expect([token, launchToken]).not.toContain(proof);
     await new Promise<void>((resolve, reject) => {
-      const socket = new WebSocket(ready.endpoint, ['rustx.app-server.v108', `rustx-token.${btoa(proof!).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')}`]);
+      const socket = new WebSocket(ready.endpoint, ['rustx.app-server.v109', `rustx-token.${btoa(proof!).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')}`]);
       socket.onopen = () => { socket.close(); reject(new Error('Browser session proof admitted by native App Server')); };
       socket.onerror = () => resolve();
     });
@@ -174,7 +175,7 @@ capabilities = { input_modalities = ["text"], output_modalities = ["text"] }
 `);
   const start = async (workspace: string, ports: string[]) => {
     const launcher = new Launcher(root, spawnOwned, join(directory, 'state'));
-    const ready = await launcher.start(parseArguments(['web', '--no-open', '--config', settings, '--runtime-root', join(directory, 'runtime'),
+    const ready = await launcher.start(parseArguments(['web', '--binary', nativeBinary, '--no-open', '--config', settings, '--runtime-root', join(directory, 'runtime'),
       '--workspace', workspace, ...ports], root));
     if (!ready) throw new Error(`Launcher failed: ${await launcher.done}`);
     return { launcher, ready };

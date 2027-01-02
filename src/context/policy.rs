@@ -1,4 +1,7 @@
-use super::{CompactionBudgets, ContextConfig, ContextError, ContextErrorKind};
+use {
+    rustx_model::context::engine::{CompactionBudgets, ContextConfig},
+    rustx_model::context::error::{ContextError, ContextErrorKind},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CompactionPolicy {

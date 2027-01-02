@@ -1,6 +1,6 @@
 import { cleanup, render } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
-import type { CheckpointPage, MessageBlock, RuntimeClientMessageDescriptor, UserContentBlock } from '../../protocol/app-server/v108';
+import type { CheckpointPage, MessageBlock, ViewMessageDescriptor, UserContentBlock } from '../../protocol/app-server/v109';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { JournalSourceProvider } from '../src/app/agent/ObservationSource';
 import { Server, checkpoint, snapshot, readingWindow } from './fixture';
@@ -15,7 +15,7 @@ it.each(['live','history','child','descriptor','agent'] as const)('%s Chat reads
  const blocks:UserContentBlock[]=[...Array.from({length:32},(_,n)=>({type:'uploaded_file' as const,batch_id:`batch-${n}`,name:`file-${n}.txt`})),{type:'text',text:'The actual instruction after all attachments'}];
  const message:MessageBlock={role:'user',source:'human',kind:'message',id:'upload-message',content:blocks.slice(0,32)};
  const frontier={domain:'messages.ledger:17.blocks',revision:'1',total:'33',loaded:'32',next_offset:'32'};
- const descriptor:RuntimeClientMessageDescriptor={...(mode==='agent'?{source_label:'agent',agent_id:'reviewer',inbound:{trigger:'continuation' as const,followup:true}}:{}),identity:message.id,locator:{type:'by_ledger_position',position:17},role:'user',kind:'message',block_count:'33',tool_call_count:'0',tool_calls:[],content:[],collections:[frontier]};
+ const descriptor:ViewMessageDescriptor={...(mode==='agent'?{source_label:'agent',agent_id:'reviewer',inbound:{trigger:'continuation' as const,followup:true}}:{}),identity:message.id,locator:{type:'by_ledger_position',position:17},role:'user',kind:'message',block_count:'33',tool_call_count:'0',tool_calls:[],content:[],collections:[frontier]};
  const page={source_cut:native,entries:deferred?[]:[{cursor:'17',item:{type:'message' as const,message}}],collections:[frontier],deferred_entries:deferred?[{offset:'17',identity:message.id,value:descriptor,deferred:true,content:[]}]:[]};
  const method=mode==='history'?'session/historyPage':mode==='child'?'conversation/checkpointPage':'session/tracePage';
  server.handlers.set(method,request=>{
@@ -47,7 +47,7 @@ it.each(['live','history'] as const)('%s assistant blocks after the header conti
  server=new Server();await server.attached('A');const base=snapshot(),history={read:readingWindow({}).cut,ledger_through:'70',transcript_total:'70',surface_revision:'0',inherited_through:'0'},cut={...checkpoint(base).read_cut,source_cut:history};
  const blocks=Array.from({length:98},(_,n)=>({type:'text' as const,text:`Original paragraph ${n}`}));
  const message:MessageBlock={id:'long-assistant',role:'assistant',content:blocks.slice(0,32)};
- const descriptor:RuntimeClientMessageDescriptor={identity:message.id,locator:{type:'by_ledger_position',position:17},role:'assistant',kind:'message',block_count:'98',tool_call_count:'0',tool_calls:[],content:[],collections:[{domain:'messages.ledger:17.blocks',revision:'1',total:'98',loaded:'32',next_offset:'32'}]};
+ const descriptor:ViewMessageDescriptor={identity:message.id,locator:{type:'by_ledger_position',position:17},role:'assistant',kind:'message',block_count:'98',tool_call_count:'0',tool_calls:[],content:[],collections:[{domain:'messages.ledger:17.blocks',revision:'1',total:'98',loaded:'32',next_offset:'32'}]};
  const method=mode==='history'?'session/historyPage':'session/tracePage';
  server.handlers.set(method,request=>{
   if(request.method!=='session/tracePage'&&request.method!=='session/historyPage')throw Error('page');const offset=request.params.offset,items=blocks.slice(offset,offset+32).map((value,index)=>({offset:String(offset+index),identity:value.type,value,content:[],deferred:false}));
@@ -72,7 +72,7 @@ it.each([false,true])('a failed message stays selected across publications and r
  const {act,waitFor,fireEvent}=await import('@testing-library/react');
  server=new Server();await server.attached('A');const base=snapshot();let cut=checkpoint(base).read_cut;
  const message:MessageBlock={id:'admitted',role:'user',source:'human',content:Array.from({length:32},(_,n)=>({type:'uploaded_file' as const,batch_id:'batch',name:`file-${n}.txt`}))};
- const descriptor:RuntimeClientMessageDescriptor={identity:message.id,locator:{type:'by_ledger_position',position:17},role:'user',kind:'message',block_count:'33',tool_call_count:'0',tool_calls:[],content:[],collections:[{domain:'messages.ledger:17.blocks',revision:'1',total:'33',loaded:'32',next_offset:'32'}]};
+ const descriptor:ViewMessageDescriptor={identity:message.id,locator:{type:'by_ledger_position',position:17},role:'user',kind:'message',block_count:'33',tool_call_count:'0',tool_calls:[],content:[],collections:[{domain:'messages.ledger:17.blocks',revision:'1',total:'33',loaded:'32',next_offset:'32'}]};
  const current={...base,messages:[message],message_descriptors:[descriptor],transcript:{entries:[{cursor:'17',item:{type:'message' as const,message}}]}};
  server.held.add('session/tracePage');
  const source={client:server.client,target:server.target('A'),cut:()=>cut,owned:()=>true};
@@ -97,7 +97,7 @@ it.each(['hidden','reopened'] as const)('child continuation resumes after Chat r
  const {act,waitFor}=await import('@testing-library/react');
  server=new Server();await server.attached('A');const base=snapshot(),cut={...checkpoint(base).read_cut,activation_id:'worker-activation'};
  const message:MessageBlock={id:'child-instruction',role:'user',source:{agent:{agent_id:'parent'}},content:Array.from({length:32},(_,n)=>({type:'uploaded_file',batch_id:'child-batch',name:`child-file-${n}.txt`}))};
- const descriptor:RuntimeClientMessageDescriptor={identity:message.id,locator:{type:'by_ledger_position',position:17},role:'user',kind:'message',block_count:'33',tool_call_count:'0',tool_calls:[],content:[],collections:[{domain:'messages.ledger:17.blocks',revision:'1',total:'33',loaded:'32',next_offset:'32'}]};
+ const descriptor:ViewMessageDescriptor={identity:message.id,locator:{type:'by_ledger_position',position:17},role:'user',kind:'message',block_count:'33',tool_call_count:'0',tool_calls:[],content:[],collections:[{domain:'messages.ledger:17.blocks',revision:'1',total:'33',loaded:'32',next_offset:'32'}]};
  const current={...base,messages:[message],message_descriptors:[descriptor],transcript:{entries:[{cursor:'17',item:{type:'message' as const,message}}]}};
  let active=true;const source={client:server.client,target:server.target('A'),agentId:'worker',cut:()=>cut,owned:()=>active};
  const view=()=> <div hidden={!active}><JournalSourceProvider source={source} messages={[message]} transcript={current.transcript}><AgentTranscript snapshot={current}/></JournalSourceProvider></div>;
@@ -143,7 +143,7 @@ it.each([1,33])('a frozen child window with %i old blocks keeps live-tail contin
  const liveCut={...checkpoint(base).read_cut,conversation_id:native.read.conversation_id,activation_id:'worker-activation',revision:'2',through:'1001',source_cut:{...native,ledger_through:'71',transcript_total:'71',read:{...native.read,journal:'1001',transcript:'1001',ledger_through:'71',transcript_total:'71'}}};
  const old:MessageBlock={id:'old-window-message',role:'assistant',content:Array.from({length:Math.min(32,oldCount)},(_,n)=>({type:'text',text:`Old paragraph ${n}`}))};
  const recent:MessageBlock={id:'new-tail-message',role:'assistant',content:Array.from({length:32},(_,n)=>({type:'text',text:`Recent paragraph ${n}`}))};
- const descriptor:RuntimeClientMessageDescriptor={identity:recent.id,locator:{type:'by_ledger_position',position:71},role:'assistant',kind:'message',block_count:'33',tool_call_count:'0',tool_calls:[],content:[],collections:[{domain:'messages.ledger:71.blocks',revision:'2',total:'33',loaded:'32',next_offset:'32'}]};
+ const descriptor:ViewMessageDescriptor={identity:recent.id,locator:{type:'by_ledger_position',position:71},role:'assistant',kind:'message',block_count:'33',tool_call_count:'0',tool_calls:[],content:[],collections:[{domain:'messages.ledger:71.blocks',revision:'2',total:'33',loaded:'32',next_offset:'32'}]};
  const page={source_cut:native,entries:[{cursor:'17',item:{type:'message' as const,message:old}}],collections:oldCount===33?[{domain:'messages.ledger:17.blocks',revision:'1',total:'33',loaded:'32',next_offset:'32'}]:[]};
  server.handlers.set('conversation/checkpointPage',request=>{
   if(request.method!=='conversation/checkpointPage')throw Error('page');const past=request.params.domain.includes(old.id);

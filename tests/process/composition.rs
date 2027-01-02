@@ -1,13 +1,12 @@
 use crate::launch_fixture::LaunchFixture;
 use std::sync::Arc;
 
-use rustx::local_runtime::composition::{LocalConversationRuntime, LocalRuntimeDependencies};
-use rustx::model::ModelProtocol;
+use rustx::local_runtime::composition::{LocalRuntimeDependencies, LocalSessionDriver};
 use rustx::model::catalog::MapCredentialEnvironment;
-use rustx::observation::capability_source::RuntimeClientTool;
-use rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION;
-use rustx::runtime_client::checkpoint::{CheckpointPage, RuntimeClientCheckpoint};
-use rustx::runtime_client::types::{RequestId, RuntimeClientRequest, RuntimeClientResult};
+use rustx::observation::capability_source::ViewTool;
+use rustx_declarations::model::protocol::ModelProtocol;
+
+use rustx::session_view::checkpoint::{CheckpointPage, ViewCheckpoint};
 
 const MODELS_TOML: &str = r#"[providers.local]
 protocol = "openai_chat_completions"
@@ -64,9 +63,9 @@ fn dependencies() -> LocalRuntimeDependencies {
 }
 
 pub(super) async fn checkpoint_tools(
-    checkpoint: &RuntimeClientCheckpoint,
+    checkpoint: &ViewCheckpoint,
     mut fetch: impl AsyncFnMut(String, u64) -> CheckpointPage,
-) -> Vec<RuntimeClientTool> {
+) -> Vec<ViewTool> {
     let frontier = checkpoint
         .collections
         .iter()
@@ -108,7 +107,7 @@ pub(super) async fn checkpoint_tools(
 async fn composition_owns_one_conversation_domain() {
     let root = tempfile::tempdir().expect("temp root");
     let paths = startup(root.path(), MODELS_TOML, RUNTIME_CONFIG_TOML);
-    let runtime = LocalConversationRuntime::compose(&(paths).resolve(), &dependencies())
+    let runtime = LocalSessionDriver::compose(&(paths).resolve(), &dependencies())
         .await
         .expect("composition succeeds");
 
@@ -123,13 +122,7 @@ async fn composition_owns_one_conversation_domain() {
         "the coordinator anchors on the same workspace as the tool runtime"
     );
 
-    let (attachment, result) = runtime
-        .host()
-        .attach(RUNTIME_CLIENT_PROTOCOL_VERSION)
-        .expect("attach");
-    let RuntimeClientResult::Initialized { .. } = result else {
-        panic!("initialize returns the attachment receipt");
-    };
+    let attachment = runtime.host().attach().expect("attach");
     let checkpoint = runtime
         .host()
         .checkpoint()
@@ -146,15 +139,9 @@ async fn composition_owns_one_conversation_domain() {
     );
 
     let tools = checkpoint_tools(&checkpoint, async |domain, offset| {
-        let response = attachment.handle_request(RuntimeClientRequest::CheckpointPageGet {
-            id: RequestId::new(2),
-            cut: checkpoint.read_cut.clone(),
-            domain,
-            offset,
-            limit: 32,
-        });
-        let Some(RuntimeClientResult::CheckpointPage { page }) = response.result else {
-            panic!("active tool page: {:?}", response.error);
+        let response = attachment.checkpoint_page(&checkpoint.read_cut, &domain, offset, 32);
+        let Ok(page) = response else {
+            panic!("active tool page: {:?}", response.err());
         };
         page
     })
@@ -182,7 +169,7 @@ async fn composition_owns_one_conversation_domain() {
         .expect("bash is registered");
     assert_eq!(
         bash.execution_policy,
-        rustx::tools::types::ToolExecutionPolicy::ForegroundOnly,
+        rustx_transcript::tools::types::ToolExecutionPolicy::ForegroundOnly,
         "the session's native tool policy is honoured"
     );
     let capabilities = runtime.capability().current_snapshot();
@@ -259,7 +246,7 @@ async fn runtime_private_roots_stay_disjoint_from_the_workspace() {
     assert!(!paths.environment_store_root().starts_with(&paths.workspace));
     assert_ne!(paths.artifacts_root(), paths.environment_store_root());
 
-    let runtime = LocalConversationRuntime::compose(&(paths).resolve(), &dependencies())
+    let runtime = LocalSessionDriver::compose(&(paths).resolve(), &dependencies())
         .await
         .expect("composition succeeds");
     let workspace_root = runtime.tool_runtime().workspace().root().to_path_buf();
@@ -295,7 +282,7 @@ async fn startup_configuration_failures_are_explicit() {
         MODELS_TOML,
         RUNTIME_CONFIG_TOML,
     );
-    let error = LocalConversationRuntime::compose(
+    let error = LocalSessionDriver::compose(
         &(paths).resolve(),
         &LocalRuntimeDependencies {
             credentials: Some(Arc::new(MapCredentialEnvironment::default())),
@@ -325,41 +312,23 @@ async fn startup_configuration_failures_are_explicit() {
 async fn the_endpoint_speaks_for_the_one_composed_host() {
     let root = tempfile::tempdir().expect("temp root");
     let paths = startup(root.path(), MODELS_TOML, RUNTIME_CONFIG_TOML);
-    let runtime = LocalConversationRuntime::compose(&(paths).resolve(), &dependencies())
+    let runtime = LocalSessionDriver::compose(&(paths).resolve(), &dependencies())
         .await
         .expect("composition succeeds");
 
-    let endpoint = runtime.endpoint();
-    let response = endpoint.handle_request(RuntimeClientRequest::Initialize {
-        id: RequestId::new(1),
-        protocol_version: RUNTIME_CLIENT_PROTOCOL_VERSION,
-    });
-    let Some(RuntimeClientResult::Initialized {
-        conversation_id,
-        agent_id,
-        ..
-    }) = response.result
-    else {
-        panic!("the endpoint initializes: {response:?}");
-    };
-    assert!(conversation_id.as_str().starts_with("conv_"));
-    assert_eq!(agent_id.as_str(), "agent-composed");
-
-    let second = runtime.endpoint();
-    let response = second.handle_request(RuntimeClientRequest::Initialize {
-        id: RequestId::new(1),
-        protocol_version: RUNTIME_CLIENT_PROTOCOL_VERSION,
-    });
-    assert!(response.error.is_none(), "{response:?}");
-
-    // The model catalog is reachable through the protocol, so a client never
-    // reads rustx.toml itself.
-    let response = endpoint.handle_request(RuntimeClientRequest::ModelCatalogGet {
-        id: RequestId::new(2),
-    });
-    let catalog: rustx::model::catalog::ModelCatalogView = crate::common::native_domain_catalog(
-        response.result.expect("successful native domain read"),
+    let endpoint = runtime.host().attach().unwrap();
+    let second = runtime.host().attach().unwrap();
+    assert_ne!(endpoint.attachment_id(), second.attachment_id());
+    assert!(
+        runtime
+            .host()
+            .conversation_id()
+            .as_str()
+            .starts_with("conv_")
     );
+    let response = endpoint.model_catalog();
+    let catalog: rustx::model::catalog::ModelCatalogView =
+        crate::common::native_domain_catalog(response.expect("successful native domain read"));
     assert_eq!(catalog.models.len(), 1);
     assert_eq!(catalog.models[0].model.to_string(), "local/composed-model");
     assert_eq!(

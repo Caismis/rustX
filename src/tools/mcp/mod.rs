@@ -166,10 +166,10 @@ mod task_driver;
 mod tasks;
 #[cfg(test)]
 mod test_context;
-mod tool_index;
 #[cfg(test)]
 #[cfg_attr(not(feature = "mcp-fixture"), allow(dead_code))]
-pub(crate) use rustx_types::tools::mcp::test_sync;
+pub(crate) mod test_sync;
+mod tool_index;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -179,8 +179,8 @@ use rmcp::model::ProtocolVersion;
 use serde::{Deserialize, Serialize};
 
 use crate::runtime::identity::McpServerId;
-use crate::tools::limits::bounded_text_preview;
-use crate::tools::types::ToolInvocationPolicy;
+use rustx_transcript::tools::limits::bounded_text_preview;
+use rustx_transcript::tools::types::ToolInvocationPolicy;
 
 pub(crate) use connect::{
     OwnedConnect, hydrate_client_credentials, hydrate_client_credentials_with_scope_until,
@@ -415,11 +415,14 @@ pub struct McpServerBinding {
     pub policy: ToolInvocationPolicy,
     /// Source-default three-mode permission object (Issue #544).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
+    pub permissions:
+        Option<rustx_declarations::runtime::permission::resource::ResourcePermissionSet>,
     /// Exact-tool permission exceptions keyed by remote tool name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub tool_permissions:
-        std::collections::BTreeMap<String, crate::runtime::permission::ResourcePermissionSet>,
+    pub tool_permissions: std::collections::BTreeMap<
+        String,
+        rustx_declarations::runtime::permission::resource::ResourcePermissionSet,
+    >,
     /// The Agent Plugins package that generated this registration, when one did.
     ///
     /// The binding carries the normalized package origin so every downstream
@@ -435,7 +438,7 @@ pub struct McpServerBinding {
 #[serde(deny_unknown_fields)]
 pub struct PluginServerOrigin {
     /// The winning whole-package binding that generated this registration.
-    pub provenance: rustx_types::plugins::PluginProvenance,
+    pub provenance: rustx_declarations::plugins::PluginProvenance,
     /// The semantic package cache key, independent of any Client lease.
     pub cache_key: String,
     /// The original server name as the package's `mcp.json` declares it.
@@ -473,7 +476,7 @@ impl McpServerBinding {
     pub(crate) fn method_permissions(
         &self,
         name: &str,
-    ) -> Option<crate::runtime::permission::ResourcePermissionSet> {
+    ) -> Option<rustx_declarations::runtime::permission::resource::ResourcePermissionSet> {
         self.tool_permissions
             .get(name)
             .copied()
@@ -676,10 +679,10 @@ impl McpRuntimeBinding {
         &self,
         expected: &CanonicalMcpTool,
         arguments: serde_json::Value,
-        cancel: &crate::runtime::cancellation::ExecutionCancellation,
+        cancel: &rustx_transcript::runtime::cancellation::ExecutionCancellation,
         authorized: &crate::runtime::hooks::DispatchAuthority,
-    ) -> Result<serde_json::Value, rustx_types::hooks::HookOutcome> {
-        use rustx_types::hooks::HookOutcome;
+    ) -> Result<serde_json::Value, rustx_transcript::hooks::HookOutcome> {
+        use rustx_transcript::hooks::HookOutcome;
         let failed = |detail: &str| HookOutcome::HandlerFailed {
             detail: detail.into(),
         };
@@ -722,10 +725,12 @@ impl McpRuntimeBinding {
                 Ok(value)
             }
             invocation::McpCallOutcome::Terminal(result) => Err(match result.status {
-                crate::tools::types::ToolExecutionStatus::OutcomeUnknown { .. } => {
+                rustx_transcript::tools::types::ToolExecutionStatus::OutcomeUnknown { .. } => {
                     HookOutcome::OutcomeUnknown
                 }
-                crate::tools::types::ToolExecutionStatus::TimedOut => HookOutcome::TimedOut,
+                rustx_transcript::tools::types::ToolExecutionStatus::TimedOut => {
+                    HookOutcome::TimedOut
+                }
                 _ => failed("MCP hook did not return a terminal reply"),
             }),
         }

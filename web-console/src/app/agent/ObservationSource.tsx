@@ -1,10 +1,11 @@
 import { createContext, useContext, useCallback, useRef, type ReactNode } from 'react';
-import type { AttachmentTarget, ViewSources, ObservationReadCut, ContentRef, ContentBinding, MessageBlock, RuntimeClientTranscriptPage } from '../../../../protocol/app-server/v108';
+import type { AttachmentTarget, ViewSources, ObservationReadCut, ContentRef, ContentBinding, MessageBlock, ViewTranscriptPage } from '../../../../protocol/app-server/v109';
 import { messageSource, sameContentRef } from '../../../../protocol/app-server/content-identity';
+import { historySources } from '../../client/transcript';
 import { committedFields } from '../../client/trace-fields';
 import type { AppServerClient } from '../../client/app-server';
 
-type Source = { collections?: import('../../../../protocol/app-server/v108').CollectionFrontier[]; client: AppServerClient; cut: () => ViewSources | undefined; owned: () => boolean; epoch?: number; historyFrozen?: boolean; content?: ContentBinding[]; messages?: MessageBlock[]; transcript?: RuntimeClientTranscriptPage; history?: RuntimeClientTranscriptPage } & (
+type Source = { collections?: import('../../../../protocol/app-server/v109').CollectionFrontier[]; client: AppServerClient; cut: () => ViewSources | undefined; owned: () => boolean; epoch?: number; historyFrozen?: boolean; content?: ContentBinding[]; messages?: MessageBlock[]; transcript?: ViewTranscriptPage; history?: ViewTranscriptPage } & (
   { target: AttachmentTarget; agentId?: string; nodeId?: string | null } | { sessionId: string; nodeId?: string | null; historyCut?: ObservationReadCut }
 );
 export function observationSourceIdentity(source?: Source) {
@@ -18,10 +19,7 @@ export function committedSource(source: Source, history?: ObservationReadCut, se
   if (agent && (!selected?.activation_id || entry && entry.read.conversation_id !== selected.conversation_id)) {
     throw Error('Original child history owner is unavailable.');
   }
-  const cut: ViewSources | undefined = entry ? {
-    conversation_id: entry.read.conversation_id, activation_id: agent ? selected?.activation_id : null,
-    through: entry.read.journal, source_cut: entry, domain_revisions: {}, collection_cuts: {},
-  } : selected;
+  const cut = entry ? historySources(entry, agent ? selected?.activation_id : null) : selected;
   if (!cut || !source.owned() || 'target' in source && !agent && cut.conversation_id !== source.target.conversation_id) {
     throw Error('Original observation source is unavailable.');
   }
@@ -37,7 +35,7 @@ type Presentation = Pick<Source, 'content' | 'messages' | 'transcript' | 'histor
 const JournalPresentation = createContext<Presentation | undefined>(undefined);
 /** Existing exact attachment/Child observation scope for selected native fields. */
 export function useObservationSource() { return useContext(JournalSource); }
-export function JournalSourceProvider({ source, content, messages, transcript, history, historical, presentationOwner, children }: { historical?: boolean; source?: Source; content?: ContentBinding[]; messages?: MessageBlock[]; transcript?: RuntimeClientTranscriptPage; history?: RuntimeClientTranscriptPage; presentationOwner?: symbol; children: ReactNode }) {
+export function JournalSourceProvider({ source, content, messages, transcript, history, historical, presentationOwner, children }: { historical?: boolean; source?: Source; content?: ContentBinding[]; messages?: MessageBlock[]; transcript?: ViewTranscriptPage; history?: ViewTranscriptPage; presentationOwner?: symbol; children: ReactNode }) {
   return <JournalPresentation value={{ owner: presentationOwner, content, messages, transcript, history }}><JournalSource value={source && { ...source, content, messages, transcript, history, historyFrozen: historical ?? source.historyFrozen }}>{children}</JournalSource></JournalPresentation>;
 }
 

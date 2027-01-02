@@ -1,3 +1,4 @@
+import { nativeBinary } from './native-binary';
 import { startHttpMcpPeer } from './http-mcp-startup-gate.ts';
 import type { Page } from '@playwright/test';
 import { appServerEndpoint } from '../../../dev/src/app-server-readiness.ts';
@@ -94,7 +95,6 @@ export async function startDogfood(scenario = 'web_console_dogfood', measurement
   const settings = join(directory, 'rustx.toml');
   const workspaceA = join(directory, 'A'), workspaceB = join(directory, 'B');
   mkdirSync(workspaceA); mkdirSync(workspaceB);
-  const binary = process.env.RUSTX_BINARY ?? resolve(root, 'target/debug/rustx');
   const fixtureHome = join(directory, 'home'); mkdirSync(fixtureHome);
   const env = { ...process.env, HOME: fixtureHome, RUSTX_CONSOLE_FIXTURE_KEY: 'fake-provider-only' };
   const provider = spawn('uv', ['run', '--project', resolve(root, 'test-support/fake-provider'), '--frozen', 'fake-provider', '--scenario', scenario, '--port', '0'], { stdio: ['pipe', 'pipe', 'pipe'] });
@@ -111,7 +111,7 @@ export async function startDogfood(scenario = 'web_console_dogfood', measurement
     const windowTokens = ['blocking_compaction', 'proactive_compaction'].includes(scenario) ? 32000 : 128000;
     const { compactionCatalog, compactionModelFields } = await import('../../../test-support/compaction-client-fixture.mts');
     const gatedModel = ['tui_multi_session', 'live_model_switch'].includes(scenario);
-    const primaryModel = chunked ? 'chat-model' : gatedModel || scenario === 'mcp_startup' ? 'integration-model' : 'console-model';
+    const primaryModel = chunked ? 'chat-model' : gatedModel || ['mcp_startup', 'tui_ask_user_questionnaire', 'questionnaire_versions'].includes(scenario) ? 'integration-model' : 'console-model';
     const profiles = gatedModel ? '\ndefault_profile = "high"\n[models."fixture/integration-model".profiles.high]\nrequest_params = \'{"reasoning_effort":"high"}\'\n[models."fixture/integration-model".profiles.low]\nmax_output_tokens = 1024\n' : '';
     const secondProfiles = scenario === 'live_model_switch' ? `
 default_profile = "native"
@@ -178,7 +178,7 @@ timezone = "UTC"
       const args = ['app-server', '--config', settings, '--runtime-root', join(directory, 'runtime'), '--listen', listen, '--token-file', tokenFile, '--product-host-token-file', productHostTokenFile];
       if (!options.emptyWorkspaceCatalog) args.push('--local-session-root', workspaceA, '--local-session-root', workspaceB);
       if (execution) args.push('--local-execution-session', execution.sessionId, '--local-execution-workspace', execution.workspace);
-      app = spawn(binary, args, { env, stdio: ['pipe', 'pipe', 'pipe'] });
+      app = spawn(nativeBinary, args, { env, stdio: ['pipe', 'pipe', 'pipe'] });
       appIdentity = nativeIdentity(app.pid);
       if (app.pid !== undefined) measurement?.process?.({ role: 'native', pid: app.pid });
       if (measurement) observeMeasurementLines(app, measurement.line);

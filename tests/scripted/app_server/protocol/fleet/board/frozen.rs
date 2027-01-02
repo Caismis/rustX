@@ -1,5 +1,5 @@
 use super::*;
-use crate::runtime::conversation_runtime::NativeAttemptOutcome;
+use crate::runtime::driver::NativeAttemptOutcome;
 use serde_json::Value;
 
 #[derive(Clone, Copy)]

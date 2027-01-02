@@ -1,11 +1,13 @@
 use super::*;
-use crate::context::checkpoint::{OriginActivation, ProjectionActivation, ProjectionActivationId};
-use crate::context::resources::{JournalFrontier, LedgerFrontier, ResourceReadCut};
-use crate::message::types::{
+use crate::runtime::identity::{CheckpointId, MessageId};
+use rustx_model::context::checkpoint::{
+    OriginActivation, ProjectionActivation, ProjectionActivationId,
+};
+use rustx_model::context::resources::{JournalFrontier, LedgerFrontier, ResourceReadCut};
+use rustx_model::input::ModelInputMessage;
+use rustx_transcript::message::types::{
     InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
 };
-use crate::model::ModelInputMessage;
-use crate::runtime::identity::{CheckpointId, MessageId};
 
 fn scope() -> ConversationId {
     ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18")
@@ -22,9 +24,11 @@ fn source(index: usize) -> CheckpointSourceRef {
 fn message(index: usize) -> MessageBlock {
     MessageBlock::User(UserMessageBlock {
         id: MessageId::new(format!("message-{index}")),
-        content: vec![UserContentBlock::Text(crate::message::content::TextBlock {
-            text: "history".into(),
-        })],
+        content: vec![UserContentBlock::Text(
+            rustx_transcript::message::content::TextBlock {
+                text: "history".into(),
+            },
+        )],
         source: UserSource::Human,
         kind: InboundKind::Message,
         timestamp: None,
@@ -41,9 +45,9 @@ fn derived(
             content: vec![],
             source: UserSource::Runtime,
             kind: if summary {
-                crate::model::projected::ProjectedUserKind::CompactionContext
+                rustx_model::projected::ProjectedUserKind::CompactionContext
             } else {
-                crate::model::projected::ProjectedUserKind::Message
+                rustx_model::projected::ProjectedUserKind::Message
             },
             timestamp: None,
         },
@@ -73,7 +77,7 @@ fn candidate(items: Vec<CheckpointItem>) -> CheckpointCandidate {
             conversation_id: scope(),
             ledger: LedgerFrontier(2048),
             journal: JournalFrontier(2048),
-            transcript: crate::durable::TranscriptCursor::new(2048),
+            transcript: rustx_transcript::durable::canonical::TranscriptCursor::new(2048),
             projection_activation: ProjectionActivationId(0),
         },
         base_frontier: LedgerFrontier(2048),
@@ -84,10 +88,10 @@ fn candidate(items: Vec<CheckpointItem>) -> CheckpointCandidate {
     }
 }
 
-fn parent(items: Vec<CheckpointItem>) -> crate::durable::projection::ProjectionCheckpoint {
+fn parent(items: Vec<CheckpointItem>) -> rustx_session::projection::ProjectionCheckpoint {
     let candidate = candidate(items);
     let fingerprint = candidate.fingerprint();
-    crate::durable::projection::ProjectionCheckpoint {
+    rustx_session::projection::ProjectionCheckpoint {
         activation: ProjectionActivation {
             activation: ProjectionActivationId(1),
             ledger: candidate.base_frontier,
@@ -116,7 +120,7 @@ fn assert_candidate_fits(provenance: &SummaryProvenance, retained: &[CheckpointI
 
 #[test]
 fn ordered_provenance_uses_the_same_window_on_capture_and_decode() {
-    use crate::model::projected::SourceRefs;
+    use rustx_model::projected::SourceRefs;
     use std::io::{BufReader, Seek};
     let peak = SourceRefs::<CanonicalMessageRef>::take_peak_inline_bytes;
     let reference = |n| CanonicalMessageRef::of(&scope(), &message(100_000 + n));
@@ -129,7 +133,7 @@ fn ordered_provenance_uses_the_same_window_on_capture_and_decode() {
             .chain(0..count)
             .map(|n| source(100_000 + n))
             .collect();
-        let selected: crate::model::SelectedModelInput =
+        let selected: rustx_model::selected_input::SelectedModelInput =
             vec![ModelInputMessage::Derived(input)].into();
         peak();
         let proof =
@@ -168,11 +172,9 @@ fn conflicting_repeated_summary_source_fails_collection() {
     let one = source(1);
     let mut changed = one.clone();
     changed.content_digest.push('x');
-    let input: crate::model::SelectedModelInput = vec![ModelInputMessage::Derived(derived(
-        vec![],
-        vec![one, changed],
-        false,
-    ))]
+    let input: rustx_model::selected_input::SelectedModelInput = vec![ModelInputMessage::Derived(
+        derived(vec![], vec![one, changed], false),
+    )]
     .into();
     assert!(SummaryProvenance::collect(&input.freeze(&scope()), 1, &scope(), None).is_err());
 }
@@ -185,15 +187,15 @@ fn non_summary_checkpoint_sources_are_counted_and_deduplicated() {
     let previous = parent(vec![item(original.clone())]);
     assert!(previous.candidate.validate_budget().is_ok());
     assert!(
-        crate::context::checkpoint::compile_checkpoint::<
-            crate::context::checkpoint::CheckpointError,
+        rustx_model::context::checkpoint::compile_checkpoint::<
+            rustx_model::context::checkpoint::CheckpointError,
         >(&previous.candidate, |_, _| panic!(
             "checkpoint-only provenance needs no canonical body"
         ),)
         .is_ok()
     );
     for canonical_count in [1, 2] {
-        let input: crate::model::SelectedModelInput =
+        let input: rustx_model::selected_input::SelectedModelInput =
             std::iter::once(ModelInputMessage::Derived(original.clone()))
                 .chain((0..canonical_count).map(|i| ModelInputMessage::Canonical(message(i))))
                 .collect();
@@ -212,7 +214,8 @@ fn non_summary_checkpoint_sources_are_counted_and_deduplicated() {
         assert_candidate_fits(&provenance, &[]);
     }
 
-    let input: crate::model::SelectedModelInput = vec![ModelInputMessage::Derived(original)].into();
+    let input: rustx_model::selected_input::SelectedModelInput =
+        vec![ModelInputMessage::Derived(original)].into();
     let provenance = SummaryProvenance::collect(
         &input.freeze(&scope()),
         1,
@@ -240,7 +243,7 @@ fn parent_is_counted_only_when_a_summary_is_retired() {
     let make_input = |count| {
         std::iter::once(ModelInputMessage::Derived(previous_summary.clone()))
             .chain((0..count).map(|i| ModelInputMessage::Canonical(message(i))))
-            .collect::<crate::model::SelectedModelInput>()
+            .collect::<rustx_model::selected_input::SelectedModelInput>()
     };
     for canonical_count in [1023, 1024] {
         let input = make_input(canonical_count).freeze(&scope());

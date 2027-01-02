@@ -1,13 +1,13 @@
 use super::*;
-use rustx::context::checkpoint::CheckpointMessage;
-use rustx::durable::RequestStore;
-use rustx::events::types::RuntimeEvent;
-use rustx::message::types::{InboundKind, UserMessageBlock, UserSource};
-use rustx::model::auxiliary::{
+use rustx_model::context::checkpoint::CheckpointMessage;
+
+use rustx::runtime::identity::MessageId;
+use rustx_events::types::RuntimeEvent;
+use rustx_model::auxiliary::{
     AuxiliaryCallOutcome, AuxiliaryInputEvidence, AuxiliarySourceManifest, AuxiliarySourceRange,
     AuxiliarySourceRole,
 };
-use rustx::runtime::identity::MessageId;
+use rustx_transcript::message::types::{InboundKind, UserMessageBlock, UserSource};
 
 pub(super) fn user(index: usize, text: String) -> MessageBlock {
     MessageBlock::User(UserMessageBlock {
@@ -41,7 +41,7 @@ async fn one_http_call_preserves_order_and_replays_after_reopen() {
         driver.submit(TURN_TWO);
         let (_, outcome) = driver.settle().await;
         assert!(
-            matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+            matches!(outcome, ViewOutcome::Completed { .. }),
             "{outcome:?}"
         );
         let requests = emulator.requests().await;
@@ -71,7 +71,7 @@ async fn one_http_call_preserves_order_and_replays_after_reopen() {
         driver.shutdown().await.unwrap();
         driver.root.disable_cleanup(true);
         drop(driver);
-        let store = SqliteConversationStore::open_existing(id, &database).unwrap();
+        let store = Session::open_existing(id, &database).unwrap();
         assert!(
             store
                 .load_canonical()
@@ -95,10 +95,13 @@ async fn one_http_call_preserves_order_and_replays_after_reopen() {
 fn report_capacity(
     sources: usize,
     summary: &serde_json::Value,
-    primary: &rustx::model::ModelRequest,
-    store: &SqliteConversationStore,
+    primary: &rustx_model::types::ModelRequest,
+    store: &Session,
 ) {
-    use rustx::context::tokens::{DefaultTokenEstimator, TokenEstimator, bytes_to_tokens};
+    use {
+        rustx_host::tokens::{DefaultTokenEstimator, TokenEstimator},
+        rustx_session::context_resources::bytes_to_tokens,
+    };
     let bytes = |value: &serde_json::Value| {
         u64::try_from(serde_json::to_vec(value).unwrap().len()).unwrap()
     };
@@ -121,7 +124,10 @@ fn report_capacity(
     let estimate = DefaultTokenEstimator.estimate_frozen_request(primary);
     assert_eq!(estimate, bytes_to_tokens(prompt + tools + history));
     let checkpoints = store
-        .projection_timeline(rustx::context::checkpoint::ProjectionActivationId(0), 2)
+        .projection_timeline(
+            rustx_model::context::checkpoint::ProjectionActivationId(0),
+            2,
+        )
         .unwrap();
     let [record] = checkpoints.as_slice() else {
         panic!("one installed checkpoint")
@@ -143,7 +149,7 @@ fn assert_primary(body: &str) {
     assert!(!body.contains("source-"));
 }
 
-fn assert_manifest(store: &SqliteConversationStore, retired: &[MessageBlock]) {
+fn assert_manifest(store: &Session, retired: &[MessageBlock]) {
     let head = store.projection_head().unwrap().unwrap();
     let CheckpointMessage::Derived(summary) = &head.candidate.items.first().unwrap().message else {
         panic!("expected the checkpoint to begin with the summary");

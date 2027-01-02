@@ -31,7 +31,7 @@ pub const MAX_CLIENTS: usize = 32;
 /// Incomplete/authentication handshakes cannot retain slots indefinitely.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Browser clients offer this protocol plus `rustx-token.<base64url-no-pad encoded bearer>`.
-pub const SUBPROTOCOL: &str = "rustx.app-server.v108";
+pub const SUBPROTOCOL: &str = "rustx.app-server.v109";
 
 pub use super::auth::Credential;
 
@@ -323,7 +323,9 @@ where
         .max_message_size(Some(MAX_MESSAGE_BYTES))
         .max_frame_size(Some(MAX_MESSAGE_BYTES))
         .write_buffer_size(0)
-        .max_write_buffer_size(crate::tools::session_files::preview::OFFICE_BYTES + 1024);
+        .max_write_buffer_size(
+            rustx_transcript::tools::session_files::preview::OFFICE_BYTES + 1024,
+        );
     let admission = Arc::new(std::sync::Mutex::new(None));
     let admitted = admission.clone();
     let handshake_host = host.clone();

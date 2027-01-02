@@ -1,9 +1,9 @@
 import { expect, it } from 'vitest';
 import { AgentMeters, meterDemand, type MeterOutcome, type MeterScope } from '../src/client/agent-meters';
-import type { RuntimeClientAgent } from '../../protocol/app-server/v108';
+import type { ViewAgent } from '../../protocol/app-server/v109';
 import { agentMetrics } from './agent-statistics-fixture';
 import { cfg3Target } from './cfg3-fixture';
-const agent = (id: number, revision = '1') => ({ agent_id: String(id), activation_id: 'activation', child_conversation_id: `child-${id}`, state: 'inactive', activation_state: 'succeeded', observation: { revision } }) as RuntimeClientAgent;
+const agent = (id: number, revision = '1') => ({ agent_id: String(id), activation_id: 'activation', child_conversation_id: `child-${id}`, state: 'inactive', activation_state: 'succeeded', observation: { revision } }) as ViewAgent;
 function fixture() {
   let active = 0, maximum = 0;
   const requests: { id: string; current: () => boolean; release: (outcome: MeterOutcome) => void }[] = [];
@@ -11,7 +11,7 @@ function fixture() {
     maximum = Math.max(maximum, ++active);
     requests.push({ id, current, release: outcome => { if (outcome.settled) active--; resolve(outcome); } });
   }));
-  const scope = (agents: RuntimeClientAgent[]): MeterScope => ({ target: cfg3Target, current: () => true, inventory: () => agents });
+  const scope = (agents: ViewAgent[]): MeterScope => ({ target: cfg3Target, current: () => true, inventory: () => agents });
   const settle = async (index: number, outcome: MeterOutcome = { settled: true, metrics: agentMetrics }) => {
     const changed = new Promise<void>(resolve => { const retire = meters.subscribe(() => { retire(); resolve(); }); });
     requests[index].release(outcome); await changed;

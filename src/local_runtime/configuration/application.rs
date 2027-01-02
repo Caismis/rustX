@@ -10,7 +10,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 mod worker;
-use crate::runtime::configuration_commit::{ConfigurationChangeReason, DesiredApplication};
+use {
+    crate::runtime::configuration_commit::DesiredApplication,
+    rustx_transcript::runtime::configuration_commit::ConfigurationChangeReason,
+};
 
 #[derive(
     Debug,
@@ -127,7 +130,7 @@ pub(crate) struct ApplicationState {
     fences: BTreeMap<String, Arc<AtomicU64>>,
     reasons: BTreeMap<String, ConfigurationChangeReason>,
     pub(crate) staged_in: BTreeMap<String, (Arc<()>, ApplicationIdentity)>,
-    health: BTreeMap<String, crate::runtime::conversation_runtime::ConfigurationHealth>,
+    health: BTreeMap<String, crate::runtime::driver::ConfigurationHealth>,
 }
 
 struct BoundCaptureState {
@@ -267,7 +270,7 @@ impl ConfigurationApplications {
     pub(crate) fn rebind_runtime(
         &self,
         scope: &str,
-        runtime: &crate::runtime::conversation_runtime::ConversationRuntime,
+        runtime: &crate::runtime::driver::SessionDriver,
         current: impl FnOnce() -> bool,
     ) -> bool {
         let mut state = self.lock();
@@ -821,8 +824,7 @@ impl ApplicationState {
             crate::model::session::SessionModelState::new(models, selection)
         }
         .map_err(|error| error.to_string())?;
-        crate::runtime::conversation_runtime::validate_model_context(&model)
-            .map_err(|error| error.message)
+        crate::runtime::driver::validate_model_context(&model).map_err(|error| error.message)
     }
 
     pub(in crate::local_runtime) fn validate_default(
@@ -1185,7 +1187,7 @@ impl ApplicationState {
         if let Some(diagnostic) = self
             .health
             .get(&view.scope)
-            .and_then(crate::runtime::conversation_runtime::ConfigurationHealth::unrecorded)
+            .and_then(crate::runtime::driver::ConfigurationHealth::unrecorded)
         {
             for unit in view.units.values_mut() {
                 if *unit == UnitApplication::Applied {
@@ -1201,7 +1203,7 @@ impl ApplicationState {
     pub(crate) fn attach(
         &mut self,
         scope: &str,
-        runtime: &crate::runtime::conversation_runtime::ConversationRuntime,
+        runtime: &crate::runtime::driver::SessionDriver,
     ) -> bool {
         let health = runtime.configuration_health();
         if self

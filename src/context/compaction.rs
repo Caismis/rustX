@@ -4,14 +4,14 @@
 //! and idle manual compaction owned by the conversation runtime share this
 //! implementation. Planning, summary generation, exact post-summary fit
 //! validation, the atomic durable commit, and installation into the hot
-//! [`ConversationState`] therefore cannot drift between the two entry points.
+//! [`WorkingSet`] therefore cannot drift between the two entry points.
 
-use crate::context::checkpoint::{CheckpointCandidate, CheckpointItem, CheckpointMessage};
-use crate::model::projected::{
+use chrono::Utc;
+use rustx_model::context::checkpoint::{CheckpointCandidate, CheckpointItem, CheckpointMessage};
+use rustx_model::projected::{
     CanonicalMessageRef, CheckpointSourceRef, DerivedModelMessage, FrozenModelInput,
     ProjectedMessage, SemanticTransformation,
 };
-use chrono::Utc;
 
 use crate::context::ContextRuntime;
 use crate::context::engine::CompactionConstraints;
@@ -19,14 +19,14 @@ use crate::context::engine::CompactionConstraints;
 /// The exact prepared request is the viability check. Keep only a positive
 /// arithmetic floor so small summary windows can still be repartitioned.
 const MIN_SUMMARY_INPUT_LIMIT: u64 = 1;
-use crate::context::error::{ContextError, ContextErrorKind};
-use crate::context::tokens::ProviderObservedInput;
-use crate::conversation::ConversationState;
-use crate::durable::ConversationStore;
-use crate::events::types::RuntimeEventEnvelope;
-use crate::runtime::cancellation::CancellationSignal;
+use rustx_host::tokens::ProviderObservedInput;
+use rustx_model::context::error::{ContextError, ContextErrorKind};
+use rustx_session::working_set::WorkingSet;
+
 use crate::runtime::identity::{AttemptId, ConversationId, TurnId};
-use crate::tools::types::ModelToolDefinition;
+use rustx_events::types::RuntimeEventEnvelope;
+use rustx_transcript::runtime::cancellation::CancellationSignal;
+use rustx_transcript::tools::types::ModelToolDefinition;
 
 mod install;
 pub(crate) use install::{
@@ -59,7 +59,7 @@ pub(crate) struct ExecutedCompaction {
     pub(crate) newly_committed: bool,
     pub(crate) persisted_event: RuntimeEventEnvelope,
     #[cfg(test)]
-    pub(crate) carryover_level: Option<crate::model::CarryoverDetailLevel>,
+    pub(crate) carryover_level: Option<rustx_model::input::CarryoverDetailLevel>,
 }
 
 #[derive(Debug)]
@@ -84,12 +84,12 @@ struct FrozenConstraints {
     must_cover_through: Option<crate::runtime::identity::MessageId>,
     fresh_inbound: Option<crate::runtime::inbound::FreshInboundTurn>,
     protected_context_ids: Vec<crate::runtime::identity::MessageId>,
-    staged_request_context: Vec<crate::message::types::MessageBlock>,
-    carryover: Option<crate::model::RenderedUnresolvedOutputCarryover>,
+    staged_request_context: Vec<rustx_transcript::message::types::MessageBlock>,
+    carryover: Option<rustx_model::input::RenderedUnresolvedOutputCarryover>,
     carryover_fallbacks: Vec<super::engine::CompactionCarryover>,
-    carryover_anchor: Option<crate::model::RequestOnlyInsertionAnchor>,
+    carryover_anchor: Option<rustx_model::input::RequestOnlyInsertionAnchor>,
     estimate_correction: Option<super::engine::EstimateCorrection>,
-    request_feedback: Option<crate::model::RequestOnlyModelContext>,
+    request_feedback: Option<rustx_model::input::RequestOnlyModelContext>,
 }
 
 impl FrozenConstraints {
@@ -135,21 +135,21 @@ impl FrozenConstraints {
 
 #[derive(Default)]
 struct SummaryProvenance {
-    sources: crate::model::projected::SourceRefs<CanonicalMessageRef>,
-    checkpoint_sources: crate::model::projected::SourceRefs<CheckpointSourceRef>,
+    sources: rustx_model::projected::SourceRefs<CanonicalMessageRef>,
+    checkpoint_sources: rustx_model::projected::SourceRefs<CheckpointSourceRef>,
     includes_previous_summary: bool,
 }
 
 impl SummaryProvenance {
     fn collect(
-        messages: &crate::model::selected_input::SelectedInputManifest,
+        messages: &rustx_model::selected_input::SelectedInputManifest,
         retired_count: usize,
         conversation_id: &ConversationId,
         previous: Option<(&crate::runtime::identity::CheckpointId, &str)>,
     ) -> Result<Self, CompactionExecutionError> {
         let mut result = Self::default();
         let failure = |e: std::io::Error| CompactionExecutionError::Durable(e.to_string());
-        let index = rustx_durable::compaction_coverage::SummarySources::new().map_err(failure)?;
+        let index = rustx_session::compaction_coverage::SummarySources::new().map_err(failure)?;
         for message in messages.iter().take(retired_count) {
             match message {
                 FrozenModelInput::Original(source) => {
@@ -196,20 +196,20 @@ impl SummaryProvenance {
 }
 
 struct CapturedSource {
-    code_mode: Option<rustx_types::context::code_mode::CodeModeDirectory>,
-    history: crate::durable::projection::HistoricalModelInput,
-    cut: super::resources::ResourceReadCut,
+    code_mode: Option<rustx_transcript::context::code_mode::CodeModeDirectory>,
+    history: rustx_session::projection::HistoricalModelInput,
+    cut: rustx_model::context::resources::ResourceReadCut,
     retired_count: usize,
     attribution: CompactionAttribution,
     engine: super::engine::ContextEngine,
     projection: super::projection::ContextProjection,
-    direct: crate::durable::DirectDeclarations,
+    direct: rustx_session::DirectDeclarations,
     effective_system_prompt: String,
     constraints: FrozenConstraints,
-    budgets: super::engine::CompactionBudgets,
+    budgets: rustx_model::context::engine::CompactionBudgets,
     primary_model: String,
     maximum_summary_output: u32,
-    history_guidance: crate::capabilities::selection::SourceExposure,
+    history_guidance: rustx_declarations::capabilities::selection::SourceExposure,
 }
 
 pub(crate) struct CapturedCompaction {
@@ -218,22 +218,22 @@ pub(crate) struct CapturedCompaction {
     prepared: Box<dyn super::summarizer::PreparedSummary>,
     chunks: super::chunks::ChunkPlan,
     next_carryover: usize,
-    carryover_level: Option<crate::model::CarryoverDetailLevel>,
+    carryover_level: Option<rustx_model::input::CarryoverDetailLevel>,
 }
 
 #[allow(dead_code)]
 impl CapturedCompaction {
-    pub(crate) fn source_history(&self) -> &crate::durable::projection::HistoricalModelInput {
+    pub(crate) fn source_history(&self) -> &rustx_session::projection::HistoricalModelInput {
         &self.source.history
     }
 
-    pub(crate) fn source_cut(&self) -> &super::resources::ResourceReadCut {
+    pub(crate) fn source_cut(&self) -> &rustx_model::context::resources::ResourceReadCut {
         &self.source.cut
     }
 
     pub(crate) fn source_checkpoint(
         &self,
-    ) -> Option<&crate::durable::projection::CheckpointEvidence> {
+    ) -> Option<&rustx_session::projection::CheckpointEvidence> {
         self.source.history.evidence.as_deref()
     }
 
@@ -249,16 +249,16 @@ pub(crate) struct GeneratedCompaction {
     completed_coverage: super::chunks::CompletedSourceCoverage,
     after_projection: super::projection::ContextProjection,
     after: u64,
-    carryover_level: Option<crate::model::CarryoverDetailLevel>,
+    carryover_level: Option<rustx_model::input::CarryoverDetailLevel>,
 }
 
 #[allow(dead_code)]
 impl GeneratedCompaction {
-    pub(crate) fn source_history(&self) -> &crate::durable::projection::HistoricalModelInput {
+    pub(crate) fn source_history(&self) -> &rustx_session::projection::HistoricalModelInput {
         &self.source.history
     }
 
-    pub(crate) fn source_cut(&self) -> &super::resources::ResourceReadCut {
+    pub(crate) fn source_cut(&self) -> &rustx_model::context::resources::ResourceReadCut {
         &self.source.cut
     }
 
@@ -268,7 +268,7 @@ impl GeneratedCompaction {
 
     pub(crate) fn source_checkpoint(
         &self,
-    ) -> Option<&crate::durable::projection::CheckpointEvidence> {
+    ) -> Option<&rustx_session::projection::CheckpointEvidence> {
         self.source.history.evidence.as_deref()
     }
 
@@ -302,10 +302,10 @@ impl GeneratedCompaction {
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_compaction(
-    conversation: &mut ConversationState,
+    conversation: &mut WorkingSet,
     context: &ContextRuntime,
     conversation_id: &ConversationId,
-    store: &dyn ConversationStore,
+    store: &rustx_session::Session,
     tools: &[ModelToolDefinition],
     observed: Option<&ProviderObservedInput>,
     effective_system_prompt: &str,
@@ -320,7 +320,7 @@ pub(crate) async fn execute_compaction(
     budget.check(cancellation)?;
     let append = |event| -> Result<(), CompactionExecutionError> {
         store
-            .append_event(crate::events::types::RuntimeEventEnvelope {
+            .advance_compaction(rustx_events::types::RuntimeEventEnvelope {
                 tool_occurrence: None,
                 observation: None,
                 event_id: crate::runtime::identity::EventId::new(""),
@@ -334,9 +334,9 @@ pub(crate) async fn execute_compaction(
             .map(|_| ())
             .map_err(resource_failure)
     };
-    append(crate::events::types::RuntimeEvent::CompactionStarted {
+    append(rustx_events::types::RuntimeEvent::CompactionStarted {
         operation_id: attribution.operation_id.clone(),
-        mode: crate::context::operation::CompactionMode::Blocking,
+        mode: rustx_events::context::operation::CompactionMode::Blocking,
     })?;
     let operation = context
         .summarizer
@@ -359,15 +359,15 @@ pub(crate) async fn execute_compaction(
     operation.close().await;
     if let Err(CompactionExecutionError::Context(error)) = &result {
         if error.kind == ContextErrorKind::NoEligibleHistory {
-            append(crate::events::types::RuntimeEvent::CompactionSkipped {
+            append(rustx_events::types::RuntimeEvent::CompactionSkipped {
                 operation_id: attribution.operation_id.clone(),
             })?;
         } else if error.kind == ContextErrorKind::Cancelled {
-            append(crate::events::types::RuntimeEvent::CompactionCancelled {
+            append(rustx_events::types::RuntimeEvent::CompactionCancelled {
                 operation_id: attribution.operation_id.clone(),
             })?;
         } else {
-            append(crate::events::types::RuntimeEvent::CompactionFailed {
+            append(rustx_events::types::RuntimeEvent::CompactionFailed {
                 operation_id: attribution.operation_id.clone(),
                 error: error.message.clone(),
             })?;
@@ -378,10 +378,10 @@ pub(crate) async fn execute_compaction(
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(crate) async fn execute_compaction_in_operation(
-    conversation: &mut ConversationState,
+    conversation: &mut WorkingSet,
     context: &ContextRuntime,
     conversation_id: &ConversationId,
-    store: &dyn ConversationStore,
+    store: &rustx_session::Session,
     tools: &[ModelToolDefinition],
     observed: Option<&ProviderObservedInput>,
     effective_system_prompt: &str,
@@ -418,7 +418,9 @@ pub(crate) async fn execute_compaction_in_operation(
     )
     .await?;
     let publish_progress = |envelope| -> Result<(), CompactionExecutionError> {
-        let persisted = store.append_event(envelope).map_err(resource_failure)?;
+        let persisted = store
+            .advance_compaction(envelope)
+            .map_err(resource_failure)?;
         if let Some(progress) = progress {
             progress(persisted);
         }
@@ -444,11 +446,11 @@ pub(crate) async fn execute_compaction_in_operation(
 }
 
 pub(crate) fn activate_blocking_generated(
-    conversation: &mut ConversationState,
-    store: &dyn ConversationStore,
+    conversation: &mut WorkingSet,
+    store: &rustx_session::Session,
     operation: &dyn super::summarizer::SummaryOperation,
     cancellation: &CancellationSignal,
-    owner: crate::durable::projection::ProjectionOwner,
+    owner: rustx_session::projection::ProjectionOwner,
     generated: GeneratedCompaction,
 ) -> Result<ExecutedCompaction, CompactionExecutionError> {
     let prefix_proof = super::coverage::seal(&generated, true)?;
@@ -463,7 +465,7 @@ pub(crate) fn activate_blocking_generated(
         ..
     } = generated;
     captured_candidate.prefix_coverage = Some(prefix_proof.record().clone());
-    let input = crate::durable::projection::ProjectionCommitInput {
+    let input = rustx_session::projection::ProjectionCommitInput {
         code_mode: source.code_mode,
         grant,
         operation_id: source.attribution.operation_id,
@@ -489,9 +491,9 @@ pub(crate) fn activate_blocking_generated(
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(crate) async fn capture_compaction(
     context: &ContextRuntime,
-    revision: crate::conversation::SurfaceRevision,
+    revision: rustx_session::working_set::SurfaceRevision,
     conversation_id: &ConversationId,
-    store: &dyn ConversationStore,
+    store: &rustx_session::Session,
     tools: &[ModelToolDefinition],
     observed: Option<&ProviderObservedInput>,
     effective_system_prompt: &str,
@@ -603,7 +605,7 @@ pub(crate) async fn capture_compaction(
             attribution,
             engine,
             projection,
-            direct: crate::durable::DirectDeclarations {
+            direct: rustx_session::DirectDeclarations {
                 mode: context.native_system.tool_mode,
                 tools: tools.to_vec(),
             },
@@ -625,7 +627,7 @@ pub(crate) async fn capture_compaction(
 #[allow(clippy::too_many_lines)]
 pub(crate) async fn generate_compaction(
     captured: CapturedCompaction,
-    store: &dyn ConversationStore,
+    store: &rustx_session::Session,
     operation: &dyn super::summarizer::SummaryOperation,
     cancellation: &CancellationSignal,
     progress: &(dyn Fn(RuntimeEventEnvelope) -> Result<(), CompactionExecutionError> + Send + Sync),
@@ -675,7 +677,7 @@ pub(crate) async fn generate_compaction(
     let mut reductions = 0u8;
     let mut accepted_fragments = 0u32;
     let mut output_budget = budgets.summary_output_budget;
-    let output_ceiling = |budgets: super::CompactionBudgets| {
+    let output_ceiling = |budgets: rustx_model::context::engine::CompactionBudgets| {
         source.maximum_summary_output.min(
             budgets.summary_output_budget.saturating_add(
                 u32::try_from(
@@ -799,7 +801,7 @@ pub(crate) async fn generate_compaction(
                 chunks.add_carried_over_refs(&accepted.validated_refs);
                 if accepted.generation.is_some() {
                     accepted_fragments = next_fragment;
-                    progress(crate::events::types::RuntimeEventEnvelope {
+                    progress(rustx_events::types::RuntimeEventEnvelope {
                         tool_occurrence: None,
                         observation: None,
                         event_id: crate::runtime::identity::EventId::new(""),
@@ -808,14 +810,14 @@ pub(crate) async fn generate_compaction(
                         attempt_id: attribution.attempt_id.clone(),
                         turn_id: attribution.turn_id.clone(),
                         timestamp: Utc::now(),
-                        event: crate::events::types::RuntimeEvent::CompactionChunkAccepted {
+                        event: rustx_events::types::RuntimeEvent::CompactionChunkAccepted {
                             operation_id: attribution.operation_id.clone(),
                             accepted_fragments,
                             source_manifest: request
                                 .fragment
                                 .as_ref()
                                 .and_then(|fragment| {
-                                    crate::model::auxiliary::AuxiliarySourceManifest::new(
+                                    rustx_model::auxiliary::AuxiliarySourceManifest::new(
                                         &fragment.ranges,
                                     )
                                 })
@@ -903,7 +905,7 @@ pub(crate) async fn generate_compaction(
         .as_ref()
         .filter(|_| includes_previous_summary)
         .and_then(|p| p.summary_metadata.clone())
-        .unwrap_or_else(crate::message::types::CompactionSummaryMetadata::empty);
+        .unwrap_or_else(rustx_transcript::message::types::CompactionSummaryMetadata::empty);
     for reference in sources.try_iter() {
         let reference = &reference.map_err(|e| CompactionExecutionError::Durable(e.to_string()))?;
         budget.check(cancellation)?;
@@ -918,11 +920,11 @@ pub(crate) async fn generate_compaction(
         let message = dependency.body.ok_or_else(|| {
             CompactionExecutionError::Durable("retired metadata source missing".into())
         })?;
-        let physical = crate::context::compaction_metadata::retired_span_metadata(
+        let physical = rustx_model::context::compaction_metadata::retired_span_metadata(
             std::slice::from_ref(&message),
         );
         if !physical.read_files().is_empty() || !physical.modified_files().is_empty() {
-            metadata = crate::message::types::CompactionSummaryMetadata::accumulate(
+            metadata = rustx_transcript::message::types::CompactionSummaryMetadata::accumulate(
                 [&metadata, &physical],
                 [],
                 [],
@@ -933,8 +935,8 @@ pub(crate) async fn generate_compaction(
     let derived = DerivedModelMessage {
         message: ProjectedMessage::User {
             content: Vec::new(),
-            source: crate::message::types::UserSource::Runtime,
-            kind: crate::model::projected::ProjectedUserKind::CompactionContext,
+            source: rustx_transcript::message::types::UserSource::Runtime,
+            kind: rustx_model::projected::ProjectedUserKind::CompactionContext,
             timestamp: None,
         },
         sources,
@@ -943,7 +945,7 @@ pub(crate) async fn generate_compaction(
     };
     let checkpoint_id =
         crate::runtime::identity::CheckpointId::new(uuid::Uuid::now_v7().to_string());
-    let mut items = crate::context::checkpoint::CheckpointItems::default();
+    let mut items = rustx_model::context::checkpoint::CheckpointItems::default();
     items
         .push(CheckpointItem {
             message: CheckpointMessage::Derived(Box::new(derived)),
@@ -992,21 +994,23 @@ pub(crate) async fn generate_compaction(
         let ProjectedMessage::User { content, .. } = &mut derived.message else {
             unreachable!("generated Summary is user context")
         };
-        *content = vec![crate::message::types::UserContentBlock::Text(
-            crate::message::content::TextBlock {
-                text: crate::context::compaction_metadata::render_summary_text(
+        *content = vec![rustx_transcript::message::types::UserContentBlock::Text(
+            rustx_transcript::message::content::TextBlock {
+                text: rustx_model::context::compaction_metadata::render_summary_text(
                     &summary.text,
                     &metadata,
                 ),
             },
         )];
         candidate.summary_generation = summary.generation.clone();
-        let compiled =
-            crate::context::checkpoint::compile_checkpoint(&candidate, |source, body_required| {
+        let compiled = rustx_model::context::checkpoint::compile_checkpoint(
+            &candidate,
+            |source, body_required| {
                 resources
                     .dependency(source, body_required)
                     .map_err(resource_failure)
-            })?;
+            },
+        )?;
         let after_projection = engine.build_projection_input(
             projection.surface_revision,
             compiled.messages,
@@ -1115,10 +1119,10 @@ pub(crate) async fn generate_compaction(
 }
 
 pub(crate) fn commit_compaction(
-    conversation: &mut ConversationState,
-    store: &dyn ConversationStore,
-    input: crate::durable::projection::ProjectionCommitInput,
-    carryover_level: Option<crate::model::CarryoverDetailLevel>,
+    conversation: &mut WorkingSet,
+    store: &rustx_session::Session,
+    input: rustx_session::projection::ProjectionCommitInput,
+    carryover_level: Option<rustx_model::input::CarryoverDetailLevel>,
 ) -> Result<ExecutedCompaction, CompactionExecutionError> {
     #[cfg(test)]
     let install_started = std::time::Instant::now();
@@ -1134,7 +1138,7 @@ pub(crate) fn commit_compaction(
             }
             Ok(None) => {
                 return Err(match error {
-                    crate::durable::ConversationStoreError::ProjectionHeadChanged => {
+                    rustx_session::StoreError::ProjectionHeadChanged => {
                         CompactionExecutionError::HeadChanged
                     }
                     error => CompactionExecutionError::Durable(error.to_string()),
@@ -1155,7 +1159,7 @@ pub(crate) fn commit_compaction(
         #[cfg(test)]
         carryover_level,
     };
-    let reload_current = || -> Result<ConversationState, String> {
+    let reload_current = || -> Result<WorkingSet, String> {
         if store
             .projection_owner(owner_for_install.attempt_id.as_ref())
             .map_err(|e| e.to_string())?
@@ -1164,9 +1168,9 @@ pub(crate) fn commit_compaction(
             return Err("execution ownership changed before current-head installation".into());
         }
         let current = store.projected_history().map_err(|e| e.to_string())?;
-        ConversationState::from_projected_head(
+        WorkingSet::from_projected_head(
             current.messages,
-            crate::conversation::SurfaceRevision::new(current.cut.ledger.0),
+            rustx_session::working_set::SurfaceRevision::new(current.cut.ledger.0),
             current.cut.activation.0,
         )
     };
@@ -1189,10 +1193,10 @@ pub(crate) fn commit_compaction(
 }
 
 fn verified_prior_cue_refs(
-    store: &dyn ConversationStore,
-    messages: &crate::model::SelectedModelInput,
+    store: &rustx_session::Session,
+    messages: &rustx_model::selected_input::SelectedModelInput,
     retired_count: usize,
-    ledger_cut: super::resources::LedgerFrontier,
+    ledger_cut: rustx_model::context::resources::LedgerFrontier,
 ) -> Result<std::collections::BTreeSet<crate::runtime::identity::MessageId>, CompactionExecutionError>
 {
     let mut candidates = std::collections::BTreeSet::new();
@@ -1203,7 +1207,7 @@ fn verified_prior_cue_refs(
                 "cannot read retired summary message for cue provenance",
             ))
         })?;
-        let crate::model::ModelInputMessage::Derived(derived) = message.as_ref() else {
+        let rustx_model::input::ModelInputMessage::Derived(derived) = message.as_ref() else {
             continue;
         };
         if !derived
@@ -1216,7 +1220,7 @@ fn verified_prior_cue_refs(
             continue;
         };
         for block in content {
-            if let crate::message::types::UserContentBlock::Text(text) = block {
+            if let rustx_transcript::message::types::UserContentBlock::Text(text) = block {
                 candidates.extend(super::summary_content::extract_candidate_cue_refs(
                     &text.text,
                 ));
@@ -1237,7 +1241,10 @@ fn verified_prior_cue_refs(
     Ok(resolved.into_keys().collect())
 }
 
-fn summary_input_limit(budgets: super::CompactionBudgets, output_budget: u32) -> u64 {
+fn summary_input_limit(
+    budgets: rustx_model::context::engine::CompactionBudgets,
+    output_budget: u32,
+) -> u64 {
     budgets.summary_input_limit.saturating_sub(u64::from(
         output_budget.saturating_sub(budgets.summary_output_budget),
     ))
@@ -1248,10 +1255,10 @@ async fn reduce_summary(
     mut request: super::summarizer::SummaryRequest,
     operation: &dyn super::summarizer::SummaryOperation,
     engine: &super::ContextEngine,
-    budgets: super::CompactionBudgets,
+    budgets: rustx_model::context::engine::CompactionBudgets,
     output_budget: &mut u32,
     output_ceiling: u32,
-    cut: &super::resources::ResourceReadCut,
+    cut: &rustx_model::context::resources::ResourceReadCut,
     cancellation: &CancellationSignal,
     before_call: &(dyn Fn() -> Result<(), ContextError> + Send + Sync),
 ) -> Result<super::summarizer::SummaryGeneration, ContextError> {
@@ -1302,17 +1309,17 @@ fn advance_carryover<'a>(
     next: &mut usize,
     budget: &super::compaction_budget::CompactionBudget,
     cancellation: &CancellationSignal,
-) -> Result<Option<crate::model::CarryoverDetailLevel>, ContextError> {
+) -> Result<Option<rustx_model::input::CarryoverDetailLevel>, ContextError> {
     let alternatives: &'a [super::engine::CompactionCarryover] = constraints.carryover_fallbacks;
     let Some(alternative) = alternatives.get(*next) else {
         return Ok(None);
     };
-    let valid_level = alternative.level != crate::model::CarryoverDetailLevel::Full
+    let valid_level = alternative.level != rustx_model::input::CarryoverDetailLevel::Full
         && (*next == 0 || alternatives[*next - 1].level < alternative.level);
     let valid_value = match (constraints.carryover, &alternative.value, alternative.level) {
-        (Some(_), None, crate::model::CarryoverDetailLevel::Omitted) => true,
+        (Some(_), None, rustx_model::input::CarryoverDetailLevel::Omitted) => true,
         (Some(current), Some(value), level)
-            if level != crate::model::CarryoverDetailLevel::Omitted =>
+            if level != rustx_model::input::CarryoverDetailLevel::Omitted =>
         {
             current.degraded(level) == *value
         }
@@ -1333,24 +1340,22 @@ fn advance_carryover<'a>(
     Ok(Some(alternative.level))
 }
 
-impl From<crate::context::checkpoint::CheckpointError> for CompactionExecutionError {
-    fn from(error: crate::context::checkpoint::CheckpointError) -> Self {
+impl From<rustx_model::context::checkpoint::CheckpointError> for CompactionExecutionError {
+    fn from(error: rustx_model::context::checkpoint::CheckpointError) -> Self {
         match error {
-            crate::context::checkpoint::CheckpointError::Invalid(message) => {
+            rustx_model::context::checkpoint::CheckpointError::Invalid(message) => {
                 ContextError::new(ContextErrorKind::MalformedHistory, message).into()
             }
-            crate::context::checkpoint::CheckpointError::Capacity(message) => {
+            rustx_model::context::checkpoint::CheckpointError::Capacity(message) => {
                 ContextError::new(ContextErrorKind::CannotFit, message).into()
             }
         }
     }
 }
 
-pub(crate) fn resource_failure(
-    error: crate::durable::ConversationStoreError,
-) -> CompactionExecutionError {
+pub(crate) fn resource_failure(error: rustx_session::StoreError) -> CompactionExecutionError {
     match error {
-        crate::durable::ConversationStoreError::ResourceBoundExceeded(message) => {
+        rustx_session::StoreError::ResourceBoundExceeded(message) => {
             ContextError::new(ContextErrorKind::CannotFit, message).into()
         }
         error => CompactionExecutionError::Durable(error.to_string()),

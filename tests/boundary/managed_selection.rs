@@ -9,19 +9,29 @@ use rustx_process_supervisor::process_runner::{
 use tokio::sync::oneshot;
 
 use super::{common, support};
-use rustx::agent::{AgentCancellation, AgentExecution, AgentExecutionRequest};
-use rustx::capabilities::{
-    AgentActivation, CapabilityCoordinator, CapabilityCoordinatorConfig,
-    CapabilityPreparationError, CapabilityResourceInputs, CapabilitySourceState, ToolSourceId,
-};
-use rustx::events::AttemptOutcome;
-use rustx::events::types::RuntimeEvent;
-use rustx::message::types::{MessageBlock, UserContentBlock, UserMessageBlock, UserSource};
-use rustx::model::{ModelEvent, ModelFinishReason};
 use rustx::runtime::identity::{AgentId, AttemptId, MessageId};
-use rustx::runtime::types::CancellationReason;
 use rustx::tools::python::python_server_id;
+use rustx_events::types::AttemptOutcome;
+use rustx_events::types::RuntimeEvent;
+use rustx_transcript::message::types::{
+    MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
+};
+use rustx_transcript::runtime::types::CancellationReason;
 use support::fake::{FakeStep, ScriptedCall, fake_model, tool_call_events};
+use {
+    rustx::agent::{AgentExecution, AgentExecutionRequest},
+    rustx_host::cancellation::AgentCancellation,
+};
+use {
+    rustx::capabilities::{
+        AgentActivation, CapabilityCoordinator, CapabilityCoordinatorConfig,
+        CapabilityResourceInputs,
+    },
+    rustx_declarations::capabilities::availability::CapabilitySourceState,
+    rustx_declarations::capabilities::source::ToolSourceId,
+    rustx_transcript::capabilities::error::CapabilityPreparationError,
+};
+use {rustx_model::event::ModelEvent, rustx_transcript::model::finish::ModelFinishReason};
 
 struct PreparationRunner {
     runner: RunnerBackedProcessRunner,
@@ -73,7 +83,7 @@ impl SupervisedProcessRunner for PreparationRunner {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fastmcp4_availability_selection_request_and_invocation_share_one_authority() {
-    use rustx::capabilities::selection::{
+    use rustx_declarations::capabilities::selection::{
         SourceExposure, SourcePolicyDocument, SourceToolSelection,
     };
 
@@ -94,7 +104,8 @@ async fn fastmcp4_availability_selection_request_and_invocation_share_one_author
         ),
     ] {
         let mut selection = AgentActivation::default();
-        selection.profile.tools.mode = rustx::capabilities::selection::CodeMode::Direct;
+        selection.profile.tools.mode =
+            rustx_declarations::capabilities::selection::CodeMode::Direct;
         selection.profile.tools.sources.insert(
             ToolSourceId::ManagedPython("healthy".into()),
             source_selection,
@@ -220,7 +231,7 @@ async fn fastmcp4_availability_selection_request_and_invocation_share_one_author
             let definition = available.iter().find(|tool| tool.name == "ping").unwrap();
             assert_eq!(
                 expected[2],
-                rustx::tools::compile_model_definition(definition,).unwrap()
+                rustx_tool_schema::schema::compile_model_definition(definition,).unwrap()
             );
         } else {
             assert_eq!(names, ["conversation_read", "conversation_search"]);
@@ -244,7 +255,7 @@ async fn fastmcp4_availability_selection_request_and_invocation_share_one_author
             vec![
                 FakeStep::Emit(ModelEvent::Started),
                 FakeStep::Emit(ModelEvent::TextDelta {
-                    block_index: rustx::message::types::ContentBlockIndex::new(0),
+                    block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
                     text: "done".into(),
                 }),
                 FakeStep::Emit(ModelEvent::Completed {
@@ -255,10 +266,10 @@ async fn fastmcp4_availability_selection_request_and_invocation_share_one_author
         ]);
         let model_snapshot = support::attempt_model(model.clone(), "managed-selection");
         let context = rustx::context::ContextRuntime::for_attempt(
-            Arc::new(rustx::context::DefaultTokenEstimator),
+            Arc::new(rustx_host::tokens::DefaultTokenEstimator),
             None,
             &model_snapshot,
-            rustx::model::ModelTimeoutPolicy::default(),
+            rustx_model::deadline::ModelTimeoutPolicy::default(),
             support::default_monotonic_clock(),
         )
         .unwrap();
@@ -268,14 +279,16 @@ async fn fastmcp4_availability_selection_request_and_invocation_share_one_author
                 agent_id: AgentId::new("managed-selection"),
                 conversation_id: fixture.runtime.conversation_id().clone(),
                 attempt_id: AttemptId::new("managed-selection"),
-                conversation: rustx::conversation::ConversationState::from_messages(vec![
+                conversation: rustx_session::working_set::WorkingSet::from_messages(vec![
                     MessageBlock::User(UserMessageBlock {
                         id: MessageId::new("user"),
-                        content: vec![UserContentBlock::Text(rustx::message::content::TextBlock {
-                            text: "ping".into(),
-                        })],
+                        content: vec![UserContentBlock::Text(
+                            rustx_transcript::message::content::TextBlock {
+                                text: "ping".into(),
+                            },
+                        )],
                         source: UserSource::Human,
-                        kind: rustx::message::types::InboundKind::Message,
+                        kind: rustx_transcript::message::types::InboundKind::Message,
                         timestamp: None,
                     }),
                 ])
@@ -325,7 +338,7 @@ async fn fastmcp4_availability_selection_request_and_invocation_share_one_author
             assert_eq!(results.len(), 1);
             assert_eq!(
                 results[0].result.status,
-                rustx::tools::ToolExecutionStatus::Success
+                rustx_transcript::tools::types::ToolExecutionStatus::Success
             );
             assert!(
                 serde_json::to_string(&results[0].result.content)
@@ -352,7 +365,8 @@ async fn fastmcp4_availability_selection_request_and_invocation_share_one_author
                 })
                 .collect::<Vec<_>>();
             assert_eq!(results.len(), 1, "the undeclared call settles once");
-            let rustx::tools::ToolExecutionStatus::Failed { error } = &results[0].result.status
+            let rustx_transcript::tools::types::ToolExecutionStatus::Failed { error } =
+                &results[0].result.status
             else {
                 panic!("an unavailable tool must settle failed");
             };
@@ -372,7 +386,7 @@ async fn fastmcp4_availability_selection_request_and_invocation_share_one_author
                 let mut profile = rustx::local_runtime::config::AgentProfileDocument::default();
                 profile.tools.native = [(
                     "failed_identity".into(),
-                    rustx::capabilities::selection::SourceExposure::Direct,
+                    rustx_declarations::capabilities::selection::SourceExposure::Direct,
                 )]
                 .into();
                 profile

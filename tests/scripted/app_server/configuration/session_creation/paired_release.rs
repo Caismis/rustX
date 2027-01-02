@@ -2,19 +2,22 @@ use super::{Fixture, bounded};
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::Path;
 
-use crate::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
 use crate::runtime::identity::{ConversationId, ToolCallId, ToolId};
-use crate::runtime::types::CancellationReason;
 use crate::tools::artifacts::ArtifactStore;
 use crate::tools::environment::ToolEnvironment;
-use crate::tools::executor::{ProgressReporter, ToolExecutionContext, ToolExecutor};
 use crate::tools::managed_output::ManagedToolOutput;
 use crate::tools::native::{ReadTool, support::bind_invocation_mutation_target};
-use crate::tools::types::{
+use crate::tools::workspace::Workspace;
+use rustx_transcript::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
+use rustx_transcript::runtime::types::CancellationReason;
+use rustx_transcript::tools::types::{
     ToolExecutionStatus, ToolInvocation, ToolInvocationId, ToolInvocationMode, ToolOrigin,
     ToolProgress, ToolResultContent,
 };
-use crate::tools::workspace::Workspace;
+use {
+    crate::tools::executor::{ToolExecutionContext, ToolExecutor},
+    rustx_host::tools::ProgressReporter,
+};
 
 const INSTRUCTIONS: &str =
     "---\nname: paired-global\ndescription: Paired release proof\n---\nRead reference.md.\n";

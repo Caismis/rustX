@@ -1,5 +1,5 @@
 #![cfg(unix)]
-use crate::durable::JournalStore;
+
 #[path = "tool_composition.rs"]
 mod composition;
 #[path = "delivery.rs"]
@@ -11,12 +11,17 @@ mod loops;
 #[path = "shared_workspace.rs"]
 mod shared_workspace;
 use super::*;
-use crate::tools::executor::{
-    ToolExecutionContext, ToolExecutionHandle, ToolExecutor, ToolRegistration,
-};
-use crate::tools::invocation::{NativeInvocationFact, NativeInvocationServices, terminal};
-use crate::tools::types::*;
+use rustx_transcript::runtime::workflow::{WorkflowRunOrigin, test_instance};
+use rustx_transcript::tools::types::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use {
+    crate::tools::executor::{ToolExecutionContext, ToolExecutor, ToolRegistration},
+    rustx_host::tools::ToolExecutionHandle,
+};
+use {
+    crate::tools::invocation::NativeInvocationServices, rustx_host::tools::terminal,
+    rustx_transcript::tools::invocation::NativeInvocationFact,
+};
 
 struct Probe {
     starts: AtomicUsize,
@@ -71,7 +76,7 @@ impl ToolExecutor for Probe {
                 }
                 let mut result = terminal(self.status.clone());
                 result.content = vec![
-                    ToolResultContent::Text(crate::message::content::TextBlock {
+                    ToolResultContent::Text(rustx_transcript::message::content::TextBlock {
                         text: "passed=true is only a log".into(),
                     }),
                     ToolResultContent::Json {
@@ -83,8 +88,8 @@ impl ToolExecutor for Probe {
             context.cancellation,
         )
     }
-    fn progress_capability(&self) -> crate::tools::deadline::ToolProgressCapability {
-        crate::tools::deadline::ToolProgressCapability::None
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::None
     }
 }
 
@@ -186,7 +191,7 @@ fn context_with_environment(
         1,
         "Frozen workflow agent instructions",
         WorkflowCatalog::empty(),
-        crate::runtime::types::ApprovalMode::FullAccess,
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
         None,
     );
     let resources = Arc::new(
@@ -211,22 +216,22 @@ fn context_with_environment(
         lifecycle,
         runtime: crate::tools::runtime::ConversationToolRuntime::from_config(
             plane.conversation_id.clone(),
-            crate::tools::runtime::ConversationRuntimeConfig {
+            crate::tools::runtime::ToolRuntimeConfig {
                 execution_scope: scope,
-                ..crate::tools::runtime::ConversationRuntimeConfig::new(
+                ..crate::tools::runtime::ToolRuntimeConfig::new(
                     plane.dir.path().join("workspace").canonicalize().unwrap(),
                     plane.dir.path().join("artifacts"),
                 )
             },
         )
         .unwrap(),
-        clock: Arc::new(crate::runtime::ManualMonotonicClock::new()),
-        leaf_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
-        execution: crate::runtime::interaction::InteractionExecution::Attempt {
+        clock: Arc::new(rustx_transcript::runtime::monotonic::ManualMonotonicClock::new()),
+        leaf_policy: rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy::default(),
+        execution: rustx_events::runtime::interaction::InteractionExecution::Attempt {
             attempt_id: agent.attempt_id().unwrap().clone(),
             turn: 1,
         },
-        descendants: crate::tools::invocation::NativeChildScope::default(),
+        descendants: rustx_host::tools::NativeChildScope::default(),
     });
     crate::runtime::workflow::WorkflowExecutionContext::new(agent, services)
 }
@@ -275,10 +280,10 @@ async fn goal84_workflow_completion_and_goal_completion_are_independent() {
     let plane = workflow_test_plane(1);
     let domain = crate::goal::GoalDomain::new(plane.store.clone());
     let created = domain
-        .write(crate::goal::GoalWrite::Create {
+        .write(rustx_events::goal_lifecycle::GoalWrite::Create {
             objective: "Deliver the whole objective".into(),
             budget: 2,
-            origin: crate::goal::GoalOrigin::RuntimeControl,
+            origin: rustx_transcript::goal::GoalOrigin::RuntimeControl,
         })
         .unwrap()
         .unwrap();
@@ -328,7 +333,7 @@ async fn tool_only_inactive_capability_has_no_provider_or_canonical_history_and_
     assert_eq!(result, json!({"passed":false}));
     assert_eq!(
         frozen.tool_registry().model_definitions(),
-        [] as [crate::tools::types::ModelToolDefinition; 0]
+        [] as [rustx_transcript::tools::types::ModelToolDefinition; 0]
     );
     assert_eq!(probe.starts.load(Ordering::SeqCst), 1);
     let received = probe.received.lock().unwrap();
@@ -396,7 +401,7 @@ fn native_failure_matrix_and_explicit_projection_commit_no_business_values() {
     }
     let mut result = terminal(ToolExecutionStatus::Success);
     result.content = vec![ToolResultContent::Text(
-        crate::message::content::TextBlock {
+        rustx_transcript::message::content::TextBlock {
             text: "{\"passed\":true}".into(),
         },
     )];
@@ -514,7 +519,7 @@ async fn native_observation_store_failure_has_no_permission_or_outcome_authority
     assert_eq!(probe.starts.load(Ordering::SeqCst), 1);
     assert_eq!(
         plane.store.read_events(None, 128).unwrap().events,
-        [] as [crate::events::types::RuntimeEventEnvelope; 0]
+        [] as [rustx_events::types::RuntimeEventEnvelope; 0]
     );
 }
 
@@ -524,7 +529,7 @@ async fn durable_approval_preparation_failure_never_publishes_or_starts() {
     let plane = workflow_test_plane(1);
     let runtime = workflow_runtime(&plane);
     let probe = Probe::new(ToolExecutionStatus::Success);
-    let lifecycle = crate::runtime::types::ConversationLifecycle::new();
+    let lifecycle = rustx_transcript::runtime::types::ConversationLifecycle::new();
     assert!(lifecycle.activate());
     let audit = RecordingInteractionAudit::new(plane.conversation_id.clone());
     audit.fail_next_requested();
@@ -552,10 +557,7 @@ async fn durable_approval_preparation_failure_never_publishes_or_starts() {
     assert!(matches!(error, WorkflowRunError::InvocationAuthority(_)));
     assert_eq!(probe.starts.load(Ordering::SeqCst), 0);
     assert_eq!(coordinator.pending_count(), 0);
-    assert_eq!(
-        audit.events(),
-        [] as [crate::events::types::RuntimeEvent; 0]
-    );
+    assert_eq!(audit.events(), [] as [rustx_events::types::RuntimeEvent; 0]);
 }
 async fn run_outer(
     runtime: WorkflowRuntime,
@@ -564,7 +566,7 @@ async fn run_outer(
     cancellation: ExecutionCancellation,
 ) -> (
     ToolExecutionResult,
-    Vec<crate::tools::invocation::InvocationFact>,
+    Vec<rustx_transcript::tools::invocation::InvocationFact>,
 ) {
     let context = context.with_test_workflow(&program);
     let executor = crate::tools::native::test_workflow_executor(runtime, program);
@@ -574,7 +576,7 @@ async fn run_outer(
 async fn drive_executor(
     registration: (
         Arc<dyn ToolExecutor>,
-        crate::tools::deadline::ForegroundPolicy,
+        rustx_transcript::tools::deadline::ForegroundPolicy,
     ),
     context: crate::runtime::workflow::WorkflowExecutionContext,
     cancellation: ExecutionCancellation,
@@ -582,7 +584,7 @@ async fn drive_executor(
     child_sequence: Option<u32>,
 ) -> (
     ToolExecutionResult,
-    Vec<crate::tools::invocation::InvocationFact>,
+    Vec<rustx_transcript::tools::invocation::InvocationFact>,
 ) {
     let (executor, policy) = registration;
     let services = context.native.clone();
@@ -603,9 +605,9 @@ async fn drive_executor(
     );
     let mut native_context = native_context.with_subagent_context(context.agent.clone());
     native_context.native = Some(services.clone());
-    let parent = crate::message::types::ToolCallOccurrenceRef::new(
+    let parent = rustx_transcript::message::types::ToolCallOccurrenceRef::new(
         crate::runtime::identity::MessageId::new("assistant"),
-        crate::message::types::ContentBlockIndex::new(3),
+        rustx_transcript::message::types::ContentBlockIndex::new(3),
     );
     native_context.canonical_occurrence = Some(&parent);
     native_context.canonical_call_id = Some(ToolCallId::new("outer"));
@@ -638,7 +640,7 @@ async fn drive_executor(
             mode: ToolInvocationMode::Foreground,
             arguments: json!({"passed":false}),
         },
-        crate::tools::deadline::ToolProgressCapability::None,
+        rustx_transcript::tools::deadline::ToolProgressCapability::None,
         native_context,
     )
     .await;
@@ -654,10 +656,10 @@ async fn shorter_script_deadline_limits_workflow_and_its_children() {
     Arc::get_mut(&mut probe).unwrap().release = Some(Arc::new(tokio::sync::Notify::new()));
     let mut started = probe.started.subscribe();
     let mut definition = program_definition();
-    definition.timeout_seconds = rustx_types::Seconds::from_secs(7200);
+    definition.timeout_seconds = rustx_execution_protocol::Seconds::from_secs(7200);
     let program = Arc::new(compile_test(definition).unwrap());
     let mut context = context(&plane, probe, full_access_lifecycle()).with_test_workflow(&program);
-    let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
+    let clock = Arc::new(rustx_transcript::runtime::monotonic::ManualMonotonicClock::new());
     Arc::make_mut(&mut context.native).clock = clock.clone();
     let executor = crate::tools::native::test_workflow_executor(runtime, program);
     let (_, cancellation) = workflow_cancellation();
@@ -674,7 +676,7 @@ async fn shorter_script_deadline_limits_workflow_and_its_children() {
     let deadline = views.snapshot().runs[0].deadline.unwrap();
     assert_eq!(
         deadline.source,
-        rustx_types::runtime::workflow::WorkflowDeadlineSource::Ancestor
+        rustx_transcript::runtime::workflow::WorkflowDeadlineSource::Ancestor
     );
     assert!(deadline.effective_millis <= 60_000);
     clock.advance(60_000);
@@ -740,7 +742,7 @@ async fn workflow_executor_binds_receipts_and_events_to_each_script_child() {
 }
 
 struct NativeProgressForTest;
-impl crate::tools::executor::ProgressReporter for NativeProgressForTest {
+impl rustx_host::tools::ProgressReporter for NativeProgressForTest {
     fn report(&self, _: ToolProgress) {}
 }
 
@@ -754,10 +756,10 @@ async fn outer_total_deadline_survives_new_leaf_at_capacity_one_and_drains_settl
     Arc::get_mut(&mut probe).unwrap().release = Some(release.clone());
     Arc::get_mut(&mut probe).unwrap().settled = Some(settle.clone());
     let mut context = context(&plane, probe.clone(), full_access_lifecycle());
-    let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
+    let clock = Arc::new(rustx_transcript::runtime::monotonic::ManualMonotonicClock::new());
     let services = Arc::make_mut(&mut context.native);
     services.clock = clock.clone();
-    services.leaf_policy = crate::tools::deadline::ToolExecutionDeadlinePolicy::new(
+    services.leaf_policy = rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy::new(
         std::time::Duration::from_secs(1),
         None,
     );
@@ -791,8 +793,8 @@ async fn outer_total_deadline_survives_new_leaf_at_capacity_one_and_drains_settl
     assert_eq!(result.status, ToolExecutionStatus::TimedOut);
     assert!(facts.iter().any(|fact| matches!(
         fact,
-        crate::tools::invocation::InvocationFact::Deadline {
-            kind: crate::tools::deadline::ToolDeadlineKind::Hard
+        rustx_transcript::tools::invocation::InvocationFact::Deadline {
+            kind: rustx_transcript::tools::deadline::ToolDeadlineKind::Hard
         }
     )));
     let events = plane.store.read_events(None, 256).unwrap().events;
@@ -825,7 +827,7 @@ async fn outer_total_deadline_survives_new_leaf_at_capacity_one_and_drains_settl
                     fact:
                         NativeInvocationFact::Lifecycle {
                             fact:
-                                crate::tools::invocation::InvocationFact::CancellationRequested {
+                                rustx_transcript::tools::invocation::InvocationFact::CancellationRequested {
                                     cause,
                                 },
                         },
@@ -836,9 +838,11 @@ async fn outer_total_deadline_survives_new_leaf_at_capacity_one_and_drains_settl
             .collect::<Vec<_>>();
     assert_eq!(
         causes,
-        vec![crate::tools::deadline::ToolCancellationCause::Deadline(
-            crate::tools::deadline::ToolDeadlineKind::Hard
-        )]
+        vec![
+            rustx_transcript::tools::deadline::ToolCancellationCause::Deadline(
+                rustx_transcript::tools::deadline::ToolDeadlineKind::Hard
+            )
+        ]
     );
 }
 
@@ -920,7 +924,7 @@ impl crate::agent::PreToolPolicy for Ask {
     fn evaluate<'a>(
         &'a self,
         view: &'a crate::agent::PreToolView<'a>,
-        _: &'a crate::runtime::cancellation::ExecutionCancellation,
+        _: &'a rustx_transcript::runtime::cancellation::ExecutionCancellation,
     ) -> futures_util::future::BoxFuture<
         'a,
         Result<crate::agent::PreToolDecision, crate::agent::LifecycleError>,
@@ -943,8 +947,9 @@ impl crate::runtime::interaction::TestInteractionRendezvous for Answer {
         &self,
         facts: crate::runtime::interaction::ApprovalFacts,
         _: ExecutionCancellation,
-    ) -> futures_util::future::BoxFuture<'_, crate::runtime::interaction::InteractionOutcome> {
-        use crate::runtime::interaction::{
+    ) -> futures_util::future::BoxFuture<'_, rustx_events::runtime::interaction::InteractionOutcome>
+    {
+        use rustx_events::runtime::interaction::{
             ApprovalDecision, InteractionOutcome, InteractionResponse,
         };
         assert!(matches!(
@@ -1046,7 +1051,7 @@ async fn normalization_and_schema_rejection_start_zero_executors() {
 
 #[test]
 fn authority_rejects_changed_identity_and_unadmitted_selection() {
-    use crate::capabilities::selection::ExactToolSelector;
+    use rustx_declarations::capabilities::selection::ExactToolSelector;
     let probe = Probe::new(ToolExecutionStatus::Success);
     let registration = ToolRegistration::plain(definition(), probe);
     let mut changed = definition();
@@ -1065,7 +1070,7 @@ fn authority_rejects_changed_identity_and_unadmitted_selection() {
     );
     let definition = WorkflowDefinition {
         description: "unadmitted".into(),
-        timeout_seconds: rustx_types::Seconds::from_millis(100),
+        timeout_seconds: rustx_execution_protocol::Seconds::from_millis(100),
         permissions: None,
         block: WorkflowBlock {
             input: json!({"type":"object"}),
@@ -1159,8 +1164,8 @@ impl ToolExecutor for Flaky {
             context.cancellation,
         )
     }
-    fn progress_capability(&self) -> crate::tools::deadline::ToolProgressCapability {
-        crate::tools::deadline::ToolProgressCapability::None
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::None
     }
 }
 
@@ -1423,11 +1428,11 @@ fn tool_results_are_declared_by_the_tool() {
     );
     let mut text = terminal(ToolExecutionStatus::Success);
     text.content = vec![
-        ToolResultContent::Text(crate::message::content::TextBlock { text: "a".into() }),
+        ToolResultContent::Text(rustx_transcript::message::content::TextBlock { text: "a".into() }),
         ToolResultContent::Json {
             value: json!({"ignored": true}),
         },
-        ToolResultContent::Text(crate::message::content::TextBlock { text: "b".into() }),
+        ToolResultContent::Text(rustx_transcript::message::content::TextBlock { text: "b".into() }),
     ];
     assert_eq!(
         crate::runtime::workflow::tool::tool_result_project(
@@ -1443,7 +1448,7 @@ fn tool_results_are_declared_by_the_tool() {
 fn scoped_context(
     plane: &WorkflowTestPlane,
     registrations: Vec<crate::tools::executor::ValidatedToolRegistration>,
-    availability: crate::capabilities::CapabilityAvailability,
+    availability: rustx_declarations::capabilities::availability::CapabilityAvailability,
     lifecycle: crate::agent::AttemptLifecycle,
     tool_runtime: crate::tools::runtime::ConversationToolRuntime,
 ) -> crate::runtime::workflow::WorkflowExecutionContext {
@@ -1473,7 +1478,7 @@ fn scoped_context(
         1,
         "Frozen workflow agent instructions",
         WorkflowCatalog::empty(),
-        crate::runtime::types::ApprovalMode::FullAccess,
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
         None,
     );
     let resources = Arc::new(
@@ -1498,13 +1503,13 @@ fn scoped_context(
         task: None,
         lifecycle,
         runtime: tool_runtime,
-        clock: Arc::new(crate::runtime::ManualMonotonicClock::new()),
-        leaf_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
-        execution: crate::runtime::interaction::InteractionExecution::Attempt {
+        clock: Arc::new(rustx_transcript::runtime::monotonic::ManualMonotonicClock::new()),
+        leaf_policy: rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy::default(),
+        execution: rustx_events::runtime::interaction::InteractionExecution::Attempt {
             attempt_id: agent.attempt_id().unwrap().clone(),
             turn: 1,
         },
-        descendants: crate::tools::invocation::NativeChildScope::default(),
+        descendants: rustx_host::tools::NativeChildScope::default(),
     });
     crate::runtime::workflow::WorkflowExecutionContext::new(agent, services)
 }
@@ -1544,9 +1549,9 @@ fn bound_plane(
     let execution = crate::session_execution_support::ExecutionFixture::new(&workspace);
     let tool_runtime = crate::tools::runtime::ConversationToolRuntime::from_config(
         plane.conversation_id.clone(),
-        crate::tools::runtime::ConversationRuntimeConfig {
+        crate::tools::runtime::ToolRuntimeConfig {
             execution_scope: Some(execution.scope.clone()),
-            ..crate::tools::runtime::ConversationRuntimeConfig::new(
+            ..crate::tools::runtime::ToolRuntimeConfig::new(
                 &workspace,
                 plane.dir.path().join("artifacts"),
             )
@@ -1568,7 +1573,7 @@ fn bound_plane(
         scoped_context(
             plane,
             registry.validated_registrations(),
-            crate::capabilities::CapabilityAvailability::new(),
+            rustx_declarations::capabilities::availability::CapabilityAvailability::new(),
             lifecycle,
             tool_runtime,
         ),
@@ -1604,7 +1609,7 @@ async fn workflow_write_prepares_authorizes_and_commits_through_the_client() {
         &plane,
         crate::agent::AttemptLifecycle::from_policy(
             crate::agent::lifecycle::ConfiguredApprovalPolicy::new(
-                crate::runtime::types::ApprovalMode::Plan,
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::Plan,
             ),
         ),
     );

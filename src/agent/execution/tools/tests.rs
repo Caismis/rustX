@@ -1,26 +1,31 @@
-use crate::agent::cancellation::AgentCancellation;
 use crate::agent::execution::AgentExecution;
 use crate::agent::execution::test_fixtures::*;
 use crate::agent::execution::tools::ForegroundProgressBuffer;
 use crate::agent::{LifecycleError, ToolResultObservation, ToolResultObserver};
-use crate::events::types::{AttemptOutcome, RuntimeEvent};
-use crate::message::types::ContentBlockIndex;
-use crate::model::event::ModelEvent;
-use crate::model::finish::ModelFinishReason;
 use crate::runtime::identity::{ConversationId, ToolCallId, ToolId};
-use crate::runtime::types::CancellationReason;
 use crate::scripted_suites::common::{
     capability_lease, tool_runtime_with_store, tool_runtime_with_store_and_execution,
 };
-use crate::tools::executor::{ProgressReporter, ToolExecutor, ToolRegistry};
-use crate::tools::limits::{MAX_PROGRESS_EVENTS_PER_FOREGROUND_CALL, MAX_PROGRESS_MESSAGE_BYTES};
-use crate::tools::types::{
+use rustx_events::types::{AttemptOutcome, RuntimeEvent};
+use rustx_host::cancellation::AgentCancellation;
+use rustx_model::event::ModelEvent;
+use rustx_transcript::message::types::ContentBlockIndex;
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::runtime::types::CancellationReason;
+use rustx_transcript::tools::limits::{
+    MAX_PROGRESS_EVENTS_PER_FOREGROUND_CALL, MAX_PROGRESS_MESSAGE_BYTES,
+};
+use rustx_transcript::tools::types::{
     ToolCall, ToolDefinition, ToolExecutionPolicy, ToolExecutionResult, ToolExecutionStatus,
     ToolInvocation, ToolReplayPolicy,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::watch;
+use {
+    crate::tools::executor::{ToolExecutor, ToolRegistry},
+    rustx_host::tools::ProgressReporter,
+};
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -38,7 +43,7 @@ async fn running_bash_retains_the_attempt_shutdown_reason() {
 #[allow(clippy::too_many_lines)]
 async fn assert_bash_shutdown_reason(start_before_cancel: bool) {
     use crate::agent::execution::test_sync::ToolStartPause;
-    use crate::message::types::MessageBlock;
+    use rustx_transcript::message::types::MessageBlock;
 
     let fixture = crate::scripted_suites::common::native_fixture_inner(
         Vec::new(),
@@ -169,7 +174,7 @@ fn foreground_buffer() -> ForegroundProgressBuffer {
 }
 
 fn report_progress(buffer: &ForegroundProgressBuffer, index: usize) {
-    buffer.report(crate::tools::types::ToolProgress {
+    buffer.report(rustx_transcript::tools::types::ToolProgress {
         message: Some(format!("progress {index}")),
         completed: None,
         total: None,
@@ -260,7 +265,7 @@ fn foreground_progress_buffer_flood_never_exceeds_the_bound() {
 #[test]
 fn foreground_progress_buffer_applies_canonical_normalization_before_retention() {
     let buffer = foreground_buffer();
-    buffer.report(crate::tools::types::ToolProgress {
+    buffer.report(rustx_transcript::tools::types::ToolProgress {
         message: Some("x".repeat(MAX_PROGRESS_MESSAGE_BYTES + 10)),
         completed: Some(f64::NAN),
         total: Some(f64::INFINITY),
@@ -303,20 +308,24 @@ impl ToolExecutor for ParkedProgressTool {
         &'a self,
         _invocation: ToolInvocation,
         context: crate::tools::executor::ToolExecutionContext<'a>,
-    ) -> crate::tools::executor::ToolExecutionHandle<'a> {
+    ) -> rustx_host::tools::ToolExecutionHandle<'a> {
         let cancellation = context.cancellation.clone();
-        crate::tools::executor::ToolExecutionHandle::settled_by_operation(
+        rustx_host::tools::ToolExecutionHandle::settled_by_operation(
             Box::pin(async move {
-                context.progress.report(crate::tools::types::ToolProgress {
-                    message: Some("first".to_owned()),
-                    completed: Some(1.0),
-                    total: Some(2.0),
-                });
-                context.progress.report(crate::tools::types::ToolProgress {
-                    message: Some("second".to_owned()),
-                    completed: Some(2.0),
-                    total: Some(2.0),
-                });
+                context
+                    .progress
+                    .report(rustx_transcript::tools::types::ToolProgress {
+                        message: Some("first".to_owned()),
+                        completed: Some(1.0),
+                        total: Some(2.0),
+                    });
+                context
+                    .progress
+                    .report(rustx_transcript::tools::types::ToolProgress {
+                        message: Some("second".to_owned()),
+                        completed: Some(2.0),
+                        total: Some(2.0),
+                    });
                 self.reported.send_replace(true);
                 self.release.notified().await;
                 ToolExecutionResult {
@@ -336,8 +345,8 @@ impl ToolExecutor for ParkedProgressTool {
         )
     }
 
-    fn progress_capability(&self) -> crate::tools::deadline::ToolProgressCapability {
-        crate::tools::deadline::ToolProgressCapability::None
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::None
     }
 }
 
@@ -385,7 +394,7 @@ async fn live_tool_progress_reaches_the_observer_before_settlement() {
         ],
     ]));
     let store = Arc::new(
-        crate::durable::SqliteConversationStore::in_memory(ConversationId::new(
+        rustx_session::Session::in_memory(ConversationId::new(
             "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
         ))
         .expect("in-memory store"),
@@ -516,7 +525,7 @@ async fn live_tool_progress_reaches_the_observer_before_settlement() {
     let canonical_result = committed
         .iter()
         .find_map(|message| match message {
-            crate::message::types::MessageBlock::Tool(tool) => Some(&tool.result),
+            rustx_transcript::message::types::MessageBlock::Tool(tool) => Some(&tool.result),
             _ => None,
         })
         .expect("observed canonical tool result");
@@ -536,9 +545,9 @@ async fn live_tool_progress_reaches_the_observer_before_settlement() {
 async fn plan_write_refuses_when_authorized_plan_target_is_replaced_before_execute() {
     use crate::agent::execution::test_sync::ToolStartPause;
     use crate::agent::lifecycle::ConfiguredApprovalPolicy;
-    use crate::message::types::MessageBlock;
-    use crate::runtime::ApprovalMode;
-    use crate::tools::types::ToolInvocationPolicy;
+    use rustx_declarations::runtime::permission::mode::ExecutionPermissionMode as ApprovalMode;
+    use rustx_transcript::message::types::MessageBlock;
+    use rustx_transcript::tools::types::ToolInvocationPolicy;
 
     let call = ToolCall {
         id: ToolCallId::new("call-plan"),
@@ -565,7 +574,7 @@ async fn plan_write_refuses_when_authorized_plan_target_is_replaced_before_execu
         ],
     ]));
     let store = Arc::new(
-        crate::durable::SqliteConversationStore::in_memory(ConversationId::new(
+        rustx_session::Session::in_memory(ConversationId::new(
             "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
         ))
         .expect("in-memory store"),
@@ -590,7 +599,7 @@ async fn plan_write_refuses_when_authorized_plan_target_is_replaced_before_execu
         },
         crate::tools::NativeToolPolicies {
             write: ToolInvocationPolicy::new(
-                crate::tools::types::ToolExecutionPolicy::ForegroundOnly,
+                rustx_transcript::tools::types::ToolExecutionPolicy::ForegroundOnly,
             ),
             ..crate::tools::NativeToolPolicies::default()
         },
@@ -730,7 +739,6 @@ fn slow_sibling_batch(calls: &[ToolCall; 2]) -> (ToolRegistry, tokio::task::Join
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn hook_veto_and_observer_share_the_native_sibling_result_batch() {
-    use crate::durable::{CanonicalStore, JournalStore};
     let calls = ["first", "second"].map(|name| ToolCall {
         id: ToolCallId::new(format!("call-{name}")),
         tool_id: ToolId::new(format!("fixture:{name}")),
@@ -743,10 +751,8 @@ async fn hook_veto_and_observer_share_the_native_sibling_result_batch() {
         workflow_output_turn(&[], Some("done")),
     ]));
     let request = request(&adapter);
-    let store = Arc::new(
-        crate::durable::SqliteConversationStore::in_memory(request.conversation_id.clone())
-            .unwrap(),
-    );
+    let store =
+        Arc::new(rustx_session::Session::in_memory(request.conversation_id.clone()).unwrap());
     let fixture = tool_runtime_with_store_and_execution(
         request.conversation_id.as_str(),
         Some(store.clone()),
@@ -785,7 +791,7 @@ async fn hook_veto_and_observer_share_the_native_sibling_result_batch() {
     let results = rows
         .iter()
         .filter_map(|m| {
-            if let crate::message::types::MessageBlock::Tool(t) = m {
+            if let rustx_transcript::message::types::MessageBlock::Tool(t) = m {
                 Some(t)
             } else {
                 None
@@ -811,7 +817,7 @@ async fn hook_veto_and_observer_share_the_native_sibling_result_batch() {
             matches!(
                 &e.event,
                 RuntimeEvent::HookRunSettled {
-                    disposition: rustx_types::hooks::HookDisposition::Denied,
+                    disposition: rustx_transcript::hooks::HookDisposition::Denied,
                     ..
                 }
             )
@@ -829,10 +835,9 @@ async fn hook_veto_and_observer_share_the_native_sibling_result_batch() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines)]
 async fn pre_tool_cancel_keeps_canonical_before_start_status() {
-    use crate::durable::{CanonicalStore, JournalStore};
-    use crate::message::types::MessageBlock;
-    use rustx_types::hooks::HookDisposition;
-    use rustx_types::tools::types::ToolCancellationPhase;
+    use rustx_transcript::hooks::HookDisposition;
+    use rustx_transcript::message::types::MessageBlock;
+    use rustx_transcript::tools::types::ToolCancellationPhase;
 
     let call = ToolCall {
         id: ToolCallId::new("call-cancel-gate"),
@@ -846,10 +851,8 @@ async fn pre_tool_cancel_keeps_canonical_before_start_status() {
         None,
     )]));
     let request = request(&adapter);
-    let store = Arc::new(
-        crate::durable::SqliteConversationStore::in_memory(request.conversation_id.clone())
-            .unwrap(),
-    );
+    let store =
+        Arc::new(rustx_session::Session::in_memory(request.conversation_id.clone()).unwrap());
     let fixture = tool_runtime_with_store_and_execution(
         request.conversation_id.as_str(),
         Some(store.clone()),
@@ -943,7 +946,7 @@ async fn pre_tool_cancel_keeps_canonical_before_start_status() {
     assert!(!tools.workspace().root().join("next-gate-started").exists());
     assert_eq!(
         outcome,
-        Some(rustx_types::hooks::HookOutcome::HandlerFailed {
+        Some(rustx_transcript::hooks::HookOutcome::HandlerFailed {
             detail: "hook cancelled".into()
         })
     );
@@ -958,4 +961,213 @@ async fn pre_tool_cancel_keeps_canonical_before_start_status() {
             Some(HookDisposition::DisplacedByCancellation),
         )
     );
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ReadChange {
+    Unchanged,
+    Denied,
+    NeverReplay,
+    Removed,
+    Redirected,
+}
+
+fn read_registry(change: ReadChange, executor: Arc<dyn ToolExecutor>) -> ToolRegistry {
+    use crate::tools::executor::ToolRegistration;
+    use rustx_declarations::runtime::permission::resource::{
+        ResourcePermissionSet, ResourcePermissionValue,
+    };
+
+    let mut registry = ToolRegistry::new();
+    if change == ReadChange::Removed {
+        return registry;
+    }
+    let mut definition = InstantTool::definition("tool-read", "read");
+    if change != ReadChange::NeverReplay {
+        definition.replay_policy = ToolReplayPolicy::Idempotent;
+    }
+    let mut registration = ToolRegistration::plain(definition, executor);
+    match change {
+        ReadChange::Denied => {
+            registration = registration.with_resource_permissions(ResourcePermissionSet {
+                full_access: ResourcePermissionValue::Deny,
+                ..Default::default()
+            });
+        }
+        ReadChange::Redirected => {
+            registration.normalizer = |_| Ok(serde_json::json!({"path":"other.txt"}));
+        }
+        _ => {}
+    }
+    registry.register_registration(registration).unwrap();
+    registry
+}
+
+async fn read_execution<'a>(
+    adapter: &Arc<ScriptedAdapter>,
+    tools: &'a crate::tools::runtime::ConversationToolRuntime,
+    cancel: &'a AgentCancellation,
+    registry: ToolRegistry,
+) -> AgentExecution<'a> {
+    AgentExecution::new(
+        request(adapter),
+        capability_lease(registry, tools).await.into_lease(),
+        cancel,
+        crate::scripted_suites::support::default_execution_policy(),
+        runtime(adapter),
+        tools,
+        crate::agent::AttemptLifecycle::full_access(),
+    )
+    .unwrap()
+}
+
+async fn interrupt_read(database: &std::path::Path) -> ! {
+    use nix::sys::signal::{Signal, raise};
+    let call = ToolCall {
+        id: ToolCallId::new("call-read"),
+        tool_id: ToolId::new("tool-read"),
+        name: "read".into(),
+        arguments: serde_json::json!({"path":"note.txt"}),
+        arguments_error: None,
+    };
+    let adapter = Arc::new(ScriptedAdapter::new(vec![tool_call_script(&call)]));
+    let owner = request(&adapter);
+    let store = rustx_session::Session::open(owner.conversation_id.clone(), database).unwrap();
+    let tools = tool_runtime_with_store(owner.conversation_id.as_str(), Some(Arc::new(store)));
+    let cancel = AgentCancellation::new(CancellationReason::UserRequested);
+    let (reported, mut started) = watch::channel(false);
+    let executor = Arc::new(ParkedProgressTool {
+        reported,
+        release: Arc::new(tokio::sync::Notify::new()),
+    });
+    let initial = if std::env::var_os("RUSTX_TEST_NO_READ_INTENT").is_some() {
+        ReadChange::NeverReplay
+    } else {
+        ReadChange::Unchanged
+    };
+    let first = read_registry(initial, executor);
+    let run = read_execution(&adapter, &tools, &cancel, first).await.run();
+    tokio::pin!(run);
+    tokio::select! {
+        changed = started.changed() => changed.unwrap(),
+        _ = &mut run => panic!("read settled before interruption"),
+    }
+    raise(Signal::SIGKILL).unwrap();
+    unreachable!();
+}
+
+async fn verify_resumed_read(database: &std::path::Path, change: ReadChange, replay: bool) {
+    use rustx_transcript::message::types::MessageBlock;
+    use rustx_transcript::runtime::types::SystemClock;
+
+    let adapter = Arc::new(ScriptedAdapter::new(vec![workflow_output_turn(
+        &[],
+        Some("continued"),
+    )]));
+    let owner = request(&adapter);
+    let store =
+        Arc::new(rustx_session::Session::open(owner.conversation_id.clone(), database).unwrap());
+    let cancel = AgentCancellation::new(CancellationReason::UserRequested);
+    let (reported, started) = watch::channel(false);
+    let release = Arc::new(tokio::sync::Notify::new());
+    let executor = Arc::new(ParkedProgressTool {
+        reported,
+        release: release.clone(),
+    });
+    let tools = tool_runtime_with_store(owner.conversation_id.as_str(), Some(store.clone()));
+    rustx_session::recovery::attach(&store, &SystemClock, &[], true).unwrap();
+    let selection = store.dispatch_state(None).unwrap();
+    let ready = selection
+        .task
+        .unwrap()
+        .claim(
+            &store,
+            &owner.agent_id,
+            &SystemClock,
+            selection.next_attempt,
+        )
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        ready.action,
+        rustx_session::claim::Action::Tools(_)
+    ));
+    let current = read_registry(change, executor.clone());
+    let resumed = AgentExecution::from_task(
+        ready,
+        request(&adapter),
+        capability_lease(current, &tools).await.into_lease(),
+        &cancel,
+        crate::scripted_suites::support::default_execution_policy(),
+        runtime(&adapter),
+        &tools,
+        crate::agent::AttemptLifecycle::full_access(),
+    )
+    .unwrap();
+    release.notify_one();
+    let result = resumed.run().await;
+    assert_eq!(started.has_changed().unwrap(), replay, "{change:?}");
+    assert!(
+        matches!(result.outcome, AttemptOutcome::Completed { .. }),
+        "{change:?}: {:?}",
+        result.outcome
+    );
+    let statuses: Vec<_> = store
+        .load_canonical()
+        .unwrap()
+        .iter()
+        .filter_map(|message| match message {
+            MessageBlock::Tool(tool) => Some(tool.result.status.clone()),
+            _ => None,
+        })
+        .collect();
+    if replay {
+        assert_eq!(statuses, [ToolExecutionStatus::Success]);
+    } else {
+        assert!(
+            matches!(
+                statuses.as_slice(),
+                [ToolExecutionStatus::OutcomeUnknown { .. }]
+            ),
+            "{change:?}: {statuses:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn authorized_read_rechecks_the_current_grant_contract_and_final_arguments() {
+    use nix::sys::signal::Signal;
+    use std::os::unix::process::ExitStatusExt;
+
+    const DATABASE: &str = "RUSTX_TEST_INTERRUPTED_READ_DB";
+    if let Some(database) = std::env::var_os(DATABASE) {
+        interrupt_read(std::path::Path::new(&database)).await;
+    }
+    for (stored_safe, change) in [
+        (true, ReadChange::Unchanged),
+        (true, ReadChange::Denied),
+        (true, ReadChange::NeverReplay),
+        (true, ReadChange::Removed),
+        (true, ReadChange::Redirected),
+        (false, ReadChange::Unchanged),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("session.sqlite");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .arg("--exact")
+            .arg(std::thread::current().name().unwrap())
+            .env(DATABASE, &database);
+        if stored_safe {
+            child.env_remove("RUSTX_TEST_NO_READ_INTENT");
+        } else {
+            child.env("RUSTX_TEST_NO_READ_INTENT", "1");
+        }
+        assert_eq!(
+            child.status().unwrap().signal(),
+            Some(Signal::SIGKILL as i32)
+        );
+        let replay = stored_safe && change == ReadChange::Unchanged;
+        verify_resumed_read(&database, change, replay).await;
+    }
 }

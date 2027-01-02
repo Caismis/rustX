@@ -17,7 +17,7 @@ it.each(['docx', 'pptx'] as const)('%s active or external package content fails 
     const bytes = zip([...original].map(([name, data]) => ({ name, data: data.toString() })).concat(extra));
     let reads = 0;
     await expect(documents.deriveDocument({ extension, source: { kind: 'artifact', artifact_id: 'immutable-id' },
-      target: { session_id: 's', conversation_id: 'c', runtime_incarnation: '1', attachment_id: 'a' },
+      target: { node_id: 'node_00000000-0000-7000-8000-000000000001', session_id: 's', conversation_id: 'c', runtime_incarnation: '1', attachment_id: 'a' },
     }, async () => { reads++; return { data: Uint8Array.from(bytes) }; }, new AbortController().signal)).rejects.toThrow('archive_rejected');
     expect(reads).toBe(1); expect(converter).not.toHaveBeenCalled();
   }

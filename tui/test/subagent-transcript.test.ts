@@ -4,14 +4,14 @@ import { test } from 'node:test';
 import { SubagentTranscript } from '../src/app-server/subagent-transcript.ts';
 import { emptyPresentationState } from '../src/presentation/projection.ts';
 import { attemptView, checkpoint, foreground, snapshot, subagent, userMessage } from './support/fixtures.ts';
-import type { AgentObservation, AgentObservationCursor, RuntimeClientTranscriptPage } from '../../protocol/app-server/v108.ts';
+import type { AgentObservation, AgentObservationCursor, ViewTranscriptPage } from '../../protocol/app-server/v109.ts';
 import { harness, nextRequest } from './support/app-server-harness.ts';
-const page = (id: string, next?: string): RuntimeClientTranscriptPage => ({ entries: [{ cursor: id, item: { type: 'message', message: userMessage(id, id) } }], next_cursor: next });
+const page = (id: string, next?: string): ViewTranscriptPage => ({ entries: [{ cursor: id, item: { type: 'message', message: userMessage(id, id) } }], next_cursor: next });
 function controlled(id = 'A') {
   const agent = subagent('reader', 'definition', 'active', { agent_id: id });
   const state = { ...emptyPresentationState(null), agents: [agent] };
   const reads: { after?: AgentObservationCursor; signal: AbortSignal; resolve(value: AgentObservation): void; reject(error: Error): void }[] = [];
-  const pages: { before?: string; resolve(value: RuntimeClientTranscriptPage): void }[] = [];
+  const pages: { before?: string; resolve(value: ViewTranscriptPage): void }[] = [];
   const waiting = new Map<number, () => void>();
   const reader = new SubagentTranscript({ state,checkpoint:undefined,onState:()=>()=>{},agentStatus:async()=>agent,
     observeAgent: (_id, after, signal) => new Promise((resolve, reject) => { reads.push({ after, signal, resolve, reject }); waiting.get(reads.length - 1)?.(); }),
@@ -19,7 +19,7 @@ function controlled(id = 'A') {
     agentTraceRecords:async()=>[],agentTraceInspection:async()=>{throw new Error('No Child Trace selection');},agentInspectionPage:async()=>{throw new Error('No Child Trace message page');},readAgentTraceField:async()=>{throw new Error('No Child Trace field');},readAttemptIdentity:async()=>{throw new Error('No Child owner identity');},readChildJournalField:async()=>{throw new Error('No Child result');},readContent: async () => { throw new Error('Unexpected content read'); },
   }, id);
   const waitRead = async (index: number) => { if (!reads[index]) await new Promise<void>(resolve => waiting.set(index, resolve)); };
-  const observed = (history: RuntimeClientTranscriptPage, source: 'live' | 'durable_only' = 'live', cursor = '0'): Extract<AgentObservation,{type:'checkpoint'}> => ({ type: 'checkpoint', agent_id: id, conversation_id: agent.child_conversation_id, activation_id: agent.activation_id, source,
+  const observed = (history: ViewTranscriptPage, source: 'live' | 'durable_only' = 'live', cursor = '0'): Extract<AgentObservation,{type:'checkpoint'}> => ({ type: 'checkpoint', agent_id: id, conversation_id: agent.child_conversation_id, activation_id: agent.activation_id, source,
     cursor: source === 'live' ? { agent_id: id, conversation_id: agent.child_conversation_id, activation_id: agent.activation_id, cursor } : null,
     checkpoint: { ...checkpoint({ ...snapshot(), conversation_id: agent.child_conversation_id, transcript: history }, cursor), read_cut: { ...checkpoint({ ...snapshot(), conversation_id: agent.child_conversation_id, transcript: history }, cursor).read_cut, activation_id: agent.activation_id } },
   });

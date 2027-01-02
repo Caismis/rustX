@@ -1,24 +1,20 @@
-use crate::durable::observation::EnvelopeNativeObservation;
-use crate::durable::sqlite::test_support::statistics_inherited_seed;
-use crate::durable::sqlite::test_support::*;
-use crate::durable::sqlite::*;
-use crate::durable::{
-    CanonicalStore, JournalStore, ObservationStore, ProjectionStore, RequestStore,
-};
-use crate::durable::{ConversationStore, ConversationStoreError, LineageSeed};
+use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+use rustx_session::observation::EnvelopeNativeObservation;
+use rustx_session::sqlite::test_support::statistics_inherited_seed;
+use rustx_session::sqlite::test_support::*;
+use rustx_session::sqlite::*;
+
 use chrono::Utc;
 use rusqlite::params;
-use rustx_durable::store::observation::RequestFieldSource;
-use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
-use rustx_types::message::types::MessageBlock;
-use rustx_types::model::finish::ModelFinishReason;
-use rustx_types::runtime::identity::{AttemptId, ConversationId, MessageId, ToolId};
-use rustx_types::tools::types::{ToolCall, ToolExecutionResult};
+use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
+use rustx_identity::{AttemptId, ConversationId, MessageId, ToolId};
+use rustx_session::observation::RequestFieldSource;
+use rustx_session::{LineageSeed, StoreError};
+use rustx_transcript::message::types::MessageBlock;
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::tools::types::{ToolCall, ToolExecutionResult};
 
-pub(crate) fn original_event_result_ranges(
-    store: &SqliteConversationStore,
-    sequence: u64,
-) -> Vec<u8> {
+pub(crate) fn original_event_result_ranges(store: &Session, sequence: u64) -> Vec<u8> {
     let mut bytes = Vec::new();
     let mut offset = 0;
     loop {
@@ -43,9 +39,10 @@ pub(crate) fn original_event_result_ranges(
 #[test]
 fn t08_t12_t19_successful_tool_j_before_c_keeps_original_content_and_available_source() {
     let (store, attempt, proposal, call) = original_tool_before_result();
+    store.observe_commits();
     let result = original_success_tool_result();
     let terminal = store
-        .append_event(envelope(
+        .append_fixture_event(envelope(
             store.conversation_id(),
             "original-success",
             Some(attempt.clone()),
@@ -89,8 +86,8 @@ fn t08_t12_t19_successful_tool_j_before_c_keeps_original_content_and_available_s
         .find(|field| field.path.last().is_some_and(|name| name == "result"))
         .unwrap();
     assert!(field.content.is_empty() && field.collections.is_empty());
-    let schema = rustx_types::observation::structural_json::root::<ToolExecutionResult>();
-    let expected = serde_json::to_vec(&rustx_types::observation::structural_json::Encoded {
+    let schema = rustx_observation::structural_json::root::<ToolExecutionResult>();
+    let expected = serde_json::to_vec(&rustx_observation::structural_json::Encoded {
         value: &result,
         schema: &schema,
         root: &schema,
@@ -116,6 +113,7 @@ fn t08_t12_t19_successful_tool_j_before_c_keeps_original_content_and_available_s
 #[test]
 fn t08_t12_t19_request_metadata_requires_the_original_message_producer_path() {
     let store = store();
+    store.observe_commits();
     store
         .initialize(&[user_message(
             "metadata-original-input",
@@ -130,7 +128,7 @@ fn t08_t12_t19_request_metadata_requires_the_original_message_producer_path() {
         vec![],
     );
     let opaque = serde_json::json!({"content":[{"not":"a ContentBinding"}],"collections":[{"not":"a frontier"}],"integer":7,"deferred":true});
-    snapshot.tool_definitions = vec![rustx_types::tools::types::ModelToolDefinition {
+    snapshot.tool_definitions = vec![rustx_transcript::tools::types::ModelToolDefinition {
         id: ToolId::new("metadata-tool"),
         name: "Original".into(),
         description: "Original schema".into(),
@@ -141,6 +139,7 @@ fn t08_t12_t19_request_metadata_requires_the_original_message_producer_path() {
     std::sync::Arc::make_mut(&mut deferred.input_schema)["integer"] = serde_json::json!(u64::MAX);
     snapshot.tool_definitions.push(deferred);
     freeze_test_input(&store, &mut snapshot, &[]);
+    store.open_request_turn(&snapshot).unwrap();
     let started = store
         .commit_model_turn_start(&[], &snapshot, Utc::now())
         .unwrap()
@@ -219,7 +218,7 @@ fn t08_t12_t19_request_metadata_requires_the_original_message_producer_path() {
 }
 
 pub(crate) fn assert_deferred_original_schema(
-    store: &SqliteConversationStore,
+    store: &Session,
     sequence: u64,
     original: &serde_json::Value,
 ) {
@@ -294,16 +293,16 @@ fn t10_t14_t19_member_reads_reject_damaged_inherited_sources() {
     );
     assert_eq!(store.observation_statistics(0).unwrap().model_requests, 9);
     store.lock().unwrap().execute(
-        "UPDATE document_revisions SET content=json_set(content,'$.digest','damaged') WHERE kind='turn_provenance'",
+        "UPDATE documents SET content=json_set(content,'$.digest','damaged') WHERE kind='turn_provenance'",
         [],
     ).unwrap();
     let error = store
         .observation_member_counts(&MessageId::new("inherited-stats-answer"), 0)
         .unwrap_err();
-    assert!(matches!(error, ConversationStoreError::Storage(_)));
+    assert!(matches!(error, StoreError::Storage(_)));
     assert!(matches!(
-        crate::runtime_client::RuntimeClientError::observation_store_error(error),
-        crate::runtime_client::RuntimeClientError::ObservationUnavailable { .. }
+        crate::session_view::ViewError::observation_store_error(error),
+        crate::session_view::ViewError::ObservationUnavailable { .. }
     ));
 }
 
@@ -313,7 +312,7 @@ fn t08_t14_t19_giant_final_member_identity_is_deferred_until_original_terminal()
     store.initialize(&[]).unwrap();
     let attempt = AttemptId::new("member-giant-final");
     store
-        .append_event(envelope(
+        .append_fixture_event(envelope(
             store.conversation_id(),
             "member-start",
             Some(attempt.clone()),
@@ -351,7 +350,7 @@ fn t08_t14_t19_giant_final_member_identity_is_deferred_until_original_terminal()
     assert!(before.final_message_id_deferred);
     assert!(matches!(
         before.final_message_locator,
-        Some(rustx_types::observation::content::CanonicalContentLocator::ByLedgerPosition { .. })
+        Some(rustx_observation::content::CanonicalContentLocator::ByLedgerPosition { .. })
     ));
     assert!(serde_json::to_vec(&before).unwrap().len() <= 16_384);
     assert_eq!(
@@ -359,7 +358,7 @@ fn t08_t14_t19_giant_final_member_identity_is_deferred_until_original_terminal()
         original
     );
     let terminal = store
-        .append_event(envelope(
+        .append_fixture_event(envelope(
             store.conversation_id(),
             "member-terminal",
             Some(attempt.clone()),
@@ -399,14 +398,14 @@ fn t08_t14_t19_giant_final_member_identity_is_deferred_until_original_terminal()
     ).unwrap();
     assert!(matches!(
         store.observation_member_counts(&id, terminal.sequence),
-        Err(ConversationStoreError::Storage(_))
+        Err(StoreError::Storage(_))
     ));
     assert_eq!(store.load_messages(&[id]).unwrap().len(), 1);
 }
 
 pub(crate) fn member_original_identity(
-    store: &SqliteConversationStore,
-    reference: &rustx_types::observation::content::ContentRef,
+    store: &Session,
+    reference: &rustx_observation::content::ContentRef,
 ) -> String {
     use base64::Engine;
     let mut bytes = Vec::new();
@@ -438,7 +437,7 @@ fn t08_t12_t14_t19_giant_completed_member_identity_survives_native_lineage_copy(
     assert!(
         matches!(
             source.load_head(),
-            Err(ConversationStoreError::ResourceBoundExceeded(_))
+            Err(StoreError::ResourceBoundExceeded(_))
         ),
         "Source-only history does not bypass the bounded native model working set"
     );
@@ -448,8 +447,7 @@ fn t08_t12_t14_t19_giant_completed_member_identity_survives_native_lineage_copy(
         .unwrap();
     assert_eq!(cut.canonical.as_slice(), seed.canonical());
     assert_eq!(cut.completed_responses, seed.completed_responses());
-    let copied = LineageSeed::replayed(cut.canonical, cut.surface_history)
-        .unwrap()
+    let copied = LineageSeed::history(cut.canonical)
         .with_projections(cut.projections)
         .unwrap()
         .with_raw_tool_arguments(cut.raw_tool_arguments)
@@ -458,7 +456,7 @@ fn t08_t12_t14_t19_giant_completed_member_identity_survives_native_lineage_copy(
         .unwrap()
         .with_completed_responses(cut.completed_responses)
         .unwrap();
-    let destination = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+    let destination = Session::in_memory(ConversationId::generate()).unwrap();
     assert_ne!(source.conversation_id(), destination.conversation_id());
     destination.initialize_lineage(&copied).unwrap();
     assert_eq!(
@@ -513,8 +511,8 @@ fn t10_t14_t19_statistics_count_overflow_keeps_original_bootstrap_and_reports_un
     assert_eq!(store.load_inherited_turns().unwrap(), seed.turns());
     let error = store.observation_statistics(0).unwrap_err();
     assert!(matches!(
-        crate::runtime_client::RuntimeClientError::observation_store_error(error),
-        crate::runtime_client::RuntimeClientError::ObservationUnavailable { .. }
+        crate::session_view::ViewError::observation_store_error(error),
+        crate::session_view::ViewError::ObservationUnavailable { .. }
     ));
     assert!(
         store
@@ -562,7 +560,7 @@ fn t08_t14_t19_deferred_member_descriptor_preserves_original_fields_and_frozen_p
     store.initialize(&[]).unwrap();
     let attempt = AttemptId::new("deferred-member-owner");
     store
-        .append_event(envelope(
+        .append_fixture_event(envelope(
             store.conversation_id(),
             "member-owner-start",
             Some(attempt.clone()),
@@ -607,7 +605,7 @@ fn t08_t14_t19_deferred_member_descriptor_preserves_original_fields_and_frozen_p
     assert!(value.get("content").is_some());
     assert!(value.get("collections").is_some());
     store
-        .append_event(envelope(
+        .append_fixture_event(envelope(
             store.conversation_id(),
             "deferred-member-terminal",
             Some(attempt.clone()),
@@ -639,7 +637,7 @@ fn t08_t14_t19_deferred_member_descriptor_preserves_original_fields_and_frozen_p
     let reference =
         serde_json::from_value(value["turn_process"]["final_message_id_source"].clone()).unwrap();
     assert_eq!(member_original_identity(&store, &reference), original);
-    assert!(rustx_types::observation::bounded::bounded_bytes(row, 16_384).is_some());
+    assert!(rustx_observation::bounded::bounded_bytes(row, 16_384).is_some());
 }
 
 #[test]
@@ -700,7 +698,7 @@ fn t08_t12_t14_t19_inherited_deferred_members_use_paired_native_ledger_ownership
         .unwrap();
     assert!(matches!(
         store.observation_transcript_process(&cut, deferred.offset),
-        Err(ConversationStoreError::Storage(_))
+        Err(StoreError::Storage(_))
     ));
     assert!(store.load_inherited_turns().is_err());
     assert!(store.initialize_lineage(&seed).is_err());
@@ -708,14 +706,14 @@ fn t08_t12_t14_t19_inherited_deferred_members_use_paired_native_ledger_ownership
 
 #[test]
 fn t10_t14_t19_terminal_witness_enrichment_failure_preserves_original_failed_cancelled_j_and_t() {
-    use rustx_types::events::types::AttemptFailure;
-    use rustx_types::runtime::types::{CancellationReason, RuntimeError};
+    use rustx_events::types::AttemptFailure;
+    use rustx_transcript::runtime::types::{CancellationReason, RuntimeError};
     for failed in [false, true] {
         let store = store();
         store.initialize(&[]).unwrap();
         let attempt = AttemptId::new("original-terminal-owner");
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 store.conversation_id(),
                 "terminal-owner-start",
                 Some(attempt.clone()),
@@ -724,7 +722,6 @@ fn t10_t14_t19_terminal_witness_enrichment_failure_preserves_original_failed_can
                 },
             ))
             .unwrap();
-        store.lock().unwrap().execute_batch("CREATE TRIGGER terminal_witness_enrichment_fault BEFORE UPDATE OF observation_witness ON entries WHEN OLD.observation_witness IS NOT NULL AND NEW.transcript_kind='attempt_terminal' BEGIN SELECT RAISE(FAIL,'derived transcript witness failure'); END;").unwrap();
         let outcome = if failed {
             RuntimeEvent::AttemptFailed {
                 attempt_id: attempt.clone(),
@@ -741,7 +738,7 @@ fn t10_t14_t19_terminal_witness_enrichment_failure_preserves_original_failed_can
             }
         };
         let terminal = store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 store.conversation_id(),
                 "terminal-owner-end",
                 Some(attempt.clone()),
@@ -755,21 +752,35 @@ fn t10_t14_t19_terminal_witness_enrichment_failure_preserves_original_failed_can
             .event_transcript_cursor(&terminal.event_id)
             .unwrap()
             .unwrap();
-        let (native_t, unavailable): (u64, bool) = store.lock().unwrap().query_row(
-            "SELECT CASE WHEN transcript_kind='attempt_terminal' THEN position END,observation_unavailable FROM entries WHERE wire_sequence=?1", [terminal.sequence], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
-        assert_eq!(native_t, cursor.get());
-        assert!(unavailable);
+        let cut = store.observation_read_cut().unwrap();
+        let headers = store.transcript_header_page(&cut, None, 32).unwrap();
+        let header: Vec<u8> = store.lock().unwrap().query_row(
+            "SELECT header_json FROM entries WHERE wire_sequence=?1 AND transcript_kind='attempt_terminal'",
+            [terminal.sequence], |row| row.get(0)).unwrap();
+        let set_header = |data: &[u8]| {
+            assert_eq!(
+                store
+                    .lock()
+                    .unwrap()
+                    .execute(
+                        "UPDATE entries SET header_json=?1 WHERE wire_sequence=?2",
+                        params![data, terminal.sequence]
+                    )
+                    .unwrap(),
+                1
+            );
+        };
+        set_header(b"{");
+        assert!(store.transcript_header_page(&cut, None, 32).is_err());
         let witness = store
             .observation_event_witness(terminal.sequence, terminal.sequence)
             .unwrap()
             .unwrap();
-        assert!(witness.source_unavailable);
-        assert!(
-            witness.transcript_cursor.is_none(),
-            "failed auxiliary enrichment cannot claim native T ownership"
+        assert_eq!(witness.transcript_cursor, Some(cursor));
+        assert_eq!(
+            store.event_transcript_cursor(&terminal.event_id).unwrap(),
+            Some(cursor)
         );
-        let batch = terminal.observation.native_batch().unwrap();
-        assert!(batch.source_unavailable);
         let summary = store
             .observation_attempt_summary(&attempt, terminal.sequence)
             .unwrap();
@@ -788,11 +799,11 @@ fn t10_t14_t19_terminal_witness_enrichment_failure_preserves_original_failed_can
             store.load_transcript_page(None, 32).unwrap().entries.len(),
             1
         );
-        store
-            .lock()
-            .unwrap()
-            .execute_batch("DROP TRIGGER terminal_witness_enrichment_fault")
-            .unwrap();
+        set_header(&header);
+        assert_eq!(
+            store.transcript_header_page(&cut, None, 32).unwrap(),
+            headers
+        );
         let next = store
             .append_canonical(&user_message("after-fault", "original next commit"))
             .unwrap();
@@ -801,10 +812,9 @@ fn t10_t14_t19_terminal_witness_enrichment_failure_preserves_original_failed_can
 }
 
 pub(crate) fn assert_faulted_terminal_originals(
-    store: &SqliteConversationStore,
+    store: &Session,
     terminal: &RuntimeEventEnvelope,
     outcome: &RuntimeEvent,
-    missing_witness: bool,
 ) {
     let original = store.read_events(Some(terminal.sequence - 1), 1).unwrap();
     assert_eq!(&original.events[0].event, outcome);
@@ -813,28 +823,56 @@ pub(crate) fn assert_faulted_terminal_originals(
         .event_transcript_cursor(&terminal.event_id)
         .unwrap()
         .unwrap();
-    let (unavailable, terminal_sequence): (bool,u64) = store.lock().unwrap().query_row(
-        "SELECT observation_unavailable,wire_sequence FROM entries WHERE wire_sequence=?1 AND terminal_key=?2",
-        params![terminal.sequence,format!("attempt:{}",terminal.attempt_id.as_ref().unwrap())], |row| Ok((row.get(0)?,row.get(1)?)),
-    ).unwrap();
-    assert!(unavailable);
-    assert_eq!(terminal_sequence, terminal.sequence);
-    let witness = store
-        .observation_event_witness(terminal.sequence, terminal.sequence)
+    let terminal_sequence: u64 = store
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT wire_sequence FROM entries WHERE wire_sequence=?1 AND terminal_key=?2",
+            params![
+                terminal.sequence,
+                format!("attempt:{}", terminal.attempt_id.as_ref().unwrap())
+            ],
+            |row| row.get(0),
+        )
         .unwrap();
-    if missing_witness {
-        assert!(witness.is_none());
-        assert!(terminal.observation.is_none());
-    } else {
-        assert!(witness.unwrap().source_unavailable);
-        assert!(
-            terminal
-                .observation
-                .native_batch()
-                .unwrap()
-                .source_unavailable
-        );
-    }
+    assert_eq!(terminal_sequence, terminal.sequence);
+    store
+        .lock()
+        .unwrap()
+        .authorizer(Some(|context: AuthContext<'_>| match context.action {
+            AuthAction::Read {
+                table_name: "entries",
+                column_name: "inline_event",
+                ..
+            } => Authorization::Ignore,
+            _ => Authorization::Allow,
+        }))
+        .unwrap();
+    assert!(
+        store
+            .observation_event_witness(terminal.sequence, terminal.sequence)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        &store
+            .read_events(Some(terminal.sequence - 1), 1)
+            .unwrap()
+            .events[0]
+            .event,
+        outcome
+    );
+    store
+        .lock()
+        .unwrap()
+        .authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+        .unwrap();
+    let restored = store
+        .observation_event_witness(terminal.sequence, terminal.sequence)
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored.transcript_cursor, Some(cursor));
+    assert!(!restored.source_unavailable);
     let cut = store.observation_read_cut().unwrap();
     assert_eq!(cut.read.journal, terminal.sequence);
     assert_eq!(cut.read.transcript, cursor.get());
@@ -843,26 +881,21 @@ pub(crate) fn assert_faulted_terminal_originals(
         1
     );
     assert!(matches!(
-        store.append_event(envelope(
+        store.append_fixture_event(envelope(
             store.conversation_id(),
             "derived-second-terminal",
             terminal.attempt_id.clone(),
             outcome.clone(),
         )),
-        Err(ConversationStoreError::TerminalViolation(_))
+        Err(StoreError::TerminalViolation(_))
     ));
     assert_eq!(store.observation_read_cut().unwrap(), cut);
 }
 
-pub(crate) fn assert_unfaulted_event_fallback(store: &SqliteConversationStore, after: u64) {
-    store
-        .lock()
-        .unwrap()
-        .execute_batch("DROP TRIGGER bounded_event_derived_fault")
-        .unwrap();
+pub(crate) fn assert_unfaulted_event_fallback(store: &Session, after: u64) {
     let attempt = AttemptId::new("derived-next-owner");
     let next = store
-        .append_event(envelope(
+        .append_fixture_event(envelope(
             store.conversation_id(),
             "derived-next-start",
             Some(attempt.clone()),
@@ -880,100 +913,80 @@ pub(crate) fn assert_unfaulted_event_fallback(store: &SqliteConversationStore, a
             .source_unavailable
     );
     assert!(!next.observation.native_batch().unwrap().source_unavailable);
-    let present:bool=store.lock().unwrap().query_row(
-        "SELECT observation_witness IS NOT NULL AND length(observation_witness)<=16384 AND observation_unavailable=0 FROM entries WHERE wire_sequence=?1",[next.sequence],|row|row.get(0),
-    ).unwrap();
-    assert!(present);
 }
 
 #[test]
 fn t10_t14_t19_event_witness_failure_keeps_original_terminal_and_lifecycle() {
-    use rustx_types::events::types::AttemptFailure;
-    use rustx_types::runtime::types::{CancellationReason, RuntimeError};
-    for (column, condition) in [
-        ("observation_unavailable", "NEW.observation_unavailable=0"),
-        ("header_json", "1=1"),
-        ("observation_witness", "1=1"),
-    ] {
-        for failed in [false, true] {
-            let store = store();
-            store.initialize(&[]).unwrap();
-            let attempt = AttemptId::new("derived-original-owner");
-            store
-                .append_event(envelope(
-                    store.conversation_id(),
-                    "derived-original-start",
-                    Some(attempt.clone()),
-                    RuntimeEvent::AttemptStarted {
-                        attempt_id: attempt.clone(),
-                    },
-                ))
-                .unwrap();
-            store.lock().unwrap().execute_batch(&format!(
-                "CREATE TRIGGER bounded_event_derived_fault BEFORE UPDATE OF {column} ON entries WHEN NEW.wire_sequence=2 AND {condition} BEGIN SELECT RAISE(FAIL,'optional event enrichment failure'); END;",
-            )).unwrap();
-            let outcome = if failed {
-                RuntimeEvent::AttemptFailed {
+    use rustx_events::types::AttemptFailure;
+    use rustx_transcript::runtime::types::{CancellationReason, RuntimeError};
+    for failed in [false, true] {
+        let store = store();
+        store.observe_commits();
+        store.initialize(&[]).unwrap();
+        let attempt = AttemptId::new("derived-original-owner");
+        store
+            .append_fixture_event(envelope(
+                store.conversation_id(),
+                "derived-original-start",
+                Some(attempt.clone()),
+                RuntimeEvent::AttemptStarted {
                     attempt_id: attempt.clone(),
-                    error: AttemptFailure::Runtime {
-                        error: RuntimeError::Internal {
-                            message: "original derived failure".into(),
-                        },
+                },
+            ))
+            .unwrap();
+        let outcome = if failed {
+            RuntimeEvent::AttemptFailed {
+                attempt_id: attempt.clone(),
+                error: AttemptFailure::Runtime {
+                    error: RuntimeError::Internal {
+                        message: "original derived failure".into(),
                     },
-                }
-            } else {
-                RuntimeEvent::AttemptCancelled {
-                    attempt_id: attempt.clone(),
-                    reason: CancellationReason::UserRequested,
-                }
-            };
-            let terminal = store
-                .append_event(envelope(
-                    store.conversation_id(),
-                    "derived-original-terminal",
-                    Some(attempt),
-                    outcome.clone(),
-                ))
-                .unwrap();
-            assert_faulted_terminal_originals(
-                &store,
-                &terminal,
-                &outcome,
-                column == "observation_witness",
-            );
-            assert_unfaulted_event_fallback(&store, terminal.sequence);
-        }
+                },
+            }
+        } else {
+            RuntimeEvent::AttemptCancelled {
+                attempt_id: attempt.clone(),
+                reason: CancellationReason::UserRequested,
+            }
+        };
+        let terminal = store
+            .append_fixture_event(envelope(
+                store.conversation_id(),
+                "derived-original-terminal",
+                Some(attempt),
+                outcome.clone(),
+            ))
+            .unwrap();
+        assert_faulted_terminal_originals(&store, &terminal, &outcome);
+        assert_unfaulted_event_fallback(&store, terminal.sequence);
     }
 }
 
-pub(crate) fn assert_derived_source_unavailable(
-    store: &SqliteConversationStore,
-    event: &RuntimeEventEnvelope,
-) {
-    assert!(
+fn assert_derived_source_unavailable(store: &Session, event: &RuntimeEventEnvelope) {
+    let read = || {
         store
             .observation_event_witness(event.sequence, event.sequence)
             .unwrap()
             .unwrap()
-            .source_unavailable
-    );
+    };
+    let before = read();
+    assert!(!before.source_unavailable);
+    let set_unavailable = |flag: bool| {
+        assert_eq!(store.lock().unwrap().execute(
+            "UPDATE entries SET observation_unavailable=?1 WHERE wire_sequence=?2 AND observation_unavailable<>?1",
+            params![flag,event.sequence]).unwrap(),1);
+    };
+    set_unavailable(true);
+    assert!(read().source_unavailable);
     let original = store.read_events(Some(event.sequence - 1), 1).unwrap();
     assert_eq!(original.events[0].event, event.event);
     assert_eq!(original.events[0].event_id, event.event_id);
-    let unavailable: bool = store
-        .lock()
-        .unwrap()
-        .query_row(
-            "SELECT observation_unavailable FROM entries WHERE wire_sequence=?1",
-            [event.sequence],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert!(unavailable);
+    set_unavailable(false);
+    assert_eq!(read(), before);
 }
 
 pub(crate) fn assert_native_proposal_owner(
-    store: &SqliteConversationStore,
+    store: &Session,
     proposal: &MessageBlock,
     call: &ToolCall,
     attempt: &AttemptId,
@@ -1004,17 +1017,12 @@ pub(crate) fn assert_native_proposal_owner(
 }
 
 pub(crate) fn assert_unfaulted_original_tool_failure(
-    store: &SqliteConversationStore,
+    store: &Session,
     attempt: &AttemptId,
     call: &ToolCall,
 ) {
-    store
-        .lock()
-        .unwrap()
-        .execute_batch("DROP TRIGGER bounded_event_derived_fault")
-        .unwrap();
     let failed = store
-        .append_event(envelope(
+        .append_fixture_event(envelope(
             store.conversation_id(),
             "derived-original-tool-failure",
             Some(attempt.clone()),
@@ -1046,10 +1054,11 @@ pub(crate) fn assert_unfaulted_original_tool_failure(
 fn t10_t14_t19_assistant_tool_enrichment_failure_keeps_native_c_and_tool_owner() {
     for assistant_fault in [true, false] {
         let store = store();
+        store.observe_commits();
         store.initialize(&[]).unwrap();
         let attempt = AttemptId::new("derived-tool-owner");
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 store.conversation_id(),
                 "derived-tool-owner-start",
                 Some(attempt.clone()),
@@ -1058,14 +1067,6 @@ fn t10_t14_t19_assistant_tool_enrichment_failure_keeps_native_c_and_tool_owner()
                 },
             ))
             .unwrap();
-        let (column, sequence) = if assistant_fault {
-            ("observation_assistant_ledger", 2)
-        } else {
-            ("observation_tool_phase", 3)
-        };
-        store.lock().unwrap().execute_batch(&format!(
-            "CREATE TRIGGER bounded_event_derived_fault BEFORE UPDATE OF {column} ON entries WHEN NEW.wire_sequence={sequence} BEGIN SELECT RAISE(FAIL,'optional tool coordinate failure'); END;",
-        )).unwrap();
         let (proposal, call) = derived_enrichment_proposal();
         let (committed, receipt) = store
             .append_canonical_with_event(
@@ -1087,7 +1088,7 @@ fn t10_t14_t19_assistant_tool_enrichment_failure_keeps_native_c_and_tool_owner()
             assert_derived_source_unavailable(&store, &committed);
         }
         let started = store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 store.conversation_id(),
                 "derived-original-tool-start",
                 Some(attempt.clone()),

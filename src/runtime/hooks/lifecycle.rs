@@ -1,16 +1,14 @@
 use super::{HookHandler, HookRule, command::CommandOperation};
 use crate::credentials::CredentialSnapshot;
-use crate::durable::hooks::HookStore;
-use crate::durable::{
-    ConversationStore, ConversationStoreError,
-    hooks::{FrozenHook, HookClaimResult, HookFence, HookOccurrence, HookRunState},
-};
+
 use crate::local_runtime::config::CurrentRuntimeConfig;
 use crate::local_runtime::session_runtime_manager::SessionExecutionScope;
-use crate::runtime::cancellation::CancellationSignal;
 use crate::runtime::identity::{AttemptId, ConversationId, ToolCallId, ToolId, TurnId};
 use chrono::Utc;
-use rustx_types::hooks::{HookDecision, HookDisposition, HookOutcome, HookPhase};
+use rustx_session::StoreError;
+use rustx_session::hooks::{FrozenHook, HookClaimResult, HookFence, HookOccurrence, HookRunState};
+use rustx_transcript::hooks::{HookDecision, HookDisposition, HookOutcome, HookPhase};
+use rustx_transcript::runtime::cancellation::CancellationSignal;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, RwLock};
@@ -368,7 +366,7 @@ impl LifecycleHooks {
             .phase_budget_seconds
             .get(&identity.phase)
             .copied()
-            .unwrap_or(rustx_types::Seconds::from_secs(30));
+            .unwrap_or(rustx_execution_protocol::Seconds::from_secs(30));
         let admission_deadline = Instant::now() + budget.duration().min(Duration::from_secs(3600));
         let mut rules = Vec::new();
         for input in inputs {
@@ -542,7 +540,7 @@ impl LifecycleHooks {
         &self,
         id: &ConversationId,
         path: &std::path::Path,
-    ) -> Result<bool, ConversationStoreError> {
+    ) -> Result<bool, StoreError> {
         let policy = self.policy();
         let identity = PhaseIdentity {
             ledger_anchor: None,
@@ -561,14 +559,14 @@ impl LifecycleHooks {
         let Some(plan) = self.freeze(&policy, identity, &[input]).await else {
             return Ok(false);
         };
-        let store = crate::durable::SqliteConversationStore::open(id.clone(), path)?;
+        let store = rustx_session::Session::open(id.clone(), path)?;
         store.reserve_hook_occurrence(&plan, None)?;
         Ok(true)
     }
 
     pub(crate) async fn activate_start(
         &self,
-        store: &dyn ConversationStore,
+        store: &rustx_session::Session,
         cancel: CancellationSignal,
     ) -> Result<(), String> {
         let key = "session-start";
@@ -635,12 +633,12 @@ impl LifecycleHooks {
 
     pub(crate) async fn chain(
         &self,
-        store: &dyn ConversationStore,
+        store: &rustx_session::Session,
         plan: &HookOccurrence,
         call: Option<&ToolCallId>,
         started: Instant,
         cancel: CancellationSignal,
-    ) -> Result<ChainDecision, ConversationStoreError> {
+    ) -> Result<ChainDecision, StoreError> {
         self.chain_owned(
             store,
             plan,
@@ -652,35 +650,15 @@ impl LifecycleHooks {
         .await
     }
 
-    pub(crate) async fn recover_input(
-        &self,
-        store: &dyn ConversationStore,
-        plan: &HookOccurrence,
-    ) -> Result<(), ConversationStoreError> {
-        let owner = uuid::Uuid::new_v4().to_string();
-        store.recover_hook_owner(&plan.key, &owner)?;
-        let decision = self
-            .chain_owned(
-                store,
-                plan,
-                None,
-                Instant::now(),
-                CancellationSignal::new(),
-                &owner,
-            )
-            .await?;
-        store.record_submission_decision(&plan.key, decision.deny.as_deref(), &decision.gates)
-    }
-
     async fn execute_rule(
         &self,
-        store: &dyn ConversationStore,
+        store: &rustx_session::Session,
         plan: &HookOccurrence,
         ordinal: usize,
         started: Instant,
         cancel: &CancellationSignal,
         owner: &str,
-    ) -> Result<(HookOutcome, Option<HookFence>), ConversationStoreError> {
+    ) -> Result<(HookOutcome, Option<HookFence>), StoreError> {
         let rule = &plan.rules[ordinal];
         let elapsed = || u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let claim_time = Instant::now();
@@ -711,14 +689,14 @@ impl LifecycleHooks {
                         row.state,
                         HookRunState::ResultRecorded | HookRunState::Settled
                     ) {
-                        return Err(ConversationStoreError::TransactionInvalid(
+                        return Err(StoreError::TransactionInvalid(
                             "hook requires owner reconciliation".into(),
                         ));
                     }
                     if row.state == HookRunState::ResultRecorded
                         && row.fence.as_ref().is_none_or(|f| f.owner_id != owner)
                     {
-                        return Err(ConversationStoreError::TransactionInvalid(
+                        return Err(StoreError::TransactionInvalid(
                             "hook result belongs to another owner".into(),
                         ));
                     }
@@ -735,13 +713,13 @@ impl LifecycleHooks {
 
     pub(crate) async fn chain_owned(
         &self,
-        store: &dyn ConversationStore,
+        store: &rustx_session::Session,
         plan: &HookOccurrence,
         call: Option<&ToolCallId>,
         started: Instant,
         cancel: CancellationSignal,
         owner: &str,
-    ) -> Result<ChainDecision, ConversationStoreError> {
+    ) -> Result<ChainDecision, StoreError> {
         let mut resolution = ChainDecision::default();
         let mut skipped = None;
         for (ordinal, _) in plan
@@ -831,13 +809,13 @@ impl LifecycleHooks {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::durable::{CanonicalStore, SqliteConversationStore};
     use crate::session_execution_support::ExecutionFixture;
+    use rustx_session::Session;
 
     fn start_policy(budget: u64) -> Arc<CurrentRuntimeConfig> {
         let layer = crate::local_runtime::authoring::RuntimeLayer {
         hooks:Some(serde_json::from_value(serde_json::json!([{"id":"open","phase":"session_start","deadline_seconds":10,"handler":{"type":"command","argv":["/bin/sh","-c",r#"cat >/dev/null && echo started >> session-starts && printf '%s' '{"version":1,"result":{"decision":"allow"}}'"#]}}])).unwrap()),
-        phase_budget_seconds:Some([(rustx_types::hooks::HookPhase::SessionStart,rustx_types::Seconds::from_millis(budget))].into()),
+        phase_budget_seconds:Some([(rustx_transcript::hooks::HookPhase::SessionStart,rustx_execution_protocol::Seconds::from_millis(budget))].into()),
         ..Default::default()
     };
         Arc::new(layer.resolve().unwrap())
@@ -850,7 +828,7 @@ mod tests {
             let workspace = tempfile::tempdir().unwrap();
             let db = private.path().join("conversation.sqlite");
             let id = ConversationId::generate();
-            let store = SqliteConversationStore::open(id.clone(), &db).unwrap();
+            let store = Session::open(id.clone(), &db).unwrap();
             store.initialize(&[]).unwrap();
             let client = ExecutionFixture::new(workspace.path());
             let policy = start_policy(10000);
@@ -863,7 +841,7 @@ mod tests {
             assert!(creation.reserve_start(&id, &db).await.unwrap());
             drop(store);
             let mut changed = (*policy).clone();
-            changed.hooks[0].deadline_seconds = rustx_types::Seconds::from_millis(1);
+            changed.hooks[0].deadline_seconds = rustx_execution_protocol::Seconds::from_millis(1);
             changed.hooks[0].document = Some("/relocated/rustx.toml".into());
             changed.hooks[0].document_revision = Some("new-document".into());
             if let HookHandler::Command { argv, .. } = &mut changed.hooks[0].handler {
@@ -871,7 +849,7 @@ mod tests {
             }
             changed.phase_budget_seconds.insert(
                 HookPhase::SessionStart,
-                rustx_types::Seconds::from_millis(1),
+                rustx_execution_protocol::Seconds::from_millis(1),
             );
             changed.hook_grants.push(super::super::WorkspaceHookGrant {
                 workspace: workspace.path().into(),
@@ -885,7 +863,7 @@ mod tests {
                 Some(client.scope.clone()),
                 workspace.path().into(),
             );
-            let reopened = SqliteConversationStore::open(id, &db).unwrap();
+            let reopened = Session::open(id, &db).unwrap();
             reopened
                 .start_hook_budget("session-start", Utc::now())
                 .unwrap();
@@ -917,7 +895,7 @@ mod tests {
             let workspace = tempfile::tempdir().unwrap();
             let db = private.path().join("conversation.sqlite");
             let id = ConversationId::generate();
-            let store = SqliteConversationStore::open(id.clone(), &db).unwrap();
+            let store = Session::open(id.clone(), &db).unwrap();
             store.initialize(&[]).unwrap();
             let client = ExecutionFixture::new(workspace.path());
             let mut policy = (*start_policy(10000)).clone();
@@ -943,7 +921,7 @@ mod tests {
                 workspace.path().into(),
             );
             assert!(hooks.reserve_start(&id, &db).await.unwrap());
-            policy.hooks[0].deadline_seconds = rustx_types::Seconds::from_millis(1);
+            policy.hooks[0].deadline_seconds = rustx_execution_protocol::Seconds::from_millis(1);
             match revoke {
                 "unrelated" => policy.hook_grants.push(super::super::WorkspaceHookGrant {
                     workspace: workspace.path().into(),
@@ -985,7 +963,7 @@ mod tests {
         };
         let digest = grant.execution_digest.clone();
         policy.hook_grants.push(grant.clone());
-        policy.hooks[0].deadline_seconds = rustx_types::Seconds::from_millis(1);
+        policy.hooks[0].deadline_seconds = rustx_execution_protocol::Seconds::from_millis(1);
         assert!(has_command_authority(&policy, &frozen, workspace, &digest));
         policy.hook_grants.push(super::super::WorkspaceHookGrant {
             rule_id: "unrelated".into(),
@@ -1004,7 +982,7 @@ mod tests {
         let workspace = tempfile::tempdir().unwrap();
         let db = private.path().join("conversation.sqlite");
         let id = ConversationId::generate();
-        let store = SqliteConversationStore::open(id.clone(), &db).unwrap();
+        let store = Session::open(id.clone(), &db).unwrap();
         store.initialize(&[]).unwrap();
         let policy = start_policy(10000);
         let creation = LifecycleHooks::new(
@@ -1034,7 +1012,7 @@ mod tests {
             .await
             .unwrap();
         drop(store);
-        let reopened = SqliteConversationStore::open(id, &db).unwrap();
+        let reopened = Session::open(id, &db).unwrap();
         reopened
             .start_hook_budget("session-start", Utc::now())
             .unwrap();
@@ -1057,7 +1035,7 @@ mod tests {
         let workspace = tempfile::tempdir().unwrap();
         let db = private.path().join("conversation.sqlite");
         let id = ConversationId::generate();
-        let store = SqliteConversationStore::open(id.clone(), &db).unwrap();
+        let store = Session::open(id.clone(), &db).unwrap();
         store.initialize(&[]).unwrap();
         let hooks = LifecycleHooks::new(
             start_policy(25),

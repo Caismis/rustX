@@ -2,11 +2,14 @@ pub(crate) mod selection;
 use super::config::NamedAgentProfileDocument;
 use super::resource_directory::BoundDefinitions;
 use crate::runtime::resources::RuntimeResourceLoadError;
-use crate::runtime::subagent::{AgentCatalog, NamedAgentDefinition, SubagentName};
 use selection::ResourceContext;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use {
+    crate::runtime::subagent::{AgentCatalog, NamedAgentDefinition},
+    rustx_events::runtime::subagent::SubagentName,
+};
 
 pub(super) const UNREADABLE: &str = "unreadable";
 
@@ -517,7 +520,7 @@ mod tests {
         );
         write(&root.join(".agents/agents"), "helper", "invalid = [");
         let ((catalog, sources), effects) =
-            super::super::static_effects::measure(|| load_authorized(None, &user).unwrap());
+            rustx_transcript::static_effects::measure(|| load_authorized(None, &user).unwrap());
         let name = SubagentName::parse("helper").unwrap();
         assert_eq!(
             catalog.get(&name).unwrap().instructions(),

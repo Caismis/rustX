@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useReadSnapshot } from '../useReadSnapshot';
-import type { TodoTask, RuntimeClientSnapshot } from '../../../../protocol/app-server/v108';
+import type { TodoTask, ViewSnapshot } from '../../../../protocol/app-server/v109';
 import { parseObservedValue } from '../../../../protocol/app-server/domain-observation';
 import type { AppServerClient } from '../../client/app-server';
 import type { SessionView } from '../../client/contracts';
@@ -24,7 +24,7 @@ export function useComposerContent(client: AppServerClient, view: SessionView | 
   const todoIdentity = JSON.stringify([scope, frontier?.revision, frontier?.total]);
   const goalIdentity = JSON.stringify([scope, goal?.reference, goal?.objective_deferred, goal?.blocked_reason_deferred]);
   const latest = useRef({ todoIdentity, goalIdentity }); latest.current = { todoIdentity, goalIdentity };
-  const [loadedGoal, setGoal] = useState<{ owner: AppServerClient; identity: string; scope: string; value?: NonNullable<RuntimeClientSnapshot['goal']>; error?: string }>();
+  const [loadedGoal, setGoal] = useState<{ owner: AppServerClient; identity: string; scope: string; value?: NonNullable<ViewSnapshot['goal']>; error?: string }>();
   const todos = useReadSnapshot<{ identity: string; value?: TodoTask[]; error?: string }>((signal, publish, previous) => {
     const target = view?.target, cut = view?.checkpoint?.read_cut, admission = view?.attachmentObservation;
     if (!view || !target || !cut || !frontier || !view.snapshot?.todos) return;

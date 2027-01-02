@@ -1,4 +1,4 @@
-import type { RuntimeClientCompactionOperation, RuntimeClientContextView } from '../../../protocol/app-server/v108';
+import type { ViewCompactionOperation, ViewContext } from '../../../protocol/app-server/v109';
 
 export interface CompactionNoticeEvidence {
   activation?: string;
@@ -9,17 +9,17 @@ export interface CompactionNoticeEvidence {
 export type CompactionNotices = ReadonlyMap<string, CompactionNoticeEvidence>;
 const RETAINED_CONVERSATIONS = 16;
 
-export function inactiveCompaction({ status, live }: RuntimeClientCompactionOperation) {
+export function inactiveCompaction({ status, live }: ViewCompactionOperation) {
   return !live && ['generating', 'retrying', 'foreground_waiting', 'ready'].includes(status.phase);
 }
 
-export function compactionNoticeKey({ status }: RuntimeClientCompactionOperation) {
+export function compactionNoticeKey({ status }: ViewCompactionOperation) {
   return `${status.operation_id}:${status.admission_generation}`;
 }
 
 /** Keep presentation evidence for the native retained operations. A fresh
  * snapshot containing both a checkpoint and a failure may have either order. */
-export function observeCompactionNotices(previous: CompactionNotices | undefined, conversation: string, context: RuntimeClientContextView | undefined): CompactionNotices | undefined {
+export function observeCompactionNotices(previous: CompactionNotices | undefined, conversation: string, context: ViewContext | undefined): CompactionNotices | undefined {
   if (!context) return previous;
   const prior = previous?.get(conversation);
   const operations = context.compaction_operations ?? [];

@@ -1,4 +1,4 @@
-use super::{ApprovalDecision, ConversationRuntime, InteractionResponse, Log, Seen};
+use super::{ApprovalDecision, InteractionResponse, Log, Seen, SessionDriver};
 use crate::scripted_suites::support::native_journal::OriginalJournal;
 use std::sync::Arc;
 
@@ -27,7 +27,7 @@ pub(super) fn bind(
     Ok(spawn(core.runtime().clone(), journal, log, approve))
 }
 fn spawn(
-    runtime: ConversationRuntime,
+    runtime: SessionDriver,
     mut journal: OriginalJournal,
     log: Arc<Log>,
     approve: bool,

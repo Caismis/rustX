@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { useReadSnapshot } from '../useReadSnapshot';
-import type { TraceContextPresentation, TraceRecord } from '../../../../protocol/app-server/v108';
+import type { TraceContextPresentation, TraceRecord } from '../../../../protocol/app-server/v109';
 import { canonicalLocatorKey, traceSourceKey, viewSourcesKey } from '../../../../protocol/app-server/content-identity';
 import { validateCanonicalInspectionPage } from '../../../../protocol/app-server/trace-inspection';
 import { isComposedTraceId, TRACE_DETAIL_LIMIT, traceReaderIdentity, traceReaderScope, type TraceCache, type TraceFieldReader } from '../../client/trace';

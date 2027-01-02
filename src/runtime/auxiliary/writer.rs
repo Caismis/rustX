@@ -9,30 +9,30 @@ use std::sync::{Arc, Condvar, Mutex, mpsc};
 use chrono::{DateTime, Utc};
 use tokio::sync::oneshot;
 
-use crate::context::{ContextError, ContextErrorKind};
-use crate::durable::auxiliary::{
+use rustx_events::types::RuntimeEventEnvelope;
+use rustx_model::auxiliary::{
+    AuxiliaryCallStart, AuxiliaryCommitConfirmation, AuxiliaryRequestStart,
+};
+use rustx_model::context::error::{ContextError, ContextErrorKind};
+use rustx_session::StoreError;
+use rustx_session::auxiliary::{
     AuxiliaryCallStartCommit, AuxiliaryRequestStartCommit, AuxiliaryRetryCommit,
     AuxiliarySettlementCommit, AuxiliaryWriteFailure,
 };
-use crate::durable::{ConversationStore, ConversationStoreError};
-use crate::events::types::RuntimeEventEnvelope;
-use crate::model::auxiliary::{
-    AuxiliaryCallStart, AuxiliaryCommitConfirmation, AuxiliaryRequestStart,
-};
 
-use super::capacity::CallPermit;
+use rustx_transcript::runtime::auxiliary::capacity::CallPermit;
 
 /// The exact auxiliary operation retained before handing work to a thread.
 #[derive(Debug, Clone)]
 pub enum RequiredWrite {
     CallStart(
         Arc<AuxiliaryCallStart>,
-        Arc<[crate::model::auxiliary::AuxiliarySourceRange]>,
+        Arc<[rustx_model::auxiliary::AuxiliarySourceRange]>,
         DateTime<Utc>,
     ),
     TitleCallStart(
         Arc<AuxiliaryCallStart>,
-        crate::durable::auxiliary::AuxiliaryTitleSourceBinding,
+        rustx_session::auxiliary::AuxiliaryTitleSourceBinding,
         DateTime<Utc>,
     ),
     RequestStart(Arc<AuxiliaryRequestStart>, DateTime<Utc>),
@@ -56,8 +56,8 @@ pub(super) type SubmittedWrite = oneshot::Receiver<WriteOutcome>;
 impl RequiredWrite {
     fn commit(
         &self,
-        start_store: &dyn ConversationStore,
-        settlement_store: &dyn ConversationStore,
+        start_store: &rustx_session::Session,
+        settlement_store: &rustx_session::Session,
     ) -> Result<RequiredReceipt, AuxiliaryWriteFailure> {
         match self {
             Self::TitleCallStart(start, source, timestamp) => start_store
@@ -70,7 +70,7 @@ impl RequiredWrite {
                 .commit_auxiliary_request_start(start, *timestamp)
                 .map(|receipt| RequiredReceipt::RequestStart(Box::new(receipt))),
             Self::RetrySettlement(pair) => settlement_store
-                .commit_auxiliary_retry_settlement(pair.0.clone(), pair.1.clone())
+                .commit_auxiliary_retry(&pair.0, &pair.1)
                 .map(|receipt| RequiredReceipt::RetrySettlement(Box::new(receipt))),
             Self::Settlement(pair) => settlement_store
                 .commit_auxiliary_request_settlement(pair.0.clone(), pair.1.clone())
@@ -87,8 +87,8 @@ impl RequiredWrite {
     /// Returns authoritative Store errors without rewriting or repairing facts.
     pub fn confirm(
         &self,
-        store: &dyn ConversationStore,
-    ) -> Result<AuxiliaryCommitConfirmation<RequiredReceipt>, ConversationStoreError> {
+        store: &rustx_session::Session,
+    ) -> Result<AuxiliaryCommitConfirmation<RequiredReceipt>, StoreError> {
         Ok(match self {
             Self::CallStart(start, _, _) | Self::TitleCallStart(start, _, _) => {
                 map_confirmation(store.confirm_auxiliary_call_start(start)?, |receipt| {
@@ -101,7 +101,7 @@ impl RequiredWrite {
                 })
             }
             Self::RetrySettlement(pair) => map_confirmation(
-                store.confirm_auxiliary_retry_settlement(&pair.0, &pair.1)?,
+                store.confirm_auxiliary_retry(&pair.0, &pair.1)?,
                 |receipt| RequiredReceipt::RetrySettlement(Box::new(receipt)),
             ),
             Self::Settlement(pair) => map_confirmation(
@@ -177,7 +177,7 @@ pub struct AuxiliaryWriter {
 pub struct AuxiliaryWriterClient {
     commands: mpsc::SyncSender<Command>,
     state: Arc<Mutex<WriterState>>,
-    start_store: Arc<dyn ConversationStore>,
+    start_store: Arc<rustx_session::Session>,
 }
 
 /// Actual worker exit, while permits remain retained for obligation resolution.
@@ -248,7 +248,7 @@ impl AuxiliaryWriter {
     /// A poisoned owner mutex indicates an internal invariant violation in the worker.
     #[allow(clippy::too_many_lines)]
     pub fn start(
-        store: Arc<dyn ConversationStore>,
+        store: Arc<rustx_session::Session>,
         permit: impl Into<Arc<CallPermit>>,
     ) -> Result<(Self, AuxiliaryWriterClient), ContextError> {
         let permit = permit.into();
@@ -290,9 +290,7 @@ impl AuxiliaryWriter {
                     }))
                     .unwrap_or_else(|_| {
                         Err(AuxiliaryWriteFailure::Unknown {
-                            error: ConversationStoreError::Storage(
-                                "auxiliary write task panicked".into(),
-                            ),
+                            error: StoreError::Storage("auxiliary write task panicked".into()),
                         })
                     });
                     #[cfg(test)]
@@ -340,7 +338,7 @@ impl AuxiliaryWriter {
                                         Err(AuxiliaryWriteFailure::Unknown { error })
                                     }
                                     Err(confirmation) => Err(AuxiliaryWriteFailure::Unknown {
-                                        error: ConversationStoreError::Storage(format!(
+                                        error: StoreError::Storage(format!(
                                             "{error}; exact confirmation: {confirmation}"
                                         )),
                                     }),
@@ -350,7 +348,7 @@ impl AuxiliaryWriter {
                         }))
                         .unwrap_or_else(|_| {
                             Err(AuxiliaryWriteFailure::Unknown {
-                                error: ConversationStoreError::Storage(
+                                error: StoreError::Storage(
                                     "auxiliary exact confirmation panicked".into(),
                                 ),
                             })
@@ -516,13 +514,13 @@ impl AuxiliaryWriterClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::durable::SqliteConversationStore;
-    use crate::model::auxiliary::{
+    use crate::runtime::identity::{AuxiliaryCallId, ConversationId};
+    use rustx_model::auxiliary::{
         AuxiliaryAttribution, AuxiliaryBusinessSource, AuxiliaryCallOutcome, AuxiliaryFingerprint,
         AuxiliaryInputEvidence,
     };
-    use crate::runtime::auxiliary::capacity::ProcessCapacity;
-    use crate::runtime::identity::{AuxiliaryCallId, ConversationId};
+    use rustx_session::Session;
+    use rustx_transcript::runtime::auxiliary::capacity::ProcessCapacity;
 
     fn call_start() -> Arc<AuxiliaryCallStart> {
         Arc::new(AuxiliaryCallStart {
@@ -538,13 +536,13 @@ mod tests {
     }
 
     fn cancelled(
-        store: &dyn ConversationStore,
+        store: &rustx_session::Session,
         start: &AuxiliaryCallStart,
     ) -> RuntimeEventEnvelope {
-        crate::durable::auxiliary::auxiliary_settlement_envelope(
+        rustx_session::auxiliary::auxiliary_settlement_envelope(
             store.conversation_id().clone(),
             Utc::now(),
-            crate::events::types::RuntimeEvent::AuxiliaryCallSettled {
+            rustx_events::types::RuntimeEvent::AuxiliaryCallSettled {
                 call_id: start.call_id.clone(),
                 outcome: AuxiliaryCallOutcome::Cancelled,
                 request_evidence: None,
@@ -555,8 +553,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancellation_of_start_scope_does_not_cancel_owned_settlement() {
-        let store =
-            Arc::new(SqliteConversationStore::in_memory(ConversationId::generate()).unwrap());
+        let store = Arc::new(Session::in_memory(ConversationId::generate()).unwrap());
         let capacity = ProcessCapacity::new().conversation();
         let (owner, client) =
             AuxiliaryWriter::start(store.clone(), capacity.reserve_general().unwrap()).unwrap();
@@ -598,8 +595,7 @@ mod tests {
 
     #[tokio::test]
     async fn dropped_waiter_does_not_release_a_committed_but_unacknowledged_write() {
-        let store =
-            Arc::new(SqliteConversationStore::in_memory(ConversationId::generate()).unwrap());
+        let store = Arc::new(Session::in_memory(ConversationId::generate()).unwrap());
         let capacity = ProcessCapacity::new().conversation();
         let (owner, client) =
             AuxiliaryWriter::start(store.clone(), capacity.reserve_general().unwrap()).unwrap();
@@ -653,8 +649,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn confirmation_retains_capacity_and_exact_intent_after_sql_exit_and_waiter_loss() {
         for confirmation_panics in [false, true] {
-            let store =
-                Arc::new(SqliteConversationStore::in_memory(ConversationId::generate()).unwrap());
+            let store = Arc::new(Session::in_memory(ConversationId::generate()).unwrap());
             let capacity = ProcessCapacity::new().conversation();
             let (owner, client) =
                 AuxiliaryWriter::start(store.clone(), capacity.reserve_general().unwrap()).unwrap();

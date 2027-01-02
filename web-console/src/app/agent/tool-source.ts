@@ -1,6 +1,6 @@
 import { useReadSnapshot } from '../useReadSnapshot';
 import { useRef, useState } from 'react';
-import type { CanonicalContentLocator, CheckpointPage, ContentBinding, ForegroundToolExecution, ToolResultContent } from '../../../../protocol/app-server/v108';
+import type { CanonicalContentLocator, CheckpointPage, ContentBinding, ForegroundToolExecution, ToolResultContent } from '../../../../protocol/app-server/v109';
 import { ContentCache } from '../../../../protocol/app-server/content-cache';
 import { canonicalLocatorKey } from '../../../../protocol/app-server/content-identity';
 import { PagedOriginal, readContentText } from '../../client/content-text';

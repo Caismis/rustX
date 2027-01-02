@@ -2,8 +2,11 @@ use super::{AppServerConnection, release_route};
 use crate::app_server::host::ServerOperation;
 use crate::app_server::protocol::{ErrorData, Method, MethodResult, RpcError};
 use crate::app_server::rpc_error::{domain, manager_error, rpc_error, session_error};
+use crate::local_runtime::session::{ForkPoint, ForkSource};
 use crate::local_runtime::session_controller::SessionController;
+use crate::local_runtime::session_runtime_manager::RuntimeManagerError;
 use crate::local_runtime::session_runtime_manager::status::StatusRead;
+use crate::session_view::history_observation::HistoryAccess;
 
 impl AppServerConnection {
     #[allow(clippy::too_many_lines)]
@@ -15,6 +18,20 @@ impl AppServerConnection {
         let fleet_error =
             |message: String| rpc_error(-32000, &message, Some(ErrorData::OperationFailed));
         match method {
+            Method::InboundSubmissionLookup { target, input_id } => {
+                super::submission::lookup(&self.sessions, target, input_id).await
+            }
+            method @ (Method::TurnStart { .. }
+            | Method::TurnSteer { .. }
+            | Method::InboundQueue { .. }) => {
+                let manager = self.host.manager().clone();
+                tokio::spawn(async move {
+                    let _request = request_owner;
+                    super::submission::submit(manager, method).await
+                })
+                .await
+                .map_err(|_| domain(ErrorData::OutcomeUnknown))?
+            }
             Method::ThreadToolsStage {
                 previous,
                 count,
@@ -189,13 +206,132 @@ impl AppServerConnection {
                     .await
                     .map_err(|_| domain(ErrorData::OperationFailed))?
             }
+            Method::SessionBranchReceipt {
+                session_id,
+                correlation,
+            } => Ok(
+                match self
+                    .sessions
+                    .branch_receipt(&session_id, &correlation)
+                    .await
+                    .map_err(session_error)?
+                {
+                    Some((session, message_id, inbound_sequence)) => MethodResult::BranchAccepted {
+                        session,
+                        message_id,
+                        inbound_sequence,
+                    },
+                    None => MethodResult::BranchReceiptMissing {},
+                },
+            ),
+            Method::SessionSubmitBranch {
+                target,
+                ownership_generation,
+                surface_revision,
+                boundary,
+                correlation,
+                replacement,
+            } => {
+                if correlation.trim().is_empty() || correlation.len() > 256 {
+                    return Err(domain(ErrorData::InvalidParams));
+                }
+                let manager = self.host.manager().clone();
+                let sessions = manager.session_controller();
+                let host = self.host.clone();
+                let routes = self.routes.clone();
+                let changed = self.changed.clone();
+                // The server owns both publication and activation after dispatch.
+                tokio::spawn(async move {
+                    let _request = request_owner;
+                    let session_id = target.session_id;
+                    let node_id = target.node_id;
+                    let source = sessions
+                        .check_branch_source(&session_id, &node_id, &ownership_generation)
+                        .await
+                        .map_err(session_error)?;
+                    if source != target.conversation_id {
+                        return Err(domain(ErrorData::InvalidParams));
+                    }
+                    // Internal execution admission supplies configured hooks even for
+                    // cold history. No client attachment is created or required.
+                    let runtime = manager
+                        .load(&session_id, Some(&node_id))
+                        .await
+                        .map_err(manager_error)?;
+                    let conversation = runtime.conversation_id();
+                    let incarnation = runtime.incarnation_id();
+                    let (switch, hooks) = manager
+                        .begin_switch(&session_id, Some((conversation, incarnation)))
+                        .await
+                        .map_err(manager_error)?;
+                    let (result, accepted) = sessions
+                        .submit_branch(
+                            &session_id,
+                            &node_id,
+                            ownership_generation,
+                            surface_revision,
+                            &boundary,
+                            correlation,
+                            replacement,
+                            hooks,
+                        )
+                        .await
+                        .map_err(session_error)?;
+                    let session = result.session;
+                    let unloaded = manager.unload_incarnation(conversation, incarnation).await;
+                    let route = routes
+                        .lock()
+                        .expect("routes mutex")
+                        .active
+                        .get(&session_id)
+                        .cloned();
+                    if let Some(route) = route.filter(|route| {
+                        route.target.runtime_incarnation == incarnation
+                            && &route.target.conversation_id == conversation
+                    }) {
+                        release_route(&host, &routes, &route);
+                    }
+                    changed.notify_one();
+                    drop(switch);
+                    unloaded.map_err(|_| domain(ErrorData::OutcomeUnknown))?;
+                    // Runtime activation admits its recovered pending batch once.
+                    manager
+                        .register_submission(
+                            &session.id,
+                            &session.active_node,
+                            crate::local_runtime::composition::SubmissionIntent::now(),
+                        )
+                        .await
+                        .map_err(|_| domain(ErrorData::OutcomeUnknown))?;
+                    if result.durability_diagnostic.is_some() {
+                        return Err(domain(ErrorData::OutcomeUnknown));
+                    }
+                    Ok(MethodResult::BranchAccepted {
+                        session,
+                        message_id: accepted.message_id,
+                        inbound_sequence: accepted.sequence,
+                    })
+                })
+                .await
+                .map_err(|_| domain(ErrorData::OutcomeUnknown))?
+            }
             Method::SessionSwitchNode { target, node_id } => {
                 let route = self.route(&target)?;
                 let manager = self.host.manager().clone();
-                let switch = manager
-                    .begin_switch(&target.session_id)
+                // Before unload, an explicit refusal leaves this exact route live.
+                let refuse = |error| match error {
+                    RuntimeManagerError::TransitionFailed(message) => {
+                        rpc_error(-32000, &message, Some(ErrorData::InvalidState))
+                    }
+                    other => manager_error(other),
+                };
+                let (switch, _) = manager
+                    .begin_switch(
+                        &target.session_id,
+                        Some((&target.conversation_id, target.runtime_incarnation)),
+                    )
                     .await
-                    .map_err(manager_error)?;
+                    .map_err(refuse)?;
                 let host = self.host.clone();
                 let routes = self.routes.clone();
                 let changed = self.changed.clone();
@@ -215,7 +351,7 @@ impl AppServerConnection {
                             .map_err(session_error)?;
                         Ok(MethodResult::Session {
                             session,
-                            idle_history: false,
+                            idle_history_generation: None,
                         })
                     }
                     .await;
@@ -425,29 +561,37 @@ impl AppServerConnection {
                 .expect("one Session summary");
                 Ok(MethodResult::SessionSummary { summary })
             }
-            Method::SessionRead { session_id } => {
-                let session = self
+            Method::SessionRead { session_id, browse } => {
+                let (session, generation) = self
                     .sessions
-                    .read_session(&session_id)
+                    .catalog
+                    .lock()
                     .await
+                    .history_target(&session_id)
                     .map_err(session_error)?;
-                let idle_history = self
-                    .sessions
-                    .read_history(
-                        &session_id,
-                        &session.active_node,
-                        crate::durable::SqliteConversationStore::has_idle_history,
-                    )
-                    .await
-                    .is_ok_and(|(id, idle)| idle && id == session.active_conversation_id)
-                    && self
+                let idle_history = browse
+                    && match self
                         .host
                         .manager()
-                        .can_browse_history(session.active_conversation_id.clone())
-                        .await;
+                        .history_access(session.active_conversation_id.clone())
+                        .await
+                    {
+                        HistoryAccess::Attach => false,
+                        HistoryAccess::Browse => true,
+                        HistoryAccess::InspectStore => self
+                            .sessions
+                            .read_history(
+                                self.history_reader.clone(),
+                                &session_id,
+                                &session.active_node,
+                                rustx_session::SessionReader::has_idle_history,
+                            )
+                            .await
+                            .is_ok_and(|(id, idle)| idle && id == session.active_conversation_id),
+                    };
                 Ok(MethodResult::Session {
                     session,
-                    idle_history,
+                    idle_history_generation: idle_history.then(|| generation.to_string()),
                 })
             }
             Method::SessionCreate {
@@ -479,7 +623,7 @@ impl AppServerConnection {
                 transition(result, &self.sessions, self.host.manager()).await
             }
             Method::SessionName { session_id, name } => Ok(MethodResult::Session {
-                idle_history: false,
+                idle_history_generation: None,
                 session: self
                     .sessions
                     .rename_session(&session_id, &name)
@@ -519,7 +663,22 @@ impl AppServerConnection {
                     .map_err(session_error)?;
                 Ok(MethodResult::Tree { nodes, next_offset })
             }
+            Method::SessionForkReceipt {
+                correlation,
+                session_id,
+            } => {
+                match self
+                    .sessions
+                    .fork_receipt(operation_id(&correlation)?, &session_id)
+                    .await
+                    .map_err(session_error)?
+                {
+                    Some(result) => transition(result, &self.sessions, self.host.manager()).await,
+                    None => Ok(MethodResult::ForkReceiptMissing {}),
+                }
+            }
             Method::SessionForkProjection {
+                correlation,
                 session_id,
                 node_id,
                 ledger,
@@ -527,38 +686,41 @@ impl AppServerConnection {
             } => {
                 let result = self
                     .sessions
-                    .fork_projection(&session_id, node_id.as_ref(), ledger, activation)
+                    .fork(
+                        operation_id(&correlation)?,
+                        ForkSource {
+                            session_id,
+                            node_id,
+                            point: ForkPoint::Projection { ledger, activation },
+                        },
+                    )
                     .await
                     .map_err(session_error)?;
                 transition(result, &self.sessions, self.host.manager()).await
             }
             Method::SessionFork {
+                numbered_title,
+                correlation,
                 session_id,
                 node_id,
                 surface_revision,
                 boundary,
                 side,
             } => {
-                let boundary = self
-                    .sessions
-                    .resolve_boundary(
-                        &session_id,
-                        node_id.as_ref(),
-                        surface_revision,
-                        &boundary,
-                        side,
-                    )
-                    .await
-                    .map_err(session_error)?;
                 let result = self
                     .sessions
-                    .copy_lineage(
-                        &session_id,
-                        node_id.as_ref(),
-                        surface_revision,
-                        &boundary,
-                        false,
-                        side,
+                    .fork(
+                        operation_id(&correlation)?,
+                        ForkSource {
+                            session_id,
+                            node_id,
+                            point: ForkPoint::Message {
+                                numbered_title,
+                                revision: surface_revision,
+                                boundary,
+                                side,
+                            },
+                        },
                     )
                     .await
                     .map_err(session_error)?;
@@ -571,29 +733,18 @@ impl AppServerConnection {
                 boundary,
                 side,
             } => {
-                let boundary = self
-                    .sessions
-                    .resolve_boundary(
-                        &session_id,
-                        Some(&node_id),
-                        surface_revision,
-                        &boundary,
-                        side,
-                    )
+                let (switch, _) = self
+                    .host
+                    .manager()
+                    .begin_switch(&session_id, None)
                     .await
-                    .map_err(session_error)?;
+                    .map_err(manager_error)?;
                 let result = self
                     .sessions
-                    .copy_lineage(
-                        &session_id,
-                        Some(&node_id),
-                        surface_revision,
-                        &boundary,
-                        true,
-                        side,
-                    )
+                    .branch_at(&session_id, &node_id, surface_revision, &boundary, side)
                     .await
                     .map_err(session_error)?;
+                drop(switch);
                 transition(result, &self.sessions, self.host.manager()).await
             }
             Method::SessionDeletePreview { session_id } => {
@@ -652,4 +803,11 @@ fn deletion(result: crate::local_runtime::session::deletion::SessionDeleteResult
     MethodResult::Deletion {
         result: crate::app_server::session_deletion::project(result),
     }
+}
+
+fn operation_id(value: &str) -> Result<uuid::Uuid, RpcError> {
+    uuid::Uuid::parse_str(value)
+        .ok()
+        .filter(|id| !id.is_nil())
+        .ok_or_else(|| domain(ErrorData::InvalidParams))
 }

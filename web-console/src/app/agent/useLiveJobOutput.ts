@@ -1,4 +1,4 @@
-import type { RuntimeClientJob } from '../../../../protocol/app-server/v108';
+import type { ViewJob } from '../../../../protocol/app-server/v109';
 import { snapshotState } from '../../bindings/jobs';
 import { jobActive } from './job-state';
 import { useSyncExternalStore } from 'react';
@@ -9,7 +9,7 @@ export interface LiveJobOutput {
   text: string;
   truncated: boolean;
   error?: string;
-  settled?: RuntimeClientJob;
+  settled?: ViewJob;
 }
 
 const POLL_MS = 1000;
@@ -17,7 +17,7 @@ const noopSubscribe = () => () => {};
 const noProof = () => undefined;
 
 /** Only an expanded, live job reads the conversation-owned live output tail. */
-export function useLiveJobOutput(client: AppServerClient | undefined, session: string | undefined, row: RuntimeClientJob | undefined, polling = true): LiveJobOutput | undefined {
+export function useLiveJobOutput(client: AppServerClient | undefined, session: string | undefined, row: ViewJob | undefined, polling = true): LiveJobOutput | undefined {
   const job = row?.handle;
   const proof = useSyncExternalStore(
     client?.subscribe ?? noopSubscribe,

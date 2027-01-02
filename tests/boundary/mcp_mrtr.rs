@@ -1,19 +1,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use crate::durable::TranscriptCursor;
-use crate::events::RuntimeEventEnvelope;
-use crate::events::interaction::{
-    AnswerSpecification, OptionAnswer, OptionSpecification, QuestionSpecification,
-    QuestionnaireAnswer, QuestionnaireAnswerEntry, QuestionnaireResponse, QuestionnaireSubmission,
-};
 use crate::runtime::identity::{AttemptId, ConversationId, InteractionId, McpServerId, ToolCallId};
-use crate::runtime::interaction::{
-    InteractionCoordinator, InteractionObserver, InteractionRequest, InteractionResponse,
-    QuestionnaireRequester, RecordingInteractionAudit,
-};
-use crate::runtime::types::{CancellationReason, ConversationLifecycle};
-use crate::tools::executor::{ProgressReporter, ToolExecutionContext, ToolExecutor};
 use crate::tools::mcp::MCP_MRTR_MAX_ROUNDS;
 use crate::tools::mcp::fixture::{
     FIXTURE_MODE_ENV, FixtureServer, MRTR_CONFIRM_TOOL, MRTR_EXACT_LEDGER_RANGE,
@@ -28,19 +16,41 @@ use crate::tools::mcp::{
     McpInvalidationState, McpServerBinding, McpServerRuntime, McpTransportConfig,
 };
 use crate::tools::runtime::ConversationToolRuntime;
-use crate::tools::types::{
+use crate::tools::workspace::Workspace;
+use rustx_events::interaction::{
+    AnswerSpecification, OptionAnswer, OptionSpecification, QuestionSpecification,
+    QuestionnaireAnswer, QuestionnaireAnswerEntry, QuestionnaireResponse, QuestionnaireSubmission,
+};
+use rustx_events::types::RuntimeEventEnvelope;
+use rustx_transcript::durable::canonical::TranscriptCursor;
+use rustx_transcript::runtime::types::{CancellationReason, ConversationLifecycle};
+use rustx_transcript::tools::types::{
     ToolExecutionResult, ToolExecutionStatus, ToolInvocation, ToolInvocationId, ToolInvocationMode,
     ToolInvocationPolicy, ToolProgress,
 };
-use crate::tools::workspace::Workspace;
+use {
+    crate::runtime::interaction::{
+        InteractionCoordinator, InteractionObserver, QuestionnaireRequester,
+        RecordingInteractionAudit,
+    },
+    rustx_events::runtime::interaction::{InteractionRequest, InteractionResponse},
+};
+use {
+    crate::tools::executor::{ToolExecutionContext, ToolExecutor},
+    rustx_host::tools::ProgressReporter,
+};
 
 use crate::runtime::inbound::ConversationInboundMailbox;
-use crate::runtime::interaction::{
-    InteractionAdmissionError, InteractionPublicationPermit, InteractionRef, InteractionRoute,
-    InteractionRouteError, InteractionRouteEvent,
-};
 use crate::tools::background::{
     BackgroundDispatchOutcome, BackgroundResources, ConversationBackgroundRegistry,
+};
+use {
+    crate::runtime::interaction::{
+        InteractionPublicationPermit, InteractionRoute, InteractionRouteEvent,
+    },
+    rustx_events::runtime::interaction::{
+        InteractionAdmissionError, InteractionRef, InteractionRouteError,
+    },
 };
 
 struct CountingExecutor {
@@ -53,13 +63,13 @@ impl ToolExecutor for CountingExecutor {
         &'a self,
         invocation: ToolInvocation,
         context: ToolExecutionContext<'a>,
-    ) -> crate::tools::executor::ToolExecutionHandle<'a> {
+    ) -> rustx_host::tools::ToolExecutionHandle<'a> {
         self.starts
             .fetch_add(1, std::sync::atomic::Ordering::Release);
         self.inner.start(invocation, context)
     }
 
-    fn progress_capability(&self) -> crate::tools::deadline::ToolProgressCapability {
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
         self.inner.progress_capability()
     }
 }
@@ -67,7 +77,7 @@ impl ToolExecutor for CountingExecutor {
 #[derive(Default)]
 struct RecordingRoute {
     events: Mutex<Vec<String>>,
-    routed: Mutex<Vec<crate::observation::interaction::RuntimeClientInteractionHeader>>,
+    routed: Mutex<Vec<crate::observation::interaction::ViewInteractionHeader>>,
 }
 
 impl RecordingRoute {
@@ -75,7 +85,7 @@ impl RecordingRoute {
         self.events.lock().expect("route lock").clone()
     }
 
-    fn routed(&self) -> Vec<crate::observation::interaction::RuntimeClientInteractionHeader> {
+    fn routed(&self) -> Vec<crate::observation::interaction::ViewInteractionHeader> {
         self.routed.lock().expect("route lock").clone()
     }
 }
@@ -185,7 +195,7 @@ impl InteractionObserver for PendingSink {
     fn on_settled(
         &self,
         _id: &InteractionId,
-        _outcome: &crate::runtime::interaction::InteractionOutcome,
+        _outcome: &rustx_events::runtime::interaction::InteractionOutcome,
         _audit: Option<&(RuntimeEventEnvelope, TranscriptCursor)>,
         _proof: &crate::runtime::interaction::PendingHeadProof,
     ) {
@@ -201,7 +211,7 @@ struct Harness {
     audit: Arc<RecordingInteractionAudit>,
     pending: tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<InteractionRequest>>,
     observations: PathBuf,
-    owner: crate::agent::cancellation::AgentCancellation,
+    owner: rustx_host::cancellation::AgentCancellation,
 }
 
 #[derive(Default)]
@@ -299,7 +309,7 @@ impl Harness {
             audit,
             pending: tokio::sync::Mutex::new(pending),
             observations,
-            owner: crate::agent::cancellation::AgentCancellation::new(
+            owner: rustx_host::cancellation::AgentCancellation::new(
                 CancellationReason::UserRequested,
             ),
         }
@@ -413,20 +423,21 @@ impl Harness {
 
 fn questionnaire_of(
     request: &InteractionRequest,
-) -> crate::events::interaction::QuestionnaireSpecification {
+) -> rustx_events::interaction::QuestionnaireSpecification {
     match &request.kind {
-        crate::runtime::interaction::InteractionKind::Questionnaire { questionnaire, .. } => {
-            questionnaire.clone()
-        }
+        rustx_events::runtime::interaction::InteractionKind::Questionnaire {
+            questionnaire,
+            ..
+        } => questionnaire.clone(),
         other => panic!("MRTR publishes a Questionnaire, got {other:?}"),
     }
 }
 
-fn requester_of(request: &InteractionRequest) -> crate::events::interaction::InteractionRequester {
+fn requester_of(request: &InteractionRequest) -> rustx_events::interaction::InteractionRequester {
     match &request.kind {
-        crate::runtime::interaction::InteractionKind::Questionnaire { requester, .. } => {
-            requester.clone()
-        }
+        rustx_events::runtime::interaction::InteractionKind::Questionnaire {
+            requester, ..
+        } => requester.clone(),
         other => panic!("MRTR publishes a Questionnaire, got {other:?}"),
     }
 }
@@ -438,10 +449,10 @@ fn requester_of(request: &InteractionRequest) -> crate::events::interaction::Int
 )]
 async fn workspace_http_mrtr_questionnaire_uses_the_registered_tool_origin() {
     use crate::tools::executor::{PreflightOutcome, ToolRegistry};
-    use crate::tools::types::{ToolCall, ToolOrigin};
     use rmcp::transport::streamable_http_server::{
         StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
     };
+    use rustx_transcript::tools::types::{ToolCall, ToolOrigin};
 
     if serve_if_fixture_mode(FixtureServer::from_env()).await {
         return;
@@ -595,7 +606,9 @@ fn text(result: &ToolExecutionResult) -> String {
         .content
         .iter()
         .filter_map(|content| match content {
-            crate::tools::types::ToolResultContent::Text(text) => Some(text.text.clone()),
+            rustx_transcript::tools::types::ToolResultContent::Text(text) => {
+                Some(text.text.clone())
+            }
             _ => None,
         })
         .collect::<Vec<_>>()
@@ -642,7 +655,7 @@ async fn one_supported_elicitation_drives_exactly_one_interaction_and_one_result
         request = harness.next_pending() => request,
     };
     assert_eq!(harness.coordinator.pending_count(), 1);
-    let crate::runtime::interaction::InteractionKind::Questionnaire {
+    let rustx_events::runtime::interaction::InteractionKind::Questionnaire {
         invocation_id,
         requester,
         questionnaire,
@@ -661,7 +674,7 @@ async fn one_supported_elicitation_drives_exactly_one_interaction_and_one_result
     assert_eq!(requester.tool_id.as_str(), "mcp:mrtr");
     assert_eq!(
         requester.origin,
-        crate::tools::types::ToolOrigin::Mcp {
+        rustx_transcript::tools::types::ToolOrigin::Mcp {
             server_id: McpServerId::new("mrtr-fixture"),
             source: None,
             annotations: None,
@@ -732,8 +745,9 @@ async fn several_input_requests_in_one_round_stay_one_questionnaire() {
         request = harness.next_pending() => request,
     };
     assert_eq!(harness.coordinator.pending_count(), 1, "one questionnaire");
-    let crate::runtime::interaction::InteractionKind::Questionnaire { questionnaire, .. } =
-        &request.kind
+    let rustx_events::runtime::interaction::InteractionKind::Questionnaire {
+        questionnaire, ..
+    } = &request.kind
     else {
         panic!("MRTR publishes a Questionnaire");
     };
@@ -921,7 +935,7 @@ async fn a_mixed_typed_form_round_trips_every_supported_scalar_kind() {
     assert!(!channel.allow_custom, "an MCP enum offers no custom answer");
     assert_eq!(
         questionnaire.questions[1].answer,
-        AnswerSpecification::Text(crate::events::interaction::TextAnswerSpecification {
+        AnswerSpecification::Text(rustx_events::interaction::TextAnswerSpecification {
             min_length: Some(1),
             max_length: Some(39),
             format: None,
@@ -931,9 +945,9 @@ async fn a_mixed_typed_form_round_trips_every_supported_scalar_kind() {
     assert_eq!(questionnaire.questions[1].header, "Operator");
     assert_eq!(
         questionnaire.questions[2].answer,
-        AnswerSpecification::Integer(crate::events::interaction::IntegerAnswerSpecification {
-            minimum: Some(crate::events::interaction::ExactInteger::new(1)),
-            maximum: Some(crate::events::interaction::ExactInteger::new(5)),
+        AnswerSpecification::Integer(rustx_events::interaction::IntegerAnswerSpecification {
+            minimum: Some(rustx_events::interaction::ExactInteger::new(1)),
+            maximum: Some(rustx_events::interaction::ExactInteger::new(5)),
         }),
     );
     assert_eq!(
@@ -987,7 +1001,7 @@ async fn a_mixed_typed_form_round_trips_every_supported_scalar_kind() {
 }
 
 fn typed_answers(
-    questionnaire: &crate::events::interaction::QuestionnaireSpecification,
+    questionnaire: &rustx_events::interaction::QuestionnaireSpecification,
     operator: &str,
     attempts: i64,
 ) -> InteractionResponse {
@@ -1002,22 +1016,22 @@ fn typed_answers(
                 },
                 QuestionnaireAnswerEntry {
                     question_index: 1,
-                    answer: QuestionnaireAnswer::Text(crate::events::interaction::TextAnswer {
+                    answer: QuestionnaireAnswer::Text(rustx_events::interaction::TextAnswer {
                         value: operator.to_owned(),
                     }),
                 },
                 QuestionnaireAnswerEntry {
                     question_index: 2,
                     answer: QuestionnaireAnswer::Integer(
-                        crate::events::interaction::IntegerAnswer {
-                            value: crate::events::interaction::ExactInteger::new(attempts),
+                        rustx_events::interaction::IntegerAnswer {
+                            value: rustx_events::interaction::ExactInteger::new(attempts),
                         },
                     ),
                 },
                 QuestionnaireAnswerEntry {
                     question_index: 3,
                     answer: QuestionnaireAnswer::Boolean(
-                        crate::events::interaction::BooleanAnswer { value: true },
+                        rustx_events::interaction::BooleanAnswer { value: true },
                     ),
                 },
             ],
@@ -1030,7 +1044,7 @@ fn typed_answers(
 /// number at the binary64 precision frontier, reach the server **unrounded**.
 ///
 /// The server declares the bounds, the runtime publishes a typed question, a
-/// Runtime Client response crosses the protocol, the runtime validates it, and
+/// session view response crosses the protocol, the runtime validates it, and
 /// the server echoes back exactly what it received. Every stage is the shipped
 /// one, so nothing here can be true of a mock and false of the product.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1054,16 +1068,16 @@ async fn exact_scalars_reach_a_real_server_without_rounding() {
     assert_eq!(questionnaire.questions.len(), 2);
     assert_eq!(
         questionnaire.questions[0].answer,
-        AnswerSpecification::Integer(crate::events::interaction::IntegerAnswerSpecification {
-            minimum: Some(crate::events::interaction::ExactInteger::new(
+        AnswerSpecification::Integer(rustx_events::interaction::IntegerAnswerSpecification {
+            minimum: Some(rustx_events::interaction::ExactInteger::new(
                 MRTR_EXACT_LEDGER_RANGE.0
             )),
-            maximum: Some(crate::events::interaction::ExactInteger::new(
+            maximum: Some(rustx_events::interaction::ExactInteger::new(
                 MRTR_EXACT_LEDGER_RANGE.1
             )),
         }),
     );
-    // And the whole published question survives the Runtime Client protocol:
+    // And the whole published question survives the session view protocol:
     // its integer bounds are decimal text, not JavaScript numbers.
     let projected = serde_json::to_value(&questionnaire).expect("projects");
     assert_eq!(
@@ -1078,7 +1092,7 @@ async fn exact_scalars_reach_a_real_server_without_rounding() {
         projected["questions"][1]["answer"],
         serde_json::json!({
             "type": "number",
-            "minimum": crate::events::interaction::FiniteNumber::try_new(-1.0e18)
+            "minimum": rustx_events::interaction::FiniteNumber::try_new(-1.0e18)
                 .expect("finite")
                 .to_wire(),
             "maximum": "4340000000000000",
@@ -1094,15 +1108,15 @@ async fn exact_scalars_reach_a_real_server_without_rounding() {
                 QuestionnaireAnswerEntry {
                     question_index: 0,
                     answer: QuestionnaireAnswer::Integer(
-                        crate::events::interaction::IntegerAnswer {
-                            value: crate::events::interaction::ExactInteger::new(ledger),
+                        rustx_events::interaction::IntegerAnswer {
+                            value: rustx_events::interaction::ExactInteger::new(ledger),
                         },
                     ),
                 },
                 QuestionnaireAnswerEntry {
                     question_index: 1,
-                    answer: QuestionnaireAnswer::Number(crate::events::interaction::NumberAnswer {
-                        value: crate::events::interaction::FiniteNumber::try_new(amount)
+                    answer: QuestionnaireAnswer::Number(rustx_events::interaction::NumberAnswer {
+                        value: rustx_events::interaction::FiniteNumber::try_new(amount)
                             .expect("finite"),
                     }),
                 },
@@ -1179,7 +1193,7 @@ async fn multi_select_cardinality_is_enforced_before_any_continuation() {
         response: QuestionnaireResponse::Submitted(QuestionnaireSubmission {
             answers: vec![QuestionnaireAnswerEntry {
                 question_index: 0,
-                answer: QuestionnaireAnswer::Options(crate::events::interaction::OptionsAnswer {
+                answer: QuestionnaireAnswer::Options(rustx_events::interaction::OptionsAnswer {
                     option_indices: indices,
                 }),
             }],
@@ -1406,7 +1420,7 @@ async fn cancellation_winning_the_continuation_frontier_dispatches_nothing() {
             settled.status,
             ToolExecutionStatus::Cancelled {
                 reason: CancellationReason::RuntimeShutdown,
-                phase: crate::tools::types::ToolCancellationPhase::DuringExecution,
+                phase: rustx_transcript::tools::types::ToolCancellationPhase::DuringExecution,
             }
         ),
         "{:?}",
@@ -1727,7 +1741,7 @@ async fn a_routed_child_coordinator_still_owns_the_mrtr_questionnaire() {
     assert_eq!(routed[0].interaction, request.interaction_ref());
     assert_eq!(
         routed[0].kind,
-        crate::observation::interaction::RuntimeClientInteractionKind::Questionnaire
+        crate::observation::interaction::ViewInteractionKind::Questionnaire
     );
     assert!(routed[0].body_complete);
     assert_eq!(routed[0].body.as_ref(), Some(&request));
@@ -1735,7 +1749,7 @@ async fn a_routed_child_coordinator_still_owns_the_mrtr_questionnaire() {
     assert_eq!(routed_requester.tool_name, MRTR_CONFIRM_TOOL);
     assert_eq!(
         routed_requester.origin,
-        crate::tools::types::ToolOrigin::Mcp {
+        rustx_transcript::tools::types::ToolOrigin::Mcp {
             server_id: McpServerId::new("mrtr-fixture"),
             source: None,
             annotations: None,
@@ -1780,8 +1794,7 @@ async fn a_background_mcp_invocation_has_no_remote_round_and_settles_once() {
                 artifacts.join("tool-output"),
             )
             .expect("managed tool output"),
-            clock: Arc::new(crate::runtime::SystemClock),
-            event_sink: None,
+            clock: Arc::new(rustx_transcript::runtime::types::SystemClock),
         },
     );
     let executor: Arc<dyn ToolExecutor> = Arc::new(crate::tools::mcp::McpToolExecutor::new(
@@ -1805,7 +1818,10 @@ async fn a_background_mcp_invocation_has_no_remote_round_and_settles_once() {
         )
         .expect("the background dispatch prepares");
     let BackgroundDispatchOutcome::Accepted { execution_id, .. } = registry
-        .commit_dispatch(prepared, &crate::runtime::CancellationSignal::new())
+        .commit_dispatch(
+            prepared,
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+        )
         .expect("the background dispatch commits")
     else {
         panic!("accepted");
@@ -1822,7 +1838,7 @@ async fn a_background_mcp_invocation_has_no_remote_round_and_settles_once() {
     assert_eq!(harness.coordinator.pending_count(), 0);
     assert_eq!(
         harness.audit.events(),
-        [] as [crate::events::types::RuntimeEvent; 0]
+        [] as [rustx_events::types::RuntimeEvent; 0]
     );
     harness.shutdown().await;
 }

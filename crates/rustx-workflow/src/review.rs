@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 /// The maximum number of review actions one Human node may declare.
-pub const MAX_REVIEW_ACTIONS: usize = rustx_types::events::interaction::MAX_CHOICE_OPTIONS;
+pub const MAX_REVIEW_ACTIONS: usize = rustx_declarations::choices::MAX_CHOICE_OPTIONS;
 /// The reserved port emitted when a review times out.
 pub const REVIEW_TIMEOUT_PORT: &str = "timeout";
 

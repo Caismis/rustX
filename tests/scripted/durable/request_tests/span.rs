@@ -1,15 +1,14 @@
-use crate::durable::ConversationStore;
-use crate::durable::model::snapshot::RequestSnapshot;
-use crate::durable::sqlite::test_support::*;
-use crate::durable::sqlite::*;
-use crate::durable::{CanonicalStore, ObservationStore, RequestStore};
+use rustx_session::model::snapshot::RequestSnapshot;
+use rustx_session::sqlite::test_support::*;
+use rustx_session::sqlite::*;
+
 use chrono::Utc;
-use rustx_durable::store::observation::RequestFieldSource;
-use rustx_types::runtime::identity::ToolId;
+use rustx_identity::ToolId;
+use rustx_session::observation::RequestFieldSource;
 
 pub(super) type LegacyRequestField = (Vec<String>, u64, u64, u64, Vec<u8>);
 
-pub(super) fn request_span_fixture() -> (SqliteConversationStore, RequestSnapshot, u64) {
+pub(super) fn request_span_fixture() -> (Session, RequestSnapshot, u64) {
     let store = store();
     store
         .initialize(&[
@@ -36,7 +35,7 @@ pub(super) fn request_span_fixture() -> (SqliteConversationStore, RequestSnapsho
         .into_iter()
         .collect(),
     );
-    snapshot.tool_definitions = vec![rustx_types::tools::types::ModelToolDefinition {
+    snapshot.tool_definitions = vec![rustx_transcript::tools::types::ModelToolDefinition {
         id: ToolId::new("original-span-tool"),
         name: "Original frozen tool".into(),
         description: "Frozen original description".into(),
@@ -44,6 +43,7 @@ pub(super) fn request_span_fixture() -> (SqliteConversationStore, RequestSnapsho
     }];
     snapshot.effective_system_prompt = "original prompt水\n".repeat(6_000);
     freeze_test_input(&store, &mut snapshot, &[]);
+    store.open_request_turn(&snapshot).unwrap();
     let sequence = store
         .commit_model_turn_start(&[], &snapshot, Utc::now())
         .unwrap()
@@ -53,7 +53,7 @@ pub(super) fn request_span_fixture() -> (SqliteConversationStore, RequestSnapsho
 }
 
 pub(super) fn request_span_oracle(
-    store: &SqliteConversationStore,
+    store: &Session,
     snapshot: &RequestSnapshot,
     sequence: u64,
 ) -> Vec<LegacyRequestField> {
@@ -71,7 +71,7 @@ pub(super) fn request_span_oracle(
 }
 
 pub(super) fn assert_span_public_key(
-    field: &crate::durable::observation::RequestObservationField,
+    field: &rustx_session::observation::RequestObservationField,
     oracle: &[LegacyRequestField],
 ) {
     let Some(name) = field.path.last().filter(|name| name.starts_with('@')) else {
@@ -95,7 +95,7 @@ pub(super) fn assert_span_public_key(
 }
 
 pub(super) fn assert_span_public_field(
-    field: &crate::durable::observation::RequestObservationField,
+    field: &rustx_session::observation::RequestObservationField,
     expected: &LegacyRequestField,
 ) {
     let (path, start, end, children, bytes) = expected;
@@ -122,19 +122,15 @@ pub(super) fn assert_span_public_field(
             serde_json::json!([])
         }
     };
-    let content: Vec<crate::durable::observation::cut::ContentBinding> =
-        crate::durable::observation::bounded::decode_domain_value(metadata("content")).unwrap();
-    let collections: Vec<crate::durable::observation::cut::CollectionFrontier> =
-        crate::durable::observation::bounded::decode_domain_value(metadata("collections")).unwrap();
+    let content: Vec<rustx_session::observation::cut::ContentBinding> =
+        rustx_session::observation::bounded::decode_domain_value(metadata("content")).unwrap();
+    let collections: Vec<rustx_session::observation::cut::CollectionFrontier> =
+        rustx_session::observation::bounded::decode_domain_value(metadata("collections")).unwrap();
     assert_eq!(field.content, content);
     assert_eq!(field.collections, collections);
 }
 
-pub(super) fn assert_span_pages(
-    store: &SqliteConversationStore,
-    sequence: u64,
-    oracle: &[LegacyRequestField],
-) {
+pub(super) fn assert_span_pages(store: &Session, sequence: u64, oracle: &[LegacyRequestField]) {
     for parent in [
         vec!["messages".into()],
         vec![
@@ -185,7 +181,7 @@ pub(super) fn assert_span_pages(
     }
 }
 
-pub(super) fn assert_span_admission_boundaries(store: &SqliteConversationStore, sequence: u64) {
+pub(super) fn assert_span_admission_boundaries(store: &Session, sequence: u64) {
     for (name, bytes, deferred) in [
         ("exact_bytes", 16_384, false),
         ("over_bytes", 16_385, true),
@@ -241,11 +237,7 @@ fn t08_t14_t15_t19_original_span_headers_match_every_legacy_field_and_advancing_
     assert_eq!(store.observation_read_cut().unwrap(), cut);
 }
 
-pub(super) fn request_span_raw(
-    store: &SqliteConversationStore,
-    sequence: u64,
-    path: &[String],
-) -> Vec<u8> {
+pub(super) fn request_span_raw(store: &Session, sequence: u64, path: &[String]) -> Vec<u8> {
     let mut bytes = Vec::new();
     let mut offset = 0;
     loop {

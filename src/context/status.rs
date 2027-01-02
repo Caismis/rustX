@@ -2,7 +2,7 @@
 //!
 //! Agent Status is optional, provider-independent runtime context for an
 //! already-established primary model turn. A settled tool batch can add
-//! [`PostToolBatchOpportunity`] to the next already-existing primary
+//! [`PostToolBatchOpportunity`](rustx_model::context::contribution::PostToolBatchOpportunity) to the next already-existing primary
 //! step; it never schedules that step. The engine does not schedule work,
 //! create a turn, or prolong an attempt:
 //!
@@ -28,49 +28,45 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use chrono_tz::Tz;
-use rustx_types::context::status::TimeReminderReason;
-use rustx_types::context::{code_mode::CodeModeDirectory, status::CodeModeChange};
+use rustx_transcript::context::code_mode::CodeModeDirectory;
+use rustx_transcript::context::status::CodeModeChange;
+use rustx_transcript::context::status::TimeReminderReason;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::conversation::ConversationSurfaceSnapshot;
-#[cfg(test)]
-use crate::message::types::AgentStatusGenerationMetadata;
-use crate::message::types::{AgentStatusModuleId, ContributionEmission, MessageBlock};
 use crate::runtime::identity::MessageId;
-use crate::tools::background::BackgroundExecutionSnapshot;
 #[cfg(test)]
 use crate::tools::background::ConversationBackgroundRegistry;
-#[cfg(test)]
-use crate::tools::todo::TodoStatus;
-use crate::tools::todo::TodoStatusPresentation;
-#[cfg(test)]
-use crate::tools::types::ToolProgress;
-use rustx_types::context::status::{
+use rustx_session::working_set::HistorySnapshot;
+use rustx_transcript::context::status::{
     DelegatedWork, JobActivity, JobReminder, JobReminderReason, TodoReminderReason, WorkEvidence,
 };
+#[cfg(test)]
+use rustx_transcript::message::types::AgentStatusGenerationMetadata;
+use rustx_transcript::message::types::{AgentStatusModuleId, ContributionEmission, MessageBlock};
+use rustx_transcript::tools::background::BackgroundExecutionSnapshot;
+#[cfg(test)]
+use rustx_transcript::tools::todo::TodoStatus;
+use rustx_transcript::tools::todo::TodoStatusPresentation;
+#[cfg(test)]
+use rustx_transcript::tools::types::ToolProgress;
 
 #[cfg(test)]
-use crate::tools::todo::{MAX_TODO_STATUS_TASKS, MAX_TODO_STATUS_TEXT_BYTES};
+use rustx_transcript::tools::todo::{MAX_TODO_STATUS_TASKS, MAX_TODO_STATUS_TEXT_BYTES};
 
 /// The maximum number of active executions the Background module presents.
 pub const MAX_BACKGROUND_STATUS_EXECUTIONS: usize = 8;
 
-/// The maximum byte length of one dynamic Background status field.
-///
-/// This limit is applied to source fields before rendering. It is not a
-/// substitute for the final Agent Status cap.
-pub use rustx_types::context::status::MAX_BACKGROUND_STATUS_TEXT_BYTES;
-pub(crate) use rustx_types::context::status::bound_background_snapshot;
+use rustx_transcript::context::status::bound_background_snapshot;
 
-pub use rustx_types::context::status::TODO_STATUS_EMISSION_KEY;
+use rustx_transcript::context::status::TODO_STATUS_EMISSION_KEY;
 
 /// Substantive assistant messages between reminders for unfinished work.
 pub const TODO_STATUS_REMINDER_PROGRESS_INTERVAL: usize = 8;
 const TODO_CLEANUP_INTERVAL: usize = 2 * TODO_STATUS_REMINDER_PROGRESS_INTERVAL;
 
 /// The final defensive Agent Status rendering bound, measured in UTF-8 bytes.
-pub use rustx_types::context::status::GLOBAL_AGENT_STATUS_BYTE_CAP;
+use rustx_transcript::context::status::GLOBAL_AGENT_STATUS_BYTE_CAP;
 
 /// Time is refreshed when the latest visible Time contribution reaches this
 /// age. The threshold is inclusive.
@@ -170,20 +166,26 @@ impl Default for BackgroundStatusConfig {
 
 const fn status_module_section_id(id: AgentStatusModuleId) -> &'static str {
     match id {
-        AgentStatusModuleId::Time => AgentStatusSectionId::TEMPORAL,
-        AgentStatusModuleId::Background => AgentStatusSectionId::BACKGROUND_EXECUTION,
-        AgentStatusModuleId::Todo => AgentStatusSectionId::TODO,
-        AgentStatusModuleId::CodeMode => AgentStatusSectionId::CODE_MODE,
+        AgentStatusModuleId::Time => {
+            rustx_transcript::context::status::AgentStatusSectionId::TEMPORAL
+        }
+        AgentStatusModuleId::Background => {
+            rustx_transcript::context::status::AgentStatusSectionId::BACKGROUND_EXECUTION
+        }
+        AgentStatusModuleId::Todo => rustx_transcript::context::status::AgentStatusSectionId::TODO,
+        AgentStatusModuleId::CodeMode => {
+            rustx_transcript::context::status::AgentStatusSectionId::CODE_MODE
+        }
     }
 }
 
-pub use super::contribution::{
-    ContributionOpportunities, FreshInboundOpportunity, PostToolBatchOpportunity,
-};
+use rustx_model::context::contribution::ContributionOpportunities;
+#[cfg(test)]
+use rustx_model::context::contribution::{FreshInboundOpportunity, PostToolBatchOpportunity};
 
-pub use rustx_types::context::status::{
-    AgentStatus, AgentStatusSection, AgentStatusSectionData, AgentStatusSectionId,
-    effective_status_timezone, render_agent_status, render_sections,
+use rustx_transcript::context::status::{
+    AgentStatus, AgentStatusSection, effective_status_timezone, render_agent_status,
+    render_sections,
 };
 
 /// One canonical message body resolved for an active Surface identity.
@@ -254,25 +256,25 @@ impl std::error::Error for AgentStatusSurfaceViewError {}
 /// use rustx::context::AgentStatusSurfaceView;
 ///
 /// fn mutate(view: &mut AgentStatusSurfaceView) {
-///     view.revision = rustx::conversation::SurfaceRevision::INITIAL;
+///     view.revision = rustx_session::working_set::SurfaceRevision::INITIAL;
 /// }
 /// ```
 ///
 /// ```rust
 /// use rustx::context::AgentStatusSurfaceView;
-/// use rustx::conversation::{ConversationState, SurfaceRevision};
+/// use rustx_session::working_set::{WorkingSet, SurfaceRevision};
 ///
-/// let state = ConversationState::new();
-/// let view = AgentStatusSurfaceView::from_snapshot(state.freeze_active_surface());
+/// let state = WorkingSet::new();
+/// let view = AgentStatusSurfaceView::from_snapshot(state.snapshot());
 /// assert_eq!(view.revision(), SurfaceRevision::INITIAL);
 /// assert_eq!(view.compaction_generation(), 0);
 /// assert!(view.active_message_ids().is_empty());
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct AgentStatusSurfaceView {
-    revision: crate::conversation::SurfaceRevision,
+    revision: rustx_session::working_set::SurfaceRevision,
     compaction_generation: u64,
-    selection: crate::conversation::selection::CanonicalSelection,
+    selection: rustx_session::working_set::selection::CanonicalSelection,
     latest_by_module: [Option<VisibleAgentStatus>; 4],
     restoring: bool,
 }
@@ -295,7 +297,7 @@ impl AgentStatusSurfaceView {
     /// Canonical selection construction validates unique identity/body ownership.
     /// The captured immutable root already contains the exact status index.
     #[must_use]
-    pub fn from_snapshot(snapshot: ConversationSurfaceSnapshot) -> Self {
+    pub fn from_snapshot(snapshot: HistorySnapshot) -> Self {
         let latest_by_module = [
             AgentStatusModuleId::Time,
             AgentStatusModuleId::Background,
@@ -322,7 +324,7 @@ impl AgentStatusSurfaceView {
 
     #[cfg(test)]
     pub(crate) fn for_test(
-        revision: crate::conversation::SurfaceRevision,
+        revision: rustx_session::working_set::SurfaceRevision,
         compaction_generation: u64,
         active_message_ids: &[MessageId],
         messages: &[SurfaceMessageView],
@@ -333,7 +335,7 @@ impl AgentStatusSurfaceView {
                 messages: messages.len(),
             });
         }
-        let mut selection = crate::conversation::selection::CanonicalSelection::default();
+        let mut selection = rustx_session::working_set::selection::CanonicalSelection::default();
         for (id, message) in active_message_ids.iter().zip(messages.iter()) {
             if id != &message.id {
                 return Err(AgentStatusSurfaceViewError::IdentityBodyMismatch {
@@ -349,7 +351,7 @@ impl AgentStatusSurfaceView {
             }
             selection.append(Arc::new(message.message.clone().into()));
         }
-        Ok(Self::from_snapshot(ConversationSurfaceSnapshot {
+        Ok(Self::from_snapshot(HistorySnapshot {
             revision,
             compaction_generation,
             messages: selection,
@@ -358,7 +360,7 @@ impl AgentStatusSurfaceView {
 
     /// The exact Surface revision represented by this view.
     #[must_use]
-    pub fn revision(&self) -> crate::conversation::SurfaceRevision {
+    pub fn revision(&self) -> rustx_session::working_set::SurfaceRevision {
         self.revision
     }
 
@@ -725,7 +727,7 @@ impl BackgroundStatusModule {
 struct BackgroundStatusSnapshot {
     now: DateTime<Utc>,
     work: Arc<ActiveWork>,
-    selection: rustx_conversation::selection::CanonicalSelection,
+    selection: rustx_session::working_set::selection::CanonicalSelection,
     restoring: bool,
 }
 
@@ -735,8 +737,8 @@ impl BackgroundStatusSnapshot {
         execution: &BackgroundExecutionSnapshot,
         activity: JobActivity,
     ) -> Option<JobReminder> {
-        use crate::tools::background::BackgroundLifecycle;
         use JobReminderReason::{LongRunning, Quiet, Restore, UnchangedProgress};
+        use rustx_transcript::tools::background::BackgroundLifecycle;
         if !matches!(
             execution.state,
             BackgroundLifecycle::Starting | BackgroundLifecycle::Running
@@ -842,7 +844,7 @@ impl TodoStatusModule {
 struct TimeStatusSnapshot {
     current_time: DateTime<Utc>,
     compaction_generation: u64,
-    latest_visible: Option<crate::message::types::AgentStatusGenerationMetadata>,
+    latest_visible: Option<rustx_transcript::message::types::AgentStatusGenerationMetadata>,
 }
 
 struct AgentStatusEvaluationSnapshot<'a> {
@@ -1169,7 +1171,7 @@ impl super::ContextContributor for StatusContextContributor {
 impl StatusContextContributor {
     pub(super) fn status_expired(
         &self,
-        conversation: &ConversationSurfaceSnapshot,
+        conversation: &HistorySnapshot,
         staged: &[MessageBlock],
     ) -> bool {
         for work in staged
@@ -1183,8 +1185,8 @@ impl StatusContextContributor {
                     entry.job_id == job.job_id
                         && matches!(
                             entry.state,
-                            crate::tools::background::BackgroundLifecycle::Starting
-                                | crate::tools::background::BackgroundLifecycle::Running
+                            rustx_transcript::tools::background::BackgroundLifecycle::Starting
+                                | rustx_transcript::tools::background::BackgroundLifecycle::Running
                         )
                         && activity.last_progress_at == job.activity.last_progress_at
                         && (!job.reasons.contains(&JobReminderReason::Quiet)
@@ -1229,7 +1231,7 @@ impl StatusContextContributor {
     pub(super) fn after_compaction(
         &self,
         opportunities: &ContributionOpportunities,
-        snapshot: ConversationSurfaceSnapshot,
+        snapshot: HistorySnapshot,
     ) -> Result<Option<super::ContextProposal>, super::ContextAssemblyError> {
         let mut surface = AgentStatusSurfaceView::from_snapshot(snapshot);
         surface.restoring = true;
@@ -1269,18 +1271,20 @@ impl StatusContextContributor {
         Ok(
             prepared.map(|prepared| super::ContextProposal::NativeUserMessage {
                 message: super::UserMessageProposal {
-                    content: vec![crate::message::UserContentBlock::Text(
-                        crate::message::content::TextBlock {
+                    content: vec![rustx_transcript::message::types::UserContentBlock::Text(
+                        rustx_transcript::message::content::TextBlock {
                             text: render_agent_status(&prepared.status),
                         },
                     )],
                 },
-                metadata: crate::message::ContextKind::AgentStatus(
+                metadata: rustx_transcript::message::types::ContextKind::AgentStatus(
                     prepared.status.generation_metadata(),
                 ),
-                presentation: Some(super::contribution::ContributionPresentation::AgentStatus(
-                    prepared.status,
-                )),
+                presentation: Some(
+                    rustx_model::context::contribution::ContributionPresentation::AgentStatus(
+                        prepared.status,
+                    ),
+                ),
                 emissions: prepared.emissions,
             }),
         )
@@ -1301,8 +1305,8 @@ fn validate_payload(
             },
         ) => Ok(Some(AgentStatusContribution {
             section: AgentStatusSection {
-                id: AgentStatusSectionId::new(status_module_section_id(id)),
-                data: AgentStatusSectionData::Temporal {
+                id: rustx_transcript::context::status::AgentStatusSectionId::new(status_module_section_id(id)),
+                data: rustx_transcript::context::status::AgentStatusSectionData::Temporal {
                     current_time,
                     reasons,
                     timezone,
@@ -1320,8 +1324,8 @@ fn validate_payload(
         ) if !executions.is_empty() || !evidence.delegates.is_empty() => {
             Ok(Some(AgentStatusContribution {
                 section: AgentStatusSection {
-                    id: AgentStatusSectionId::new(status_module_section_id(id)),
-                    data: AgentStatusSectionData::BackgroundExecution {
+                    id: rustx_transcript::context::status::AgentStatusSectionId::new(status_module_section_id(id)),
+                    data: rustx_transcript::context::status::AgentStatusSectionData::BackgroundExecution {
                         executions,
                         evidence,
                         omitted_count,
@@ -1346,8 +1350,8 @@ fn validate_payload(
         {
             Ok(Some(AgentStatusContribution {
                 section: AgentStatusSection {
-                    id: AgentStatusSectionId::new(status_module_section_id(id)),
-                    data: AgentStatusSectionData::Todo {
+                    id: rustx_transcript::context::status::AgentStatusSectionId::new(status_module_section_id(id)),
+                    data: rustx_transcript::context::status::AgentStatusSectionData::Todo {
                         presentation,
                         reason,
                     },
@@ -1360,8 +1364,8 @@ fn validate_payload(
         {
             Ok(Some(AgentStatusContribution {
                 section: AgentStatusSection {
-                    id: AgentStatusSectionId::new(AgentStatusSectionId::CODE_MODE),
-                    data: AgentStatusSectionData::CodeMode { changes },
+                    id: rustx_transcript::context::status::AgentStatusSectionId::new(rustx_transcript::context::status::AgentStatusSectionId::CODE_MODE),
+                    data: rustx_transcript::context::status::AgentStatusSectionData::CodeMode { changes },
                 },
                 emission: None,
             }))
@@ -1377,7 +1381,7 @@ fn fit_code_mode(
     let mut available = GLOBAL_AGENT_STATUS_BYTE_CAP
         .saturating_sub(render_sections(accepted).len())
         .saturating_sub(if accepted.is_empty() { 0 } else { 2 })
-        .saturating_sub(rustx_types::context::status::directory_heading(changes).len());
+        .saturating_sub(rustx_transcript::context::status::directory_heading(changes).len());
     let mut digest = Sha256::new();
     let mut admitted = 0;
     for change in changes.iter() {
@@ -1391,7 +1395,7 @@ fn fit_code_mode(
     }
     changes.truncate(admitted);
     (!changes.is_empty()).then(|| ContributionEmission {
-        key: AgentStatusSectionId::CODE_MODE.to_owned(),
+        key: rustx_transcript::context::status::AgentStatusSectionId::CODE_MODE.to_owned(),
         fingerprint: format!("{:x}", digest.finalize()),
     })
 }
@@ -1404,7 +1408,9 @@ fn admit_sections(
     let mut accepted = Vec::new();
     let mut emissions = Vec::new();
     for mut contribution in sections {
-        if let AgentStatusSectionData::CodeMode { changes } = &mut contribution.section.data {
+        if let rustx_transcript::context::status::AgentStatusSectionData::CodeMode { changes } =
+            &mut contribution.section.data
+        {
             contribution.emission = fit_code_mode(&accepted, changes);
             if changes.is_empty() {
                 continue;
@@ -1655,19 +1661,20 @@ impl AgentStatusTestSeam {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::conversation::ConversationState;
-    use crate::durable::SqliteConversationStore;
-    use crate::durable::{CanonicalStore, ProjectionStore};
-    use crate::message::content::TextBlock;
-    use crate::message::types::{
+    use rustx_session::Session;
+    use rustx_session::working_set::WorkingSet;
+
+    use crate::runtime::identity::{ToolCallId, ToolExecutionId, ToolId};
+    use rustx_transcript::message::content::TextBlock;
+    use rustx_transcript::message::types::{
         ContextKind, InboundKind, ToolMessageBlock, UserContentBlock, UserMessageBlock, UserSource,
     };
-    use crate::runtime::identity::{ToolCallId, ToolExecutionId, ToolId};
-    use crate::tools::background::BackgroundLifecycle;
-    use crate::tools::todo::{
-        ConversationTodoList, TODO_TOOL_ID, TodoEffect, TodoSnapshot, TodoTask, TodoWriter,
+    use rustx_transcript::tools::background::BackgroundLifecycle;
+    use rustx_transcript::tools::types::{ToolExecutionResult, ToolExecutionStatus};
+    use {
+        crate::tools::todo::{ConversationTodoList, TodoWriter},
+        rustx_transcript::tools::todo::{TODO_TOOL_ID, TodoEffect, TodoSnapshot, TodoTask},
     };
-    use crate::tools::types::{ToolExecutionResult, ToolExecutionStatus};
 
     fn opportunity() -> ContributionOpportunities {
         ContributionOpportunities {
@@ -1740,7 +1747,7 @@ mod tests {
         let mut content = vec![UserContentBlock::Text(TextBlock {
             text: render_agent_status(&mixed),
         })];
-        assert!(rustx_types::context::status::strip_code_mode(
+        assert!(rustx_transcript::context::status::strip_code_mode(
             &mut content,
             &mut metadata
         ));
@@ -1752,7 +1759,7 @@ mod tests {
                 text: render_agent_status(&mixed)
             })]
         );
-        assert!(!rustx_types::context::status::strip_code_mode(
+        assert!(!rustx_transcript::context::status::strip_code_mode(
             &mut [UserContentBlock::Text(TextBlock { text: rendered })],
             &mut retry.status.generation_metadata()
         ));
@@ -1885,7 +1892,7 @@ mod tests {
         assert_eq!(status.sections.len(), 1);
         assert!(matches!(
             status.sections[0].data,
-            AgentStatusSectionData::Temporal { current_time, .. }
+            rustx_transcript::context::status::AgentStatusSectionData::Temporal { current_time, .. }
                 if current_time == status.generated_at
         ));
     }
@@ -1922,15 +1929,17 @@ mod tests {
     }
 
     fn empty_surface() -> AgentStatusSurfaceView {
-        empty_surface_at(crate::conversation::SurfaceRevision::INITIAL)
+        empty_surface_at(rustx_session::working_set::SurfaceRevision::INITIAL)
     }
 
-    fn empty_surface_at(revision: crate::conversation::SurfaceRevision) -> AgentStatusSurfaceView {
+    fn empty_surface_at(
+        revision: rustx_session::working_set::SurfaceRevision,
+    ) -> AgentStatusSurfaceView {
         empty_surface_at_with_compaction(revision, 0)
     }
 
     fn empty_surface_at_with_compaction(
-        revision: crate::conversation::SurfaceRevision,
+        revision: rustx_session::working_set::SurfaceRevision,
         compaction_generation: u64,
     ) -> AgentStatusSurfaceView {
         AgentStatusSurfaceView::for_test(revision, compaction_generation, &[], &[])
@@ -1982,7 +1991,7 @@ mod tests {
             .map(|message| message.id.clone())
             .collect::<Vec<_>>();
         AgentStatusSurfaceView::for_test(
-            crate::conversation::SurfaceRevision::new(ids.len() as u64),
+            rustx_session::working_set::SurfaceRevision::new(ids.len() as u64),
             0,
             &ids,
             messages,
@@ -2011,9 +2020,9 @@ mod tests {
 
     fn todo_result(snapshot: &TodoSnapshot) -> MessageBlock {
         MessageBlock::Tool(ToolMessageBlock {
-            occurrence: crate::message::types::ToolCallOccurrenceRef::new(
+            occurrence: rustx_transcript::message::types::ToolCallOccurrenceRef::new(
                 crate::runtime::identity::MessageId::new("assistant"),
-                crate::message::types::ContentBlockIndex::new(0),
+                rustx_transcript::message::types::ContentBlockIndex::new(0),
             ),
             id: MessageId::new("todo-status-result"),
             tool_call_id: ToolCallId::new("todo-status-call"),
@@ -2307,16 +2316,16 @@ mod tests {
             .expect("status");
         assert!(matches!(
             status.sections.first().map(|section| &section.data),
-            Some(AgentStatusSectionData::Temporal { current_time, .. }) if *current_time == fixed
+            Some(rustx_transcript::context::status::AgentStatusSectionData::Temporal { current_time, .. }) if *current_time == fixed
         ));
     }
 
     #[test]
     fn live_surface_mutation_after_freeze_cannot_change_the_generation() {
         let now = DateTime::from_timestamp(1_754_000_001, 0).expect("timestamp");
-        let mut live = ConversationState::from_messages([plain_surface_message("inbound").message])
+        let mut live = WorkingSet::from_messages([plain_surface_message("inbound").message])
             .expect("conversation");
-        let frozen = live.freeze_active_surface();
+        let frozen = live.snapshot();
         let surface = AgentStatusSurfaceView::from_snapshot(frozen);
         assert!(!surface.contains_status(AgentStatusModuleId::Time));
 
@@ -2345,12 +2354,9 @@ mod tests {
         let status = engine
             .prepare(&opportunity(), &surface, &registry)
             .expect("the frozen Surface has no visible Time contribution");
-        assert!(
-            status
-                .sections
-                .iter()
-                .any(|section| { section.id.as_str() == AgentStatusSectionId::TEMPORAL })
-        );
+        assert!(status.sections.iter().any(|section| {
+            section.id.as_str() == rustx_transcript::context::status::AgentStatusSectionId::TEMPORAL
+        }));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2358,20 +2364,20 @@ mod tests {
         let fixture = crate::scripted_suites::common::tool_runtime(
             "conv_8e913d84-63e3-715a-ba7e-87c474308c20",
         );
-        let invocation = crate::tools::types::ToolInvocation {
-            id: crate::tools::types::ToolInvocationId::Agent {
+        let invocation = rustx_transcript::tools::types::ToolInvocation {
+            id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                 call_id: crate::runtime::identity::ToolCallId::new("call-freeze"),
             },
             tool_id: crate::runtime::identity::ToolId::new("tool-background"),
             tool_name: "background".into(),
-            mode: crate::tools::types::ToolInvocationMode::Background,
+            mode: rustx_transcript::tools::types::ToolInvocationMode::Background,
             arguments: serde_json::json!({}),
         };
         let (tool, release) = crate::scripted_suites::support::fake::FakeTool::parking(
             crate::scripted_suites::common::tool_policies(
                 "background",
                 "tool-background",
-                crate::tools::types::ToolExecutionPolicy::BackgroundOnly,
+                rustx_transcript::tools::types::ToolExecutionPolicy::BackgroundOnly,
             ),
             crate::scripted_suites::support::fake::success_result("done"),
         );
@@ -2387,7 +2393,10 @@ mod tests {
             .expect("background dispatch prepares");
         fixture
             .background()
-            .commit_dispatch(prepared, &crate::runtime::CancellationSignal::new())
+            .commit_dispatch(
+                prepared,
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+            )
             .expect("background dispatch commits");
         let registry = fixture.background().clone();
         started
@@ -2417,12 +2426,12 @@ mod tests {
             .sections
             .iter()
             .find_map(|section| match &section.data {
-                AgentStatusSectionData::BackgroundExecution { executions, .. } => {
+                rustx_transcript::context::status::AgentStatusSectionData::BackgroundExecution { executions, .. } => {
                     executions.first()
                 }
-                AgentStatusSectionData::Temporal { .. }
-                | AgentStatusSectionData::Todo { .. }
-                | AgentStatusSectionData::CodeMode { .. } => None,
+                rustx_transcript::context::status::AgentStatusSectionData::Temporal { .. }
+                | rustx_transcript::context::status::AgentStatusSectionData::Todo { .. }
+                | rustx_transcript::context::status::AgentStatusSectionData::CodeMode { .. } => None,
             })
             .expect("Background section");
         assert_eq!(background.execution_id, execution_id);
@@ -2431,7 +2440,7 @@ mod tests {
         registry.wait_until_terminal(&execution_id).await.unwrap();
         assert_eq!(
             registry.active_snapshot(),
-            [] as [crate::tools::background::BackgroundExecutionSnapshot; 0]
+            [] as [rustx_transcript::tools::background::BackgroundExecutionSnapshot; 0]
         );
         release.send_replace(true);
     }
@@ -2453,29 +2462,27 @@ mod tests {
         .message;
 
         {
-            let store = SqliteConversationStore::open(conversation_id.clone(), &path)
-                .expect("open durable store");
+            let store = Session::open(conversation_id.clone(), &path).expect("open durable store");
             store.initialize(&[]).expect("initialize durable store");
             store
                 .append_canonical(&status)
                 .expect("persist Agent Status generation");
         }
 
-        let reopened =
-            SqliteConversationStore::open(conversation_id, &path).expect("reopen durable store");
+        let reopened = Session::open(conversation_id, &path).expect("reopen durable store");
         let head = reopened.load_head().expect("load durable Surface head");
         let active_ids = head.active_message_ids.clone();
         let active = reopened
             .load_messages(&active_ids)
             .expect("hydrate active bodies");
-        let conversation = ConversationState::from_durable_head(
+        let conversation = WorkingSet::from_durable_head(
             active,
             active_ids,
             head.revision,
             head.compaction_generation,
         )
         .expect("rebuild conversation Surface");
-        let view = AgentStatusSurfaceView::from_snapshot(conversation.freeze_active_surface());
+        let view = AgentStatusSurfaceView::from_snapshot(conversation.snapshot());
 
         assert_eq!(
             view.latest_status(AgentStatusModuleId::Time)
@@ -2528,7 +2535,7 @@ mod tests {
     fn surface_view_validates_identity_body_pairs_and_exposes_only_snapshot_reads() {
         let message = plain_surface_message("message");
         let invalid = AgentStatusSurfaceView::for_test(
-            crate::conversation::SurfaceRevision::INITIAL,
+            rustx_session::working_set::SurfaceRevision::INITIAL,
             0,
             &[MessageId::new("different")],
             std::slice::from_ref(&message),
@@ -2541,7 +2548,7 @@ mod tests {
         let view = surface(&[message]);
         assert_eq!(
             view.revision(),
-            crate::conversation::SurfaceRevision::new(1)
+            rustx_session::working_set::SurfaceRevision::new(1)
         );
         assert_eq!(view.compaction_generation(), 0);
         assert_eq!(view.active_message_ids(), &[MessageId::new("message")]);
@@ -2620,7 +2627,7 @@ mod tests {
                 "ignored",
             );
             let view = AgentStatusSurfaceView::for_test(
-                crate::conversation::SurfaceRevision::new(1),
+                rustx_session::working_set::SurfaceRevision::new(1),
                 generation,
                 std::slice::from_ref(&message.id),
                 std::slice::from_ref(&message),
@@ -2700,7 +2707,7 @@ mod tests {
             unreachable!()
         };
         user.kind = InboundKind::Context(ContextKind::AgentStatus(status.generation_metadata()));
-        job.state = crate::tools::background::BackgroundLifecycle::Cancelling;
+        job.state = rustx_transcript::tools::background::BackgroundLifecycle::Cancelling;
         assert!(job.state.is_active());
         let source = job_status_source(job, activity);
         assert!(
@@ -2709,10 +2716,7 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        let expired = source.status_expired(
-            &ConversationState::new().freeze_active_surface(),
-            &[message],
-        );
+        let expired = source.status_expired(&WorkingSet::new().snapshot(), &[message]);
         assert!(
             expired,
             "live state cancelling, expired={expired}, staged={}",
@@ -2729,7 +2733,7 @@ mod tests {
         tool.tool_id = ToolId::new("tool-job_list");
         let result = Arc::make_mut(&mut tool.result);
         result.todo_effects.clear();
-        result.content = vec![crate::tools::types::ToolResultContent::Json {
+        result.content = vec![rustx_transcript::tools::types::ToolResultContent::Json {
             value: serde_json::json!({"jobs":[]}),
         }];
         view.selection.append(Arc::new(block.into()));
@@ -2774,7 +2778,7 @@ mod tests {
             started_at: Some(now - LONG_RUNNING),
             ..Default::default()
         };
-        result.content = vec![crate::tools::types::ToolResultContent::Json {
+        result.content = vec![rustx_transcript::tools::types::ToolResultContent::Json {
             value: serde_json::json!({
                 "job":{"id":job.job_id,"owner_agent_id":"root","kind":"bash","label":"sleep","status":"running","started_at":activity.started_at},
                 "output":"","truncated":false,"timed_out":false
@@ -2823,14 +2827,14 @@ mod tests {
                 jobs,
                 ..Default::default()
             }),
-            selection: rustx_conversation::selection::CanonicalSelection::default(),
+            selection: rustx_session::working_set::selection::CanonicalSelection::default(),
             restoring: false,
         }
     }
 
     #[test]
     fn replacement_restores_pending_input_and_services_then_rechecks_owners() {
-        use rustx_types::context::status::DelegatedWait;
+        use rustx_transcript::context::status::DelegatedWait;
         let job = background_snapshot(0, "omitted output");
         let service = JobActivity {
             service: true,
@@ -2857,7 +2861,7 @@ mod tests {
             },
             todo: Arc::new(|| None),
         };
-        let snapshot = ConversationState::new().freeze_active_surface();
+        let snapshot = WorkingSet::new().snapshot();
         let capture = || {
             let Some(crate::context::ContextProposal::NativeUserMessage {
                 message, metadata, ..
@@ -2934,15 +2938,15 @@ mod tests {
         let MessageBlock::Tool(tool) = &mut receipt else {
             unreachable!()
         };
-        tool.tool_id = ToolId::new(crate::tools::code_mode::TOOL_ID);
+        tool.tool_id = ToolId::new(rustx_transcript::tools::types::CODE_MODE_TOOL_ID);
         let mut result = crate::tools::native::support::failed_result("script threw");
         let header = serde_json::json!({
             "native_receipts":{"1":{"tool_id":"tool-bash","result":{"job_id":job.job_id}}}
         });
         result
             .content
-            .push(crate::tools::types::ToolResultContent::Text(
-                crate::message::content::TextBlock {
+            .push(rustx_transcript::tools::types::ToolResultContent::Text(
+                rustx_transcript::message::content::TextBlock {
                     text: header.to_string(),
                 },
             ));
@@ -2953,7 +2957,7 @@ mod tests {
         };
         Arc::make_mut(&mut tool.result).content.insert(
             0,
-            crate::tools::types::ToolResultContent::Json { value: header },
+            rustx_transcript::tools::types::ToolResultContent::Json { value: header },
         );
         assert!(covered(&receipt), "a native launch persists on failure");
     }
@@ -3034,9 +3038,9 @@ mod tests {
             history.push(message);
             let bytes = serde_json::to_vec(&history).unwrap();
             let reopened: Vec<MessageBlock> = serde_json::from_slice(&bytes).unwrap();
-            snapshot.selection = ConversationState::from_messages(reopened)
+            snapshot.selection = WorkingSet::from_messages(reopened)
                 .unwrap()
-                .freeze_active_surface()
+                .snapshot()
                 .messages;
             snapshot.now += ChronoDuration::minutes(minutes) - ChronoDuration::seconds(1);
             assert!(snapshot.reminder(&job, activity).is_none());
@@ -3064,7 +3068,7 @@ mod tests {
         let now = DateTime::from_timestamp(1_754_000_000, 0).expect("timestamp");
         let time_id = MessageId::new("time-visible");
         let background_id = MessageId::new("background-visible");
-        let mut conversation = ConversationState::from_messages([
+        let mut conversation = WorkingSet::from_messages([
             status_surface_message(
                 time_id.as_str(),
                 now - ChronoDuration::minutes(10),
@@ -3083,7 +3087,7 @@ mod tests {
         .expect("conversation with two status generations");
         let (_fixture, registry) = empty_background();
 
-        let before = AgentStatusSurfaceView::from_snapshot(conversation.freeze_active_surface());
+        let before = AgentStatusSurfaceView::from_snapshot(conversation.snapshot());
         let execution = background_snapshot(0, "still active");
         let background_snapshot_for = |view: &AgentStatusSurfaceView| {
             let mut snapshot = monitoring(now, vec![(execution.clone(), JobActivity::default())]);
@@ -3095,11 +3099,10 @@ mod tests {
             "the visible Background generation suppresses a reminder before compaction"
         );
 
-        let store = crate::durable::SqliteConversationStore::in_memory(
-            crate::runtime::identity::ConversationId::generate(),
-        )
-        .unwrap();
-        let original = conversation.ledger().audit_records();
+        let store =
+            rustx_session::Session::in_memory(crate::runtime::identity::ConversationId::generate())
+                .unwrap();
+        let original = conversation.active_messages();
         store.initialize(&original).unwrap();
         store
             .commit_projection(checkpoint_commit_fixture(
@@ -3115,8 +3118,8 @@ mod tests {
             .into_iter()
             .filter_map(|message| message.as_canonical().cloned())
             .collect::<Vec<_>>();
-        conversation = ConversationState::from_messages(active).unwrap();
-        let mut after = AgentStatusSurfaceView::from_snapshot(conversation.freeze_active_surface());
+        conversation = WorkingSet::from_messages(active).unwrap();
+        let mut after = AgentStatusSurfaceView::from_snapshot(conversation.snapshot());
         after.restoring = true;
         assert!(!after.contains_status(AgentStatusModuleId::Time));
         assert!(!after.contains_status(AgentStatusModuleId::Background));
@@ -3172,7 +3175,7 @@ mod tests {
         assert_eq!(status.generated_at, now);
         assert!(matches!(
             status.sections[0].data,
-            AgentStatusSectionData::Temporal { current_time, .. } if current_time == now
+            rustx_transcript::context::status::AgentStatusSectionData::Temporal { current_time, .. } if current_time == now
         ));
     }
 
@@ -3245,8 +3248,10 @@ mod tests {
     #[test]
     fn skipped_code_mode_section_leaves_no_receipt() {
         let background = |detail: &str| AgentStatusSection {
-            id: AgentStatusSectionId::new(AgentStatusSectionId::BACKGROUND_EXECUTION),
-            data: AgentStatusSectionData::BackgroundExecution {
+            id: rustx_transcript::context::status::AgentStatusSectionId::new(
+                rustx_transcript::context::status::AgentStatusSectionId::BACKGROUND_EXECUTION,
+            ),
+            data: rustx_transcript::context::status::AgentStatusSectionData::BackgroundExecution {
                 evidence: WorkEvidence::default(),
                 executions: vec![background_snapshot(0, detail)],
                 omitted_count: 0,
@@ -3289,8 +3294,8 @@ mod tests {
     #[test]
     fn global_admission_uses_utf8_bytes_whole_sections_and_continues() {
         let oversized = AgentStatusSection {
-            id: AgentStatusSectionId::new("oversized"),
-            data: AgentStatusSectionData::BackgroundExecution {
+            id: rustx_transcript::context::status::AgentStatusSectionId::new("oversized"),
+            data: rustx_transcript::context::status::AgentStatusSectionData::BackgroundExecution {
                 evidence: WorkEvidence::default(),
                 executions: vec![background_snapshot(
                     0,
@@ -3303,8 +3308,8 @@ mod tests {
             },
         };
         let small = AgentStatusSection {
-            id: AgentStatusSectionId::new("small"),
-            data: AgentStatusSectionData::Temporal {
+            id: rustx_transcript::context::status::AgentStatusSectionId::new("small"),
+            data: rustx_transcript::context::status::AgentStatusSectionData::Temporal {
                 reasons: vec![TimeReminderReason::FirstRequest],
                 current_time: DateTime::from_timestamp(1_754_000_001, 0).expect("timestamp"),
                 timezone: None,
@@ -3326,7 +3331,7 @@ mod tests {
         );
         assert_eq!(
             emissions,
-            [] as [crate::message::types::ContributionEmission; 0]
+            [] as [rustx_transcript::message::types::ContributionEmission; 0]
         );
         assert_eq!(status.sections.len(), 1);
         assert_eq!(status.sections[0].id.as_str(), "small");
@@ -3342,20 +3347,20 @@ mod tests {
         let fixture = crate::scripted_suites::common::tool_runtime(
             "conv_a6446c40-6091-7ebb-af66-53eeb3a5e750",
         );
-        let invocation = crate::tools::types::ToolInvocation {
-            id: crate::tools::types::ToolInvocationId::Agent {
+        let invocation = rustx_transcript::tools::types::ToolInvocation {
+            id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                 call_id: crate::runtime::identity::ToolCallId::new("call-1"),
             },
             tool_id: crate::runtime::identity::ToolId::new("tool-background"),
             tool_name: "background".into(),
-            mode: crate::tools::types::ToolInvocationMode::Background,
+            mode: rustx_transcript::tools::types::ToolInvocationMode::Background,
             arguments: serde_json::json!({}),
         };
         let (tool, release) = crate::scripted_suites::support::fake::FakeTool::parking(
             crate::scripted_suites::common::tool_policies(
                 "background",
                 "tool-background",
-                crate::tools::types::ToolExecutionPolicy::BackgroundOnly,
+                rustx_transcript::tools::types::ToolExecutionPolicy::BackgroundOnly,
             ),
             crate::scripted_suites::support::fake::success_result("done"),
         );
@@ -3370,7 +3375,10 @@ mod tests {
             .expect("background dispatch prepares");
         fixture
             .background()
-            .commit_dispatch(prepared, &crate::runtime::CancellationSignal::new())
+            .commit_dispatch(
+                prepared,
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+            )
             .expect("background dispatch commits");
         let registry = fixture.background().clone();
         let mut surface = empty_surface();
@@ -3533,7 +3541,7 @@ mod tests {
         assert_eq!(list.snapshot().todos.len(), 1, "the test has staged work");
         assert_eq!(
             list.committed().todos,
-            [] as [crate::tools::todo::TodoTask; 0]
+            [] as [rustx_transcript::tools::todo::TodoTask; 0]
         );
 
         let committed = list.snapshot();
@@ -3549,7 +3557,7 @@ mod tests {
             .expect("committed Todo work is visible");
         assert!(matches!(
             prepared.status.sections[0].data,
-            AgentStatusSectionData::Todo { .. }
+            rustx_transcript::context::status::AgentStatusSectionData::Todo { .. }
         ));
     }
 
@@ -3563,7 +3571,7 @@ mod tests {
     }
 
     fn append_answers(surface: &mut AgentStatusSurfaceView, count: usize) {
-        use crate::message::types::{AssistantContentBlock, AssistantMessageBlock};
+        use rustx_transcript::message::types::{AssistantContentBlock, AssistantMessageBlock};
         for _ in 0..count {
             let text = AssistantContentBlock::Text(TextBlock {
                 text: "answer".into(),
@@ -3600,8 +3608,10 @@ mod tests {
             status: TodoStatus::Pending,
         }])
         .unwrap();
-        let mut view =
-            empty_surface_at_with_compaction(crate::conversation::SurfaceRevision::INITIAL, 1);
+        let mut view = empty_surface_at_with_compaction(
+            rustx_session::working_set::SurfaceRevision::INITIAL,
+            1,
+        );
         let restored = engine(todo_only_config())
             .prepare_captured(
                 &ContributionOpportunities::default(),
@@ -3640,7 +3650,7 @@ mod tests {
 
     #[test]
     fn todo_progress_uses_full_content_and_counts_only_committed_answers() {
-        use crate::message::types::{AssistantContentBlock, AssistantMessageBlock};
+        use rustx_transcript::message::types::{AssistantContentBlock, AssistantMessageBlock};
         let mut list = TodoSnapshot::new(
             (0..=MAX_TODO_STATUS_TASKS)
                 .map(|id| TodoTask {
@@ -3730,13 +3740,14 @@ mod tests {
                 unreachable!()
             };
             if siblings {
-                tool.occurrence.block_index = crate::message::types::ContentBlockIndex::new(1);
+                tool.occurrence.block_index =
+                    rustx_transcript::message::types::ContentBlockIndex::new(1);
             } else if winner == &a {
                 Arc::make_mut(&mut tool.result).todo_effects = [&b, &a]
                     .into_iter()
                     .enumerate()
                     .map(|(index, snapshot)| TodoEffect {
-                        child: Some(crate::tools::todo::TodoChild {
+                        child: Some(rustx_transcript::tools::todo::TodoChild {
                             attempt_id: crate::runtime::identity::AttemptId::new("attempt"),
                             child_sequence: u32::try_from(index + 1).unwrap(),
                         }),
@@ -3821,7 +3832,9 @@ mod tests {
                 Some(todos.committed().status_presentation()),
             )
             .expect("bounded Todo status");
-        let AgentStatusSectionData::Todo { presentation, .. } = &first.status.sections[0].data
+        let rustx_transcript::context::status::AgentStatusSectionData::Todo {
+            presentation, ..
+        } = &first.status.sections[0].data
         else {
             panic!("expected Todo section");
         };
@@ -3861,7 +3874,7 @@ mod tests {
     #[tokio::test]
     async fn reassembly_prioritizes_new_approval_from_an_omitted_child() {
         use crate::runtime::identity::{AgentId, SubagentId};
-        use rustx_types::context::status::DelegatedWait;
+        use rustx_transcript::context::status::DelegatedWait;
         let children = Arc::new(std::sync::Mutex::new(
             (0..9)
                 .map(|i| DelegatedWork {
@@ -3880,10 +3893,10 @@ mod tests {
             todo: Arc::new(|| None),
             delegates: Arc::new(move || copy.lock().unwrap().clone()),
         };
-        let snapshot = || ConversationSurfaceSnapshot {
-            revision: crate::conversation::SurfaceRevision::INITIAL,
+        let snapshot = || HistorySnapshot {
+            revision: rustx_session::working_set::SurfaceRevision::INITIAL,
             compaction_generation: 1,
-            messages: rustx_conversation::selection::CanonicalSelection::default(),
+            messages: rustx_session::working_set::selection::CanonicalSelection::default(),
         };
         let capture = || {
             let crate::context::ContextProposal::NativeUserMessage {

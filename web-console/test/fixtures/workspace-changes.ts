@@ -1,7 +1,7 @@
 import { checkpoint, traceRefreshed, type Server } from '../fixture';
-import type { ChangesSummary, RuntimeClientSnapshot } from '../../../protocol/app-server/v108';
+import type { ChangesSummary, ViewSnapshot } from '../../../protocol/app-server/v109';
 
-export function workspaceChangesFixture(server:Server,current:RuntimeClientSnapshot) {
+export function workspaceChangesFixture(server:Server,current:ViewSnapshot) {
   const completed=structuredClone(current);
   completed.attempt=null;
   completed.conversation_id='conversation-A';

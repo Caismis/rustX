@@ -1,15 +1,15 @@
 //! T02/T03: real Child process, Unix inspection, and authenticated TCP WebSocket.
 use super::super::super::{app_server_conformance::AppServerConformanceDriver, transports};
 use super::*;
-use crate::runtime_client::agent_observation::{AgentObservation, ObservationSource};
-use crate::runtime_client::snapshot::RuntimeClientAttemptPhase;
+use crate::session_view::agent_observation::{AgentObservation, ObservationSource};
+use crate::session_view::snapshot::ViewAttemptPhase;
 
 async fn observed(
     client: &impl AppServerConformanceDriver,
     id: i64,
     target: &AttachmentTarget,
     agent: &AgentId,
-    after: Option<crate::runtime_client::agent_observation::AgentObservationCursor>,
+    after: Option<crate::session_view::agent_observation::AgentObservationCursor>,
 ) -> AgentObservation {
     let result = transports::call(
         client,
@@ -110,7 +110,7 @@ async fn t02_t03_large_child_observation_keeps_parent_websocket_and_other_sessio
             Some(&start.activation_id)
         );
         let attempt = first.snapshot.attempt.as_ref().unwrap();
-        assert!(matches!(attempt.phase, RuntimeClientAttemptPhase::Running));
+        assert!(matches!(attempt.phase, ViewAttemptPhase::Running));
         let attempt_id = attempt
             .attempt_id
             .clone()
@@ -171,7 +171,7 @@ async fn t02_t03_large_child_observation_keeps_parent_websocket_and_other_sessio
         );
         assert!(matches!(
             large.snapshot.attempt.as_ref().unwrap().phase,
-            RuntimeClientAttemptPhase::Running
+            ViewAttemptPhase::Running
         ));
         assert_eq!(
             child.evidence().1,
@@ -259,7 +259,7 @@ async fn t02_t03_large_child_observation_keeps_parent_websocket_and_other_sessio
             300,
             Method::TurnStart {
                 input_id: uuid::Uuid::new_v4().to_string(),
-                target: other.clone(),
+                target: other.input_target(),
                 content: wire_text("request-A independent Session"),
             },
         )
@@ -271,7 +271,7 @@ async fn t02_t03_large_child_observation_keeps_parent_websocket_and_other_sessio
                 && view.snapshot.attempt.as_ref().is_some_and(|attempt| {
                     matches!(
                         attempt.phase,
-                        crate::runtime_client::snapshot::RuntimeClientAttemptPhase::Settled { .. }
+                        crate::session_view::snapshot::ViewAttemptPhase::Settled { .. }
                     )
                 })
             {
@@ -297,7 +297,7 @@ async fn t02_t03_large_child_observation_keeps_parent_websocket_and_other_sessio
         );
         assert!(matches!(
             unchanged.snapshot.attempt.as_ref().unwrap().phase,
-            RuntimeClientAttemptPhase::Running
+            ViewAttemptPhase::Running
         ));
         assert!(
             !serving.is_finished(),

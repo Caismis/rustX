@@ -1,14 +1,17 @@
 //! Inert candidate analysis using the compiler's control-flow, lexical-reference
 //! and structural compatibility proofs. This module cannot construct a program.
 use super::expressions::{InferenceError, Schema, SchemaBudget, SchemaInference};
-use super::{
-    BTreeMap, SchemaMap, Value, WorkflowBlock, WorkflowCompileError, WorkflowCompilePolicy,
-    WorkflowDefinition, WorkflowNodeDefinition, WorkflowPredicate, WorkflowValue, control_flow,
-    validate_root_schema, validate_workflow_schema,
-};
 use serde::Serialize;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use {
+    super::{
+        BTreeMap, SchemaMap, Value, WorkflowBlock, WorkflowCompileError, WorkflowDefinition,
+        WorkflowNodeDefinition, WorkflowPredicate, WorkflowValue, control_flow,
+        validate_root_schema, validate_workflow_schema,
+    },
+    rustx_transcript::runtime::workflow::WorkflowCompilePolicy,
+};
 
 pub use rustx_workflow::nav::{
     WorkflowAnalysisQuery, WorkflowBlockStep, WorkflowCandidateAnalysis, WorkflowConsumerAddress,
@@ -104,7 +107,10 @@ pub fn validate_candidate(
 ) -> Result<(), &'static str> {
     super::compiler::validate_graph_capacity(&definition.block, policy)
         .map_err(|_| "candidate exceeds native compiler graph capacity")?;
-    if !rustx_bounded_file::json_fits(definition, super::MAX_WORKFLOW_BYTES) {
+    if !rustx_bounded_file::json_fits(
+        definition,
+        rustx_transcript::runtime::workflow::MAX_WORKFLOW_BYTES,
+    ) {
         return Err("executable candidate exceeds 16 MiB");
     }
     Ok(())
@@ -1183,7 +1189,7 @@ fn analyze_query(
                 analysis.references.push(item);
             }
         }
-        if path.len() < super::MAX_REFERENCE_COMPONENTS
+        if path.len() < rustx_workflow::syntax::MAX_REFERENCE_COMPONENTS
             && let Some(properties) = schema.get("properties").and_then(Value::as_object)
         {
             for (key, child) in properties.iter().rev() {

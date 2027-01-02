@@ -2,14 +2,14 @@ use super::{
     AgentControlError, AgentId, AgentState, CapturedAgentActivation, PoisonError, SubagentId,
     SubagentRegistry, SubagentSnapshot,
 };
-use crate::durable::wait::PendingAgentReport;
-use crate::durable::wait::{Observation, ObservationClaim, ObservationClaims};
-use crate::message::types::{InboundKind, UserContentBlock, UserSource};
-use crate::runtime::cancellation::ExecutionCancellation;
 use crate::runtime::subagent::terminal_message_id;
 use crate::runtime::wait::{NativeWait, failure, remaining};
-use crate::tools::types::ToolExecutionResult;
-use rustx_types::message::types::ProducerTrigger;
+use rustx_session::wait::PendingAgentReport;
+use rustx_session::wait::{Observation, ObservationClaim, ObservationClaims};
+use rustx_transcript::message::types::ProducerTrigger;
+use rustx_transcript::message::types::{InboundKind, UserContentBlock, UserSource};
+use rustx_transcript::runtime::cancellation::ExecutionCancellation;
+use rustx_transcript::tools::types::ToolExecutionResult;
 use std::time::Duration;
 
 pub(crate) enum AgentWaitEvent {

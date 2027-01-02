@@ -17,7 +17,7 @@ import { CommandSession } from '../src/app/commands/native';
 import { CommandPanel } from '../src/app/commands/CommandPanel';
 import { App } from '../src/app/App';
 import { OutcomeUncertain, RpcFailure } from '../src/client/errors';
-import type { MethodResult, Request, SessionNodeObservation, SessionUserMessageBoundaryObservation, UserInputBlock } from '../../protocol/app-server/v108';
+import type { MethodResult, Request, SessionNodeObservation, SessionUserMessageBoundaryObservation, UserInputBlock } from '../../protocol/app-server/v109';
 import { readCut, Server, snapshot } from './fixture';
 
 let server: Server;
@@ -90,7 +90,7 @@ describe('one narrow browser command grammar', () => {
     expect((input as HTMLTextAreaElement).value).toBe('/not-a-command');
     fireEvent.change(input, { target: { value: 'Read /model documentation' } });
     await act(async () => fireEvent.keyDown(input, { key: 'Enter' }));
-    expect(send).toHaveBeenCalledWith('Read /model documentation', [], 'send', expect.any(Function));
+    expect(send).toHaveBeenCalledWith('Read /model documentation', [], 'send', { acknowledged: expect.any(Function), rejected: expect.any(Function) });
   });
 });
 
@@ -115,8 +115,8 @@ function nativeFixture() {
   server.handlers.set('session/boundaries', () => ({ type: 'boundaries', surface_revision: boundary.surface_revision, boundaries: [boundary] }));
   server.handlers.set('session/tree', request => ({ type: 'tree', nodes: request.method === 'session/tree' && request.params.session_id === 'B' ? [{ id: 'node-B', conversation_id: 'conversation-B', ordinal: '1', origin: { type: 'new' } }] : nodes }));
   const transition = (request: Request): MethodResult => {
-    if (request.method !== 'thread/fork' && request.method !== 'session/branch') throw new Error('wrong method');
-    if (request.params.surface_revision !== boundary.surface_revision || !(request.params.boundary?.type==='by_message_id' && request.params.boundary.message_id === boundary.message!.id || request.method === 'thread/fork' && request.params.side === 'after' && request.params.boundary?.type==='by_message_id' && request.params.boundary.message_id === 'original-assistant')) throw new RpcFailure({ code: -32602, message: 'Invalid historical Surface revision or user boundary' });
+    if (request.method !== 'thread/fork' && request.method !== 'session/branch' && request.method !== 'session/submitBranch') throw new Error('wrong method');
+    if (request.params.surface_revision !== undefined && request.params.surface_revision !== boundary.surface_revision || !(request.params.boundary?.type==='by_message_id' && request.params.boundary.message_id === boundary.message!.id || request.method === 'thread/fork' && request.params.side === 'after' && request.params.boundary?.type==='by_message_id' && request.params.boundary.message_id === 'original-assistant')) throw new RpcFailure({ code: -32602, message: 'Invalid historical Surface revision or user boundary' });
     const id = request.method === 'thread/fork' ? 'child' : 'A';
     const nodeId = request.method === 'thread/fork' ? 'node-child' : 'branch-A';
     const conversation = request.method === 'thread/fork' ? 'conversation-child' : 'conversation-branch-A';
@@ -124,9 +124,23 @@ function nativeFixture() {
     if (id === 'child') server.snapshots.set(id, snapshot(id));
     server.nodeSnapshots.set(nodeId, { ...snapshot(), conversation_id: conversation });
     const result: Extract<MethodResult, { type: 'session_transition' }> = {  thread: threadFor({ id, active_node: nodeId, active_conversation_id: conversation, node_count: nodes.length, created_at: '0', updated_at: '0' }), type: 'session_transition', session: { id, active_node: nodeId, active_conversation_id: conversation, node_count: nodes.length, created_at: '0', updated_at: '0' }, editor:server.editor({ id, active_node: nodeId, active_conversation_id: conversation, node_count: nodes.length, created_at: '0', updated_at: '0' },content.map(block => block.type === 'upload' ? { ...block, session_id: id, token: id === 'child' ? 'native-destination-receipt' : block.token } : block)) };
-    committed.push(result); return result;
+    committed.push(result);
+    if (request.method === 'session/submitBranch') {
+      const receipt = { type: 'branch_accepted' as const, session: result.session, message_id: 'accepted-user', inbound_sequence: '1' };
+      server.handlers.set('session/branchReceipt', () => receipt);
+      return receipt;
+    }
+    if (request.method === 'thread/fork') {
+      expect(request.params.numbered_title).toBe(true);
+      server.summaries.set(id, { name: 'Session A (1)' });
+      server.handlers.set('session/forkReceipt', read => {
+        expect(read.params).toEqual({ session_id: 'A', correlation: request.params.correlation });
+        return result;
+      });
+    }
+    return result;
   };
-  server.handlers.set('thread/fork', transition); server.handlers.set('session/branch', transition);
+  server.handlers.set('thread/fork', transition); server.handlers.set('session/branch', transition); server.handlers.set('session/submitBranch', transition);
   server.handlers.set('thread/start', () => {
     server.snapshots.set('child', snapshot('child'));
     const result: Extract<MethodResult, { type: 'session_transition' }> = {  thread: threadFor({ id: 'child', active_node: 'node-child', active_conversation_id: 'conversation-child', node_count: 1, created_at: '0', updated_at: '0' }), type: 'session_transition', session: { id: 'child', active_node: 'node-child', active_conversation_id: 'conversation-child', node_count: 1, created_at: '0', updated_at: '0' } };
@@ -144,43 +158,27 @@ async function subject() {
 }
 
 describe('shared Fork naming', () => {
-  it.each(['command', 'response'] as const)('%s Fork increments the displayed native title without another source read', async entry => {
+  it.each(['command', 'response'] as const)('%s Fork shows the server title without another source read', async entry => {
     server.summaries.set('A', { name: undefined, preview: '计划（9）' });
     const { fixture, scope, selection } = await subject();
     const boundary = entry === 'response' ? await scope.responseSelection(fixture.original.transcript.entries![0].completed_response!) : selection;
     const before = server.requests.length;
     await scope.transition('fork', boundary);
-    expect(server.summary('child').name).toBe('计划（10）');
-    expect(server.requests.slice(before).filter(row => row.request.method === 'session/read')).toHaveLength(0);
-    expect(methods().filter(method => method === 'session/name')).toHaveLength(1);
+    expect(server.requests.slice(before).map(row => row.request.method)).not.toContain('session/read');
+    expect(methods()).not.toContain('session/name');
+    expect(server.client.getSnapshot().sessions.find(row => row.id === 'child')?.name).toBe('Session A (1)');
   });
 
-  it.each(['command', 'response'] as const)('%s Fork increments the generated title before the opening preview', async entry => {
-    server.summaries.set('A', { name: undefined, preview: 'Original question', generated_title: { text: 'Generated title', provenance: { type: 'inherited', source_session: 'origin' } } });
-    const { fixture, scope, selection } = await subject();
-    const boundary = entry === 'response' ? await scope.responseSelection(fixture.original.transcript.entries![0].completed_response!) : selection;
-    await scope.transition('fork', boundary);
-    expect(server.summary('child').name).toBe('Generated title (1)');
-  });
-
-  it('freezes the source title before dispatch and finishes naming after navigation retires', async () => {
-    server.summaries.set('A', { name: 'Original' });
-    const { scope, selection, navigation } = await subject();
+  it('preserves a created child and source navigation on a durability warning', async () => {
+    const { fixture, scope, selection, navigation } = await subject();
     server.held.add('thread/fork');
     const work = scope.transition('fork', selection);
-    const request = await server.waitFor('thread/fork', 1), response = server.commit(request);
-    await server.client.renameSession('A', 'Later source title');
-    navigation.invalidate(); server.socket.deliver(response);
-    expect(await work).toBeUndefined();
-    expect(server.summary('child').name).toBe('Original (1)');
-    expect(server.summary('A').name).toBe('Later source title');
-    expect(server.client.getSnapshot().views.child?.target).toBeUndefined();
-  });
-
-  it('preserves a created child and source navigation when automatic naming fails', async () => {
-    const { fixture, scope, selection, navigation } = await subject();
-    server.handlers.set('session/name', () => { throw new RpcFailure({ code: -32602, message: 'Naming refused' }); });
-    await expect(scope.transition('fork', selection)).rejects.toThrow('Session child was created, but automatic naming failed');
+    const response = server.commit(await server.waitFor('thread/fork', 1));
+    if (!('result' in response) || response.result?.type !== 'session_transition') throw new Error('Wrong transition ACK');
+    response.result.durability_diagnostic = 'fsync uncertainty';
+    server.socket.deliver(response);
+    await expect(work).rejects.toThrow('Session child was created with durability uncertainty: fsync uncertainty');
+    expect(server.client.getSnapshot().uncertain).toMatchObject([{ sessionId: 'child', diagnostic: 'fsync uncertainty' }]);
     expect(fixture.committed).toHaveLength(1);
     expect(server.snapshots.has('child')).toBe(true);
     expect(navigation.actor.getSnapshot().context.route).toEqual({ kind: 'session', sessionId: 'A' });
@@ -215,7 +213,7 @@ describe('successful command draft consumption', () => {
     expect(methods().filter(method => method === 'context/compact')).toHaveLength(1);
     expect(methods()).not.toContain('turn/start');
   });
-  it.each([['Branch into a new Session', 'thread/fork', 'after'], ['Regenerate', 'session/branch', 'before']] as const)('%s runs on the click without a chooser and locks the response actions until it settles', async (name, method, side) => {
+  it.each([['Branch into a new Session', 'thread/fork', 'after'], ['Regenerate', 'session/submitBranch', 'before']] as const)('%s runs on the click without a chooser and locks the response actions until it settles', async (name, method, side) => {
     await subject();
     localStorage.setItem('rustx-console-view-v3', JSON.stringify({ endpoint: 'ws://127.0.0.1:8080/', openViews: ['A'], route: { kind: 'session', sessionId: 'A' } }));
     render(<App client={server.client} workspaceHost={server.workspaceHost} />);
@@ -223,7 +221,7 @@ describe('successful command draft consumption', () => {
     await act(async () => fireEvent.click(screen.getByRole('button', { name })));
     const request = await server.waitFor(method, 1);
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(request).toMatchObject({ params: { side } });
+    expect(request.params).toMatchObject(name === 'Regenerate' ? { correlation: expect.any(String) } : { side });
     if (name === 'Regenerate') {
       expect(screen.queryByText('Original assistant response')).toBeNull();
       expect(screen.queryByRole('button', { name })).toBeNull();
@@ -242,19 +240,19 @@ describe('successful command draft consumption', () => {
     const { scope } = await subject();
     localStorage.setItem('rustx-console-view-v3', JSON.stringify({ endpoint: 'ws://127.0.0.1:8080/', openViews: ['A'], route: { kind: 'session', sessionId: 'A' } }));
     render(<App client={server.client} workspaceHost={server.workspaceHost}/>);
-    for (const method of ['session/branch', 'session/switchNode', 'thread/resume', 'turn/start'] as const) server.held.add(method);
+    for (const method of ['session/submitBranch', 'thread/resume'] as const) server.held.add(method);
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Regenerate' })));
-    for (const [method, count] of [['session/branch', 1], ['session/switchNode', 1], ['thread/resume', 3], ['turn/start', 1]] as const) {
+    for (const [method, count] of [['session/submitBranch', 1], ['thread/resume', 3]] as const) {
       const request = await server.waitFor(method, count);
-      if (method === 'session/switchNode') await act(async () => server.socket.deliver({ jsonrpc: '2.0', method: 'session/closed', params: { target: scope.target } }));
+      if (method === 'session/submitBranch') await act(async () => server.socket.deliver({ jsonrpc: '2.0', method: 'session/closed', params: { target: scope.target } }));
       expect(screen.getByLabelText('Session status').textContent).toContain('Preparing a new response…');
       expect(screen.queryByText('Connection interrupted')).toBeNull();
       expect(screen.queryByRole('button', { name: 'Open Session' })).toBeNull();
       expect(screen.getByRole('button', { name: 'Send' })).toHaveProperty('disabled', true);
       await act(async () => server.reply(request));
     }
-    expect(methods().filter(method => method === 'session/branch')).toHaveLength(1);
-    expect(methods().filter(method => method === 'turn/start')).toHaveLength(1);
+    expect(methods().filter(method => method === 'session/submitBranch')).toHaveLength(1);
+    expect(methods().filter(method => method === 'turn/start')).toHaveLength(0);
   });
   it('repeated Fork gestures share the in-flight native transition', async () => {
     const { fixture, navigation } = await subject();
@@ -281,9 +279,9 @@ describe('successful command draft consumption', () => {
     localStorage.setItem('rustx-console-view-v3', JSON.stringify({ endpoint: 'ws://127.0.0.1:8080/', openViews: ['A'], route: { kind: 'session', sessionId: 'A' } }));
     render(<App client={server.client} workspaceHost={server.workspaceHost}/>);
     const surface = document.querySelector('.chat-reading-surface');
-    server.held.add('session/branch');
+    server.held.add('session/submitBranch');
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Regenerate' })));
-    const request = await server.waitFor('session/branch', 1);
+    const request = await server.waitFor('session/submitBranch', 1);
     expect(screen.queryByText('Original assistant response')).toBeNull();
     expect(document.querySelector('.chat-reading-surface')).toBe(surface);
     await act(async () => server.socket.deliver({ jsonrpc: '2.0', id: request.id, error: { code: -32602, message: 'Historical boundary refused' } }));
@@ -297,9 +295,9 @@ describe('successful command draft consumption', () => {
     await subject();
     localStorage.setItem('rustx-console-view-v3', JSON.stringify({ endpoint: 'ws://127.0.0.1:8080/', openViews: ['A', 'B'], route: { kind: 'session', sessionId: 'A' } }));
     render(<App client={server.client} workspaceHost={server.workspaceHost}/>);
-    server.held.add('session/branch');
+    server.held.add('session/submitBranch');
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Regenerate' })));
-    const request = await server.waitFor('session/branch', 1), response = server.commit(request);
+    const request = await server.waitFor('session/submitBranch', 1), response = server.commit(request);
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Session B' })));
     await act(async () => server.socket.deliver(response));
     expect(screen.getByRole('button', { name: 'Open Session B', current: 'page' })).toBeTruthy();
@@ -432,7 +430,7 @@ describe('inbound transport frontier', () => {
     server.reply(request); await work;
     server.reply(await server.waitFor('context/compact', 1));
   });
-  it.each(['branch', 'retry'] as const)('%s committed before an unresolved inbound request stops before unload', async action => {
+  it.each(['branch'] as const)('%s committed before an unresolved inbound request stops before unload', async action => {
     const { scope, selection, fixture } = await subject(); server.held.add('session/branch'); server.held.add('turn/start');
     const branch = scope.transition(action, selection), rejected = expect(branch).rejects.toThrow('Branch branch-A committed');
     const branchResponse = server.commit(await server.waitFor('session/branch', 1));
@@ -565,7 +563,7 @@ describe('typed native operations and continuation fencing', () => {
     fireEvent.change(input, { target: { value: '/' } });
     expect(screen.getByRole('option', { name: /Branch branch/ })).toBeTruthy();
   });
-  it.each(['branch', 'retry'] as const)('%s committed before concurrent acknowledgement remains discoverable without unloading accepted work', async action => {
+  it.each(['branch'] as const)('%s committed before concurrent acknowledgement remains discoverable without unloading accepted work', async action => {
     const { scope, selection, fixture } = await subject();
     server.held.add('session/branch');
     const work = scope.transition(action, selection);
@@ -582,19 +580,17 @@ describe('typed native operations and continuation fencing', () => {
     expect(server.client.target('A').conversation_id).toBe('conversation-A');
   });
   it('Retry keeps the source selected when the upload page lacks a receipt', async () => {
-    const { scope, fixture, selection } = await subject();
-    fixture.content.shift();
-    server.handlers.set('session/editorRead', request => {
-      if (request.method !== 'session/editorRead') throw new Error('wrong method');
-      return { type: 'editor_page', page: { locator: request.params.locator, block_index: 0, next_block: null, chunk: null, upload: null } };
-    });
-    await expect(scope.transition('retry', selection)).rejects.toThrow(/Branch branch-A committed.*neither text nor an upload receipt/);
+    const { scope, selection, fixture } = await subject();
+    server.handlers.set('session/submitBranch', () => { throw new RpcFailure({code: -32602, message: 'Missing upload receipt'}); });
+    await expect(scope.transition('retry', selection)).rejects.toThrow('Missing upload receipt');
+    expect(scope.current()).toBe(true);
+
     expect(server.client.getSnapshot().views.A.nodeId).toBe('node-A');
     expect(server.client.target('A')).toEqual(scope.target);
     expect(methods()).not.toContain('session/switchNode');
-    expect(methods()).not.toContain('session/submissionIntent');
     expect(methods()).not.toContain('turn/start');
-    expect(fixture.committed).toHaveLength(1);
+    expect(methods()).not.toContain('turn/start');
+    expect(fixture.committed).toHaveLength(0);
   });
   it('independent Fork remains safe with accepted source work', async () => {
     const { scope, selection } = await subject();
@@ -664,7 +660,7 @@ describe('typed native operations and continuation fencing', () => {
     const work = firstSubmitPort(server.client, { ...server.workspaceHost, resolveWorkspace: async () => ({ cwd: '/workspace/A' }) } satisfies ProductHostWorkspaces, scope.current, () => (() => {})).create({ workspaceId: 'workspace-a', text: 'hello', files: [] }, () => {}), request = await server.waitFor('thread/start', 1);
     const response = server.commit(request); navigation.invalidate(); server.socket.deliver(response);
     expect(await work).toMatchObject({ id: fixture.committed[0].session.id }); expect(fixture.committed).toHaveLength(1);
-    expect(methods()).not.toContain('session/submissionIntent');
+    expect(methods()).not.toContain('turn/start');
     expect(methods().filter(method => method === 'thread/resume')).toHaveLength(2);
   });
   it.each(['session/setModel'] as const)('late %s commits but cannot reread or affect the navigated UI', async method => {
@@ -677,15 +673,15 @@ describe('typed native operations and continuation fencing', () => {
     expect(server.client.getSnapshot().views.B.snapshot?.effective_approval_mode).toBe('plan');
     if (method === 'session/setModel') expect(fixture.model()).toBe('fixture/second');
   });
-  it.each(['fork', 'branch', 'retry'] as const)('%s commit/held response/navigation/release leaves the mutation valid without continuation', async action => {
+  it.each(['fork', 'branch'] as const)('%s commit/held response/navigation/release leaves the mutation valid without continuation', async action => {
     const { scope, selection, navigation, fixture } = await subject();
     const method = action === 'fork' ? 'thread/fork' : 'session/branch'; server.held.add(method);
     const work = scope.transition(action, selection); const request = await server.waitFor(method, 1);
-    expect(request.params).toEqual({ side: 'before', session_id: 'A', node_id: 'node-A', surface_revision: fixture.boundary.surface_revision, boundary: {type:'by_message_id',message_id:'user-cut'} });
+    expect(request.params).toEqual({ ...(action === 'fork' ? { numbered_title: true, correlation: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/) } : {}), side: 'before', session_id: 'A', node_id: 'node-A', surface_revision: fixture.boundary.surface_revision, boundary: {type:'by_message_id',message_id:'user-cut'} });
     const response = server.commit(request); expect(fixture.committed).toHaveLength(1);
     navigation.invalidate(); const count = server.requests.length;
     server.socket.deliver(response); expect(await work).toBeUndefined();
-    expect(server.requests.slice(count).map(row => row.request.method)).toEqual(action === 'fork' ? ['session/list', 'session/list', 'session/name', 'session/summary', 'session/list'] : ['session/list']); expect(fixture.original).toEqual(fixture.originals);
+    expect(server.requests.slice(count).map(row => row.request.method)).toEqual(['session/list']); expect(fixture.original).toEqual(fixture.originals);
     expect(server.client.getSnapshot().views.A.target?.conversation_id).toBe('conversation-A');
   });
   it('rejects the exact invalid revision without refreshing or replacing it', async () => {
@@ -741,9 +737,9 @@ describe('typed native operations and continuation fencing', () => {
       const result = await scope.transition('retry', selection);
       expect(result?.session.active_node).toBe('branch-A');
       expect(fixture.committed).toHaveLength(1);
-      expect(methods().filter(method => method === 'session/branch')).toHaveLength(1);
-      expect(methods().filter(method => method === 'session/switchNode')).toHaveLength(1);
-      expect(methods().filter(method => method === 'turn/start')).toHaveLength(1);
+      expect(methods().filter(method => method === 'session/submitBranch')).toHaveLength(1);
+      expect(methods().filter(method => method === 'session/switchNode')).toHaveLength(0);
+      expect(methods().filter(method => method === 'turn/start')).toHaveLength(0);
       expect(server.client.getSnapshot().views.A.attachment).toBe('attached');
       expect(methods().filter(method => method === 'session/settings')).toHaveLength(2);
       server.reply(coldSettings);
@@ -760,7 +756,7 @@ describe('typed native operations and continuation fencing', () => {
       await opening;
     }
   });
-  it.each(['branch', 'retry'] as const)('%s creates a native node, unloads then attaches exactly; only retry executes returned input once', async action => {
+  it.each(['branch'] as const)('%s creates a native node, unloads then attaches exactly and restores the editor', async action => {
     const { scope, selection, fixture } = await subject();
     server.held.add('session/branch'); server.held.add('session/switchNode'); server.held.add('thread/resume');
     const work = scope.transition(action, selection);
@@ -775,22 +771,57 @@ describe('typed native operations and continuation fencing', () => {
     expect(server.client.target('A').conversation_id).toBe('conversation-branch-A');
     expect(fixture.original).toEqual(fixture.originals);
     expect(server.client.getSnapshot().views.A.history?.page.entries).toEqual([]);
-    if (action === 'retry') {
-      const turn = await server.waitFor('turn/start', 1);
-      expect(turn.params).toEqual({ target: server.client.target('A'), content: fixture.content, inputId: expect.any(String) });
-      expect(methods().filter(method => method === 'turn/start')).toHaveLength(1);
-      expect(result?.content).toEqual([]);
-    } else { expect(methods()).not.toContain('turn/start'); expect(result?.content).toEqual(fixture.content); }
+    expect(methods()).not.toContain('turn/start'); expect(result?.content).toEqual(fixture.content);
+
     expect(methods()).not.toContain('session/uploadPrepare');
   });
-  it.each(['session/switchNode', 'thread/resume', 'turn/start'] as const)('retry stops after lost %s response and never repeats the branch or execution', async method => {
+  it.each(['session/submitBranch', 'thread/resume'] as const)('retry stops after lost %s response and never repeats the branch or execution', async method => {
     const { scope, selection, fixture } = await subject(); server.held.add(method);
     const count = server.requests.filter(item => item.request.method === method).length + 1;
     const work = scope.transition('retry', selection); const rejection = expect(work).rejects.toBeInstanceOf(OutcomeUncertain);
     const request = await server.waitFor(method, count); server.commit(request); server.client.disconnect(); await rejection;
     expect(fixture.committed).toHaveLength(1);
-    expect(methods().filter(item => item === 'turn/start')).toHaveLength(method === 'turn/start' ? 1 : 0);
+    expect(methods().filter(item => item === 'turn/start')).toHaveLength(0);
     expect(server.client.getSnapshot().uncertain.some(item => item.method === method)).toBe(true);
+    if (method === 'session/submitBranch') {
+      server.held.delete(method);
+      await server.connect();
+      expect(methods().filter(item => item === 'session/branchReceipt')).toHaveLength(1);
+      expect(methods().filter(item => item === 'session/submitBranch')).toHaveLength(1);
+      expect(server.client.getSnapshot().uncertain).toEqual([]);
+    }
+  });
+  it('attributes recovered durability uncertainty to the committed child without navigating or renaming', async () => {
+    const { scope, selection, fixture, navigation } = await subject();
+    server.held.add('thread/fork');
+    const rejection = expect(scope.transition('fork', selection)).rejects.toBeInstanceOf(OutcomeUncertain);
+    server.commit(await server.waitFor('thread/fork', 1));
+    fixture.committed[0]!.durability_diagnostic = 'fsync uncertainty';
+    server.client.disconnect(); await rejection;
+    await server.connect();
+    expect(server.client.getSnapshot().uncertain).toMatchObject([{ sessionId: 'child', diagnostic: 'fsync uncertainty' }]);
+    expect(navigation.actor.getSnapshot().context.route).toEqual({ kind: 'session', sessionId: 'A' });
+    expect(methods()).not.toContain('session/name');
+    expect(methods().filter(item => item === 'thread/fork')).toHaveLength(1);
+  });
+
+  it('retains an unanswered fork when readback races publication and settles it on the next connection', async () => {
+    const { scope, selection } = await subject();
+    server.held.add('thread/fork');
+    const rejection = expect(scope.transition('fork', selection)).rejects.toBeInstanceOf(OutcomeUncertain);
+    const request = await server.waitFor('thread/fork', 1);
+    server.client.disconnect();
+    await rejection;
+    server.handlers.set('session/forkReceipt', () => ({ type: 'fork_receipt_missing' }));
+    await server.connect();
+    expect(server.client.getSnapshot().uncertain).toMatchObject([{ method: 'thread/fork' }]);
+    server.commit(request);
+    server.client.disconnect();
+    await server.connect();
+    expect(server.client.getSnapshot().uncertain).toEqual([]);
+    expect(methods().filter(item => item === 'session/forkReceipt')).toHaveLength(2);
+    expect(methods().filter(item => item === 'thread/fork')).toHaveLength(1);
+    expect(methods()).not.toContain('turn/start');
   });
   it.each(['thread/fork', 'session/branch', 'session/setModel'] as const)('%s response loss is uncertain, never replayed, and reconnect repairs authority', async method => {
     const { scope, selection, fixture } = await subject(); server.held.add(method);
@@ -807,7 +838,13 @@ describe('typed native operations and continuation fencing', () => {
     const repaired = new CommandSession(server.client, 'A', () => true);
     expect((await repaired.models()).current.configured.model).toBe(fixture.model());
     if (method === 'session/branch') expect((await repaired.tree()).nodes).toHaveLength(2);
-    if (method === 'thread/fork') expect(server.client.getSnapshot().sessions.some(session => session.id === 'child')).toBe(true);
+    if (method === 'thread/fork') {
+      expect(methods().filter(item => item === 'session/forkReceipt')).toHaveLength(1);
+      expect(reread.uncertain.some(item => item.method === method)).toBe(false);
+      expect(reread.sessions.find(session => session.id === 'child')?.name).toBe('Session A (1)');
+      expect(methods()).not.toContain('session/name');
+      expect(methods()).not.toContain('turn/start');
+    }
     await expect(scope.setModel('fixture/first')).rejects.toThrow('Obsolete');
   });
   it('Shell reports a rejected stale history mutation once and preserves the original attachment', async () => {
@@ -821,26 +858,27 @@ describe('typed native operations and continuation fencing', () => {
   it.each(['before', 'after'] as const)('Retry retires its prefix when canonical adoption arrives %s the acknowledgement, with no mounted Chat', async order => {
     const { navigation, fixture } = await subject();
     const response = fixture.original.transcript.entries![0].completed_response!;
-    server.held.add('turn/start');
+    server.held.add('session/submitBranch');
     navigation.actor.send({ type: 'OPEN', destination: { kind: 'transition', sessionId: 'A', action: 'retry', response } });
-    const request = await server.waitFor('turn/start', 1);
+    const request = await server.waitFor('session/submitBranch', 1);
     expect(navigation.actor.getSnapshot().context.retry).toBeTruthy();
+    const result = server.commit(request);
     const adopt = async () => {
-      const view = server.client.getSnapshot().views.A;
-      const state = structuredClone(view.snapshot!);
+      const node = 'branch-A';
+      const state = structuredClone(server.nodeSnapshots.get(node)!);
       state.messages.push({ id: 'accepted-user', role: 'user', source: 'human', content: [{ type: 'text', text: 'Try this' }] });
-      server.snapshots.set('A', state); server.nodeSnapshots.set(view.nodeId!, state);
-      await server.client.refresh('A');
+      server.nodeSnapshots.set(node, state);
+      if (order === 'after') await server.client.refresh('A');
     };
     if (order === 'before') await adopt();
-    server.reply(request);
+    server.socket.deliver(result);
     await vi.waitFor(() => expect(navigation.actor.getSnapshot().matches('idle')).toBe(true));
     if (order === 'after') {
       expect(navigation.actor.getSnapshot().context.retry?.replay?.messageId).toBe('accepted-user');
       await adopt();
     }
     expect(navigation.actor.getSnapshot().context.retry).toBeUndefined();
-    expect(methods().filter(method => method === 'turn/start')).toHaveLength(1);
+    expect(methods().filter(method => method === 'session/submitBranch')).toHaveLength(1);
   });
   it('an unavailable historical message cannot be replaced with another displayed boundary', async () => {
     const { navigation } = await subject();
@@ -877,7 +915,6 @@ function expectTailSwitching(disabled: boolean) {
   expect(screen.getByRole('button', { name: 'Branch into a new Session' })).toHaveProperty('disabled', false);
 
 }
-
 
 it('lineage origin labels stay deferred and bilingual without changing node IDs or reads', async () => {
   const fixture = nativeFixture();
@@ -947,15 +984,15 @@ it.each(['branch', 'retry'] as const)('%s admitted attachment settles after supe
   const work = scope.transition(action, selection); const request = await server.waitFor('thread/resume', 3);
   navigation.invalidate(); server.reply(request); expect(await work).toBeUndefined();
   expect(server.client.target('A').conversation_id).toBe('conversation-branch-A');
-  expect(methods().filter(method => method === 'session/branch')).toHaveLength(1); expect(methods().filter(method => method === 'session/switchNode')).toHaveLength(1);
+  expect(methods().filter(method => method === (action === 'retry' ? 'session/submitBranch' : 'session/branch'))).toHaveLength(1); expect(methods().filter(method => method === 'session/switchNode')).toHaveLength(action === 'retry' ? 0 : 1);
   expect(methods().filter(method => method === 'thread/resume')).toHaveLength(3); expect(methods()).not.toContain('turn/start');
 });
 it('Retry already dispatched input settles once after supersession and never replays', async () => {
-  const { scope, selection, navigation } = await subject(); server.held.add('turn/start');
-  const work = scope.transition('retry', selection); const request = await server.waitFor('turn/start', 1), response = server.commit(request);
+  const { scope, selection, navigation } = await subject(); server.held.add('session/submitBranch');
+  const work = scope.transition('retry', selection); const request = await server.waitFor('session/submitBranch', 1), response = server.commit(request);
   navigation.invalidate(); server.socket.deliver(response); expect(await work).toBeUndefined();
-  expect(methods().filter(method => method === 'turn/start')).toHaveLength(1); expect(methods().filter(method => method === 'session/branch')).toHaveLength(1);
-  expect(server.client.target('A').conversation_id).toBe('conversation-branch-A');
+  expect(methods().filter(method => method === 'session/submitBranch')).toHaveLength(1); expect(methods()).not.toContain('turn/start');
+  expect(server.client.getSnapshot().views.A.nodeId).toBe('branch-A');
 });
 it('late committed Branch durability evidence survives UI retirement without native replay', async () => {
   const { scope, selection, navigation } = await subject(); server.held.add('session/branch');
@@ -973,27 +1010,19 @@ it('UI retirement after committed Switch and before follow-up admission leaves a
     navigation.invalidate(); return originalAttach(...args);
   });
   expect(await scope.transition('retry', selection)).toBeUndefined(); expect(attach).toHaveBeenCalledOnce();
-  expect(methods().filter(method => method === 'thread/resume')).toHaveLength(before); expect(methods().filter(method => method === 'session/switchNode')).toHaveLength(1); expect(methods()).not.toContain('turn/start');
+  expect(methods().filter(method => method === 'thread/resume')).toHaveLength(before); expect(methods().filter(method => method === 'session/submitBranch')).toHaveLength(1); expect(methods()).not.toContain('turn/start');
 });
-it('Retry retires queued input before dispatch without replaying the committed Branch or Switch', async () => {
-  const { scope, selection, navigation } = await subject(), original = server.client.sendContent.bind(server.client);
-  server.handlers.set('resources/read', () => (domainReceipt('capabilities',[{ revision: '0' }])));
-  let reads: Promise<unknown>[] = [];
-  let queued!: () => void; const staged = new Promise<void>(resolve => { queued = resolve; });
-  vi.spyOn(server.client, 'sendContent').mockImplementation((...args) => {
-    server.held.add('resources/read');
-    const target = server.client.target('A'); reads = Array.from({length:6}, () => server.client.request({method:'resources/read',params:{target}},'domain_page'));
-    const work = original(...args); expect(methods()).not.toContain('turn/start'); navigation.invalidate(); queued(); return work;
-  });
-  const work = scope.transition('retry', selection), refused = expect(work).rejects.toThrow('Authority changed before dispatch');
-  await staged;
-  server.held.delete('resources/read'); for(const row of server.requests.filter(row => row.request.method === 'resources/read')) server.reply(row.request); await Promise.all(reads); await refused;
-  expect(methods()).not.toContain('turn/start'); expect(methods().filter(method=>method==='session/branch')).toHaveLength(1); expect(methods().filter(method=>method==='session/switchNode')).toHaveLength(1);
-  expect(server.client.getSnapshot().views.A.inboundRequests).toBe(0); expect(server.client.target('A').conversation_id).toBe('conversation-branch-A');
+it('Retry retires before dispatch when navigation changes during admission', async () => {
+  const { scope, selection, navigation } = await subject();
+  const work = scope.transition('retry', selection);
+  navigation.invalidate();
+  await expect(work).rejects.toThrow();
+  expect(methods()).not.toContain('session/submitBranch');
+  expect(server.client.target('A').conversation_id).toBe('conversation-A');
 });
 
-it.each(['0', '1'] as const)('edits an observed message with %s inherited entries and submits only the replacement on Retry', async inherited => {
-  const { original, boundary } = nativeFixture();
+it.each([['0', 'accepted'], ['1', 'accepted'], ['1', 'refused']] as const)('edits an observed message with %s inherited entries and a %s Retry', async (inherited, outcome) => {
+  const { original } = nativeFixture();
   original.transcript.source_cut = { read: readCut(), ledger_through: '1', transcript_total: '1', surface_revision: '0', inherited_through: inherited };
   original.transcript.entries!.unshift({ cursor: '0', item: { type: 'message', message: {
     role: 'user', source: 'human', kind: 'message', id: 'user-cut', content: [{ type: 'text', text: 'Try this' }],
@@ -1004,10 +1033,7 @@ it.each(['0', '1'] as const)('edits an observed message with %s inherited entrie
     return { type: 'checkpoint_page', page: { domain: request.params.domain, total: '0', next_offset: null, items: [], collections: [],
       read_cut: { ...request.params.cut, source_cut: original.transcript.source_cut, domain_revisions: {}, collection_cuts: {} } } };
   });
-  server.handlers.set('session/messageBoundary', () => ({ type: 'session_message_boundary', boundary: {
-    node_id: 'node-A', conversation_id: 'conversation-A', surface_revision: boundary.surface_revision,
-    boundary: { type: 'by_message_id', message_id: 'user-cut' },
-  } }));
+
   await server.connect();
   localStorage.setItem('rustx-console-view-v3', JSON.stringify({ endpoint: server.client.getSnapshot().endpoint, openViews: ['A'], route: { kind: 'session', sessionId: 'A' } }));
   await act(async () => render(<App client={server.client} workspaceHost={server.workspaceHost} />));
@@ -1015,21 +1041,38 @@ it.each(['0', '1'] as const)('edits an observed message with %s inherited entrie
   if (inherited === '1') {
     expect(methods()).not.toContain('session/statistics');
     await act(async () => fireEvent.click(await screen.findByRole('button', { name: 'Session statistics' })));
+    await server.waitFor('session/statistics', 1);
+  } else {
+    expect((await server.waitFor('session/history', 1)).params).toMatchObject({ statistics: true });
+    expect(methods()).not.toContain('session/statistics');
   }
-  await server.waitFor('session/statistics', 1);
   await act(async () => fireEvent.click(edit));
   const input = await screen.findByRole('textbox', { name: 'Edit your message' });
   fireEvent.change(input, { target: { value: 'Only the replacement' } });
   expect(methods()).not.toContain('thread/resume');
   expect(methods()).not.toContain('session/branch');
   const retry = screen.getByRole('button', { name: 'Retry' });
+  server.held.add('session/submitBranch');
   await act(async () => { fireEvent.click(retry); fireEvent.click(retry); });
-  await waitFor(() => expect(methods()).toContain('turn/start'));
-  const sent = await server.waitFor('turn/start', 1);
-  expect(sent.params).toMatchObject({ target: { session_id: 'A', conversation_id: 'conversation-branch-A' },
-    content: [{ type: 'text', text: 'Only the replacement' }, { type: 'upload', name: 'note.txt' }] });
-  expect(methods().filter(method => ['thread/resume', 'session/messageBoundary', 'session/branch', 'session/switchNode', 'turn/start'].includes(method)))
-    .toEqual(['thread/resume', 'session/messageBoundary', 'session/branch', 'session/switchNode', 'thread/resume', 'turn/start']);
+  const sent = await server.waitFor('session/submitBranch', 1);
+  expect(screen.queryByText('Original assistant response')).toBeNull();
+  expect(screen.getAllByText('Only the replacement')).toHaveLength(1);
+  expect(methods()).not.toContain('thread/resume');
+  if (outcome === 'refused') {
+    await act(async () => server.socket.deliver({ jsonrpc: '2.0', id: sent.id, error: { code: -32000, message: 'Source retired', data: { kind: 'invalid_state' } } }));
+    expect(await screen.findByRole('textbox', { name: 'Edit your message' })).toHaveProperty('value', 'Only the replacement');
+    expect(screen.getByText('Original assistant response')).toBeTruthy();
+    expect(methods()).not.toContain('thread/resume');
+    return;
+  }
+  await act(async () => server.reply(sent));
+  expect(sent.params).toMatchObject({ ownership_generation: '1', replacement: 'Only the replacement' });
+  if (sent.method !== 'session/submitBranch') throw new Error('Expected branch submission');
+  expect(sent.params.target).toEqual({ session_id: 'A', node_id: 'node-A', conversation_id: 'conversation-A' });
+  await waitFor(() => expect(methods().filter(method => method === 'thread/resume')).toHaveLength(1));
+  expect(methods().filter(method => ['thread/resume', 'session/submitBranch', 'session/branch', 'session/switchNode', 'turn/start'].includes(method)))
+    .toEqual(['session/submitBranch', 'thread/resume']);
+
   expect(original.transcript.entries![0]).toMatchObject({ item: { message: { content: [{ text: 'Try this' }] } } });
 });
 

@@ -1,8 +1,13 @@
-import { sameTarget } from '../../../protocol/app-server/attachment-identity';
+import { sameInputTarget, sameTarget } from '../../../protocol/app-server/attachment-identity';
 import { ATTACHMENT_REQUEST_CAPACITY, hasResponseDeadline, requestEffect, requestLane } from '../../../protocol/app-server/method-policy';
 import { ConnectionClosedError, OutcomeUncertain, RequestAdmissionDeferred, RequestNotDispatched, type RequestNotDispatchedReason, RpcFailure, TraceScopeReplacedError } from './errors';
 import { type ClientView, type OperationAdmission, type SessionView, type Socket, type Submission, type UncertainOperation } from './contracts';
-import type { MethodResult, Request, Request1, Response } from '../../../protocol/app-server/v108';
+import type { MethodResult, Request, Request1, Response } from '../../../protocol/app-server/v109';
+
+export function acceptedSubmission(messageId: string, content: Submission['content'], method: Request1['method'], disposition?: 'started' | 'steered'): Submission {
+  const steering = disposition ? disposition === 'steered' : method === 'turn/steer';
+  return { messageId, content, placement: method === 'inbound/queue' ? 'queued' : steering ? 'steering' : 'transcript' };
+}
 
 interface Pending {
   /** Pure actor authority, evaluated after caller-owned admission callbacks. */
@@ -14,7 +19,9 @@ interface Pending {
   request: Request;
   sessionId?: string;
   mutation: boolean;
-  sent: boolean;
+  /** Only unsent requests own their measured frame. */
+  raw: string | undefined;
+  readonly sent: boolean;
   observedMessageId?: string;
   expected: readonly MethodResult['type'][];
   resolve: (result: MethodResult) => void;
@@ -77,7 +84,7 @@ export class RequestPipeline {
     const target = this.port.state().views[id]?.target;
     for (const pending of this.pending.values()) {
       const { request } = pending;
-      if (pending.sent && (request.method === 'inbound/queue' || request.method === 'turn/steer') && sameTarget(target, request.params.target)) {
+      if (pending.sent && (request.method === 'inbound/queue' || request.method === 'turn/steer') && sameInputTarget(target, request.params.target)) {
         pending.observedMessageId ??= admitted.get(request.params.inputId);
       }
     }
@@ -86,7 +93,7 @@ export class RequestPipeline {
     const target = this.port.state().views[id]?.target;
     return [...this.pending.values()].flatMap(pending => {
       const { request, sent } = pending;
-      if (!sent || (request.method !== 'inbound/queue' && request.method !== 'turn/steer') || !sameTarget(target, request.params.target)) return [];
+      if (!sent || (request.method !== 'inbound/queue' && request.method !== 'turn/steer') || !sameInputTarget(target, request.params.target)) return [];
       const { inputId, content } = request.params;
       if (pending.observedMessageId) return [];
       return [{ messageId: `sending:${inputId}`, sendingInputId: inputId, content, placement: request.method === 'turn/steer' ? 'steering' : 'queued' }];
@@ -105,7 +112,7 @@ export class RequestPipeline {
   async request<T extends MethodResult['type']>(operation: Request1, expected: T | readonly T[], acknowledged?: (result: Extract<MethodResult, { type: T }>) => void, dispatchCurrent?: (() => boolean) | OperationAdmission, observationSignal?: AbortSignal): Promise<Extract<MethodResult, { type: T }>> {
     const allowed: readonly MethodResult['type'][] = typeof expected === 'string' ? [expected] : expected;
     if (!this.port.socket() || (!this.port.initialized() && operation.method !== 'initialize')) throw new RequestNotDispatched('Connect and initialize first.', 'offline');
-    if (['thread/resume', 'session/detach', 'session/switchNode', 'session/delete', 'session/recoverDeletion'].includes(operation.method)
+    if (['thread/resume', 'session/detach', 'session/submitBranch', 'session/switchNode', 'session/delete', 'session/recoverDeletion'].includes(operation.method)
       && (typeof dispatchCurrent !== 'object' || !this.port.claimLifecycleAdmission(dispatchCurrent))) throw new RequestNotDispatched('Session lifecycle operations require actor admission.', 'stale_scope');
     let authority: (() => boolean) | undefined;
     if ('target' in operation.params && 'attachment_id' in operation.params.target
@@ -138,14 +145,23 @@ export class RequestPipeline {
     const generation = this.port.state().generation;
     const id = `${generation}:${++this.nextId}`;
     const request: Request = { jsonrpc: '2.0', id, ...operation };
+    let raw: string;
     try {
-      if (new TextEncoder().encode(JSON.stringify(request)).length > 1_048_576) throw new Error('Request exceeds the App Server 1 MiB limit.');
+      // Correlation and optimistic input must keep the identity and content
+      // measured here, even while caller-owned admission is awaiting I/O.
+      request.params = { ...request.params };
+      if ('target' in request.params) request.params.target = { ...request.params.target };
+      if (request.method === 'turn/start' || request.method === 'turn/steer' || request.method === 'inbound/queue') {
+        request.params.content = request.params.content.map(block => ({ ...block }));
+      }
+      raw = JSON.stringify(request);
+      if (new TextEncoder().encode(raw).length > 1_048_576) throw new Error('Request exceeds the App Server 1 MiB limit.');
     } catch (cause) { throw new RequestNotDispatched(cause); }
     let abortObservation = () => {};
     const work = new Promise<MethodResult>((resolve, reject) => {
       const params = operation.params;
       const sessionId = operation.method==='thread/resume' ? Object.values(this.port.state().views).find(view=>view.nodeConversationId===operation.params.threadId||view.target?.conversation_id===operation.params.threadId)?.id : 'target' in params && 'session_id' in params.target ? params.target.session_id : 'session_id' in params ? params.session_id ?? undefined : undefined;
-      this.pending.set(id, { request, sessionId, mutation: mayCommit(operation), sent: false, expected: allowed, resolve, reject, dispatchCurrent, authority, acknowledged: result => acknowledged?.(result as Extract<MethodResult, { type: T }>) });
+      this.pending.set(id, { request, sessionId, mutation: mayCommit(operation), raw, get sent() { return this.raw === undefined; }, expected: allowed, resolve, reject, dispatchCurrent, authority, acknowledged: result => acknowledged?.(result as Extract<MethodResult, { type: T }>) });
       abortObservation = () => {
         const auxiliaryRead = ['auxiliary/status', 'auxiliary/result', 'auxiliary/submissionLookup'].includes(operation.method);
         if (operation.method !== 'agent/observe' && !auxiliaryRead) return;
@@ -256,15 +272,14 @@ export class RequestPipeline {
   }
   private sendPending(pending: Pending) {
     const socket = this.port.socket(), generation = this.port.state().generation;
-    let raw: string;
-    try { raw = JSON.stringify(pending.request); }
-    catch (cause) { this.refuse(pending, cause); return; }
     if (!this.dispatchAllowed(pending)) { this.refuse(pending); return; }
     if (!socket || this.port.socket() !== socket || !this.port.current(generation)
       || this.pending.get(String(pending.request.id)) !== pending || pending.sent) return;
     if (this.observeOccupied(pending)) return;
     if (socket.readyState !== 1) { this.port.lose(generation, true); return; }
-    pending.sent = true;
+    const raw = pending.raw;
+    if (raw === undefined) return;
+    pending.raw = undefined;
     if (pending.request.method.startsWith('fs/') && requestEffect(pending.request) === 'read') {
       // Client reads share a connection with Office conversion. Allow the
       // native 60s deadline plus transit, then retire only the waiting read.
@@ -295,13 +310,18 @@ export class RequestPipeline {
     }
     this.pending.delete(String(value.id)); clearTimeout(pending.timer);
     this.capacityReleased();
+    if ('error' in value && (pending.request.method === 'session/submitBranch' || pending.request.method === 'thread/fork' || pending.request.method === 'session/forkProjection')
+      && (value.error.data?.kind === 'outcome_unknown' || value.error.data?.kind === 'committed_durability_uncertain')) {
+      this.port.uncertainCommit({ id: String(value.id), method: pending.request.method, sessionId: pending.sessionId,
+        generation, ...lineageCorrelation(pending.request) });
+    }
     if ('error' in value && value.error.data?.kind === 'outcome_unknown'
       && (pending.request.method === 'inbound/queue' || pending.request.method === 'turn/start' || pending.request.method === 'turn/steer')) {
       const {inputId,target}=pending.request.params;
-      this.port.uncertainCommit({id:String(value.id),method:pending.request.method,sessionId:target.session_id,generation,inputId,conversationId:target.conversation_id});
+      this.port.uncertainCommit({id:String(value.id),method:pending.request.method,sessionId:target.session_id,generation,inputId,inputNodeId:target.node_id,conversationId:target.conversation_id});
     }
     if ('result' in value && value.result?.type === 'session_transition' && value.result.durability_diagnostic) {
-      this.port.uncertainCommit({ id: String(value.id), method: pending.request.method, sessionId: pending.sessionId, generation,
+      this.port.uncertainCommit({ id: String(value.id), method: pending.request.method, sessionId: value.result.session.id, generation,
         committedNode: { sessionId: value.result.session.id, nodeId: value.result.session.active_node }, diagnostic: value.result.durability_diagnostic });
     }
     try {
@@ -313,8 +333,11 @@ export class RequestPipeline {
       const operation = pending.request;
       if (operation.method === 'turn/start' || operation.method === 'turn/steer' || operation.method === 'inbound/queue') {
         const target = operation.params.target;
-        const accepted: Submission | undefined = 'result' in value && (value.result.type === 'inbound_accepted' || value.result.type === 'turn_input_accepted') && sameTarget(this.port.state().views[target.session_id]?.target, target)
-          ? { messageId: value.result.message_id, content: operation.params.content, placement: value.result.type === 'turn_input_accepted' ? (value.result.disposition === 'steered' ? 'steering' : 'transcript') : 'queued' } : undefined;
+        const view = this.port.state().views[target.session_id];
+        const selected = view?.target ? sameInputTarget(view.target, target)
+          : view && (!view.nodeId || view.nodeId === target.node_id) && (!view.nodeConversationId || view.nodeConversationId === target.conversation_id);
+        const accepted: Submission | undefined = 'result' in value && (value.result.type === 'inbound_accepted' || value.result.type === 'turn_input_accepted') && selected
+          ? acceptedSubmission(value.result.message_id, operation.params.content, operation.method, value.result.type === 'turn_input_accepted' ? value.result.disposition : undefined) : undefined;
         this.port.inboundAnswered(target.session_id, accepted?.messageId === pending.observedMessageId ? undefined : accepted);
       }
     } catch (error) {
@@ -334,9 +357,10 @@ export class RequestPipeline {
       if (pending.sent && pending.mutation) {
         const params = pending.request.params;
         uncertain.push({ id, method: pending.request.method, sessionId: pending.sessionId, generation,
+          ...lineageCorrelation(pending.request),
           ...(pending.request.method === 'session/uploadPrepare' ? { uploadOperationId: pending.request.params.operation_id } : {}),
           ...(pending.request.method === 'context/compact' ? { compactionRequestId: pending.request.params.request_id } : {}),
-          ...('inputId' in params && 'target' in params ? {inputId:params.inputId,conversationId:params.target.conversation_id} : {}),
+          ...('inputId' in params && 'target' in params ? {inputId:params.inputId,inputNodeId:params.target.node_id,conversationId:params.target.conversation_id} : {}),
         });
         pending.reject(new OutcomeUncertain());
       } else pending.reject(pending.sent
@@ -346,4 +370,10 @@ export class RequestPipeline {
     this.pending.clear();
     return uncertain;
   }
+}
+
+function lineageCorrelation(request: Request1) {
+  if (request.method === 'session/submitBranch') return { branchCorrelation: request.params.correlation };
+  if (request.method === 'thread/fork' || request.method === 'session/forkProjection') return { forkCorrelation: request.params.correlation };
+  return {};
 }

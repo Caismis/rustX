@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { MessageSearchHit } from '../../protocol/app-server/v108';
+import type { MessageSearchHit } from '../../protocol/app-server/v109';
 import { ConversationLive } from '../src/app/agent/ConversationLive';
 import { SearchDestination, useMessageSearchNavigation } from '../src/app/agent/MessageSearchNavigation';
 import { Server, snapshot, readingWindow } from './fixture';

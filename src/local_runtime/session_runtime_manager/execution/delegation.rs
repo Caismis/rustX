@@ -3,12 +3,12 @@ mod identities;
 use super::{
     EndpointAuthority, ExecutionRoute, LocalExecutionEndpoint, SessionExecutionScope, SessionId,
 };
-use crate::capabilities::selection::{
-    RouteStatus, SourceDemand, SourceExposure, SourcePolicyDocument,
-};
 use crate::runtime::subagent::ipc::descriptor;
 use crate::runtime::subagent::{ResolvedSubagentSpec, ResolvedSubagentTool};
 use base64::Engine as _;
+use rustx_declarations::capabilities::selection::{
+    RouteStatus, SourceDemand, SourceExposure, SourcePolicyDocument,
+};
 use rustx_execution_protocol::mcp::{
     Launch as McpLaunch, Reply as McpReply, Request as McpRequest,
 };
@@ -77,7 +77,7 @@ impl ChildExecutionGrant {
                 shutdown,
                 work,
             },
-            lifetime: crate::runtime::CancellationSignal::new(),
+            lifetime: rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             connection: Mutex::new(Some(connection)),
             data_slots: Arc::new(Semaphore::new(MAX_DATA_RECORDS_PER_CONNECTION)),
             connection_released: Arc::default(),
@@ -963,10 +963,11 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn child_publishes_only_for_its_conversation_without_granting_model_write_or_read() {
-        use crate::runtime::{
-            CancellationSignal, ExecutionCancellation, types::CancellationReason,
-        };
         use crate::tools::managed_import::{Import, locator_at};
+        use {
+            rustx_transcript::runtime::cancellation::{CancellationSignal, ExecutionCancellation},
+            rustx_transcript::runtime::types::CancellationReason,
+        };
 
         let workspace = tempfile::tempdir().unwrap();
         let root = workspace.path().canonicalize().unwrap();
@@ -988,7 +989,8 @@ mod tests {
             CancellationSignal::new(),
             CancellationReason::UserRequested,
         );
-        let text = "x".repeat(crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES + 1);
+        let text =
+            "x".repeat(rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES + 1);
         let mut import = Import::new(child.clone(), owner.clone(), cancellation.clone());
         import.push(&text);
         let path = import.publish().await.unwrap();
@@ -1092,10 +1094,11 @@ mod tests {
                     tools: BTreeSet::new(),
                     pending: Some(SourcePolicyDocument {
                         exposure: SourceExposure::CodeMode,
-                        selection: crate::capabilities::selection::SourceToolSelection::exact(
-                            vec!["mutate".into()],
-                        )
-                        .unwrap(),
+                        selection:
+                            rustx_declarations::capabilities::selection::SourceToolSelection::exact(
+                                vec!["mutate".into()],
+                            )
+                            .unwrap(),
                         ..SourcePolicyDocument::DIRECT_ALL
                     }),
                     resources: true,
@@ -1266,7 +1269,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
                     "/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin".into(),
                 )]),
             },
-            policy: crate::tools::types::ToolInvocationPolicy::default(),
+            policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
             selection: None,
             resources: true,
@@ -1310,7 +1313,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
             .acquire_owned()
             .await
             .unwrap();
-        let opening_signal = crate::runtime::CancellationSignal::new();
+        let opening_signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
         let mut opening = Box::pin(McpServerRuntime::connect_owned(OwnedConnect::new(
             &source,
             &authored,
@@ -1330,9 +1333,9 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
         drop(accepted_socket);
 
         let binding = child.bind_stdio_mcp(&root).unwrap();
-        let cancellation = crate::runtime::cancellation::ExecutionCancellation::detached(
-            crate::runtime::CancellationSignal::new(),
-            crate::runtime::types::CancellationReason::UserRequested,
+        let cancellation = rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+            rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+            rustx_transcript::runtime::types::CancellationReason::UserRequested,
         );
         let reply = binding
             .exchange(
@@ -1701,7 +1704,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
                     "/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin".into(),
                 )]),
             },
-            policy: crate::tools::types::ToolInvocationPolicy::default(),
+            policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
             selection: None,
             resources: true,
@@ -1761,7 +1764,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
                 &authored,
                 &child_workspace,
                 Arc::new(McpInvalidationState::new()),
-                crate::runtime::CancellationSignal::new(),
+                rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )),
         )
         .await
@@ -1792,7 +1795,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
             &authored,
             &child_workspace,
             Arc::new(McpInvalidationState::new()),
-            crate::runtime::CancellationSignal::new(),
+            rustx_transcript::runtime::cancellation::CancellationSignal::new(),
         ));
         tokio::pin!(opening);
         tokio::select! {
@@ -1863,7 +1866,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
                 &authored,
                 &child_workspace,
                 Arc::new(McpInvalidationState::new()),
-                crate::runtime::CancellationSignal::new(),
+                rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )),
         )
         .await

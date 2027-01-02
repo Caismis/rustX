@@ -1,4 +1,4 @@
-export const title = 'Final Model Settlement (settle_model_turn_native)';
+export const title = 'Final Model Settlement (settle_model_turn)';
 
 export const colors = {
   idle: 'blue',
@@ -8,6 +8,7 @@ export const colors = {
 };
 
 function outcomeLabel(boundary) {
+  if (boundary === 'workflow_message') return 'workflow';
   return boundary === 'attempt_completed' ? 'terminal' : 'continuation';
 }
 
@@ -22,16 +23,17 @@ export function state(v) {
       : `Committed (${kind})`;
   }
   switch (v.tx) {
+    case 'declined':
+      return 'Known outcome without acceptance';
     case 'idle':
-      return 'Unsettled on disk';
+      return v.durableP ? 'Workflow outcome known' : v.prefix ? 'Prefix saved' : 'Unsettled on disk';
     case 'rolled_back':
       return 'Rolled back after fault';
     case 'in_provider':
       return 'Tx started';
-    case 'in_terminal_u':
-      return 'Staged provider completion (P)';
     case 'in_canonical_c':
-      return 'Staged publication terminal (U)';
+      return 'Staged provider completion (P)';
+
     case 'in_boundary':
       return 'Staged canonical output (C)';
     case 'ready_commit':
@@ -52,8 +54,10 @@ export function step(action, _from, to) {
   switch (action) {
     case 'WriteProviderP':
       return 'stage provider completion (P)';
-    case 'WriteTerminalU':
-      return 'stage publication terminal (U)';
+    case 'KnownOutcome':
+      return 'workflow records provider outcome';
+    case 'TimerCheckpoint':
+      return 'timer saves prefix';
     case 'WriteCanonicalC':
       return 'stage canonical assistant (C)';
     case 'WriteBoundary':

@@ -22,21 +22,29 @@ use super::super::{common, support};
 
 use std::sync::Arc;
 
-use rustx::agent::{AgentCancellation, AgentExecution, AgentExecutionRequest};
-use rustx::events::types::AttemptOutcome;
-use rustx::message::content::TextBlock;
-use rustx::message::types::{MessageBlock, UserContentBlock, UserMessageBlock, UserSource};
-use rustx::model::{OpenAiAdapterConfig, OpenAiChatCompletionsAdapter};
 use rustx::runtime::identity::{
     AgentId, ArtifactId, AttemptId, ConversationId, MessageId, ToolCallId, ToolId,
 };
-use rustx::runtime::types::CancellationReason;
-use rustx::runtime::{CancellationSignal, ExecutionCancellation};
 use rustx::tools::executor::{PreflightOutcome, ToolExecutor, ToolRegistry};
 use rustx::tools::native::{NativeToolPolicies, NativeToolResources, register_native_tools};
-use rustx::tools::runtime::{ConversationRuntimeConfig, ConversationToolRuntime};
-use rustx::tools::types::{
+use rustx::tools::runtime::{ConversationToolRuntime, ToolRuntimeConfig};
+use rustx_events::types::AttemptOutcome;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
+    MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
+};
+use rustx_transcript::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
+use rustx_transcript::runtime::types::CancellationReason;
+use rustx_transcript::tools::types::{
     ToolCall, ToolExecutionResult, ToolExecutionStatus, ToolInvocation, ToolInvocationMode,
+};
+use {
+    rustx::agent::{AgentExecution, AgentExecutionRequest},
+    rustx_host::cancellation::AgentCancellation,
+};
+use {
+    rustx_host::adapter::openai::OpenAiChatCompletionsAdapter,
+    rustx_provider::openai::config::OpenAiAdapterConfig,
 };
 
 const BIG_OUTPUT_COMMAND: &str = "for i in $(seq 1 300000); do echo line-$i; done";
@@ -99,9 +107,9 @@ fn fixture_with_policies(policies: NativeToolPolicies) -> IssueFixture {
     let execution = crate::session_execution_support::ExecutionFixture::new(&workspace_root);
     let runtime = ConversationToolRuntime::from_config(
         ConversationId::new("conv_f2710279-97d1-7bb2-8e2f-9486d337458e"),
-        ConversationRuntimeConfig {
+        ToolRuntimeConfig {
             execution_scope: Some(execution.scope.clone()),
-            ..ConversationRuntimeConfig::new(&workspace_root, dir.path().join("artifacts"))
+            ..ToolRuntimeConfig::new(&workspace_root, dir.path().join("artifacts"))
         },
     )
     .expect("tool runtime");
@@ -131,7 +139,7 @@ fn fixture_with_policies(policies: NativeToolPolicies) -> IssueFixture {
 async fn dispatch_background_bash(
     fixture: &IssueFixture,
     arguments: serde_json::Value,
-    expected: rustx::tools::background::BackgroundLifecycle,
+    expected: rustx_transcript::tools::background::BackgroundLifecycle,
 ) -> (rustx::runtime::identity::ToolExecutionId, String) {
     let call = ToolCall {
         id: ToolCallId::new("call-big"),
@@ -170,10 +178,12 @@ async fn dispatch_background_bash(
         panic!("the dispatch is accepted");
     };
     let advertised = match &result.content[0] {
-        rustx::tools::types::ToolResultContent::Json { value } => value["full_output_path"]
-            .as_str()
-            .expect("the accepted result advertises the live-output locator")
-            .to_owned(),
+        rustx_transcript::tools::types::ToolResultContent::Json { value } => {
+            value["full_output_path"]
+                .as_str()
+                .expect("the accepted result advertises the live-output locator")
+                .to_owned()
+        }
         other => panic!("the accepted result is JSON: {other:?}"),
     };
     assert!(std::path::Path::new(&advertised).is_absolute());
@@ -192,7 +202,7 @@ async fn dispatch_background_bash(
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bash_completion_wakes_follow_intent_and_reads_preserve_command_exit() {
-    use rustx::tools::background::BackgroundLifecycle::{Failed, Succeeded};
+    use rustx_transcript::tools::background::BackgroundLifecycle::{Failed, Succeeded};
     for (intent, exit, wakes) in [
         ("continue", 0, 1),
         ("continue", 7, 1),
@@ -210,8 +220,7 @@ async fn bash_completion_wakes_follow_intent_and_reads_preserve_command_exit() {
         .await;
         let pending = fixture.runtime.mailbox().select_idle_batch().unwrap();
         if let Some(batch) = &pending {
-            let [UserContentBlock::Text(block)] = batch.items()[0].message().content.as_slice()
-            else {
+            let [UserContentBlock::Text(block)] = batch.items[0].message.content.as_slice() else {
                 panic!()
             };
             assert!(
@@ -223,7 +232,7 @@ async fn bash_completion_wakes_follow_intent_and_reads_preserve_command_exit() {
             assert!(block.text.ends_with("Output:\nonce\n"), "{}", block.text);
         }
         assert_eq!(
-            pending.map_or(0, |batch| batch.items().len()),
+            pending.map_or(0, |batch| batch.items.len()),
             wakes,
             "{intent} exit {exit}"
         );
@@ -242,8 +251,8 @@ async fn bash_completion_wakes_follow_intent_and_reads_preserve_command_exit() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn successful_failure_only_job_stays_out_of_an_unrelated_request() {
-    use rustx::model::{event::ModelEvent, finish::ModelFinishReason};
     use support::fake::{FakeStep, fake_model};
+    use {rustx_model::event::ModelEvent, rustx_transcript::model::finish::ModelFinishReason};
     let fixture = fixture();
     let supervisor =
         rustx::runtime::inbound::ConversationInboundMailbox::new(ConversationId::generate());
@@ -254,13 +263,13 @@ async fn successful_failure_only_job_stays_out_of_an_unrelated_request() {
     let (execution, path) = dispatch_background_bash(
         &fixture,
         serde_json::json!({"command":"echo quiet-job-output", "job_intent":"failure_only"}),
-        rustx::tools::background::BackgroundLifecycle::Succeeded,
+        rustx_transcript::tools::background::BackgroundLifecycle::Succeeded,
     )
     .await;
     let model = fake_model(vec![vec![
         FakeStep::Emit(ModelEvent::Started),
         FakeStep::Emit(ModelEvent::TextDelta {
-            block_index: rustx::message::types::ContentBlockIndex::new(0),
+            block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
             text: "unrelated reply".into(),
         }),
         FakeStep::Emit(ModelEvent::Completed {
@@ -322,8 +331,8 @@ fn terminal_message(fixture: &IssueFixture) -> UserMessageBlock {
         .select_pending_batch()
         .expect("select")
         .expect("one pending terminal batch");
-    assert_eq!(batch.items().len(), 1, "one terminal inbound message");
-    batch.items()[0].message().clone()
+    assert_eq!(batch.items.len(), 1, "one terminal inbound message");
+    batch.items[0].message.clone()
 }
 
 #[cfg(unix)]
@@ -333,7 +342,7 @@ async fn oversized_background_bash_publishes_a_text_only_terminal_inbound() {
     let (execution_id, advertised) = dispatch_background_bash(
         &fixture,
         serde_json::json!({"command":BIG_OUTPUT_COMMAND}),
-        rustx::tools::background::BackgroundLifecycle::Succeeded,
+        rustx_transcript::tools::background::BackgroundLifecycle::Succeeded,
     )
     .await;
 
@@ -348,7 +357,7 @@ async fn oversized_background_bash_publishes_a_text_only_terminal_inbound() {
         "textual overflow never enters the semantic artifact domain"
     );
     for block in &result.content {
-        if let rustx::tools::types::ToolResultContent::Json { value } = block {
+        if let rustx_transcript::tools::types::ToolResultContent::Json { value } = block {
             assert!(
                 value.get("full_output").is_none()
                     && value.get("partial_output").is_none()
@@ -357,7 +366,7 @@ async fn oversized_background_bash_publishes_a_text_only_terminal_inbound() {
             );
         }
     }
-    let Some(rustx::tools::ManagedOutputContinuation::Complete { locator }) =
+    let Some(rustx_transcript::tools::types::ManagedOutputContinuation::Complete { locator }) =
         result.managed_output.as_deref()
     else {
         panic!(
@@ -413,7 +422,8 @@ async fn oversized_background_bash_publishes_a_text_only_terminal_inbound() {
             // historical Claude Code JSONL-duplication bug is the
             // negative reference here).
             assert!(
-                text.text.len() <= rustx::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES + 256,
+                text.text.len()
+                    <= rustx_transcript::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES + 256,
                 "the canonical inbound is the bounded projection ({} bytes), never the complete {}-byte output",
                 text.text.len(),
                 first.original_bytes
@@ -444,7 +454,7 @@ async fn adopted_textual_terminal_inbound_reaches_the_provider_for_a_text_only_m
     let (execution_id, _) = dispatch_background_bash(
         &fixture,
         serde_json::json!({"command":BIG_OUTPUT_COMMAND}),
-        rustx::tools::background::BackgroundLifecycle::Succeeded,
+        rustx_transcript::tools::background::BackgroundLifecycle::Succeeded,
     )
     .await;
     let snapshot = fixture
@@ -453,7 +463,7 @@ async fn adopted_textual_terminal_inbound_reaches_the_provider_for_a_text_only_m
         .snapshot(&execution_id)
         .expect("terminal snapshot");
     let result = snapshot.result.expect("terminal result");
-    let Some(rustx::tools::ManagedOutputContinuation::Complete { locator }) =
+    let Some(rustx_transcript::tools::types::ManagedOutputContinuation::Complete { locator }) =
         result.managed_output.as_deref()
     else {
         panic!(
@@ -475,17 +485,17 @@ async fn adopted_textual_terminal_inbound_reaches_the_provider_for_a_text_only_m
         common::sse_fixture("openai_chat", "plain_text.sse")
     })
     .await;
-    let adapter: Arc<dyn rustx::model::ModelAdapter> = Arc::new(OpenAiChatCompletionsAdapter::new(
-        OpenAiAdapterConfig::new("k", server.url("/v1")),
-    ));
+    let adapter: Arc<dyn rustx_host::adapter::ModelAdapter> = Arc::new(
+        OpenAiChatCompletionsAdapter::new(OpenAiAdapterConfig::new("k", server.url("/v1"))),
+    );
     let model = support::attempt_model(adapter, "spill-model");
     let capability = common::capability_lease(fixture.registry.clone(), &fixture.runtime).await;
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let context_runtime = rustx::context::ContextRuntime::for_attempt(
-        Arc::new(rustx::context::DefaultTokenEstimator),
+        Arc::new(rustx_host::tokens::DefaultTokenEstimator),
         Some(rustx::context::AgentStatusEngine::default()),
         &model,
-        rustx::model::ModelTimeoutPolicy::default(),
+        rustx_model::deadline::ModelTimeoutPolicy::default(),
         support::default_monotonic_clock(),
     )
     .expect("context runtime");
@@ -577,7 +587,7 @@ async fn run_agent_bash(
     fixture: &IssueFixture,
     bash: serde_json::Value,
     hard_deadline: Option<std::time::Duration>,
-    clock: Arc<dyn rustx::runtime::MonotonicClock>,
+    clock: Arc<dyn rustx_transcript::runtime::monotonic::MonotonicClock>,
 ) -> (Arc<ToolExecutionResult>, String) {
     run_bash_with_budget(
         fixture,
@@ -594,13 +604,13 @@ async fn run_bash_with_budget(
     fixture: &IssueFixture,
     bash: serde_json::Value,
     hard_deadline: Option<std::time::Duration>,
-    clock: Arc<dyn rustx::runtime::MonotonicClock>,
+    clock: Arc<dyn rustx_transcript::runtime::monotonic::MonotonicClock>,
     budget: std::time::Duration,
 ) -> (Arc<ToolExecutionResult>, String) {
     let mut policy = support::default_execution_policy();
     if let Some(cap) = hard_deadline {
         policy.tool_deadline_policy =
-            crate::tools::deadline::ToolExecutionDeadlinePolicy::new(cap, None);
+            rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy::new(cap, None);
     }
     policy.monotonic_clock = clock.clone();
     let arguments = bash.to_string();
@@ -643,17 +653,17 @@ async fn run_bash_with_budget(
         }
     })
     .await;
-    let adapter: Arc<dyn rustx::model::ModelAdapter> = Arc::new(OpenAiChatCompletionsAdapter::new(
-        OpenAiAdapterConfig::new("k", server.url("/v1")),
-    ));
+    let adapter: Arc<dyn rustx_host::adapter::ModelAdapter> = Arc::new(
+        OpenAiChatCompletionsAdapter::new(OpenAiAdapterConfig::new("k", server.url("/v1"))),
+    );
     let model = support::attempt_model(adapter, "background-model");
     let capability = common::capability_lease(fixture.registry.clone(), &fixture.runtime).await;
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let context_runtime = rustx::context::ContextRuntime::for_attempt(
-        Arc::new(rustx::context::DefaultTokenEstimator),
+        Arc::new(rustx_host::tokens::DefaultTokenEstimator),
         Some(rustx::context::AgentStatusEngine::default()),
         &model,
-        rustx::model::ModelTimeoutPolicy::default(),
+        rustx_model::deadline::ModelTimeoutPolicy::default(),
         clock,
     )
     .expect("context runtime");
@@ -662,14 +672,14 @@ async fn run_bash_with_budget(
             agent_id: AgentId::new("agent-issue86-bg"),
             conversation_id: fixture.runtime.conversation_id().clone(),
             attempt_id: AttemptId::new("attempt-background"),
-            conversation: rustx::conversation::ConversationState::from_messages(vec![
+            conversation: rustx_session::working_set::WorkingSet::from_messages(vec![
                 MessageBlock::User(UserMessageBlock {
                     id: MessageId::new("msg-user-bg"),
                     content: vec![UserContentBlock::Text(TextBlock {
                         text: "run it in the background".to_owned(),
                     })],
                     source: UserSource::Human,
-                    kind: rustx::message::types::InboundKind::Message,
+                    kind: rustx_transcript::message::types::InboundKind::Message,
                     timestamp: None,
                 }),
             ])
@@ -708,10 +718,12 @@ async fn run_bash_with_budget(
 
 #[cfg(unix)]
 fn assert_background_launch_receipt<'a>(
-    result: &'a rustx::tools::types::ToolExecutionResult,
+    result: &'a rustx_transcript::tools::types::ToolExecutionResult,
     provider_request: &str,
 ) -> &'a serde_json::Value {
-    let [rustx::tools::types::ToolResultContent::Json { value }] = result.content.as_slice() else {
+    let [rustx_transcript::tools::types::ToolResultContent::Json { value }] =
+        result.content.as_slice()
+    else {
         panic!("expected one JSON launch receipt");
     };
     assert!(value["job_id"].is_string());
@@ -752,13 +764,13 @@ async fn hard_deadline_during_promotion_stops_the_private_shell() {
     let background = fixture.runtime.background();
     let first_poll = Arc::new(rustx::tools::background::test_sync::FirstPollGate::default());
     background.install_first_poll_hook(first_poll.clone());
-    let gate = Arc::new(rustx::runtime::types::DurabilityGate::new());
+    let gate = Arc::new(rustx_transcript::runtime::types::DurabilityGate::new());
     let hold = gate.enter_ownership_commit().unwrap();
     background.install_durability_gate(gate.clone());
     let adoption_wait = Arc::new(tokio::sync::Notify::new());
     background.notify_on_ownership_wait(adoption_wait.clone());
     let (command, _) = blocked_bash(&fixture);
-    let clock = Arc::new(rustx::runtime::ManualMonotonicClock::new());
+    let clock = Arc::new(rustx_transcript::runtime::monotonic::ManualMonotonicClock::new());
     let run = run_agent_bash(
         &fixture,
         serde_json::json!({"command":command,"timeout_seconds":1,"run_in_background":false}),
@@ -829,7 +841,7 @@ async fn bash_refuses_a_goal_claim_before_process_start() {
 #[cfg(unix)]
 #[tokio::test]
 async fn bash_preserves_background_only_policy_for_an_omitted_or_false_flag() {
-    use rustx::tools::types::{ToolExecutionPolicy, ToolInvocationPolicy};
+    use rustx_transcript::tools::types::{ToolExecutionPolicy, ToolInvocationPolicy};
 
     for flag in [None, Some(false)] {
         let fixture = fixture_with_policies(NativeToolPolicies {
@@ -865,7 +877,7 @@ async fn bash_without_timeout_keeps_the_default_soft_wait() {
         .runtime
         .background()
         .install_first_poll_hook(first_poll.clone());
-    let clock = Arc::new(rustx::runtime::ManualMonotonicClock::new());
+    let clock = Arc::new(rustx_transcript::runtime::monotonic::ManualMonotonicClock::new());
     let run = run_agent_bash(
         &fixture,
         serde_json::json!({"command":"printf foreground", "run_in_background":false}),
@@ -881,7 +893,9 @@ async fn bash_without_timeout_keeps_the_default_soft_wait() {
     assert!(futures_util::poll!(&mut run).is_pending());
     first_poll.resume();
     let (result, _) = run.await;
-    let [rustx::tools::types::ToolResultContent::Json { value }] = result.content.as_slice() else {
+    let [rustx_transcript::tools::types::ToolResultContent::Json { value }] =
+        result.content.as_slice()
+    else {
         panic!("expected a foreground Bash result");
     };
     assert_eq!(value["output"], "foreground");
@@ -964,7 +978,7 @@ async fn promoted_bash_keeps_the_same_log_until_natural_completion() {
     .expect("the conversation owns the promoted job");
     assert_eq!(
         terminal.state,
-        rustx::tools::background::BackgroundLifecycle::Succeeded
+        rustx_transcript::tools::background::BackgroundLifecycle::Succeeded
     );
     let path = accepted["full_output_path"].as_str().unwrap();
     assert_eq!(
@@ -1034,7 +1048,7 @@ async fn the_background_live_output_path_reaches_the_provider_before_completion(
     .expect("terminal snapshot");
     assert_eq!(
         terminal.state,
-        rustx::tools::background::BackgroundLifecycle::Succeeded
+        rustx_transcript::tools::background::BackgroundLifecycle::Succeeded
     );
     let batch = fixture
         .runtime
@@ -1042,7 +1056,7 @@ async fn the_background_live_output_path_reaches_the_provider_before_completion(
         .select_pending_batch()
         .expect("select")
         .expect("one pending terminal batch");
-    let terminal_message = batch.items()[0].message();
+    let terminal_message = &batch.items[0].message;
     let terminal_text = match &terminal_message.content[..] {
         [UserContentBlock::Text(text)] => text.text.clone(),
         blocks => panic!("the terminal inbound is text-only: {blocks:?}"),
@@ -1069,17 +1083,17 @@ async fn a_genuine_file_block_is_still_rejected_locally_for_a_text_only_model() 
         common::sse_fixture("openai_chat", "plain_text.sse")
     })
     .await;
-    let adapter: Arc<dyn rustx::model::ModelAdapter> = Arc::new(OpenAiChatCompletionsAdapter::new(
-        OpenAiAdapterConfig::new("k", server.url("/v1")),
-    ));
+    let adapter: Arc<dyn rustx_host::adapter::ModelAdapter> = Arc::new(
+        OpenAiChatCompletionsAdapter::new(OpenAiAdapterConfig::new("k", server.url("/v1"))),
+    );
     let model = support::attempt_model(adapter, "spill-model");
     let capability = common::capability_lease(fixture.registry.clone(), &fixture.runtime).await;
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let context_runtime = rustx::context::ContextRuntime::for_attempt(
-        Arc::new(rustx::context::DefaultTokenEstimator),
+        Arc::new(rustx_host::tokens::DefaultTokenEstimator),
         Some(rustx::context::AgentStatusEngine::default()),
         &model,
-        rustx::model::ModelTimeoutPolicy::default(),
+        rustx_model::deadline::ModelTimeoutPolicy::default(),
         support::default_monotonic_clock(),
     )
     .expect("context runtime");
@@ -1088,14 +1102,14 @@ async fn a_genuine_file_block_is_still_rejected_locally_for_a_text_only_model() 
             agent_id: AgentId::new("agent-issue86"),
             conversation_id: fixture.runtime.conversation_id().clone(),
             attempt_id: AttemptId::new("attempt-genuine-file"),
-            conversation: rustx::conversation::ConversationState::from_messages(vec![
+            conversation: rustx_session::working_set::WorkingSet::from_messages(vec![
                 MessageBlock::User(UserMessageBlock {
                     id: MessageId::new("msg-user-file"),
                     content: vec![
                         UserContentBlock::Text(TextBlock {
                             text: "summarize the report".to_owned(),
                         }),
-                        UserContentBlock::File(rustx::message::content::FileReference {
+                        UserContentBlock::File(rustx_transcript::message::content::FileReference {
                             artifact_id: ArtifactId::new("artifact-report"),
                             name: Some("report.pdf".to_owned()),
                             mime_type: Some("application/pdf".to_owned()),
@@ -1103,7 +1117,7 @@ async fn a_genuine_file_block_is_still_rejected_locally_for_a_text_only_model() 
                         }),
                     ],
                     source: UserSource::Human,
-                    kind: rustx::message::types::InboundKind::Message,
+                    kind: rustx_transcript::message::types::InboundKind::Message,
                     timestamp: None,
                 }),
             ])
@@ -1142,8 +1156,8 @@ async fn genuine_artifacts_still_publish_as_file_blocks_in_the_terminal_inbound(
             &'a self,
             _invocation: ToolInvocation,
             context: rustx::tools::executor::ToolExecutionContext<'a>,
-        ) -> rustx::tools::executor::ToolExecutionHandle<'a> {
-            rustx::tools::executor::ToolExecutionHandle::settled_by_operation(
+        ) -> rustx_host::tools::ToolExecutionHandle<'a> {
+            rustx_host::tools::ToolExecutionHandle::settled_by_operation(
                 Box::pin(async move {
                     ToolExecutionResult {
                         todo_effects: Vec::new(),
@@ -1152,7 +1166,7 @@ async fn genuine_artifacts_still_publish_as_file_blocks_in_the_terminal_inbound(
                         content: Vec::new(),
                         duration_ms: 0,
                         exit_code: None,
-                        artifacts: vec![rustx::message::content::FileReference {
+                        artifacts: vec![rustx_transcript::message::content::FileReference {
                             artifact_id: ArtifactId::new("artifact-report"),
                             name: Some("report.pdf".to_owned()),
                             mime_type: Some("application/pdf".to_owned()),
@@ -1167,14 +1181,14 @@ async fn genuine_artifacts_still_publish_as_file_blocks_in_the_terminal_inbound(
             )
         }
 
-        fn progress_capability(&self) -> rustx::tools::ToolProgressCapability {
-            rustx::tools::ToolProgressCapability::None
+        fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+            rustx_transcript::tools::deadline::ToolProgressCapability::None
         }
     }
 
     let fixture = fixture();
     let invocation = ToolInvocation {
-        id: rustx::tools::types::ToolInvocationId::Agent {
+        id: rustx_transcript::tools::types::ToolInvocationId::Agent {
             call_id: ToolCallId::new("call-artifact"),
         },
         tool_id: ToolId::new("tool-artifact"),
@@ -1244,7 +1258,8 @@ async fn an_inline_foreground_result_never_allocates_a_session_artifact() {
             support::default_monotonic_clock(),
         ).await;
         assert_eq!(result.exit_code, Some(7));
-        let [rustx::tools::types::ToolResultContent::Json { value }] = result.content.as_slice()
+        let [rustx_transcript::tools::types::ToolResultContent::Json { value }] =
+            result.content.as_slice()
         else {
             panic!("expected a complete inline command result");
         };
@@ -1299,7 +1314,7 @@ async fn verify_capture_publication(size: usize) {
         .content
         .iter()
         .find_map(|block| match block {
-            rustx::tools::types::ToolResultContent::Json { value } => Some(value),
+            rustx_transcript::tools::types::ToolResultContent::Json { value } => Some(value),
             _ => None,
         })
         .unwrap_or_else(|| panic!("expected Bash result: {result:?}"));
@@ -1317,7 +1332,7 @@ async fn verify_capture_publication(size: usize) {
         serde_json::json!({"bytes":size,"elapsed_us":elapsed,"artifact_files":files,"preview_bytes":text.len(),"truncated":truncated})
     );
     if truncated {
-        let Some(rustx::tools::ManagedOutputContinuation::Complete { locator }) =
+        let Some(rustx_transcript::tools::types::ManagedOutputContinuation::Complete { locator }) =
             result.managed_output.as_deref()
         else {
             panic!(

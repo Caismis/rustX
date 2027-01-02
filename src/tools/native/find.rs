@@ -7,7 +7,7 @@ use serde::Deserialize;
 use super::input::decode;
 use super::registration::{NativeToolRegistration, native_definition};
 use super::search::{SearchTool, validate_glob};
-use crate::tools::types::{ToolDefinition, ToolInvocationPolicy};
+use rustx_transcript::tools::types::{ToolDefinition, ToolInvocationPolicy};
 
 pub const NAME: &str = "find";
 

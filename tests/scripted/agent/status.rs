@@ -1,36 +1,38 @@
 #![allow(clippy::similar_names)]
 
 use super::super::{common, support};
-use rustx::durable::{JournalStore, RequestStore};
 
-use rustx_types::context::status::{TimeReminderReason, TodoReminderReason};
+use rustx_transcript::context::status::{TimeReminderReason, TodoReminderReason};
 use std::sync::{Arc, Mutex};
 
 use chrono::TimeZone;
-use rustx::agent::{
-    AgentCancellation, AgentExecution, AgentExecutionObserver, AgentExecutionRequest,
-    AgentStatusObservation,
-};
-use rustx::context::{
-    AgentStatusClock, AgentStatusConfig, AgentStatusEngine, ContextRuntime, DefaultTokenEstimator,
-    TODO_STATUS_EMISSION_KEY,
-};
-use rustx::events::types::{AttemptOutcome, RuntimeEvent};
-use rustx::message::content::TextBlock;
-use rustx::message::types::{
-    InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
-};
-use rustx::model::event::ModelEvent;
-use rustx::model::finish::ModelFinishReason;
 use rustx::runtime::identity::{AgentId, AttemptId, ConversationId, MessageId};
 use rustx::runtime::inbound::InitialTurnTrigger;
-use rustx::runtime::types::CancellationReason;
 use rustx::tools::executor::ToolRegistry;
-use rustx::tools::todo::TODO_TOOL_ID;
-use rustx::tools::types::ToolExecutionPolicy;
+use rustx_events::types::{AttemptOutcome, RuntimeEvent};
+use rustx_model::event::ModelEvent;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
+    InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
+};
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::runtime::types::CancellationReason;
+use rustx_transcript::tools::todo::TODO_TOOL_ID;
+use rustx_transcript::tools::types::ToolExecutionPolicy;
 use support::fake::{
     FakeModel, FakeStep, FakeTool, ScriptedCall, await_started, fake_model, success_result,
     tool_call_events,
+};
+use {
+    rustx::agent::{
+        AgentExecution, AgentExecutionRequest, AgentStatusObservation, ExecutionCapture,
+    },
+    rustx_host::cancellation::AgentCancellation,
+};
+use {
+    rustx::context::{AgentStatusClock, AgentStatusConfig, AgentStatusEngine, ContextRuntime},
+    rustx_host::tokens::DefaultTokenEstimator,
+    rustx_transcript::context::status::TODO_STATUS_EMISSION_KEY,
 };
 
 struct ToolLoopClock(Arc<FakeModel>);
@@ -64,14 +66,14 @@ impl StatusRecorder {
     }
 }
 
-impl AgentExecutionObserver for StatusRecorder {
+impl ExecutionCapture for StatusRecorder {
     fn observe_event(
         &self,
         _attempt_id: &AttemptId,
         event: &RuntimeEvent,
         _journal_sequence: u64,
-        _tool_occurrence: Option<&rustx::events::types::ToolObservationOccurrence>,
-        _receipt: Option<&rustx::durable::observation::NativeObservationBatch>,
+        _tool_occurrence: Option<&rustx_events::types::ToolObservationOccurrence>,
+        _receipt: Option<&rustx_session::observation::NativeObservationBatch>,
     ) {
         self.events
             .lock()
@@ -83,14 +85,14 @@ impl AgentExecutionObserver for StatusRecorder {
         &self,
         _attempt_id: &AttemptId,
         _block: &MessageBlock,
-        _receipt: &rustx::durable::TranscriptCommitReceipt,
+        _receipt: &rustx_session::TranscriptCommitReceipt,
     ) {
     }
 
     fn observe_status(
         &self,
         observation: &AgentStatusObservation,
-        _source: Option<&rustx::durable::StatusObservationSource>,
+        _source: Option<&rustx_session::StatusObservationSource>,
     ) {
         self.observations
             .lock()
@@ -101,15 +103,15 @@ impl AgentExecutionObserver for StatusRecorder {
     fn observe_publication_opened(
         &self,
         _attempt_id: &AttemptId,
-        _start: &rustx::publication::PublicationStreamStart,
+        _start: &rustx_session::stream::PublicationStreamStart,
     ) {
     }
 
     fn observe_publication(
         &self,
         _attempt_id: &AttemptId,
-        _frame: &rustx::publication::PublicationFrame,
-        _receipt: &rustx::publication::PublicationFrameReceipt,
+        _frame: &rustx_session::stream::PublicationFrame,
+        _receipt: &rustx_session::stream::ReleasedOutput,
     ) {
     }
 }
@@ -153,7 +155,7 @@ fn tool_turn_then_stop(calls: &[ScriptedCall]) -> Vec<Vec<FakeStep>> {
         vec![
             FakeStep::Emit(ModelEvent::Started),
             FakeStep::Emit(ModelEvent::TextDelta {
-                block_index: rustx::message::types::ContentBlockIndex::new(0),
+                block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
                 text: "done".to_owned(),
             }),
             FakeStep::Emit(ModelEvent::Completed {
@@ -184,7 +186,7 @@ fn stop_turn() -> Vec<FakeStep> {
     vec![
         FakeStep::Emit(ModelEvent::Started),
         FakeStep::Emit(ModelEvent::TextDelta {
-            block_index: rustx::message::types::ContentBlockIndex::new(0),
+            block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
             text: "done".to_owned(),
         }),
         FakeStep::Emit(ModelEvent::Completed {
@@ -232,7 +234,7 @@ fn context_runtime(model: &Arc<FakeModel>) -> ContextRuntime {
             Arc::new(ToolLoopClock(model.clone())),
         )),
         &snapshot,
-        rustx::model::ModelTimeoutPolicy::default(),
+        rustx_model::deadline::ModelTimeoutPolicy::default(),
         support::default_monotonic_clock(),
     )
     .expect("valid context runtime")
@@ -253,7 +255,7 @@ async fn run_attempt(
         agent_id: AgentId::new("issue-130-agent"),
         conversation_id: ConversationId::new(conversation_id),
         attempt_id: AttemptId::new(attempt_id),
-        conversation: rustx::conversation::ConversationState::from_messages(conversation)
+        conversation: rustx_session::working_set::WorkingSet::from_messages(conversation)
             .expect("canonical conversation"),
         initial_turn_trigger,
         model: support::attempt_model(model.clone(), "issue-130-model"),
@@ -669,7 +671,7 @@ async fn todo_reminder_follows_eight_committed_tool_call_messages() {
         reminder.status.generation_metadata().todo_reason(),
         Some(TodoReminderReason::Stale)
     );
-    let rustx::context::AgentStatusSectionData::Todo { presentation, .. } =
+    let rustx_transcript::context::status::AgentStatusSectionData::Todo { presentation, .. } =
         &reminder.status.sections[0].data
     else {
         panic!("expected Todo section");
@@ -688,7 +690,7 @@ async fn todo_reminder_follows_eight_committed_tool_call_messages() {
                 emission,
                 logical_step_origin,
                 ..
-            } if emission.key == crate::context::status::TODO_STATUS_EMISSION_KEY => {
+            } if emission.key == rustx_transcript::context::status::TODO_STATUS_EMISSION_KEY => {
                 Some(*logical_step_origin)
             }
             _ => None,

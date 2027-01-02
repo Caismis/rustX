@@ -10,7 +10,7 @@
 //!
 //! No consumer may parse an exposed alias back into a registration or a raw
 //! name. Every seam that needs the raw name reads
-//! [`ToolDefinition::source_local_name`](crate::tools::types::ToolDefinition::source_local_name).
+//! [`ToolDefinition::source_local_name`](rustx_transcript::tools::types::ToolDefinition::source_local_name).
 //!
 //! Allocation is a pure function of the reserved name set and the ordered
 //! plugin tool identities, so the same assembled catalog always produces the

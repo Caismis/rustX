@@ -1,50 +1,50 @@
 ---- MODULE FinalSettlement ----
 EXTENDS Naturals
 
-VARIABLES
+VARIABLES workflow, prefix,
     tx,
     branch,
     durableP,
-    durableU,
     durableC,
     durableBoundary,
     durableTerminalCount,
     stagedP,
-    stagedU,
     stagedC,
     stagedBoundary,
     faultsLeft,
     crashesLeft,
     retryRejected
 
-vars == <<
+base == <<
     tx, branch,
-    durableP, durableU, durableC, durableBoundary, durableTerminalCount,
-    stagedP, stagedU, stagedC, stagedBoundary,
+    durableP, durableC, durableBoundary, durableTerminalCount,
+    stagedP, stagedC, stagedBoundary,
     faultsLeft, crashesLeft, retryRejected
 >>
 
+vars == <<workflow, prefix, base>>
+
 Branches == {"terminal", "adopted", "stage", "pending_hooks", "tools"}
-Boundaries == {"none", "attempt_completed", "steering_adopted", "stage_for_request", "pending_hooks", "tools_requested"}
-TxStates == {"idle", "in_provider", "in_terminal_u", "in_canonical_c", "in_boundary", "ready_commit", "committed", "rolled_back"}
+Boundaries == {"none", "attempt_completed", "steering_adopted", "stage_for_request", "pending_hooks", "tools_requested", "workflow_message"}
+TxStates == {"declined", "idle", "in_provider", "in_canonical_c", "in_boundary", "ready_commit", "committed", "rolled_back"}
 
 BoundaryForBranch(b) ==
-    CASE b = "terminal"      -> "attempt_completed"
+    CASE b = "workflow"      -> "workflow_message"
+      [] b = "terminal"      -> "attempt_completed"
       [] b = "adopted"       -> "steering_adopted"
       [] b = "stage"         -> "stage_for_request"
       [] b = "pending_hooks" -> "pending_hooks"
       [] b = "tools"         -> "tools_requested"
 
 Init ==
+    /\ workflow \in BOOLEAN /\ prefix = FALSE
     /\ tx = "idle"
     /\ branch = "none"
     /\ durableP = FALSE
-    /\ durableU = FALSE
     /\ durableC = FALSE
     /\ durableBoundary = "none"
     /\ durableTerminalCount = 0
     /\ stagedP = FALSE
-    /\ stagedU = FALSE
     /\ stagedC = FALSE
     /\ stagedBoundary = "none"
     /\ faultsLeft = 1
@@ -52,62 +52,59 @@ Init ==
     /\ retryRejected = FALSE
 
 BeginSettlement(b) ==
+    /\ UNCHANGED <<workflow, prefix>>
     /\ tx \in {"idle", "rolled_back"}
-    /\ ~durableP /\ ~durableU /\ ~durableC
-    /\ b \in Branches
-    /\ tx' = "in_provider"
+    /\ durableP = workflow /\ ~durableC
+    /\ workflow = (b = "workflow")
+    /\ tx' = IF workflow THEN "in_canonical_c" ELSE "in_provider"
+    /\ stagedP' = durableP
     /\ branch' = b
-    /\ UNCHANGED <<durableP, durableU, durableC, durableBoundary, durableTerminalCount,
-                   stagedP, stagedU, stagedC, stagedBoundary, faultsLeft, crashesLeft, retryRejected>>
+    /\ UNCHANGED <<durableP, durableC, durableBoundary, durableTerminalCount,
+                   stagedC, stagedBoundary, faultsLeft, crashesLeft, retryRejected>>
 
 WriteProviderP ==
+    /\ UNCHANGED <<workflow, prefix>>
     /\ tx = "in_provider"
     /\ stagedP' = TRUE
-    /\ tx' = "in_terminal_u"
-    /\ UNCHANGED <<branch, durableP, durableU, durableC, durableBoundary, durableTerminalCount,
-                   stagedU, stagedC, stagedBoundary, faultsLeft, crashesLeft, retryRejected>>
-
-WriteTerminalU ==
-    /\ tx = "in_terminal_u"
-    /\ stagedP
-    /\ stagedU' = TRUE
     /\ tx' = "in_canonical_c"
-    /\ UNCHANGED <<branch, durableP, durableU, durableC, durableBoundary, durableTerminalCount,
-                   stagedP, stagedC, stagedBoundary, faultsLeft, crashesLeft, retryRejected>>
+    /\ UNCHANGED <<branch, durableP, durableC, durableBoundary, durableTerminalCount,
+                   stagedC, stagedBoundary, faultsLeft, crashesLeft, retryRejected>>
 
 WriteCanonicalC ==
+    /\ UNCHANGED <<workflow, prefix>>
     /\ tx = "in_canonical_c"
-    /\ stagedP /\ stagedU
+    /\ stagedP
     /\ stagedC' = TRUE
     /\ tx' = "in_boundary"
-    /\ UNCHANGED <<branch, durableP, durableU, durableC, durableBoundary, durableTerminalCount,
-                   stagedP, stagedU, stagedBoundary, faultsLeft, crashesLeft, retryRejected>>
+    /\ UNCHANGED <<branch, durableP, durableC, durableBoundary, durableTerminalCount,
+                   stagedP, stagedBoundary, faultsLeft, crashesLeft, retryRejected>>
 
 WriteBoundary ==
+    /\ UNCHANGED <<workflow, prefix>>
     /\ tx = "in_boundary"
-    /\ stagedP /\ stagedU /\ stagedC
+    /\ stagedP /\ stagedC
     /\ stagedBoundary' = BoundaryForBranch(branch)
     /\ tx' = "ready_commit"
-    /\ UNCHANGED <<branch, durableP, durableU, durableC, durableBoundary, durableTerminalCount,
-                   stagedP, stagedU, stagedC, faultsLeft, crashesLeft, retryRejected>>
+    /\ UNCHANGED <<branch, durableP, durableC, durableBoundary, durableTerminalCount,
+                   stagedP, stagedC, faultsLeft, crashesLeft, retryRejected>>
 
 FaultRollback ==
-    /\ tx \in {"in_terminal_u", "in_canonical_c", "in_boundary"}
+    /\ UNCHANGED <<workflow, prefix>>
+    /\ tx \in {"in_canonical_c", "in_boundary"}
     /\ faultsLeft > 0
     /\ faultsLeft' = faultsLeft - 1
     /\ tx' = "rolled_back"
     /\ branch' = "none"
     /\ stagedP' = FALSE
-    /\ stagedU' = FALSE
     /\ stagedC' = FALSE
     /\ stagedBoundary' = "none"
-    /\ UNCHANGED <<durableP, durableU, durableC, durableBoundary, durableTerminalCount,
+    /\ UNCHANGED <<durableP, durableC, durableBoundary, durableTerminalCount,
                    crashesLeft, retryRejected>>
 
 CommitTx ==
+    /\ UNCHANGED <<workflow, prefix>>
     /\ tx = "ready_commit"
     /\ durableP' = stagedP
-    /\ durableU' = stagedU
     /\ durableC' = stagedC
     /\ durableBoundary' = stagedBoundary
     /\ durableTerminalCount' =
@@ -115,32 +112,33 @@ CommitTx ==
         THEN durableTerminalCount + 1
         ELSE durableTerminalCount
     /\ stagedP' = FALSE
-    /\ stagedU' = FALSE
     /\ stagedC' = FALSE
     /\ stagedBoundary' = "none"
     /\ tx' = "committed"
-    /\ UNCHANGED <<branch, faultsLeft, crashesLeft, retryRejected>>
+    /\ faultsLeft' = 0 \* No more fault sites after commit.
+    /\ UNCHANGED <<branch, crashesLeft, retryRejected>>
 
 CrashAndReopen ==
-    /\ tx \in {"in_provider", "in_terminal_u", "in_canonical_c", "in_boundary", "ready_commit", "committed"}
+    /\ UNCHANGED <<workflow, prefix>>
+    /\ tx \in {"in_provider", "in_canonical_c", "in_boundary", "ready_commit", "committed"}
     /\ crashesLeft > 0
     /\ crashesLeft' = crashesLeft - 1
     /\ tx' = "idle"
     /\ branch' = "none"
     /\ stagedP' = FALSE
-    /\ stagedU' = FALSE
     /\ stagedC' = FALSE
     /\ stagedBoundary' = "none"
-    /\ UNCHANGED <<durableP, durableU, durableC, durableBoundary, durableTerminalCount,
+    /\ UNCHANGED <<durableP, durableC, durableBoundary, durableTerminalCount,
                    faultsLeft, retryRejected>>
 
 RejectDuplicateRetry ==
+    /\ UNCHANGED <<workflow, prefix>>
     /\ tx \in {"committed", "idle"}
-    /\ durableP \/ durableU \/ durableC
+    /\ durableC
     /\ ~retryRejected
     /\ retryRejected' = TRUE
-    /\ UNCHANGED <<tx, branch, durableP, durableU, durableC, durableBoundary, durableTerminalCount,
-                   stagedP, stagedU, stagedC, stagedBoundary, faultsLeft, crashesLeft>>
+    /\ UNCHANGED <<tx, branch, durableP, durableC, durableBoundary, durableTerminalCount,
+                   stagedP, stagedC, stagedBoundary, faultsLeft, crashesLeft>>
 
 Done ==
     /\ durableC
@@ -148,10 +146,31 @@ Done ==
     /\ tx \in {"committed", "idle"}
     /\ UNCHANGED vars
 
+TimerCheckpoint ==
+    /\ tx = "idle" /\ ~prefix /\ ~durableP
+    /\ prefix' = TRUE
+    /\ UNCHANGED <<workflow, base>>
+
+KnownOutcome ==
+    /\ UNCHANGED <<workflow, prefix>>
+    /\ workflow /\ tx = "idle" /\ ~durableP
+    /\ durableP' = TRUE
+    /\ UNCHANGED <<tx, branch, durableC, durableBoundary, durableTerminalCount,
+                   stagedP, stagedC, stagedBoundary, faultsLeft, crashesLeft, retryRejected>>
+
+Decline ==
+    /\ workflow /\ durableP /\ ~durableC /\ tx = "idle"
+    /\ tx' = "declined"
+    /\ UNCHANGED <<workflow, prefix, branch, durableP, durableC, durableBoundary, durableTerminalCount,
+                   stagedP, stagedC, stagedBoundary, faultsLeft, crashesLeft, retryRejected>>
+
 Next ==
-    \/ \E b \in Branches: BeginSettlement(b)
+    \/ Decline
+    \/ (tx = "declined" /\ UNCHANGED vars)
+    \/ TimerCheckpoint
+    \/ KnownOutcome
+    \/ \E b \in (Branches \cup {"workflow"}): BeginSettlement(b)
     \/ WriteProviderP
-    \/ WriteTerminalU
     \/ WriteCanonicalC
     \/ WriteBoundary
     \/ FaultRollback
@@ -161,9 +180,9 @@ Next ==
     \/ Done
 
 Fairness ==
-    /\ WF_vars(\E b \in Branches: BeginSettlement(b))
+    /\ WF_vars(KnownOutcome)
+    /\ WF_vars(\E b \in (Branches \cup {"workflow"}): BeginSettlement(b))
     /\ WF_vars(WriteProviderP)
-    /\ WF_vars(WriteTerminalU)
     /\ WF_vars(WriteCanonicalC)
     /\ WF_vars(WriteBoundary)
     /\ WF_vars(CommitTx)
@@ -173,14 +192,13 @@ Spec == Init /\ [][Next]_vars /\ Fairness
 
 TypeInvariant ==
     /\ tx \in TxStates
-    /\ branch \in (Branches \cup {"none"})
+    /\ workflow \in BOOLEAN /\ prefix \in BOOLEAN
+    /\ branch \in (Branches \cup {"workflow", "none"})
     /\ durableP \in BOOLEAN
-    /\ durableU \in BOOLEAN
     /\ durableC \in BOOLEAN
     /\ durableBoundary \in Boundaries
     /\ durableTerminalCount \in 0..2
     /\ stagedP \in BOOLEAN
-    /\ stagedU \in BOOLEAN
     /\ stagedC \in BOOLEAN
     /\ stagedBoundary \in Boundaries
     /\ faultsLeft \in 0..1
@@ -188,8 +206,7 @@ TypeInvariant ==
     /\ retryRejected \in BOOLEAN
 
 StagedOrder ==
-    /\ (stagedU => stagedP)
-    /\ (stagedC => stagedU)
+    /\ (stagedC => stagedP)
     /\ (stagedBoundary # "none" => stagedC)
 
 BranchAgreement ==
@@ -202,13 +219,17 @@ DeferredInput ==
 
 CommittedBoundaryPersists == [][durableBoundary # "none" => UNCHANGED durableBoundary]_vars
 
-ImplicationChain ==
-    /\ (durableC => durableU)
-    /\ (durableU => durableP)
+KnownPersists == [][durableP => durableP']_vars
+TimerOnly == [][prefix' # prefix => (~prefix /\ ~durableP /\ tx = "idle" /\ UNCHANGED base)]_vars
+
+ImplicationChain == durableC => durableP
+
+WorkflowEvidence ==
+    /\ (tx = "declined" => (workflow /\ durableP /\ ~durableC))
+    /\ (workflow /\ durableC => durableBoundary = "workflow_message")
 
 AtomicVisibility ==
-    /\ (durableP <=> durableU)
-    /\ (durableU <=> durableC)
+    /\ (~workflow => (durableP <=> durableC))
     /\ (durableC <=> (durableBoundary # "none"))
 
 TerminalUniqueness ==
@@ -216,12 +237,12 @@ TerminalUniqueness ==
     /\ ((durableBoundary = "attempt_completed") <=> (durableTerminalCount = 1))
 
 BoundaryExclusivity ==
-    (durableBoundary \in {"steering_adopted", "stage_for_request", "pending_hooks", "tools_requested"}) => (durableTerminalCount = 0)
+    (durableBoundary \in {"steering_adopted", "stage_for_request", "pending_hooks", "tools_requested", "workflow_message"}) => (durableTerminalCount = 0)
 
 NoUncommittedLeak ==
     (tx \in {"idle", "rolled_back", "committed"}) =>
-        (~stagedP /\ ~stagedU /\ ~stagedC /\ stagedBoundary = "none")
+        (~stagedP /\ ~stagedC /\ stagedBoundary = "none")
 
-EventualSettlement == <>(durableC /\ retryRejected)
+EventualSettlement == <>((durableC /\ retryRejected) \/ tx = "declined")
 
 ====

@@ -1,7 +1,5 @@
 use super::super::SESSION_LIST_PAGE_LIMIT;
 use super::*;
-use crate::durable::CanonicalStore;
-use crate::durable::ConversationInboundCapability;
 
 #[test]
 #[allow(clippy::too_many_lines)]
@@ -45,7 +43,7 @@ fn only_an_untouched_root_session_counts_as_unused() {
         .expect("root lineage");
     let pending_store = store_for(&catalog, &session_id, &node.conversation_id);
     pending_store
-        .accept_inbound(crate::durable::InboundDraft {
+        .accept_inbound(rustx_session::InboundDraft {
             message_id: None,
             source: UserSource::Human,
             kind: InboundKind::Message,
@@ -156,7 +154,7 @@ fn adoption_racing_classification_cannot_hide_accepted_work() {
     let store = store_for(&catalog, &session_id, &node.conversation_id);
 
     let accepted = store
-        .accept_inbound(crate::durable::InboundDraft {
+        .accept_inbound(rustx_session::InboundDraft {
             message_id: None,
             source: UserSource::Human,
             kind: InboundKind::Message,

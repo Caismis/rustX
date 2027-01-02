@@ -1,9 +1,9 @@
 use super::super::creation::conversation_allocation_path;
 use super::*;
-use crate::durable::CanonicalStore;
-use crate::durable::conversation_store_opens_on_this_thread;
+
 use crate::local_runtime::session::LineageSide;
 use crate::runtime::local_storage::{ProductController, ProductRoot};
+use rustx_session::conversation_store_opens_on_this_thread;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Barrier;
@@ -45,8 +45,7 @@ fn seed_published_sessions(catalog: &mut SessionCatalog, count: usize) {
             conversation_id: lineage.conversation_id.clone(),
             origin: SessionNodeOrigin::New,
         };
-        let mut nodes = std::collections::BTreeMap::new();
-        nodes.insert(lineage.node_id.clone(), node);
+
         next.sessions.insert(
             lineage.session_id.clone(),
             PersistedSession {
@@ -61,8 +60,7 @@ fn seed_published_sessions(catalog: &mut SessionCatalog, count: usize) {
                 created_at: now,
                 last_prompt_at: None,
                 updated_at: now,
-                active_node: lineage.node_id.clone(),
-                nodes,
+                tree: crate::local_runtime::session::tree::SessionTree::new(node),
                 state: lineage.state.clone(),
                 settings_revision: 0,
             },
@@ -533,14 +531,11 @@ fn r07_kill_after_publication_leaves_complete_valid_conversation() {
     assert_eq!(page.sessions[0].id, session);
     let (node, _) = reopened.lineage(&session, None).unwrap();
     assert_eq!(node.conversation_id, conversation);
-    let store = SqliteConversationStore::open_existing(
-        conversation.clone(),
-        &reopened.database_path(&session),
-    )
-    .unwrap();
+    let store =
+        Session::open_existing(conversation.clone(), &reopened.database_path(&session)).unwrap();
     assert_eq!(
         store.load_canonical().unwrap(),
-        [] as [crate::message::types::MessageBlock; 0]
+        [] as [rustx_transcript::message::types::MessageBlock; 0]
     );
 }
 

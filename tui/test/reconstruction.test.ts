@@ -18,7 +18,7 @@ import {
   withToggledToolCall,
 } from "../src/ui/preferences.ts";
 import { plainText } from "../src/ui/theme.ts";
-import type { RuntimeClientSnapshot } from "../src/protocol/app-server.ts";
+import type { ViewSnapshot } from "../src/protocol/app-server.ts";
 import {
   approvalInteraction,
   assistantBlocks,
@@ -36,7 +36,7 @@ import {
 } from "./support/fixtures.ts";
 import { blockText, prefs } from "./support/render.ts";
 
-function representative(): RuntimeClientSnapshot {
+function representative(): ViewSnapshot {
   return snapshot({
     messages: [
       userMessage("m1", "run the tests"),

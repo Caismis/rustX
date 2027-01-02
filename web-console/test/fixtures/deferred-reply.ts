@@ -1,9 +1,9 @@
-import type { ContentRef, RuntimeClientSnapshot } from '../../../protocol/app-server/v108';
+import type { ContentRef, ViewSnapshot } from '../../../protocol/app-server/v109';
 import { checkpoint, type Server } from '../fixture';
 import { messageSource } from '../../../protocol/app-server/content-identity';
 
 /** Native settlement replaces the live text with bounded canonical headers. */
-export function deferredReplyFixture(server: Server, snapshot: RuntimeClientSnapshot) {
+export function deferredReplyFixture(server: Server, snapshot: ViewSnapshot) {
   const reasoning = 'The full reasoning is available from the canonical content reference.';
   const body = '## Deferred answers remain visible\n\nThe complete answer survives native settlement and a fresh checkpoint read.\n\n'
     + Array.from({ length: 8 }, (_, i) => `${i + 1}. The runtime keeps the answer; the browser reads its original content reference.`).join('\n');

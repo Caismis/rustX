@@ -23,7 +23,7 @@
 //! warning so operators can see which definition took precedence.
 
 use crate::skills::package::SkillPackageError;
-use crate::skills::source::SkillSource;
+use rustx_packages::skills::source::SkillSource;
 
 /// Whether one diagnostic reports an ordinary fact or a warning.
 #[derive(
@@ -264,7 +264,7 @@ pub struct SkillProvenance {
     /// the scope stays the physical authority, and this records which
     /// whole-package binding produced the qualified runtime name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plugin: Option<rustx_types::plugins::PluginProvenance>,
+    pub plugin: Option<rustx_declarations::plugins::PluginProvenance>,
 }
 
 /// One valid package that a higher-precedence source shadowed.

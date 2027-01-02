@@ -139,6 +139,27 @@ def tui_ask_user_questionnaire() -> Scenario:
     )
 
 
+def questionnaire_versions() -> Scenario:
+    def followup(prompt: str, reply: str, excluded: str) -> Step:
+        return Step(
+            Expect(
+                protocol=OPENAI_CHAT_COMPLETIONS,
+                model=INTEGRATION_MODEL,
+                body_contains=(QUESTIONNAIRE_PROMPT, "Questionnaire continued", prompt),
+                body_excludes=(excluded, "First decision", "Revised decision"),
+            ),
+            Stream(Text(reply), Finish("stop")),
+        )
+
+    return Scenario(
+        "questionnaire_versions",
+        *tui_ask_user_questionnaire().steps,
+        followup("Pick a harbor", "First decision", "Pick an orchard"),
+        followup("Pick an orchard", "Revised decision", "Pick a harbor"),
+        followup("Pick a harbor", "Fresh decision", "Pick an orchard"),
+    )
+
+
 BEFORE_START_PROMPT = "cancel before executor start"
 BEFORE_START_ARGUMENTS = json.dumps(
     {"command": "printf never-started"},
@@ -147,7 +168,7 @@ BEFORE_START_ARGUMENTS = json.dumps(
 
 
 def tui_before_start_cancellation() -> Scenario:
-    """One real tool proposal for the Runtime Client/TUI repair regression.
+    """One real tool proposal for the session view/TUI repair regression.
 
     The TUI config requires approval for Bash. The client cancels while the
     runtime is waiting at that pre-tool boundary, so the executor must never
@@ -378,6 +399,7 @@ SCENARIOS = {
     "app_server_replacement": lambda: _gated_model_turns("app_server_replacement", hold_b=True),
     "live_model_switch": lambda: _gated_model_turns("live_model_switch", "second-model"),
     "tui_ask_user_questionnaire": tui_ask_user_questionnaire,
+    "questionnaire_versions": questionnaire_versions,
     "tui_before_start_cancellation": tui_before_start_cancellation,
     "tui_compaction": tui_compaction,
 }

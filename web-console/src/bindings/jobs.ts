@@ -1,16 +1,16 @@
-import type { RuntimeClientJob, ToolExecutionResult, UserMessageBlock } from '../../../protocol/app-server/v108';
+import type { ViewJob, ToolExecutionResult, UserMessageBlock } from '../../../protocol/app-server/v109';
 import type { ToolDetailsModel } from '../presentation/agent/ToolDetails';
 import type { Translate } from '../locale/translation';
 import { jobStateLabel } from './status-labels';
 
 const object = (value: unknown): Record<string, unknown> | undefined => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
-export const jobStates: readonly RuntimeClientJob['state'][] = ['starting', 'running', 'cancelling', 'publishing_terminal', 'succeeded', 'failed', 'denied', 'cancelled', 'timed_out', 'outcome_unknown'];
-export function jobState(value: unknown): RuntimeClientJob['state'] | undefined {
-  return typeof value === 'string' && jobStates.includes(value as RuntimeClientJob['state']) ? value as RuntimeClientJob['state'] : undefined;
+export const jobStates: readonly ViewJob['state'][] = ['starting', 'running', 'cancelling', 'publishing_terminal', 'succeeded', 'failed', 'denied', 'cancelled', 'timed_out', 'outcome_unknown'];
+export function jobState(value: unknown): ViewJob['state'] | undefined {
+  return typeof value === 'string' && jobStates.includes(value as ViewJob['state']) ? value as ViewJob['state'] : undefined;
 }
 export interface BackgroundLaunch {
   jobId: string;
-  state: RuntimeClientJob['state'];
+  state: ViewJob['state'];
   promoted: boolean;
   output?: string;
   outputPath?: string;
@@ -43,7 +43,7 @@ export function launchResult(result: ToolExecutionResult | undefined, name: stri
   const block = result.content?.find(item => item.type === 'json');
   return block && backgroundLaunch(block.value, name);
 }
-export interface JobResultItem { jobId: string; tool: string; state: RuntimeClientJob['state']; exitCode?: number; output?: string; outputError?: string; owner?: string; label?: string }
+export interface JobResultItem { jobId: string; tool: string; state: ViewJob['state']; exitCode?: number; output?: string; outputError?: string; owner?: string; label?: string }
 export function jobResultOutput(value: unknown): string | undefined {
   const result = object(value), status = object(result?.status);
   const diagnostic = status?.error ?? status?.detail ?? status?.reason;

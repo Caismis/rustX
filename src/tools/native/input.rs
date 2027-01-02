@@ -27,7 +27,7 @@
 //! ```
 //!
 //! [`ToolExecutor`]: crate::tools::executor::ToolExecutor
-//! [`ToolInvocation`]: crate::tools::types::ToolInvocation
+//! [`ToolInvocation`]: rustx_transcript::tools::types::ToolInvocation
 //!
 //! The typed input is the model-facing *input contract*: required fields,
 //! type correctness, and schema constraints belong to it. Workspace

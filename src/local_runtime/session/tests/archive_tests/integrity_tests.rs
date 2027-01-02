@@ -1,6 +1,6 @@
 //! Real streamed ZIP completion must authenticate each settled artifact buffer.
 use super::*;
-use crate::durable::CanonicalStore;
+
 use crate::session_archive::{ArtifactReadStage, CHUNK_BYTES};
 use std::io::{Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -30,7 +30,7 @@ impl Fixture {
             unreachable!()
         };
         user.content.push(UserContentBlock::File(
-            crate::message::content::FileReference {
+            rustx_transcript::message::content::FileReference {
                 artifact_id: id.clone(),
                 name: Some("original.bin".into()),
                 mime_type: None,

@@ -1,11 +1,16 @@
 use super::engine::assemble_context_input;
-use crate::context::engine::{CompactionBudgets, CompactionConstraints};
-use crate::context::{ContextEngine, ContextError, ContextErrorKind};
-use crate::model::ModelInputMessage;
-use crate::model::{SelectedModelInput, projected::ModelMessageView};
-use crate::runtime::CancellationSignal;
-use crate::tools::types::ModelToolDefinition;
+use rustx_model::input::ModelInputMessage;
+use rustx_transcript::runtime::cancellation::CancellationSignal;
+use rustx_transcript::tools::types::ModelToolDefinition;
 use std::collections::{BTreeMap, BTreeSet};
+use {
+    crate::context::ContextEngine,
+    rustx_model::context::error::{ContextError, ContextErrorKind},
+};
+use {
+    crate::context::engine::CompactionConstraints, rustx_model::context::engine::CompactionBudgets,
+};
+use {rustx_model::projected::ModelMessageView, rustx_model::selected_input::SelectedModelInput};
 
 pub(crate) const MAX_GENERIC_CANDIDATES: usize = 64;
 fn failure(kind: ContextErrorKind, text: &str) -> ContextError {
@@ -70,7 +75,7 @@ pub(crate) async fn summary_prefix(
             protected.insert(id);
         }
     }
-    if let Some(crate::model::RequestOnlyInsertionAnchor::BeforeMessage(anchor)) =
+    if let Some(rustx_model::input::RequestOnlyInsertionAnchor::BeforeMessage(anchor)) =
         constraints.carryover_anchor
     {
         protected.insert(anchor);
@@ -98,14 +103,16 @@ pub(crate) async fn summary_prefix(
         }
         if first_new.is_none()
             && !matches!(message.as_ref(), ModelInputMessage::Derived(derived)
-            if derived.transformations.contains(&crate::model::projected::SemanticTransformation::Summary))
+            if derived.transformations.contains(&rustx_model::projected::SemanticTransformation::Summary))
         {
             first_new = Some(i + 1);
         }
         match message.view() {
             ModelMessageView::Assistant(content) => {
                 for block in content {
-                    if let crate::message::types::AssistantContentBlock::ToolCall(call) = block {
+                    if let rustx_transcript::message::types::AssistantContentBlock::ToolCall(call) =
+                        block
+                    {
                         *pending.entry(call.id.to_string()).or_default() += 1;
                         pending_count += 1;
                     }
@@ -281,7 +288,7 @@ pub(super) fn primary_fit_evidence(
     let carryover = constraints.carryover.map(|value| {
         let mut selected = SelectedModelInput::default();
         selected.push(ModelInputMessage::RequestOnly(
-            crate::model::RequestOnlyModelContext::UnresolvedOutputCarryover(value.clone()),
+            rustx_model::input::RequestOnlyModelContext::UnresolvedOutputCarryover(value.clone()),
         ));
         engine.estimate_model_input(&selected, "", &[])
     });
@@ -377,18 +384,18 @@ pub(crate) fn minimum_summary() -> ModelInputMessage {
     .expect("the minimum Summary satisfies the internal domain contract")
     .trim_end()
     .to_owned();
-    ModelInputMessage::Derived(crate::model::projected::DerivedModelMessage {
-        message: crate::model::projected::ProjectedMessage::User {
-            content: vec![crate::message::types::UserContentBlock::Text(
-                crate::message::content::TextBlock { text },
+    ModelInputMessage::Derived(rustx_model::projected::DerivedModelMessage {
+        message: rustx_model::projected::ProjectedMessage::User {
+            content: vec![rustx_transcript::message::types::UserContentBlock::Text(
+                rustx_transcript::message::content::TextBlock { text },
             )],
-            source: crate::message::types::UserSource::Runtime,
-            kind: crate::model::projected::ProjectedUserKind::CompactionContext,
+            source: rustx_transcript::message::types::UserSource::Runtime,
+            kind: rustx_model::projected::ProjectedUserKind::CompactionContext,
             timestamp: None,
         },
         sources: [].into(),
         checkpoint_sources: [].into(),
-        transformations: vec![crate::model::projected::SemanticTransformation::Summary],
+        transformations: vec![rustx_model::projected::SemanticTransformation::Summary],
     })
 }
 #[cfg(test)]

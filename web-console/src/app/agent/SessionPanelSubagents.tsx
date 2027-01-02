@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import type { RuntimeClientAgent } from '../../../../protocol/app-server/v108';
+import type { ViewAgent } from '../../../../protocol/app-server/v109';
 import { useTranslation } from '../../locale/react';
 import type { AppServerClient } from '../../client/app-server';
 import { useClientSelector } from '../../client/selectors';
@@ -16,12 +16,12 @@ import { agentDuration, agentName, agentDot, agentRunning, agentStatus } from '.
 import { backgroundJobsCss as styles } from './backgroundJobsCss';
 import css from './SessionPanelSubagents.module.css';
 
-function priority(agent: RuntimeClientAgent) {
+function priority(agent: ViewAgent) {
   if (agent.state === 'active' && agent.observation.activity.type === 'waiting') return 2;
   return Number(agentRunning(agent));
 }
 
-function sessionRootAgents(agents: readonly RuntimeClientAgent[], oneShot?: ReadonlySet<string>) {
+function sessionRootAgents(agents: readonly ViewAgent[], oneShot?: ReadonlySet<string>) {
   const visible = agents.filter(agent => !oneShot?.has(agent.agent_id));
   const ids = new Set(visible.map(agent => agent.agent_id));
   const roots = visible.filter(agent => !agent.parent_agent_id || !ids.has(agent.parent_agent_id));
@@ -75,7 +75,7 @@ export function usePanelActivities(client: AppServerClient, sessionId: string) {
     return times;
   }, [agents, records]);
   const ordered = useMemo(() => {
-    const time = (agent: RuntimeClientAgent) => (!agentRunning(agent) && ended.get(agent.activation_id)) || Date.parse(agent.started_at);
+    const time = (agent: ViewAgent) => (!agentRunning(agent) && ended.get(agent.activation_id)) || Date.parse(agent.started_at);
     return [...agents].sort((left, right) => priority(right) - priority(left) || time(right) - time(left));
   }, [agents, ended]);
   const jobs = state.collapsed ? [] : preview?.filter(job => jobActive(job) || !state.cleared.has(job.job_id)) ?? [];
@@ -84,7 +84,7 @@ export function usePanelActivities(client: AppServerClient, sessionId: string) {
 }
 
 function AgentRow({ agent, now, ended, onOpened }: {
-  agent: RuntimeClientAgent; now: number; ended?: number; onOpened?: () => void;
+  agent: ViewAgent; now: number; ended?: number; onOpened?: () => void;
 }) {
   const tx = useTranslation();
   const scope = useSubagents()!;

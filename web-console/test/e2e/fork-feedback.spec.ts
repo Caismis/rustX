@@ -68,8 +68,8 @@ for (const [width, zh] of [[1440, false], [390, true]] as const) {
       await expect(page.getByLabel(zh ? '会话标题' : 'Session title', { exact: true })).toHaveText('New session (3)');
       await expect(message).toHaveValue('Fork source');
       await expect(picker).toHaveCount(0);
-      expect(wire.requests.filter(row => row.method === 'thread/fork')).toHaveLength(3);
-      expect(wire.requests.filter(row => row.method === 'session/name').map(row => row.params.name)).toEqual(['New session (1)', 'New session (2)', 'New session (3)']);
+      expect(wire.requests.filter(row => row.method === 'thread/fork').map(row => row.params.numbered_title)).toEqual([true, true, true]);
+      expect(wire.requests.some(row => row.method === 'session/name')).toBe(false);
       expect(wire.requests.filter(row => row.method === 'turn/start')).toHaveLength(1);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await expect(page.locator('vite-error-overlay')).toHaveCount(0); expect(errors).toEqual([]);

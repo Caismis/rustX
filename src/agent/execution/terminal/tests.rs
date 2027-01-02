@@ -1,15 +1,15 @@
-use crate::agent::cancellation::AgentCancellation;
 use crate::agent::execution::AgentExecution;
 use crate::agent::execution::test_fixtures::*;
-use crate::durable::JournalStore;
-use crate::events::types::{AttemptOutcome, RuntimeEvent};
-use crate::message::types::ContentBlockIndex;
-use crate::model::event::ModelEvent;
-use crate::model::finish::ModelFinishReason;
+use rustx_host::cancellation::AgentCancellation;
+
 use crate::runtime::identity::ConversationId;
-use crate::runtime::types::CancellationReason;
 use crate::scripted_suites::common::{capability_lease, tool_runtime_with_store};
 use crate::tools::executor::ToolRegistry;
+use rustx_events::types::{AttemptOutcome, RuntimeEvent};
+use rustx_model::event::ModelEvent;
+use rustx_transcript::message::types::ContentBlockIndex;
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::runtime::types::CancellationReason;
 use std::sync::Arc;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -26,7 +26,7 @@ async fn terminal_event_append_failure_never_fabricates_terminal_fact() {
         },
     ]]));
     let store = Arc::new(
-        crate::durable::SqliteConversationStore::in_memory(ConversationId::new(
+        rustx_session::Session::in_memory(ConversationId::new(
             "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
         ))
         .expect("in-memory store"),

@@ -1,15 +1,17 @@
 use super::*;
-use crate::runtime::conversation_runtime::NativeAttemptOutcome;
+use crate::runtime::driver::NativeAttemptOutcome;
 use tokio::sync::{mpsc, oneshot};
 
-fn turn(target: AttachmentTarget, text: &str) -> Method {
+fn turn(target: &AttachmentTarget, text: &str) -> Method {
     Method::TurnStart {
         input_id: uuid::Uuid::new_v4().to_string(),
-        target,
+        target: target.input_target(),
         content: input(text)
             .into_iter()
             .map(|block| match block {
-                crate::message::types::UserContentBlock::Text(text) => UserInputBlock::Text(text),
+                rustx_transcript::message::types::UserContentBlock::Text(text) => {
+                    UserInputBlock::Text(text)
+                }
                 _ => panic!("text-only fixture"),
             })
             .collect(),
@@ -56,7 +58,7 @@ async fn settle_second_conversation(
         .configuration_runtime(&target.session_id)
         .unwrap();
     let after = runtime.settlement_ordinal_for_test();
-    send_request(input, 98, turn(target, "request-B")).await;
+    send_request(input, 98, turn(&target, "request-B")).await;
     fixture.gates[1].wait_entered().await;
     fixture.gates[1].release();
     let settlement = runtime.attempt_settlement(after).await;
@@ -98,7 +100,7 @@ async fn transient_full_queue_preserves_admitted_control_and_other_conversation_
         let second = second_target(&connection, &fixture).await;
         let runtime = fixture.manager.configuration_runtime(&target.session_id).unwrap();
         let after = runtime.settlement_ordinal_for_test();
-        call(&direct, 2, turn(target.clone(), "request-A")).await;
+        call(&direct, 2, turn(&target, "request-A")).await;
         fixture.gates[0].wait_entered().await;
         for _ in 0..transport::OUTBOUND_MESSAGES {
             connection.environment_barrier_for_test();

@@ -109,7 +109,7 @@ pub(super) type StreamHandle = tokio::task::JoinHandle<Result<(), CaptureFailure
 pub(super) async fn capture_stream<R>(
     mut pipe: R,
     capture: Arc<Mutex<PreviewCapture>>,
-    complete: Option<crate::tools::output::BoundedStdoutCapture>,
+    complete: Option<rustx_transcript::tools::output::stdout::BoundedStdoutCapture>,
     combined_tx: tokio::sync::mpsc::Sender<(u8, String)>,
     stream_id: u8,
     name: &'static str,

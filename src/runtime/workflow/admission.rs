@@ -6,17 +6,22 @@ use super::{
 use crate::runtime::agent_profile::{
     AgentProfileAuthority, AgentProfileDiagnostic, AgentScope, resolve_agent_profile,
 };
-use crate::runtime::permission::ResourcePermissionSet;
+use rustx_declarations::runtime::permission::resource::ResourcePermissionSet;
 
 pub(super) fn agent_entry_permission(
     node: Option<ResourcePermissionSet>,
     profile: Option<ResourcePermissionSet>,
-    mode: crate::runtime::permission::ExecutionPermissionMode,
-) -> Result<crate::runtime::permission::ResourcePermissionValue, &'static str> {
-    use crate::runtime::permission::{
-        BuiltinPermissionAction, BuiltinToolKind,
-        ResourcePermissionValue::{Ask, Default, Deny},
-        builtin_action_for, stricter_resource_permission,
+    mode: rustx_declarations::runtime::permission::mode::ExecutionPermissionMode,
+) -> Result<rustx_declarations::runtime::permission::resource::ResourcePermissionValue, &'static str>
+{
+    use {
+        crate::runtime::permission::{
+            BuiltinPermissionAction, BuiltinToolKind, builtin_action_for,
+        },
+        rustx_declarations::runtime::permission::resource::ResourcePermissionValue::{
+            Ask, Default, Deny,
+        },
+        rustx_declarations::runtime::permission::resource::stricter_resource_permission,
     };
     let baseline = profile.unwrap_or_default().for_mode(mode);
     let Some(node) = node else {
@@ -37,7 +42,7 @@ pub(super) fn agent_entry_permission(
 
 #[must_use]
 pub(super) fn agent_entry_authorize_arguments(
-    profile: &crate::runtime::subagent::SubagentName,
+    profile: &rustx_events::runtime::subagent::SubagentName,
     task: &str,
 ) -> serde_json::Value {
     serde_json::json!({
@@ -50,7 +55,7 @@ impl WorkflowCatalog {
     pub(crate) fn admit(
         &mut self,
         available: &crate::capabilities::AvailableToolCatalog,
-        availability: &crate::capabilities::CapabilityAvailability,
+        availability: &rustx_declarations::capabilities::availability::CapabilityAvailability,
         skills: &crate::skills::SkillSnapshot,
         agents: &crate::runtime::subagent::AgentCatalog,
         servers: &crate::tools::mcp::McpServerBindings,
@@ -65,7 +70,8 @@ impl WorkflowCatalog {
                 available
                     .registration(definition)
                     .is_ok_and(|registration| {
-                        registration.foreground() == crate::tools::deadline::ForegroundPolicy::Leaf
+                        registration.foreground()
+                            == rustx_transcript::tools::deadline::ForegroundPolicy::Leaf
                     })
             },
         );
@@ -74,7 +80,7 @@ impl WorkflowCatalog {
     pub(crate) fn admit_metadata(
         &mut self,
         available: &crate::capabilities::AvailableToolCatalog,
-        availability: &crate::capabilities::CapabilityAvailability,
+        availability: &rustx_declarations::capabilities::availability::CapabilityAvailability,
         skills: &crate::skills::SkillSnapshot,
         agents: &crate::runtime::subagent::AgentCatalog,
         native_leaves: &std::collections::BTreeSet<crate::runtime::identity::ToolId>,
@@ -93,11 +99,11 @@ impl WorkflowCatalog {
     fn admit_with_leaf(
         &mut self,
         available: &crate::capabilities::AvailableToolCatalog,
-        availability: &crate::capabilities::CapabilityAvailability,
+        availability: &rustx_declarations::capabilities::availability::CapabilityAvailability,
         skills: &crate::skills::SkillSnapshot,
         agents: &crate::runtime::subagent::AgentCatalog,
         servers: &crate::tools::mcp::McpServerBindings,
-        leaf: &dyn Fn(&crate::tools::types::ToolDefinition) -> bool,
+        leaf: &dyn Fn(&rustx_transcript::tools::types::ToolDefinition) -> bool,
     ) {
         let workflows = self.discovered_exposures();
         let authority = AgentProfileAuthority {
@@ -165,7 +171,7 @@ fn validate_contract(
     arguments: &tool::WorkflowToolArguments,
     result: &tool::WorkflowToolProjection,
     available: &crate::capabilities::AvailableToolCatalog,
-    definition: &crate::tools::types::ToolDefinition,
+    definition: &rustx_transcript::tools::types::ToolDefinition,
     path: &str,
     diagnostics: &mut Vec<WorkflowAdmissionDiagnostic>,
 ) {
@@ -218,12 +224,12 @@ fn admit_block(
     agents: &crate::runtime::subagent::AgentCatalog,
     authority: &AgentProfileAuthority<'_>,
     tools: &mut BTreeMap<
-        crate::capabilities::selection::ExactToolSelector,
-        crate::tools::types::ToolDefinition,
+        rustx_declarations::capabilities::selection::ExactToolSelector,
+        rustx_transcript::tools::types::ToolDefinition,
     >,
     diagnostics: &mut Vec<WorkflowAdmissionDiagnostic>,
     servers: &crate::tools::mcp::McpServerBindings,
-    leaf: &dyn Fn(&crate::tools::types::ToolDefinition) -> bool,
+    leaf: &dyn Fn(&rustx_transcript::tools::types::ToolDefinition) -> bool,
 ) {
     for (id, node) in &mut block.nodes {
         let path = format!("{path}.nodes.{id}");
@@ -335,12 +341,12 @@ impl InvocationResources {
     pub(crate) async fn prepare(
         coordinator: &crate::capabilities::CapabilityCoordinator,
         resources: &Arc<crate::runtime::resources::RuntimeResourceSnapshot>,
-        id: &super::WorkflowId,
-        mode: crate::runtime::ApprovalMode,
-        cancellation: &crate::runtime::CancellationSignal,
+        id: &rustx_transcript::runtime::workflow::WorkflowId,
+        mode: rustx_declarations::runtime::permission::mode::ExecutionPermissionMode,
+        cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
     ) -> Result<Self, super::WorkflowRunError> {
         use super::WorkflowRunError;
-        use crate::runtime::permission::ResourcePermissionValue::Deny;
+        use rustx_declarations::runtime::permission::resource::ResourcePermissionValue::Deny;
         let catalog = resources.workflows();
         let Some(entry) = catalog.entries().get(id) else {
             return Err(WorkflowRunError::InvalidProgram(format!(
@@ -353,7 +359,7 @@ impl InvocationResources {
         };
         if matches!(entry.admission, WorkflowAdmission::Unprepared(_)) {
             for selector in &entry.source.tools {
-                use crate::capabilities::selection::ExactToolSelector;
+                use rustx_declarations::capabilities::selection::ExactToolSelector;
                 if let ExactToolSelector::Source { source_id, name } = selector
                     && let Some(binding) = resources
                         .capability()
@@ -424,11 +430,11 @@ impl InvocationResources {
 
     fn check_permissions(
         &self,
-        id: &super::WorkflowId,
-        mode: crate::runtime::ApprovalMode,
+        id: &rustx_transcript::runtime::workflow::WorkflowId,
+        mode: rustx_declarations::runtime::permission::mode::ExecutionPermissionMode,
     ) -> Result<(), super::WorkflowRunError> {
         use super::WorkflowRunError;
-        use crate::runtime::permission::ResourcePermissionValue::Deny;
+        use rustx_declarations::runtime::permission::resource::ResourcePermissionValue::Deny;
         let program = self.snapshot.workflows().executable(id)?;
         for (node, agent) in program.agent_entries() {
             let frozen = agent
@@ -479,11 +485,15 @@ mod tests {
 
     #[test]
     fn workflow_entry_cannot_relax_native_decisions() {
-        use crate::runtime::permission::{
-            BuiltinToolKind, ExecutionPermissionMode as Mode, PermissionDecisionKind as Decision,
-            PermissionFacts,
-            ResourcePermissionValue::{Allow, Ask},
-            evaluate_permission,
+        use {
+            crate::runtime::permission::{
+                BuiltinToolKind, PermissionDecisionKind as Decision, PermissionFacts,
+                evaluate_permission,
+            },
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode as Mode,
+            rustx_declarations::runtime::permission::resource::ResourcePermissionValue::{
+                Allow, Ask,
+            },
         };
         for profile in [None, Some(ResourcePermissionSet::default())] {
             let request = ResourcePermissionSet {
@@ -507,14 +517,16 @@ mod tests {
 
     #[test]
     fn automatic_entry_rejects_incompatible_review_and_approval_requirements() {
-        use crate::runtime::permission::ResourcePermissionValue::Ask;
+        use rustx_declarations::runtime::permission::resource::ResourcePermissionValue::Ask;
         let review = ResourcePermissionSet::default();
         let approval = ResourcePermissionSet {
             automatic: Ask,
             ..review
         };
         for (node, profile) in [(review, approval), (approval, review)] {
-            use crate::runtime::permission::ExecutionPermissionMode::{Automatic, FullAccess};
+            use rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::{
+                Automatic, FullAccess,
+            };
             assert!(agent_entry_permission(Some(node), Some(profile), Automatic).is_err());
             assert!(agent_entry_permission(Some(node), Some(profile), FullAccess).is_ok());
         }
@@ -522,7 +534,9 @@ mod tests {
 
     #[test]
     fn node_cannot_relax_explicit_agent_entry_permissions() {
-        use crate::runtime::permission::ResourcePermissionValue::{Allow, Ask, Deny};
+        use rustx_declarations::runtime::permission::resource::ResourcePermissionValue::{
+            Allow, Ask, Deny,
+        };
         let profile = ResourcePermissionSet {
             plan: Deny,
             automatic: Ask,
@@ -535,19 +549,23 @@ mod tests {
         };
         let combined = |mode| agent_entry_permission(Some(request), Some(profile), mode).unwrap();
         assert_eq!(
-            combined(crate::runtime::permission::ExecutionPermissionMode::Plan),
+            combined(rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::Plan),
             Deny
         );
         assert_eq!(
-            combined(crate::runtime::permission::ExecutionPermissionMode::Automatic),
+            combined(
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::Automatic
+            ),
             Ask
         );
         assert_eq!(
-            combined(crate::runtime::permission::ExecutionPermissionMode::FullAccess),
+            combined(
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess
+            ),
             Deny
         );
     }
-    use crate::runtime::subagent::SubagentName;
+    use rustx_events::runtime::subagent::SubagentName;
 
     #[test]
     fn agent_entry_authorize_arguments_differ_by_rendered_task() {

@@ -1,27 +1,24 @@
 use std::sync::Arc;
 
-#[cfg(test)]
-use super::attribution;
 use super::request::{FrozenLogicalInput, PreparedModelTurn};
 use super::terminal::Terminal;
 use super::{AgentExecution, DurableFailureKind};
-use crate::agent::cancellation::StartAdjudication;
-use crate::agent::observer::AgentExecutionObserver;
-use crate::context::tokens::ObservedAnchor;
-use crate::context::tokens::ProviderObservedInput;
-use crate::durable::observation::NativeObservationBatch;
-use crate::durable::{ModelTurnStartCommit, ModelTurnStartCommitDisposition};
-use crate::events::types::{AttemptFailure, RuntimeEvent};
-use crate::message::types::MessageBlock;
-use crate::model::adapter::validation::PreparedModelRequest;
-use crate::model::types::ModelUsage;
 use crate::runtime::identity::{AttemptId, MessageId};
-use crate::runtime::types::RuntimeError;
 use chrono::Utc;
+use rustx_events::types::{AttemptFailure, RuntimeEvent};
+use rustx_host::adapter::validation::PreparedModelRequest;
+use rustx_host::cancellation::StartAdjudication;
+use rustx_host::tokens::ObservedAnchor;
+use rustx_host::tokens::ProviderObservedInput;
+#[cfg(test)]
+use rustx_model::agent::execution::attribution;
+use rustx_model::types::ModelUsage;
+use rustx_session::ModelTurnStartCommit;
+use rustx_transcript::runtime::types::RuntimeError;
 
 pub(super) struct StartedModelTurn {
     #[cfg(feature = "issue-387-profile")]
-    pub(super) adapter_input_profile: crate::model::adapter::profile::InputLayout,
+    pub(super) adapter_input_profile: rustx_model::adapter::profile::InputLayout,
     pub(super) request_start_ms: Option<u64>,
     pub(super) request: PreparedModelRequest,
     pub(super) message_id: MessageId,
@@ -29,31 +26,18 @@ pub(super) struct StartedModelTurn {
 
 #[derive(Clone, PartialEq)]
 pub(super) struct RequestObservationIdentity {
-    pub(super) invocation: crate::model::ModelInvocationConfig,
-    pub(super) continuation: Option<crate::runtime::continuation::ProviderContinuationState>,
+    pub(super) invocation: rustx_model::invocation_config::ModelInvocationConfig,
+    pub(super) continuation:
+        Option<rustx_transcript::runtime::continuation::ProviderContinuationState>,
 }
 
 fn publish_model_turn_start_events(
-    observer: Option<&dyn AgentExecutionObserver>,
+    delivery: super::Delivery<'_>,
     attempt_id: &AttemptId,
     commit: &ModelTurnStartCommit,
 ) {
-    if commit.disposition != ModelTurnStartCommitDisposition::NewlyCommitted {
-        return;
-    }
     for event in commit.events() {
-        if let Some(observer) = observer {
-            observer.observe_event(
-                attempt_id,
-                &event.event,
-                event.sequence,
-                event.tool_occurrence.as_ref(),
-                event
-                    .observation
-                    .as_ref()
-                    .and_then(|ephemeral| ephemeral.get::<NativeObservationBatch>()),
-            );
-        }
+        delivery.committed_event(attempt_id, event);
     }
 }
 
@@ -86,32 +70,19 @@ impl RequestMeasurements {
 impl AgentExecution<'_> {
     fn validate_peer_inputs(
         &self,
-        batch: &crate::runtime::inbound::InboundBatch,
+        batch: &rustx_session::PendingBatch,
         mailbox: &crate::runtime::inbound::ConversationInboundMailbox,
-    ) -> Result<bool, crate::durable::ConversationStoreError> {
-        if !batch.items().iter().any(|item| {
-            matches!(
-                item.message().source,
-                crate::message::UserSource::Session { .. }
-            )
-        }) {
-            return Ok(true);
-        }
+    ) -> Result<bool, rustx_session::StoreError> {
         let root = self.tool_runtime.fleet.get().map(|binding| &binding.root);
-        let pending = self.store.load_pending()?;
-        for item in pending {
+        for item in &batch.items {
             if !matches!(
                 item.message.source,
-                crate::message::UserSource::Session { .. }
-            ) || !batch
-                .items()
-                .iter()
-                .any(|selected| selected.sequence == item.sequence)
-            {
+                rustx_transcript::message::types::UserSource::Session { .. }
+            ) {
                 continue;
             }
             let Some((root, key)) = root.zip(item.correlation.as_deref()) else {
-                return Err(crate::durable::ConversationStoreError::Storage(
+                return Err(rustx_session::StoreError::Storage(
                     "peer authority unavailable".into(),
                 ));
             };
@@ -120,24 +91,19 @@ impl AgentExecution<'_> {
                 .lookup_peer(key)?
                 .filter(|r| r.inbound_sequence == item.sequence && r.message_id == item.message.id)
             else {
-                return Err(crate::durable::ConversationStoreError::Storage(
+                return Err(rustx_session::StoreError::Storage(
                     "peer receipt unavailable".into(),
                 ));
             };
             let verify = || {
-                crate::local_runtime::peer::valid_input(
-                    root,
-                    batch.conversation_id(),
-                    key,
-                    &receipt,
-                )
+                crate::local_runtime::peer::valid_input(root, &batch.conversation_id, key, &receipt)
             };
             if !verify()
                 .or_else(|_| verify())
-                .map_err(crate::durable::ConversationStoreError::Storage)?
+                .map_err(rustx_session::StoreError::Storage)?
             {
                 let publication = mailbox.pending_publication();
-                let outcome = self.store.revoke_peer(&crate::durable::PendingInboundRef {
+                let outcome = self.store.revoke_peer(&rustx_session::PendingInboundRef {
                     sequence: item.sequence,
                     revision: item.revision,
                 })?;
@@ -149,9 +115,9 @@ impl AgentExecution<'_> {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn start_model_turn(
+    pub(super) fn start_model_turn(
         &mut self,
-        prepared: PreparedModelTurn,
+        mut prepared: PreparedModelTurn,
     ) -> Result<Option<StartedModelTurn>, Terminal> {
         #[cfg(test)]
         let _profile = attribution::Timer::new(attribution::Phase::Start);
@@ -159,6 +125,13 @@ impl AgentExecution<'_> {
         if !self.queued_stop() {
             self.pause_before_start_arbitration();
         }
+        prepared.snapshot.max_retries = Some(self.logical_step.max_retries);
+        prepared.snapshot.transient_retries = self.logical_step.transient_retries;
+        prepared.snapshot.overflow_retries = self.logical_step.overflow_retries;
+        prepared
+            .snapshot
+            .workflow_feedback
+            .clone_from(&self.logical_step.frozen_workflow_feedback);
         let store = std::sync::Arc::clone(&self.store);
         let mailbox = self.tool_runtime.mailbox();
         let mut publication = None;
@@ -173,18 +146,14 @@ impl AgentExecution<'_> {
             {
                 pause.park_before_start_commit();
             }
-            let context: Vec<MessageBlock> = prepared
-                .context
-                .iter()
-                .map(|commit| commit.message().clone())
-                .collect();
+            let context = prepared.context.messages();
             if (prepared.snapshot.identity.retry_number == 0
                 || context
                     .iter()
                     .any(|message| message.agent_status_metadata().is_some()))
                 && self.context_runtime.assembly.status_expired(
                     &self.conversation,
-                    &context,
+                    context,
                     self.logical_step.accepted_context.as_ref(),
                 )
             {
@@ -202,9 +171,9 @@ impl AgentExecution<'_> {
                 }
                 let admission = self.staged_inbound.as_ref().map(|batch| {
                     publication = Some(mailbox.pending_publication());
-                    crate::durable::store::request::StagedModelAdmission {
-                        batch: batch.batch(),
-                        start: matches!(batch, super::StagedInbound::Initial(_)).then(|| {
+                    rustx_session::request::StagedModelAdmission {
+                        batch: Arc::clone(batch.batch()),
+                        start: matches!(batch, super::StagedInbound::Initial(..)).then(|| {
                             [
                                 self.event_envelope(RuntimeEvent::AttemptStarted {
                                     attempt_id: self.request.attempt_id.clone(),
@@ -215,8 +184,8 @@ impl AgentExecution<'_> {
                     }
                 });
                 store.commit_model_start_with_admission(
-                    &context,
-                    &prepared.snapshot,
+                    prepared.context,
+                    prepared.snapshot,
                     timestamp,
                     admission,
                 )
@@ -231,13 +200,13 @@ impl AgentExecution<'_> {
             }
             Ok(StartAdjudication::Started(Some(start_commit))) => start_commit,
             Ok(StartAdjudication::Started(None)) => return Ok(None),
-            Err(crate::durable::ConversationStoreError::ActivationExpired) => {
+            Err(rustx_session::StoreError::ActivationExpired) => {
                 return Err(Terminal::Cancelled {
                     reason:
-                        crate::runtime::types::CancellationReason::SubagentExecutionDeadlineExceeded,
+                        rustx_transcript::runtime::types::CancellationReason::SubagentExecutionDeadlineExceeded,
                 });
             }
-            Err(crate::durable::ConversationStoreError::ActivationExhausted) => {
+            Err(rustx_session::StoreError::ActivationExhausted) => {
                 return Err(Terminal::ActivationExhausted);
             }
             Err(error) => {
@@ -256,7 +225,13 @@ impl AgentExecution<'_> {
                 });
             }
         };
-        if let Some(admission) = start_commit.admission {
+        let rustx_session::request::ModelStartCommit {
+            request: start_commit,
+            context,
+            snapshot,
+            admission,
+        } = start_commit;
+        if let Some(admission) = admission {
             self.staged_inbound = None;
             self.install_adopted_boundary(
                 publication
@@ -265,116 +240,94 @@ impl AgentExecution<'_> {
                     .publish_adoption(admission.adopted),
             );
             for event in admission.events {
-                self.record_persisted_event(event);
+                self.record_persisted_event(&event);
             }
         }
         self.pending_post_tool_batch = None;
         self.deferred_context.clear();
-        let start_commit = start_commit.request;
-        if prepared.snapshot.contributions.iter().any(|contribution| {
+        if snapshot.contributions.iter().any(|contribution| {
             contribution.producer
                 == crate::runtime::identity::ContextContributorIdentity::Native(
                     crate::runtime::identity::NativeContextContributor::PermissionReminder,
                 )
-                && prepared
-                    .snapshot
+                && snapshot
                     .request_context_ids
                     .contains(&contribution.message_id)
         }) {
             self.permission_reminder.consume_after_start_commit();
         }
-        self.committed_permission_task_message
-            .clone_from(&prepared.snapshot.permission_task_message);
-        self.logical_step.last_started_request = Some(prepared.snapshot.identity.clone());
-        for (commit, receipt) in prepared
-            .context
-            .into_iter()
-            .zip(&start_commit.context_receipts)
-        {
-            let block = commit.message().clone();
-            self.conversation.install_prepared(commit);
-            if let Some(observer) = self.observer {
-                observer.observe_committed(&self.request.attempt_id, &block, receipt);
-            }
+        for (commit, receipt) in context.into_commits().zip(&start_commit.context_receipts) {
+            self.install_observed_canonical(commit, receipt);
         }
-        if let Some(observer) = self.observer {
-            for (ordinal, contribution) in prepared.snapshot.contributions.iter().enumerate() {
-                if prepared
-                    .snapshot
+        for (ordinal, contribution) in snapshot.contributions.iter().enumerate() {
+            if contribution.presentation.is_none()
+                || !snapshot
                     .request_context_ids
                     .contains(&contribution.message_id)
-                {
-                    crate::context::contribution::observe_contribution(
-                        contribution,
-                        observer,
-                        &self.request.attempt_id,
-                        self.turn,
-                        start_commit.started.observation.as_ref().and_then(|_| {
-                            start_commit
-                                .status_sources
-                                .iter()
-                                .find(|source| source.contribution_ordinal == ordinal as u64)
-                        }),
-                    );
-                }
+            {
+                continue;
+            }
+            // The native start batch already carries the status. A missing
+            // source invalidates live delivery and requires a cold read.
+            let source = start_commit.started.observation.as_ref().and_then(|_| {
+                start_commit
+                    .status_sources
+                    .iter()
+                    .find(|source| source.contribution_ordinal == ordinal as u64)
+            });
+            if source.is_none()
+                && let Some(live) = self.delivery.live
+            {
+                live.missing_status_source();
+            }
+            #[cfg(test)]
+            if let Some(capture) = self.delivery.capture {
+                capture.observe_contribution_status(
+                    contribution,
+                    &self.request.attempt_id,
+                    self.turn,
+                    source,
+                );
             }
         }
-        publish_model_turn_start_events(self.observer, &self.request.attempt_id, &start_commit);
-        self.measurements.started(
-            prepared.request_identity.clone(),
-            prepared.anchor.clone(),
-            prepared.estimated_input,
-        );
-        self.last_request_id = Some(prepared.snapshot.request_id.clone());
-        let accepts_prepared = {
-            #[cfg(test)]
-            let _profile = attribution::Timer::new(attribution::Phase::CommitEvidence);
-            start_commit.accepts_prepared(&prepared.snapshot, prepared.request.input())
-        };
-        if !accepts_prepared {
-            self.durable_failure_kind = Some(DurableFailureKind::RequestStart);
-            let message =
-                "durable request commit evidence differs from the immutable prepared input"
-                    .to_owned();
-            self.durable_failure = Some(message.clone());
-            return Err(Terminal::Failed {
-                failure: AttemptFailure::Runtime {
-                    error: RuntimeError::DurableStore { message },
-                },
-            });
-        }
-        self.logical_step.current_input = Some(Box::new(FrozenLogicalInput {
-            #[cfg(feature = "issue-387-profile")]
-            adapter_input_profile: prepared.adapter_input_profile,
-            snapshot: prepared.snapshot.clone(),
-            request: prepared.request.clone(),
-            anchor: prepared.anchor.clone(),
-            request_identity: prepared.request_identity.clone(),
-            estimated_input: prepared.estimated_input,
-        }));
-        Ok(Some(StartedModelTurn {
-            #[cfg(feature = "issue-387-profile")]
-            adapter_input_profile: prepared.adapter_input_profile,
-            request_start_ms: (start_commit.disposition
-                == ModelTurnStartCommitDisposition::NewlyCommitted)
-                .then_some(request_start_ms),
-            request: prepared.request,
-            message_id: prepared.snapshot.provisional_message_id,
-        }))
+        publish_model_turn_start_events(self.delivery, &self.request.attempt_id, &start_commit);
+        Ok(Some(self.install_input(
+            FrozenLogicalInput {
+                #[cfg(feature = "issue-387-profile")]
+                adapter_input_profile: prepared.adapter_input_profile,
+                snapshot,
+                request: prepared.request,
+                anchor: prepared.anchor,
+                request_identity: prepared.request_identity,
+                estimated_input: prepared.estimated_input,
+            },
+            Some(request_start_ms),
+        )))
     }
 
-    pub(super) fn start_actual_model_request(
+    pub(super) fn install_input(
         &mut self,
-        prepared: PreparedModelTurn,
-        next_request_ordinal: &mut u32,
-    ) -> Result<Option<StartedModelTurn>, Terminal> {
-        let started = self.start_model_turn(prepared)?;
-        if started.is_some() {
-            *next_request_ordinal = next_request_ordinal
-                .checked_add(1)
-                .expect("actual request ordinal cannot overflow");
-        }
-        Ok(started)
+        input: FrozenLogicalInput,
+        request_start_ms: Option<u64>,
+    ) -> StartedModelTurn {
+        self.committed_permission_task_message
+            .clone_from(&input.snapshot.permission_task_message);
+        self.logical_step.last_started_request = Some(input.snapshot.identity.clone());
+        self.measurements.started(
+            input.request_identity.clone(),
+            input.anchor.clone(),
+            input.estimated_input,
+        );
+        self.last_request_id = Some(input.snapshot.request_id.clone());
+        let started = StartedModelTurn {
+            #[cfg(feature = "issue-387-profile")]
+            adapter_input_profile: input.adapter_input_profile,
+            request_start_ms,
+            request: input.request.clone(),
+            message_id: input.snapshot.provisional_message_id.clone(),
+        };
+        self.logical_step.current_input = Some(Box::new(input));
+        started
     }
 
     pub(super) fn reusable_observation(&self) -> Option<&ProviderObservedInput> {

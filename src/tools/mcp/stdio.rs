@@ -22,12 +22,10 @@ use rustx_execution_protocol::{
 use tokio::sync::mpsc;
 use tokio_util::{bytes::BytesMut, codec::Decoder as _};
 
-use crate::{
-    local_runtime::session_runtime_manager::{SessionExecutionScope, StdioMcpBinding},
-    runtime::{
-        cancellation::{CancellationSignal, ExecutionCancellation},
-        types::CancellationReason,
-    },
+use {
+    crate::local_runtime::session_runtime_manager::{SessionExecutionScope, StdioMcpBinding},
+    rustx_transcript::runtime::cancellation::{CancellationSignal, ExecutionCancellation},
+    rustx_transcript::runtime::types::CancellationReason,
 };
 
 use super::framing::ProtocolViolationRecorder;
@@ -89,7 +87,7 @@ pub(crate) fn launch_spec(
             .ok_or_else(|| McpError::Configuration("Missing Python plugin origin".into()))?;
         if server
             != &super::plugin_registration(&origin.provenance.reference.name, &origin.raw_server)
-            || crate::tools::python::validate_identifier(&origin.raw_server).is_err()
+            || rustx_declarations::tools::python::validate_identifier(&origin.raw_server).is_err()
         {
             return Err(McpError::Configuration(
                 "Invalid Python plugin registration".into(),

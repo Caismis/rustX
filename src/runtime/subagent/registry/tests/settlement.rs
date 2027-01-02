@@ -1,11 +1,11 @@
 use super::*;
-use crate::durable::ConversationInboundCapability;
+
 use crate::runtime::subagent::process::PhysicalOutcome;
 use crate::runtime::subagent::process::PhysicalSettlement;
 
 #[tokio::test]
 async fn workflow_json_is_committed_whole_or_rejected_before_publication() {
-    let limit = crate::runtime::workflow::MAX_VALUE_BYTES;
+    let limit = rustx_transcript::runtime::workflow::MAX_VALUE_BYTES;
     for size in [limit - 1, limit, limit + 1] {
         let plane = plane(1);
         let mut child = stage_exit0(&plane);
@@ -82,18 +82,18 @@ async fn a_successful_child_settles_through_the_durable_inbound() {
     );
     assert!(matches!(
         item.message.source,
-        crate::message::types::UserSource::Agent { ref agent_id }
+        rustx_transcript::message::types::UserSource::Agent { ref agent_id }
             if *agent_id == accepted.child_agent_id
     ));
     let journal = events(&plane);
     assert!(journal.iter().any(|event| matches!(
         event,
-        crate::events::types::RuntimeEvent::SubagentOwnershipCommitted { subagent_id, .. }
+        rustx_events::types::RuntimeEvent::SubagentOwnershipCommitted { subagent_id, .. }
             if *subagent_id == accepted.subagent_id
     )));
     assert!(journal.iter().any(|event| matches!(
         event,
-        crate::events::types::RuntimeEvent::SubagentTerminalPublished {
+        rustx_events::types::RuntimeEvent::SubagentTerminalPublished {
             subagent_id,
             state: SubagentTerminalState::Succeeded,
             ..
@@ -146,7 +146,7 @@ async fn workflow_child_cancellation_ordering(late: bool) {
         events(&plane)
             .iter()
             .filter(|event| matches!(event,
-        crate::events::types::RuntimeEvent::WorkflowAgentOutputCommitted { subagent_id, .. }
+        rustx_events::types::RuntimeEvent::WorkflowAgentOutputCommitted { subagent_id, .. }
             if *subagent_id == accepted.subagent_id))
             .count(),
         usize::from(late)
@@ -246,7 +246,7 @@ async fn a_workflow_child_closes_native_lifecycle_without_parent_inbound() {
     let journal = events(&plane);
     assert!(journal.iter().any(|event| matches!(
         event,
-        crate::events::types::RuntimeEvent::SubagentTerminalSettled {
+        rustx_events::types::RuntimeEvent::SubagentTerminalSettled {
             subagent_id,
             state: SubagentTerminalState::Succeeded,
             ..
@@ -254,7 +254,7 @@ async fn a_workflow_child_closes_native_lifecycle_without_parent_inbound() {
     )));
     assert!(!journal.iter().any(|event| matches!(
         event,
-        crate::events::types::RuntimeEvent::SubagentTerminalPublished {
+        rustx_events::types::RuntimeEvent::SubagentTerminalPublished {
             subagent_id, ..
         } if *subagent_id == accepted.subagent_id
     )));
@@ -263,7 +263,7 @@ async fn a_workflow_child_closes_native_lifecycle_without_parent_inbound() {
             .iter()
             .filter(|event| matches!(
                 event,
-                crate::events::types::RuntimeEvent::WorkflowAgentOutputCommitted {
+                rustx_events::types::RuntimeEvent::WorkflowAgentOutputCommitted {
                     subagent_id, output, ..
                 } if *subagent_id == accepted.subagent_id
                     && *output == serde_json::json!({"summary": "answer"})
@@ -277,7 +277,7 @@ async fn a_workflow_child_closes_native_lifecycle_without_parent_inbound() {
         plane.registry.workflow_agent_output(&accepted.subagent_id),
         Some(serde_json::json!({"summary": "answer"})),
     );
-    let mut instance = crate::runtime::workflow::test_instance("test_workflow", "agent");
+    let mut instance = rustx_transcript::runtime::workflow::test_instance("test_workflow", "agent");
     instance.block.run.conversation_id = plane.conversation_id.clone();
     let mut other_instance = instance.clone();
     other_instance.block.invocations[0] = 1;
@@ -328,7 +328,7 @@ async fn semantic_success_with_unresolved_nested_containment_is_failed() {
         .settle_from_driver(
             &accepted.subagent_id,
             settlement,
-            crate::capabilities::selection::SourceExposure::Disabled,
+            rustx_declarations::capabilities::selection::SourceExposure::Disabled,
         )
         .await;
     drop(child.peer);
@@ -402,7 +402,7 @@ async fn a_failed_child_settles_as_a_runtime_notice() {
         .expect("one pending batch");
     assert!(matches!(
         pending.items[0].message.source,
-        crate::message::types::UserSource::Runtime
+        rustx_transcript::message::types::UserSource::Runtime
     ));
 }
 
@@ -432,7 +432,7 @@ async fn cancellation_is_canonical_over_a_late_result() {
         .expect("one pending batch");
     assert!(matches!(
         pending.items[0].message.source,
-        crate::message::types::UserSource::Runtime
+        rustx_transcript::message::types::UserSource::Runtime
     ));
 }
 
@@ -480,13 +480,13 @@ async fn a_successful_agent_shares_the_session_workspace_and_publishes_one_repor
     assert!(
         matches!(
             report.message.source,
-            crate::message::types::UserSource::Agent { ref agent_id }
+            rustx_transcript::message::types::UserSource::Agent { ref agent_id }
                 if *agent_id == accepted.child_agent_id
         ),
         "the report is the child's own authorship"
     );
     let report_text = &report.message.content[0];
-    let crate::message::types::UserContentBlock::Text(report_text) = report_text else {
+    let rustx_transcript::message::types::UserContentBlock::Text(report_text) = report_text else {
         panic!("the report is text: {report_text:?}");
     };
     assert_eq!(
@@ -530,9 +530,10 @@ async fn a_failed_agent_leaves_shared_effects_and_publishes_one_runtime_notice()
     let notice = &pending.items[0];
     assert!(matches!(
         notice.message.source,
-        crate::message::types::UserSource::Runtime
+        rustx_transcript::message::types::UserSource::Runtime
     ));
-    let crate::message::types::UserContentBlock::Text(text) = &notice.message.content[0] else {
+    let rustx_transcript::message::types::UserContentBlock::Text(text) = &notice.message.content[0]
+    else {
         panic!("the notice is text");
     };
     assert!(text.text.contains("failed"), "the failure diagnostic");
@@ -641,7 +642,7 @@ async fn physical_settlement_failure_keeps_terminal_retry_classification_stable(
             .into_iter()
             .filter(|event| matches!(
                 event,
-                crate::events::types::RuntimeEvent::SubagentTerminalPublished {
+                rustx_events::types::RuntimeEvent::SubagentTerminalPublished {
                     subagent_id,
                     state: SubagentTerminalState::Failed,
                     ..
@@ -731,12 +732,12 @@ async fn an_ambiguous_publication_commit_resolves_exactly_once() {
         &accepted.subagent_id,
         &accepted.child_agent_id,
         SubagentTerminalState::Succeeded,
-        vec![crate::message::types::UserContentBlock::Text(
-            crate::message::content::TextBlock {
+        vec![rustx_transcript::message::types::UserContentBlock::Text(
+            rustx_transcript::message::content::TextBlock {
                 text: "the answer".to_owned(),
             },
         )],
-        Some(rustx_types::runtime::subagent::ChildReport {
+        Some(rustx_events::runtime::subagent::ChildReport {
             source: crate::runtime::subagent::report::fixture_source("the answer"),
             archive: None,
         }),

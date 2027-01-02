@@ -105,7 +105,7 @@ Canonical `ProductRoot` identity, `ProductController` admission and target
 Conversation lifecycle access are separate. Preflight freezes ownership
 transitions, derives native ownership, then locks only target Conversation
 allocations exclusively in sorted identity order. A live unrelated Session and
-its Runtime Client remain usable; actual target runtime/child/inspection/private
+its session view remain usable; actual target runtime/child/inspection/private
 writer access blocks exclusivity. Ordinary activity does not hold the ownership
 freeze. Guards release through drop or OS process death; aliases share identity.
 The semantic revision hashes only target membership, owned allocations and
@@ -127,7 +127,7 @@ tables below names the test that proves it.
 
 ## Why the child is the crate's own test binary
 
-A conformance child must run the real `ConversationRuntime`, the real durable
+A conformance child must run the real `SessionDriver`, the real durable
 `SQLite` authority, the real Tool Plane, the real publication plane, and the
 real filesystem resource loader, while also using two seams that must never
 exist in the published API:
@@ -160,9 +160,9 @@ Both variants park while the store's connection mutex is held, so a parked
 child cannot commit anything durable from any other thread. "Killed before P"
 therefore means the durable authority provably contains no P.
 
-The Session catalog uses `before/after:publish_session` and
-`before/after:publish_node` to bracket its visibility rename under its publication
-mutex. The parked thread owns the path that can advance this durable plane.
+The harness brackets the catalog rename for an independent Session with
+`before/after:publish_session`. For a node inside an existing Session,
+`before/after:publish_node` brackets its SQLite commit.
 Configuration application is process-local; its publication and adoption races
 are covered by the deterministic configuration test matrix.
 
@@ -273,7 +273,7 @@ places carryover immediately before its first canonical inbound message;
 Continuation places it after canonical history and before newly staged current
 context. Transient retries reuse the frozen value, while overflow can only
 degrade it from full to reduced, metadata-only, or omitted. No carryover event,
-Runtime Client state, TUI row, canonical message, tool authority, summary
+session view state, TUI row, canonical message, tool authority, summary
 input, or lineage seed is created.
 
 The second-crash regression
@@ -305,7 +305,7 @@ occurrence across the crash and the recovery.
 | approval settled, killed after the execution start | `settled < started` | unknown external outcome | the approval being replayed as authorization | `approval_settlement_and_the_tool_start_boundary_compose` |
 
 These rows describe live interaction authority, not only audit replay. A
-Runtime Client detach while the originating runtime is still live leaves its
+session view detach while the originating runtime is still live leaves its
 pending coordinator waiter untouched; a later attachment reconstructs the
 root projection from that live state. Conversely, process death destroys the
 waiter even though InteractionRequested and any earlier settled fact may
@@ -361,17 +361,13 @@ durable half-generation to recover, only a fresh load.
 
 ### Lineage authority: the cut, and what history may not resurrect
 
-These rows compose the **real** native `SessionCatalog` and
-`SessionController` over the lab's runtime-private root, so fork and branch
-are the production App Server `session/fork` / `session/branch` owner
-operations rather than a harness re-implementation. The child scripts its provider and answers no protocol
-input; everything else — the catalog transaction, the seed `initialize`, the
-quiescence, the new lineage's own runtime and recovery — is the real path.
-
-A cut is not a copy. The new lineage is seeded through `initialize` with the
-exact canonical prefix *before* the selected human message, and `initialize` is
-not an adoption: it commits no answer obligation, no attempt, and none of the
-source's durable ownership.
+The process-death tests run `SessionCatalog` and `SessionController` over
+a private runtime root. The child scripts the provider. `thread/fork`
+installs an independent copy and publishes its receipt in the catalog.
+`session/branch` publishes a node in the source Session's SQLite file.
+Both paths retain the exact canonical prefix before the selected human
+message and leave the restored editor unsubmitted. Neither transfers live
+ownership of work.
 
 What makes that non-vacuous is **where the cut is taken**. The source lineage
 first starts a detached background execution and delegates to a real subagent
@@ -409,45 +405,32 @@ does not.
 
 ### Lineage publication atomicity
 
-The rows above describe what a *completed* publication leaves behind. That the
-publication is atomic at all is a separate claim, and it needs its own
-boundary: `prepare_*` seeds the destination database on disk **before** the
-catalog transaction opens, so there is a real window in which a fully formed
-conversation exists that nothing names.
+An independent Fork has to copy its selected history before users can
+open the destination. The catalog rename publishes the completed Session
+and binds the operation ID to its source and target. A private marker
+identifies the allocation before the first copy. Startup removes private
+files left by an abandoned copy. After a successful rename it removes
+only the marker.
 
-The `before:`/`after:publish_session` and `before:`/`after:publish_node`
-boundaries bracket the catalog **visibility commit** — the single atomic rename
-inside `SessionCatalog::commit` — and nothing else. The two sides are therefore
-the only two durable worlds a crash can leave:
+| Killed at | Required outcome after reopening | Witness |
+| --- | --- | --- |
+| `after:reserve_fork` or `after:materialize_session_files` | No target or receipt. The source stays available. Two controller opens reclaim only the private allocation. | `fork_copy_ownership_precedes_materialization_and_cold_start_collects_only_unpublished_data` |
+| `before:publish_session` | The complete seed remains private until cleanup. | `death_before_the_fork_visibility_commit_keeps_the_source_active` |
+| `after:publish_session` | The receipt identifies a usable target with the whole prefix and independent ownership. | `death_after_the_fork_visibility_commit_publishes_the_whole_lineage` |
+| `before:publish_node` | The parent stays selected. | `death_before_the_branch_visibility_commit_keeps_the_source_active` |
+| `after:publish_node` | The committed branch becomes the default. | `death_after_the_branch_visibility_commit_publishes_the_whole_lineage` |
 
-```text
-before  a seeded destination the catalog does not name
-        -> the source lineage is still active; the seed is an inert orphan:
-           complete on disk, named by no Session and no node, so it is neither
-           selectable nor resumable
-after   a catalog naming the complete new lineage
-        -> the destination is active and holds the whole cut prefix, owes
-           nothing, and is immediately resumable
-```
+A same-Session edit commits the branch reference, input, receipt and
+selection in one SQLite transaction. [The transaction test](../crates/rustx-session/src/sqlite/tests/branch_crash.rs)
+kills the writer after inserting the child, after inserting the input
+and on both sides of commit. It opens the database twice and races two
+retries. A branch gated by a prompt hook first reserves a private child.
+Rejection cannot publish a new head.
 
-There is no third state — in particular no catalog entry pointing at a missing
-or partial database, which would be unrecoverable. `/fork` and `/branch` are
-proven separately because they are different catalog transactions that allocate
-a new Session and Conversation for a fork, versus a new Node and Conversation
-inside the original Session for a branch. All four durable identity domains
-use typed UUIDv7; catalog ordinals express lineage order.
-
-| Boundary | Durable before kill | Allowed after reopen | Forbidden | Test |
-| --- | --- | --- | --- | --- |
-| `before:publish_session` | destination database seeded, catalog unchanged | the source lineage is still active and fully recoverable; the orphan seed is named by nothing | a catalog naming the destination; a changed active selection | `death_before_the_fork_visibility_commit_keeps_the_source_active` |
-| `after:publish_session` | the visibility rename committed | the new Session is active and holds the complete cut prefix with an empty Journal | a partial prefix; a missing destination database | `death_after_the_fork_visibility_commit_publishes_the_whole_lineage` |
-| `before:publish_node` | the same, for a branch node | the same | the same | `death_before_the_branch_visibility_commit_keeps_the_source_active` |
-| `after:publish_node` | the same | the same | the same | `death_after_the_branch_visibility_commit_publishes_the_whole_lineage` |
-
-In every one of the four, the source lineage keeps both owning turns, still
-owns exactly its own background execution, and terminalizes it exactly once in
-its own lineage: a lineage publication is not a conversation-store transition
-and never leaves the source half-written.
+[The end-to-end check](../test-support/session_acceptance.py) deletes
+each side in turn. Replaying an existing operation can recover a
+surviving draft or report the deleted target. It cannot create another
+Session for that operation.
 
 ## 8. Background / subagent recovery
 
@@ -569,8 +552,12 @@ canonical adoption transaction, naming exactly the messages it adopts, and the
 store rejects any adoption whose obligation names anything else. It is consumed
 by the first `ModelRequestStarted` that carries the turn to the provider, or by
 the first attempt terminal that **decides** the turn — whichever commits first.
-That is the explicit persistent ownership chain across adoption, request start,
-and attempt terminal, and it makes the rule uniform:
+The following rule applies after recovery has ruled out resuming the original
+generation, tool batch or Stop boundary. Only a live root owner with admission
+open can resume a generation or foreground batch. An indeterminate request
+can still qualify for `ResumeGeneration`. The [HTTP conformance tests](../tests/conformance/agent_loop.rs)
+check that the original input reaches the same model on retry and that a
+changed model receives no retry.
 
 ```text
 an external outcome is indeterminate  -> BlockedIndeterminate
@@ -637,7 +624,7 @@ The obligation's survival rule is proven twice more in
 
 Because the obligation is a durable fact recovery depends on, reading a
 database that never recorded it as "no answer is owed" would strand exactly the
-crash states above; the store requires Session format 4 and has no
+crash states above; the store requires Session format 5 and has no
 legacy reader. An Event Journal envelope carries no version:
 adding a `RuntimeEvent` variant changes what a journal may contain, not how an
 envelope is framed.

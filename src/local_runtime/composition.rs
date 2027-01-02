@@ -18,19 +18,19 @@
 //!         v
 //! LocalConversationCore  (the shared semantic composition, inactive)
 //!         |
-//!         +-- into_bound(): bind RuntimeClientHost over the inert runtime
+//!         +-- into_bound(): bind ViewHost over the inert runtime
 //!         |       -> the App Server's SessionRuntimeManager arms its
 //!         |          pre-activation work, then activates
 //!         |
-//!         +-- into_interactive(): bind RuntimeClientHost, then activate
-//!         |       -> LocalConversationRuntime (Runtime Client + endpoint)
+//!         +-- into_interactive(): bind ViewHost, then activate
+//!         |       -> LocalSessionDriver (session view + endpoint)
 //!         |
-//!         +-- into_subagent_child_with_route(): bind RuntimeClientHost, subscribe a
+//!         +-- into_subagent_child_with_route(): bind ViewHost, subscribe a
 //!         |       bounded parent-observation queue, then activate
-//!         |       -> child ConversationRuntime + optional live inspection endpoint
+//!         |       -> child SessionDriver + optional live inspection endpoint
 //!         |
-//!         +-- into_headless(): activate with no Runtime Client host
-//!                 -> HeadlessConversationRuntime
+//!         +-- into_headless(): activate with no session view host
+//!                 -> HeadlessSessionDriver
 //! ```
 //!
 //! The semantic composition — the model catalog/session/tool/capability/
@@ -41,14 +41,14 @@
 //! ```text
 //! compose semantic inactive core
 //!     |
-//!     +-- interactive: bind RuntimeClientHost, activate, return
-//!     +-- subagent child: bind RuntimeClientHost, add a bounded parent
+//!     +-- interactive: bind ViewHost, activate, return
+//!     +-- subagent child: bind ViewHost, add a bounded parent
 //!     |                   observation subscriber, activate, return
 //!     +-- headless:    activate, return
 //! ```
 //!
 //! Activation is the one explicit lifecycle boundary in all three paths
-//! (`ConversationRuntime::activate`), and each production path returns an
+//! (`SessionDriver::activate`), and each production path returns an
 //! already-active handle.
 //!
 //! The governing invariant:
@@ -84,18 +84,18 @@
 //! materialization).
 //!
 //! The capability plane prepares external sources independently and records
-//! typed [`CapabilitySourceState::Unavailable`](crate::capabilities::CapabilitySourceState)
+//! typed [`CapabilitySourceState::Unavailable`](rustx_declarations::capabilities::availability::CapabilitySourceState)
 //! outcomes. Root Direct selections require complete declarations to admit
 //! the candidate. Workflow and hook admission consume the same per-source
 //! outcomes under their own authority.
 //!
 //! The conversation runtime is constructed **inactive** inside the core;
-//! the optional Runtime Client host binds over the inert runtime, and the
+//! the optional session view host binds over the inert runtime, and the
 //! final path then activates it explicitly. Binding a host is therefore a
 //! composition decision, not a hot operation: a headless composition
 //! (Issue #60 subagents) omits the host entirely and activates directly,
 //! and a late bind over an activated runtime is refused with
-//! `HostConstructionError::RuntimeAlreadyActivated`. Runtime Client
+//! `HostConstructionError::RuntimeAlreadyActivated`. session view
 //! *attachments* remain fully dynamic after activation.
 
 use std::collections::BTreeSet;
@@ -103,25 +103,26 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::capabilities::{AgentActivation, CapabilityCoordinator, CapabilityCoordinatorConfig};
-use crate::context::{DefaultTokenEstimator, TokenEstimator};
-use crate::model::catalog::{CredentialEnvironment, ModelCatalogError};
 use crate::model::invocation::{ModelBindingRegistry, ModelInvocationError};
 use crate::model::session::SessionModelState;
+use crate::runtime::ConversationRole;
 use crate::runtime::RuntimeResourceRevision;
-use crate::runtime::conversation_runtime::{
-    ConversationContextConfig, ConversationRole, ConversationRuntime, ConversationRuntimeError,
-    RuntimeConversationConfig,
+use crate::runtime::driver::{
+    ConversationContextConfig, SessionConfig, SessionDriver, SessionDriverError,
 };
 use crate::runtime::identity::ConversationId;
 use crate::runtime::resources::{PreparedRuntimeResources, RuntimeResourceSnapshot};
 use crate::runtime::workflow::{WorkflowChildTerminal, WorkflowRuntime};
-use crate::runtime_client::host::{
-    HostConstructionError, RuntimeClientHost, RuntimeClientHostConfig,
-};
+use crate::session_view::host::{HostConstructionError, ViewHost, ViewHostConfig};
 use crate::skills::SkillDiscoveryConfig;
 use crate::tools::executor::ToolRegistry;
 use crate::tools::native::{NativeToolResources, register_native_tools};
 use crate::tools::runtime::ConversationToolRuntime;
+use rustx_host::tokens::{DefaultTokenEstimator, TokenEstimator};
+use {
+    crate::model::catalog::CredentialEnvironment,
+    rustx_declarations::model::catalog::ModelCatalogError,
+};
 
 use super::config::{CurrentRuntimeConfig, CurrentRuntimeConfigError};
 use super::configuration::AdmittedSessionConfig;
@@ -144,8 +145,8 @@ pub(crate) use resources::{
     capture_plugin_mcp_bindings, captured_mcp_bindings, session_mcp_bindings,
 };
 pub use runtimes::{
-    HeadlessConversationRuntime, LocalConversationRuntime, LocalConversationShutdownError,
-    LocalProjectionJoinFailure,
+    HeadlessSessionDriver, LocalConversationShutdownError, LocalProjectionJoinFailure,
+    LocalSessionDriver,
 };
 pub(crate) use subagent_child::ChildPreparation;
 #[cfg(test)]
@@ -261,9 +262,8 @@ impl McpInitialSubmission {
     }
     fn recognize_recovery_intent(
         &self,
-        store: &crate::durable::SqliteConversationStore,
+        store: &rustx_session::Session,
     ) -> Result<(), LocalRuntimeError> {
-        use crate::durable::InboxStore as _;
         let received = self
             .state
             .lock()
@@ -272,35 +272,12 @@ impl McpInitialSubmission {
         let Some(received) = received else {
             return Ok(());
         };
-        let pending = store
-            .load_pending()
-            .map_err(|error| LocalRuntimeError::ToolRuntime {
-                detail: error.to_string(),
-            })?;
-        let scheduled = store.scheduled_workflow_pending(256).map_err(|error| {
-            LocalRuntimeError::ToolRuntime {
-                detail: error.to_string(),
-            }
-        })?;
-        let accepted_workflow = scheduled.iter().any(|head| {
-            matches!(
-                head.state,
-                crate::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowState::Accepted { .. }
-            )
-        });
-        let executable = if pending.is_empty() && !accepted_workflow {
-            let evidence = crate::runtime::recovery::RecoveryEvidence::reconstruct(store).map_err(
-                |error| LocalRuntimeError::ToolRuntime {
+        let executable =
+            store
+                .has_accepted_submission()
+                .map_err(|error| LocalRuntimeError::ToolRuntime {
                     detail: error.to_string(),
-                },
-            )?;
-            matches!(
-                crate::runtime::recovery::RecoveryPlan::classify(&evidence).resume(),
-                crate::runtime::recovery::ResumeDisposition::ContinueAdoptedTurn { .. }
-            )
-        } else {
-            true
-        };
+                })?;
         if executable {
             self.record(SubmissionIntent(received))
                 .map_err(|detail| LocalRuntimeError::Capability { detail })?;
@@ -332,14 +309,14 @@ impl McpInitialSubmission {
 /// This is the single assembly point of the model catalog/session/tool/
 /// capability/context pieces. It owns exactly the semantic owners of the
 /// process — one `ConversationToolRuntime`, one `CapabilityCoordinator`,
-/// and one `ConversationRuntime` — and nothing protocol-shaped. The
+/// and one `SessionDriver` — and nothing protocol-shaped. The
 /// conversation runtime is constructed **inactive**; the final paths over
-/// this core are the interactive runtime (which binds a Runtime Client
+/// this core are the interactive runtime (which binds a session view
 /// host), the subagent-child runtime (which binds that host and adds a
 /// bounded parent-observation subscriber), and the headless runtime (which
-/// activates without any Runtime Client host).
+/// activates without any session view host).
 pub struct LocalConversationCore {
-    runtime: ConversationRuntime,
+    runtime: SessionDriver,
     tool_runtime: ConversationToolRuntime,
     capability: CapabilityCoordinator,
     workflow_terminal: Option<WorkflowChildTerminal>,
@@ -360,15 +337,11 @@ impl LocalConversationCore {
     ///
     /// # Errors
     /// Returns the native runtime settlement failure.
-    pub async fn shutdown(
-        &self,
-    ) -> Result<(), crate::runtime::conversation_runtime::ShutdownError> {
+    pub async fn shutdown(&self) -> Result<(), crate::runtime::driver::ShutdownError> {
         let runtime = self.runtime.shutdown().await;
         if let Some(execution) = &self.standalone_execution {
             let settled = execution.shutdown().await.map_err(|detail| {
-                crate::runtime::conversation_runtime::ShutdownError::RuntimeOwnedSettlement {
-                    detail,
-                }
+                crate::runtime::driver::ShutdownError::RuntimeOwnedSettlement { detail }
             });
             runtime.and(settled)
         } else {
@@ -384,7 +357,7 @@ impl LocalConversationCore {
     /// [`LocalConversationCore::into_headless`] (or, for low-level
     /// composition callers, activate the runtime explicitly). Prefer the
     /// final composition paths of
-    /// [`LocalConversationRuntime`]/[`HeadlessConversationRuntime`], which
+    /// [`LocalSessionDriver`]/[`HeadlessSessionDriver`], which
     /// return already-active handles.
     ///
     /// # Errors
@@ -491,7 +464,7 @@ impl LocalConversationCore {
         core.standalone_execution = Some(execution);
         core.publish_standalone(&mut catalog, planned).await?;
         if has_start {
-            core.run_start_gate(crate::runtime::CancellationSignal::new())
+            core.run_start_gate(rustx_transcript::runtime::cancellation::CancellationSignal::new())
                 .await?;
         }
         Ok(core)
@@ -551,7 +524,7 @@ impl LocalConversationCore {
         );
         let mut state = SessionPersistentState::from_input(&paths.input);
         state.model = Some(paths.config.initial_model().clone());
-        let mut catalog = match SessionCatalog::open_existing(lifecycle.root())? {
+        let mut catalog = match SessionCatalog::start(&lifecycle)? {
             Some(catalog) => catalog,
             None => SessionCatalog::create_unpublished(lifecycle.root(), &state)?,
         };
@@ -564,13 +537,11 @@ impl LocalConversationCore {
         path: &std::path::Path,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<(), LocalRuntimeError> {
-        use crate::durable::hooks::HookStore;
-        let store =
-            crate::durable::SqliteConversationStore::open(id.clone(), path).map_err(|e| {
-                LocalRuntimeError::Capability {
-                    detail: e.to_string(),
-                }
-            })?;
+        let store = rustx_session::Session::open(id.clone(), path).map_err(|e| {
+            LocalRuntimeError::Capability {
+                detail: e.to_string(),
+            }
+        })?;
         store
             .start_hook_budget("session-start", now)
             .map_err(|e| LocalRuntimeError::Capability {
@@ -604,7 +575,7 @@ impl LocalConversationCore {
 
     pub(crate) async fn run_start_gate(
         &self,
-        cancel: crate::runtime::CancellationSignal,
+        cancel: rustx_transcript::runtime::cancellation::CancellationSignal,
     ) -> Result<(), LocalRuntimeError> {
         let owner = self
             .runtime()
@@ -614,8 +585,7 @@ impl LocalConversationCore {
             .ok_or_else(|| LocalRuntimeError::Capability {
                 detail: "root SessionStart owner unavailable".into(),
             })?;
-        if let Err(detail) = Box::pin(owner.activate_start(&*self.runtime().store(), cancel)).await
-        {
+        if let Err(detail) = Box::pin(owner.activate_start(&self.runtime().store(), cancel)).await {
             let _ = self.shutdown().await;
             return Err(LocalRuntimeError::Capability { detail });
         }
@@ -680,7 +650,7 @@ impl LocalConversationCore {
         Self::compose_with_access(
             paths,
             dependencies,
-            Arc::new(crate::runtime::types::SystemClock),
+            Arc::new(rustx_transcript::runtime::types::SystemClock),
             registry,
             runtime_config,
             session_state,
@@ -689,7 +659,7 @@ impl LocalConversationCore {
             &database,
             access,
             startup,
-            &crate::runtime::cancellation::CancellationSignal::new(),
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             &dynamic_tools,
             execution_scope,
             None,
@@ -701,7 +671,7 @@ impl LocalConversationCore {
     pub(crate) async fn compose_with_access(
         paths: &AdmittedSessionConfig,
         dependencies: &LocalRuntimeDependencies,
-        clock: Arc<dyn crate::runtime::types::RuntimeClock>,
+        clock: Arc<dyn rustx_transcript::runtime::types::RuntimeClock>,
         registry: ModelBindingRegistry,
         runtime_config: CurrentRuntimeConfig,
         session_state: SessionPersistentState,
@@ -710,12 +680,12 @@ impl LocalConversationCore {
         database: &Path,
         conversation_access: Arc<crate::runtime::local_storage::ConversationAccess>,
         startup: McpInitialSubmission,
-        cancellation: &crate::runtime::cancellation::CancellationSignal,
+        cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
         host_tools: &[crate::tools::host::HostToolDefinition],
         execution_scope: Option<
             crate::local_runtime::session_runtime_manager::SessionExecutionScope,
         >,
-        lineage_request: Option<Arc<crate::durable::store::LineageRequest>>,
+        lineage_request: Option<Arc<rustx_session::request::LineageRequest>>,
     ) -> Result<Self, LocalRuntimeError> {
         startup.note_recovery_receipt(SubmissionIntent::now());
         Box::pin(async move {
@@ -725,11 +695,6 @@ impl LocalConversationCore {
             if cancellation.is_cancelled() {
                 return Err(LocalRuntimeError::Cancelled);
             }
-            let execution_lease = conversation_access.execution_lease().map_err(|error| {
-                LocalRuntimeError::ToolRuntime {
-                    detail: error.to_string(),
-                }
-            })?;
             let product_root = conversation_access.root().to_path_buf();
             paths
                 .validate_resource_authority()
@@ -750,24 +715,13 @@ impl LocalConversationCore {
 
             let extensions = runtime_config.extension_composition();
             let base_environment = runtime_config.tool_environment()?;
-            let mut tool_runtime_config = crate::tools::runtime::ConversationRuntimeConfig::new(
+            let mut tool_runtime_config = crate::tools::runtime::ToolRuntimeConfig::new(
                 &paths.workspace,
                 artifacts_root.clone(),
             )
             .with_extensions(extensions.clone());
             tool_runtime_config.lifecycle = Some(conversation_access.clone());
             tool_runtime_config.environment = Some(base_environment.clone());
-            if let Some(scope) = execution_scope.clone() {
-                let preparation = crate::runtime::ExecutionCancellation::detached(
-                    cancellation.child(),
-                    crate::runtime::types::CancellationReason::UserRequested,
-                );
-                std::mem::drop(tokio::spawn(async move {
-                    let _ = scope.prepare_workspace_python(&preparation).await;
-                }));
-            }
-            tool_runtime_config.execution_scope = execution_scope;
-            tool_runtime_config.clock = Some(clock.clone());
             let database = conversation_access.confined(database).map_err(|error| {
                 LocalRuntimeError::ToolRuntime {
                     detail: error.to_string(),
@@ -776,16 +730,28 @@ impl LocalConversationCore {
             tool_runtime_config.session_artifacts_dir = Some(
                 crate::tools::artifacts::ArtifactStore::session_root(&database),
             );
-            let store =
-                crate::durable::SqliteConversationStore::open(conversation_id.clone(), &database)
-                    .map_err(|error| LocalRuntimeError::ToolRuntime {
-                        detail: error.to_string(),
-                    })?
-                    .with_lifecycle(conversation_access.clone())
-                    .with_lineage_request(lineage_request);
-            tool_runtime_config.durable_binding = Some(
-                crate::durable::ConversationStoreBinding::new(Arc::new(store)),
-            );
+            let (store, execution_lease) =
+                rustx_session::Session::open_with_lease(conversation_id.clone(), &database, || {
+                    conversation_access.execution_lease()
+                })
+                .map_err(|error| LocalRuntimeError::ToolRuntime {
+                    detail: error.to_string(),
+                })?;
+            if let Some(scope) = execution_scope.clone() {
+                let preparation = rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+                    cancellation.child(),
+                    rustx_transcript::runtime::types::CancellationReason::UserRequested,
+                );
+                std::mem::drop(tokio::spawn(async move {
+                    let _ = scope.prepare_workspace_python(&preparation).await;
+                }));
+            }
+            tool_runtime_config.execution_scope = execution_scope;
+            tool_runtime_config.clock = Some(clock.clone());
+            let store = store
+                .with_lifecycle(conversation_access.clone())
+                .with_lineage_request(lineage_request);
+            tool_runtime_config.durable_binding = Some(Arc::new(store));
             let mut tool_runtime =
                 ConversationToolRuntime::from_config(conversation_id.clone(), tool_runtime_config)
                     .map_err(|error| LocalRuntimeError::ToolRuntime {
@@ -799,10 +765,24 @@ impl LocalConversationCore {
                     paths.workspace.clone(),
                 ),
             ));
+            let owner_session = crate::runtime::identity::SessionId::parse(
+                            artifacts_root
+                                .parent()
+                                .and_then(std::path::Path::parent)
+                                .and_then(std::path::Path::file_name)
+                                .and_then(std::ffi::OsStr::to_str)
+                                .ok_or_else(|| LocalRuntimeError::ToolRuntime {
+                                    detail: "Conversation has no Session allocation".into(),
+                                })?,
+                        )
+                        .map_err(|error| {
+                            LocalRuntimeError::ToolRuntime {
+                                detail: error.clone(),
+                            }
+                        })?;
             tool_runtime.uploads = Some(Arc::new(
-                super::session::uploads::SessionUploadResolver::new(
-                    &product_root,
-                    conversation_id.clone(),
+                super::session::uploads::SessionUploadResolver::for_session(
+                    &product_root,owner_session.clone(),
                 ),
             ));
             let subagent_catalog = &paths.subagents;
@@ -821,24 +801,10 @@ impl LocalConversationCore {
                     conversation_id: tool_runtime.conversation_id().clone(),
                     agent_id: runtime_config.agent_id.clone(),
                     mailbox: tool_runtime.mailbox(),
-                    clock: Arc::new(crate::runtime::types::SystemClock),
-                    monotonic_clock: Arc::new(crate::runtime::SystemMonotonicClock::new()),
+                    clock: Arc::new(rustx_transcript::runtime::types::SystemClock),
+                    monotonic_clock: Arc::new(rustx_transcript::runtime::monotonic::SystemMonotonicClock::new()),
                     spawn: crate::runtime::subagent::SubagentSpawnPlan {
-                        session_id: crate::runtime::identity::SessionId::parse(
-                            artifacts_root
-                                .parent()
-                                .and_then(std::path::Path::parent)
-                                .and_then(std::path::Path::file_name)
-                                .and_then(std::ffi::OsStr::to_str)
-                                .ok_or_else(|| LocalRuntimeError::ToolRuntime {
-                                    detail: "Conversation has no Session allocation".into(),
-                                })?,
-                        )
-                        .map_err(|error| {
-                            LocalRuntimeError::ToolRuntime {
-                                detail: error.clone(),
-                            }
-                        })?,
+                        session_id: owner_session,
                         program: match dependencies.child_program.clone() {
                             Some(program) => program,
                             None => {
@@ -896,7 +862,7 @@ impl LocalConversationCore {
             let source_demand =
                 admitted_source_demand(&runtime_config, paths.managed_python.clone());
             if !source_demand.sources.is_empty() {
-                startup.recognize_recovery_intent(tool_runtime.sqlite_store().as_ref())?;
+                startup.recognize_recovery_intent(tool_runtime.durable_store().as_ref())?;
             }
             let capability = CapabilityCoordinator::new(CapabilityCoordinatorConfig {
                 source_demand,
@@ -973,7 +939,7 @@ impl LocalConversationCore {
                     let (candidate, resource_data) = prepared.into_parts();
                     match capability.commit(candidate) {
                         Ok(snapshot) => break (snapshot, resource_data),
-                        Err(crate::capabilities::CapabilityCommitError::StaleMcpCandidate {
+                        Err(rustx_transcript::capabilities::error::CapabilityCommitError::StaleMcpCandidate {
                             ..
                         }) if !retried => {
                             retried = true;
@@ -1005,7 +971,7 @@ impl LocalConversationCore {
                         .unwrap_or_else(|| Arc::new(paths.credentials.clone())),
                     workflow_runtime,
                 ));
-                let runtime = ConversationRuntime::new_session_owned(RuntimeConversationConfig {
+                let runtime = SessionDriver::new_session_owned(SessionConfig {
                     explicit_model: session_state.model.is_some(),
                     agent_id: runtime_config.agent_id.clone(),
                     model,
@@ -1063,7 +1029,7 @@ impl LocalConversationCore {
 
     /// The one conversation runtime coordinator of this composition.
     #[must_use]
-    pub const fn runtime(&self) -> &ConversationRuntime {
+    pub const fn runtime(&self) -> &SessionDriver {
         &self.runtime
     }
 
@@ -1090,31 +1056,31 @@ impl LocalConversationCore {
     ///
     /// # Errors
     ///
-    /// Returns [`LocalRuntimeError::Host`] when the Runtime Client host
+    /// Returns [`LocalRuntimeError::Host`] when the session view host
     /// cannot bind (a fresh core leaves no reason: no bridge exists and
     /// the runtime is inactive).
-    pub fn into_interactive(self) -> Result<LocalConversationRuntime, LocalRuntimeError> {
+    pub fn into_interactive(self) -> Result<LocalSessionDriver, LocalRuntimeError> {
         let runtime = self.into_bound()?;
         runtime.activate();
         Ok(runtime)
     }
 
-    pub(crate) fn into_bound(self) -> Result<LocalConversationRuntime, LocalRuntimeError> {
-        let host = RuntimeClientHost::new(RuntimeClientHostConfig {
+    pub(crate) fn into_bound(self) -> Result<LocalSessionDriver, LocalRuntimeError> {
+        let host = ViewHost::new(ViewHostConfig {
             runtime: self.runtime.clone(),
         })?;
 
-        Ok(LocalConversationRuntime { core: self, host })
+        Ok(LocalSessionDriver { core: self, host })
     }
 
     /// Finishes the composition as a **headless** runtime: the runtime
-    /// activates with no Runtime Client host at all (Issue #60 subagents,
+    /// activates with no session view host at all (Issue #60 subagents,
     /// every zero-client deployment). The semantic composition is exactly
     /// the one [`LocalConversationCore::compose`] builds.
     #[must_use]
-    pub fn into_headless(self) -> HeadlessConversationRuntime {
+    pub fn into_headless(self) -> HeadlessSessionDriver {
         self.runtime.activate();
-        HeadlessConversationRuntime { core: self }
+        HeadlessSessionDriver { core: self }
     }
 }
 
@@ -1207,11 +1173,11 @@ pub enum LocalRuntimeError {
         detail: String,
     },
     /// The conversation runtime could not be constructed.
-    Runtime(ConversationRuntimeError),
-    /// The Runtime Client host could not be constructed.
+    Runtime(SessionDriverError),
+    /// The session view host could not be constructed.
     Host(HostConstructionError),
     /// A local observation consumer could not be attached to the live
-    /// Runtime Client observation stream before activation.
+    /// session view observation stream before activation.
     Observation {
         /// The bounded composition diagnostic.
         detail: String,
@@ -1261,8 +1227,8 @@ impl From<CurrentRuntimeConfigError> for LocalRuntimeError {
     }
 }
 
-impl From<ConversationRuntimeError> for LocalRuntimeError {
-    fn from(error: ConversationRuntimeError) -> Self {
+impl From<SessionDriverError> for LocalRuntimeError {
+    fn from(error: SessionDriverError) -> Self {
         Self::Runtime(error)
     }
 }

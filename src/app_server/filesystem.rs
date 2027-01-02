@@ -2,8 +2,8 @@
 use super::protocol::{ErrorData, NotificationMethod, RequestId, RpcError};
 use super::rpc_error::domain;
 use crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint;
-use crate::runtime::CancellationSignal;
 use rustx_execution_protocol::watch::WatchId;
+use rustx_transcript::runtime::cancellation::CancellationSignal;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{self, ErrorKind};

@@ -1,7 +1,7 @@
 import { messageDescriptors } from './message-descriptors.ts';
 import { CODE_MODE_TOOL_ID } from '../../../protocol/app-server/code-mode.ts';
 import { sameToolOccurrence } from '../../../protocol/app-server/projection.ts';
-import type { ContentRef, RuntimeClientToolOccurrence } from '../../../protocol/app-server/v108.ts';
+import type { ContentRef, ViewToolOccurrence } from '../../../protocol/app-server/v109.ts';
 /**
  * The presentation join between committed tool facts and live execution.
  *
@@ -94,7 +94,7 @@ import type { PresentationState, TranscriptEntry } from "./state.ts";
 /**
  * The runtime-owned lifecycle of one correlated tool entity.
  *
- * Deliberately the same three states the Runtime Client publishes. There is
+ * Deliberately the same three states the session view publishes. There is
  * no client-invented fourth state and no "unknown" fallback that a renderer
  * could mistake for a settlement.
  */
@@ -106,7 +106,7 @@ export type ToolLifecycle =
 /** One logical tool call, as one visual entity. */
 export interface CorrelatedTool {
   codeMode?: ForegroundToolExecution['code_mode'];
-  occurrence?: RuntimeClientToolOccurrence;
+  occurrence?: ViewToolOccurrence;
   /** Canonical C payload, independent of the execution lifecycle. */
   committedResult?: ToolExecutionResult;
   committedResultDeferred?:boolean;

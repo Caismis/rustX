@@ -1,0 +1,117 @@
+{
+  "BEGIN DEFERRED": [
+    "snapshot",
+    "-",
+    "Projection inputs can come from different commits."
+  ],
+  "BEGIN IMMEDIATE": [
+    "durability",
+    "transaction",
+    "Concurrent writers can both claim the same owner or sequence before publishing."
+  ],
+  "COMMIT": [
+    "durability",
+    "transaction",
+    "Restart can lose an acknowledged step or observe partial task state."
+  ],
+  "DELETE FROM tasks WHERE conversation_id=rustx_conversation_row() AND kind=?1 AND task_key=?2": [
+    "tools",
+    "tasks",
+    "Recovery can repeat an effect whose result has already been committed."
+  ],
+  "INSERT INTO content_pages(scope,key,seq,total_bytes,data,digest) VALUES(rustx_conversation_row(),?1,?2,CASE WHEN ?2=1 THEN ?3 END,?4, rustx_page_digest(rustx_conversation_row(),?2,?3,?1,?4))": [
+    "content",
+    "revisions",
+    "An addressed tool result loses its exact bytes, including the distinction between an empty result and an absent one."
+  ],
+  "INSERT INTO documents(scope,kind,key,seq,position,content) VALUES(CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END,?2,?3,1,?4,?5)": [
+    "request",
+    "revisions",
+    "Replaying the original request after a configuration change loses the model input and its tool catalog reference."
+  ],
+  "INSERT INTO entries(id,context,kind,at,record,human_activity_max_seconds,human_activity_max_nanos,input_text,ordinary_human,complete_input,todo_publication,transcript_kind,transcript_rank,observation_identity_digest,header_json,tool_result_json,header_journal) VALUES(?12,?1,'message',?18, CASE WHEN ?9 THEN json_remove(?2,'$.message.result') ELSE ?2 END, ?3,?4,?5,?6,?7,?8,?10, ?17,?11,?13,?14,?15+?16)": [
+    "transcript",
+    "entries",
+    "An adopted user message loses its assigned position, searchable text and edit boundary."
+  ],
+  "INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,attempt_id,turn_id,record,event_timestamp,event_json, kind,oversized_attempt_bytes, observation_assistant_ledger,observation_tool_ledger,observation_tool_block,observation_tool_phase, observation_witness, observation_turn_anchor,observation_turn_ordinal,observation_turn_prompt,observation_unavailable,trace_anchor_total, id,context,at,transcript_kind,observation_identity_digest,todo_publication,head,transcript_rank,header_json,tool_result_json,header_journal,observation_tool_ordinal,branch_turn_rank,branch_excluded) VALUES(?1,?2,?3,?4,?5,CASE WHEN ?26 THEN json_remove(?6,'$.message.result') WHEN ?31 IS NOT NULL THEN json_set(coalesce(?6,'{}'),'$.terminal_key',?30,'$.related_terminal_key',?31) WHEN ?30 IS NOT NULL THEN json_set(coalesce(?6,'{}'),'$.terminal_key',?30) ELSE ?6 END,?7,?27,?8,?9,?10,?11,?12,?13,?14,?16, CASE WHEN ?15 THEN coalesce((SELECT observation_turn_ordinal FROM entries INDEXED BY entries_journal_observation_turn_ordinal_idx WHERE conversation_id=rustx_conversation_row() AND observation_turn_ordinal IS NOT NULL ORDER BY observation_turn_ordinal DESC LIMIT 1), (SELECT record->>'$.seed.turns' FROM conversations WHERE rowid=rustx_conversation_row()),0)+1 END, CASE WHEN ?15 THEN (SELECT p.observation_turn_prompt FROM entries p INDEXED BY entries_journal_observation_turn_prompt_idx WHERE p.conversation_id=rustx_conversation_row() AND p.attempt_key IS NULL AND p.observation_turn_prompt IS NOT NULL AND p.wire_sequence>coalesce((SELECT last_closed_start FROM conversations WHERE rowid=rustx_conversation_row()),0) ORDER BY p.wire_sequence LIMIT 1) ELSE ?17 END,?18,?19, ?20,?21,?22,?23,?24,?25,?28, ?35,?29,?32,?1+?33,?34, CASE WHEN ?16 IS NOT NULL AND ?23 IS NOT NULL AND NOT EXISTS( SELECT 1 FROM entries p INDEXED BY entries_journal_observation_turn_anchor_idx WHERE p.conversation_id=rustx_conversation_row() AND p.observation_turn_anchor=?16 AND p.branch_turn_rank IS NOT NULL) THEN coalesce((SELECT max(branch_turn_rank) FROM entries WHERE conversation_id=rustx_conversation_row() AND branch_turn_rank IS NOT NULL),0)+1 END, CASE WHEN ?23<>'message' AND ( ?23<>'attempt_terminal' OR NOT EXISTS( SELECT 1 FROM entries WHERE conversation_id=rustx_conversation_row() AND transcript_kind='message' AND message_ordinal IS NOT NULL) OR EXISTS(SELECT 1 FROM entries a INDEXED BY entries_journal_attempt_kind_idx WHERE a.conversation_id=rustx_conversation_row() AND a.attempt_key=rustx_attempt_key(?4) AND a.wire_sequence IS NOT NULL AND a.event_kind_key=6 AND a.event_message_id IS NOT NULL)) THEN coalesce((SELECT branch_excluded FROM entries WHERE conversation_id=rustx_conversation_row() AND branch_excluded IS NOT NULL ORDER BY id DESC LIMIT 1),0)+1 END) ON CONFLICT(conversation_id,message_id) WHERE message_id IS NOT NULL DO NOTHING ON CONFLICT(conversation_id,terminal_key) WHERE terminal_key IS NOT NULL DO NOTHING": [
+    "journal",
+    "entries",
+    "The committed event and any linked message disappear from the trace, turn timeline and branch cut."
+  ],
+  "INSERT INTO tasks(conversation_id,kind,task_key,status,record) VALUES(rustx_conversation_row(),?1,?2,?4,?3) ON CONFLICT(conversation_id,kind,task_key) DO UPDATE SET record=CASE WHEN excluded.status='waiting' THEN json_set(tasks.record,'$[0]',?5) ELSE excluded.record END,status=excluded.status": [
+    "tools",
+    "tasks",
+    "A crash between authorizing a tool and recording its outcome can redispatch the same external effect."
+  ],
+  "PRAGMA main.data_version": [
+    "snapshot",
+    "-",
+    "An external commit can invalidate the selected model history without detection."
+  ],
+  "ROLLBACK": [
+    "snapshot",
+    "-",
+    "The read snapshot stays open, preventing the next writer transaction on this connection."
+  ],
+  "SELECT c.record->>'$.event_seq', COALESCE((SELECT id FROM entries ORDER BY id DESC LIMIT 1),0)+1, COALESCE(c.record->>'$.trace_total',0),c.active_attempt,c.closed_turn, c.record->>'$.surface_revision',c.active_since,c.record->>'$.pending_count', coalesce(c.record->>'$.parent_ledger',0)>0,c.record->>'$.inbound_seq', c.stop_boundary IS NOT NULL,c.record->>'$.admission_pause' IS 'user', c.record->>'$.transcript',c.record->>'$.transcript_count', c.record->>'$.mutation',c.record->>'$.parent_position',c.record->>'$.seed.transcript' FROM conversations c WHERE c.id=rustx_conversation_row() AND c.key=?1": [
+    "journal",
+    "metadata",
+    "The next transaction can allocate a conflicting sequence or publish the wrong attempt, transcript or trace boundary."
+  ],
+  "SELECT c.record->>'$.event_seq', COALESCE((SELECT id FROM entries ORDER BY id DESC LIMIT 1),0)+1, COALESCE(c.record->>'$.trace_total',0),c.active_attempt,c.closed_turn, c.record->>'$.surface_revision',c.active_since,c.record->>'$.pending_count', coalesce(c.record->>'$.parent_ledger',0)>0,c.record->>'$.inbound_seq', c.stop_boundary IS NOT NULL,c.record->>'$.admission_pause' IS 'user', c.record->>'$.transcript',c.record->>'$.transcript_count', c.record->>'$.mutation',c.record->>'$.parent_position',c.record->>'$.seed.transcript',EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_request_id_kind_idx WHERE conversation_id=c.id AND event_request_id=?2), c.record->>'$.step_seq',c.owner_conversation_id,c.primary_request FROM conversations c WHERE c.id=rustx_conversation_row() AND c.key=?1": [
+    "request",
+    "metadata",
+    "A new step can reuse a request ID, attach it to the wrong owner or lose its sequence."
+  ],
+  "SELECT c.record->>'$.event_seq', COALESCE((SELECT id FROM entries ORDER BY id DESC LIMIT 1),0)+1, COALESCE(c.record->>'$.trace_total',0),c.active_attempt,c.closed_turn, c.record->>'$.surface_revision',c.active_since,c.record->>'$.pending_count', coalesce(c.record->>'$.parent_ledger',0)>0,c.record->>'$.inbound_seq', c.stop_boundary IS NOT NULL,c.record->>'$.admission_pause' IS 'user', c.record->>'$.transcript',c.record->>'$.transcript_count', c.record->>'$.mutation',c.record->>'$.parent_position',c.record->>'$.seed.transcript',coalesce(c.attempt_ordinal+1,0),c.task IS NOT NULL, CASE WHEN ?1 THEN EXISTS(SELECT 1 FROM tasks INDEXED BY tasks_open WHERE conversation_id=c.id AND kind='scheduled_start' AND status<>'terminal' AND status='running') ELSE 0 END FROM conversations c WHERE c.id=rustx_conversation_row()": [
+    "inbox",
+    "metadata",
+    "Two submissions can claim the foreground or race a scheduled start, and a new attempt can reuse an ordinal."
+  ],
+  "SELECT human_activity_max_seconds,human_activity_max_nanos FROM entries INDEXED BY entries_human_activity_idx WHERE conversation_id=rustx_conversation_row() AND human_activity_max_seconds IS NOT NULL AND message_ordinal<=?1 ORDER BY message_ordinal DESC LIMIT 1": [
+    "activity",
+    "-",
+    "An older queued timestamp can move a session backwards in the activity list or change activity at its branch cut."
+  ],
+  "SELECT inbound_sequence,record,correlation,coalesce(json_extract(record,'$.revision'),0), record->>'$.intent' FROM submissions INDEXED BY submissions_queued WHERE conversation_id=rustx_conversation_row() AND channel='inbound' AND status='queued' AND inbound_sequence<=?1 ORDER BY json_extract(record, '$.kind') IS 'queued_message', coalesce(json_extract(record, '$.promoted_after'), inbound_sequence), json_extract(record, '$.promotion_revision'), inbound_sequence": [
+    "inbox",
+    "submissions",
+    "A queued edit or steering message can be missed before adoption."
+  ],
+  "SELECT message_ordinal, message_id, resolved_message_json FROM canonical_messages WHERE message_ordinal>?1 AND message_ordinal<=?2 ORDER BY message_ordinal": [
+    "projection",
+    "entries",
+    "The model can miss new messages or resolved tool output."
+  ],
+  "UPDATE conversations SET record=json_set(record, '$.event_seq',?1,'$.transcript',?2,'$.trace_total',?3, '$.surface_revision',?4,'$.transcript_count',?5),closed_turn=?8,interrupted_runs=0, task=CASE WHEN ?9 THEN json_set(json_object('phase','after_tools','anchor',?2,'assistant',?7), CASE WHEN task->>'$.post.key' IS NOT NULL THEN '$.post' END,task->>'$.post.key', CASE WHEN ?10 IS NOT NULL THEN '$.script' END,json(?10)) ELSE json_object('phase','complete') END WHERE id=rustx_conversation_row() AND active_attempt=?6 AND task->>'$.phase'='tools' AND task->>'$.assistant'=?7": [
+    "execution",
+    "tasks",
+    "Completed tool results can leave a runnable tool batch or lose the next model step after a restart."
+  ],
+  "UPDATE conversations SET record=json_set(record,CASE WHEN ?10>0 OR record->>'$.malformed'>0 THEN '$.malformed' END,?10, '$.event_seq',?1,'$.transcript',?2,'$.trace_total',?3, '$.surface_revision',?4,'$.transcript_count',?5),task=json_object('phase','tools','assistant',?8,'pre',?9,'post',json(?11)) WHERE id=rustx_conversation_row() AND primary_request=?6 AND task->>'$.phase'='request' AND active_attempt=?7": [
+    "execution",
+    "tasks",
+    "The accepted tool calls can lose their owning assistant message, preconditions or outstanding post-hook."
+  ],
+  "UPDATE conversations SET record=json_set(record,CASE WHEN ?8 THEN '$.step_seq' END,(record->>'$.step_seq')+1, CASE WHEN ?8 THEN '$.tools' END,?9,'$.pending_count',?10,'$.mutation',?11, '$.event_seq',?1,'$.transcript',?2,'$.trace_total',?3, '$.surface_revision',?4,'$.transcript_count',?5),primary_request=?6,interrupted_runs=0, task=CASE WHEN ?8 THEN json_object('phase','request') ELSE json_object('phase','request','correction',task->>'$.correction', 'poll',CASE WHEN task->>'$.phase'='retry' THEN task->'$.poll' END) END WHERE id=rustx_conversation_row() AND active_attempt=?7 AND ((?8 AND task->>'$.phase' IN ('prepare','after_tools')) OR (NOT ?8 AND (task->>'$.phase'='retry' OR (task->>'$.phase'='rebuild' AND task->>'$.stage' IN ('corrective','prepared')))))": [
+    "execution",
+    "tasks",
+    "A restart can lose the active model request, resume the wrong provider poll or repeat an already accepted correction."
+  ],
+  "UPDATE conversations SET record=json_set(record,CASE WHEN record->>'$.malformed' > 0 THEN '$.malformed' END,0, CASE WHEN ?11 IS NOT NULL THEN '$.round_goal' END,json(?11), CASE WHEN ?12>record->>'$.inbound_seq' AND record->>'$.admission_pause' IS NOT NULL THEN '$.admission_pause' END,NULL, '$.inbound_seq',?12,'$.pending_count',?13,'$.mutation',?14, '$.event_seq',?1,'$.transcript',?2,'$.trace_total',?3, '$.surface_revision',?4,'$.transcript_count',?5),active_attempt=?6,active_since=?8,closed_turn=0,interrupted_runs=0, task=json_set(coalesce(task,'{}'),'$.phase',?9, CASE WHEN ?10 IS NOT NULL THEN '$.adoptions' END,json_insert(coalesce(task->'$.adoptions','[]'),'$[#]',?10)), attempt_ordinal=max(coalesce(attempt_ordinal,-1),coalesce(?7,-1)) WHERE id=rustx_conversation_row() AND active_attempt IS NULL AND (?7 IS NULL OR ?7>coalesce(attempt_ordinal,-1))": [
+    "execution",
+    "tasks",
+    "An accepted submission can lose its runnable attempt and adoption references on restart."
+  ],
+  "UPDATE conversations SET record=json_set(record,CASE WHEN record->>'$.malformed'>0 THEN '$.malformed' END,0, CASE WHEN ?9 IS NULL AND record->>'$.round_goal' IS NOT NULL THEN '$.round_goal' END,NULL, '$.event_seq',?1,'$.transcript',?2,'$.trace_total',?3, '$.surface_revision',?4,'$.transcript_count',?5),closed_turn=?8,interrupted_runs=0,task=?9, active_attempt=CASE WHEN ?9 IS NOT NULL THEN active_attempt END, last_closed_start=CASE WHEN ?9 IS NULL THEN active_since ELSE last_closed_start END, active_since=CASE WHEN ?9 IS NOT NULL THEN active_since END WHERE id=rustx_conversation_row() AND primary_request=?6 AND task->>'$.phase'='request' AND active_attempt=?7": [
+    "execution",
+    "tasks",
+    "A completed generation can remain runnable or lose a required follow-up before settlement."
+  ],
+  "WITH active AS ( SELECT record->>'$.tools' AS owner FROM conversations WHERE rowid=rustx_conversation_row() ), current AS MATERIALIZED ( SELECT owner IS NOT NULL AS present, CASE WHEN typeof(owner)='integer' THEN ( SELECT json_extract(content,'$.snapshot.tool_mode','$.snapshot.catalog_digest','$.snapshot.code_mode') FROM request_documents WHERE wire_sequence=active.owner ) ELSE json_extract(owner,'$.tool_mode','$.catalog_digest','$.code_mode') END AS fields FROM active ) SELECT present, fields, CASE WHEN ?1 THEN ( SELECT CASE WHEN octet_length(content)<=?2 THEN content END FROM documents WHERE scope=rustx_conversation_row() AND kind='tool-catalog' AND key=fields->>1 ) END FROM current": [
+    "request",
+    "documents",
+    "A resumed request can use a different set of tools or code mode from the committed catalog."
+  ]
+}

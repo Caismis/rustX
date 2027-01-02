@@ -1,21 +1,22 @@
 use super::*;
-use crate::durable::{AuxiliarySettlementCommit, ConversationStore};
-use crate::durable::{
-    CanonicalStore, JournalStore, ObservationStore, ProjectionStore, RequestStore,
-};
-use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
-use crate::model::auxiliary::{
-    AuxiliaryAttribution, AuxiliaryCallStart, AuxiliaryFingerprint, AuxiliaryRequestStart,
-};
-use crate::model::error::{ModelError, ModelErrorKind, ModelRetryDisposition};
-use crate::model::generation_evidence::GenerationEvidence;
-use crate::model::{ModelFinishReason, ModelRequestOwner, ModelUsage};
+use rustx_session::AuxiliarySettlementCommit;
+
 use crate::runtime::identity::{AuxiliaryCallId, RequestId};
 use crate::session_archive::{SessionArchiveCut, SessionArchiveProducer};
 use crate::tools::artifacts::ArtifactStore;
+use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
+use rustx_model::auxiliary::{
+    AuxiliaryAttribution, AuxiliaryCallStart, AuxiliaryFingerprint, AuxiliaryRequestStart,
+};
+use rustx_model::error::{ModelError, ModelErrorKind, ModelRetryDisposition};
+use rustx_model::generation_evidence::GenerationEvidence;
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use tokio_util::sync::CancellationToken;
+use {
+    rustx_model::snapshot::ModelRequestOwner, rustx_model::types::ModelUsage,
+    rustx_transcript::model::finish::ModelFinishReason,
+};
 
 mod integrity_tests;
 
@@ -54,8 +55,8 @@ fn auxiliary_fingerprint(byte: char) -> AuxiliaryFingerprint {
     AuxiliaryFingerprint::new(byte.to_string().repeat(64)).unwrap()
 }
 
-fn auxiliary_event(store: &SqliteConversationStore, event: RuntimeEvent) -> RuntimeEventEnvelope {
-    crate::durable::auxiliary::auxiliary_settlement_envelope(
+fn auxiliary_event(store: &Session, event: RuntimeEvent) -> RuntimeEventEnvelope {
+    rustx_session::auxiliary::auxiliary_settlement_envelope(
         store.conversation_id().clone(),
         Utc::now(),
         event,
@@ -64,7 +65,7 @@ fn auxiliary_event(store: &SqliteConversationStore, event: RuntimeEvent) -> Runt
 }
 
 pub(super) fn start_auxiliary(
-    store: &SqliteConversationStore,
+    store: &Session,
     purpose: AuxiliaryAttribution,
     trigger: AuxiliaryAttribution,
 ) -> (AuxiliaryCallId, RequestId) {
@@ -77,8 +78,8 @@ pub(super) fn start_auxiliary(
                 call_id: call_id.clone(),
                 purpose,
                 trigger,
-                business_source: crate::model::auxiliary::AuxiliaryBusinessSource::Independent,
-                input: crate::model::auxiliary::AuxiliaryInputEvidence::Historical {
+                business_source: rustx_model::auxiliary::AuxiliaryBusinessSource::Independent,
+                input: rustx_model::auxiliary::AuxiliaryInputEvidence::Historical {
                     cut: store.compaction_resource_cut().unwrap(),
                 },
                 selected_message_ids: store
@@ -97,7 +98,7 @@ pub(super) fn start_auxiliary(
     store
         .commit_auxiliary_request_start(
             &AuxiliaryRequestStart {
-                invocation: crate::model::auxiliary::fixture_invocation_identity(),
+                invocation: rustx_model::auxiliary::fixture_invocation_identity(),
                 call_id: call_id.clone(),
                 ordinal: 0,
                 request_id: request_id.clone(),
@@ -110,7 +111,7 @@ pub(super) fn start_auxiliary(
 }
 
 pub(super) fn settle_auxiliary(
-    store: &SqliteConversationStore,
+    store: &Session,
     call_id: AuxiliaryCallId,
     request_id: RequestId,
     completed: bool,
@@ -170,7 +171,7 @@ pub(super) fn settle_auxiliary(
         } => (
             request_id.clone(),
             usage.clone(),
-            crate::model::auxiliary::AuxiliaryObservedProviderTerminal::Completed {
+            rustx_model::auxiliary::AuxiliaryObservedProviderTerminal::Completed {
                 finish_reason: finish_reason.into(),
             },
         ),
@@ -182,17 +183,17 @@ pub(super) fn settle_auxiliary(
         } => (
             request_id.clone(),
             usage.clone(),
-            crate::model::auxiliary::AuxiliaryObservedProviderTerminal::Failed {
+            rustx_model::auxiliary::AuxiliaryObservedProviderTerminal::Failed {
                 kind: error.kind.clone(),
             },
         ),
         _ => unreachable!(),
     };
-    let request_evidence = crate::model::auxiliary::AuxiliaryRequestEvidence {
+    let request_evidence = rustx_model::auxiliary::AuxiliaryRequestEvidence {
         request_id: evidence_request,
         observed_provider_terminal: Some(observed),
         usage: evidence_usage,
-        usage_completeness: crate::model::auxiliary::AuxiliaryUsageCompleteness::Complete,
+        usage_completeness: rustx_model::auxiliary::AuxiliaryUsageCompleteness::Complete,
         remote_execution_uncertainty: false,
     };
     let settled = auxiliary_event(
@@ -201,9 +202,9 @@ pub(super) fn settle_auxiliary(
             call_id,
             request_evidence: Some(request_evidence),
             outcome: if completed {
-                crate::model::auxiliary::AuxiliaryCallOutcome::Completed
+                rustx_model::auxiliary::AuxiliaryCallOutcome::Completed
             } else {
-                crate::model::auxiliary::AuxiliaryCallOutcome::Failed
+                rustx_model::auxiliary::AuxiliaryCallOutcome::Failed
             },
         },
     );
@@ -227,6 +228,7 @@ async fn archive_v6_contract_preserves_accepted_contributions_and_journal_vocabu
         },
     );
     freeze_session_test_input(&store, &mut snapshot, &[todo_status(status_id.as_str())]);
+    store.open_request_turn(&snapshot).unwrap();
     store
         .commit_model_turn_start(&[todo_status(status_id.as_str())], &snapshot, Utc::now())
         .unwrap();
@@ -246,7 +248,7 @@ async fn archive_v6_contract_preserves_accepted_contributions_and_journal_vocabu
     assert_eq!(requests.len(), 1);
     assert_ne!(
         snapshot.contributions,
-        [] as [crate::context::contribution::ContributionStart; 0]
+        [] as [rustx_model::context::contribution::ContributionStart; 0]
     );
     assert_eq!(
         requests[0]["contributions"],
@@ -278,27 +280,28 @@ async fn archive_cut_excludes_live_writes_and_later_descendants() {
         },
     );
     freeze_session_test_input(&store, &mut snapshot, &[todo_status(status_id.as_str())]);
+    store.open_request_turn(&snapshot).unwrap();
     let receipt = store
         .commit_model_turn_start(&[todo_status(status_id.as_str())], &snapshot, Utc::now())
         .unwrap();
     let mut terminal = receipt.started;
     terminal.event_id = crate::runtime::identity::EventId::new("archive-terminal");
     terminal.sequence = 0;
-    terminal.event = crate::events::types::RuntimeEvent::ModelRequestCompleted {
-        owner: crate::model::ModelRequestOwner::Agent {
+    terminal.event = rustx_events::types::RuntimeEvent::ModelRequestCompleted {
+        owner: rustx_model::snapshot::ModelRequestOwner::Agent {
             identity: snapshot.identity.clone(),
         },
         request_id: snapshot.request_id.clone(),
-        finish_reason: crate::model::ModelFinishReason::Stop,
+        finish_reason: rustx_transcript::model::finish::ModelFinishReason::Stop,
         usage: None,
-        generation: Some(crate::model::generation_evidence::GenerationEvidence {
+        generation: Some(rustx_model::generation_evidence::GenerationEvidence {
             dispatch_after_start_ms: Some(2),
             first_output_ms: Some(3),
             last_output_ms: Some(4),
             terminal_ms: 5,
         }),
     };
-    store.append_event(terminal).unwrap();
+    store.append_fixture_event(terminal).unwrap();
     fs::write(
         directory.path().join("credentials"),
         "INFRASTRUCTURE_SECRET",
@@ -326,40 +329,47 @@ async fn archive_cut_excludes_live_writes_and_later_descendants() {
         .unwrap();
     let later = super::deletion_tests::child(directory.path(), &store, 2, false);
     let child_path = crate::runtime::subagent::session_store_path(directory.path(), &session);
-    let child_store = SqliteConversationStore::open(child.clone(), &child_path).unwrap();
+    let child_store = Session::open(child.clone(), &child_path).unwrap();
     child_store
         .append_canonical(&user("child-later", "CHILD_AFTER_CUT"))
         .unwrap();
     let mut later_request = snapshot.clone();
-    later_request.identity.retry_number = 1;
+    later_request.identity.turn = crate::runtime::identity::TurnId::new("2");
     later_request.request_id = later_request.identity.request_id();
     later_request.provisional_message_id = later_request.identity.provisional_message_id();
     later_request.canonical_frontier =
-        crate::context::resources::LedgerFrontier(store.load_head().unwrap().revision.get());
+        rustx_model::context::resources::LedgerFrontier(store.load_head().unwrap().revision.get());
     later_request.request_context_ids.clear();
     later_request.contributions.clear();
     freeze_session_test_input(&store, &mut later_request, &[]);
+    store
+        .advance_turn(
+            &snapshot.identity.attempt_id,
+            2,
+            rustx_session::TurnStep::Start,
+        )
+        .unwrap();
     let later_receipt = store
         .commit_model_turn_start(&[], &later_request, Utc::now())
         .unwrap();
     let mut later_terminal = later_receipt.started;
     later_terminal.sequence = 0;
     later_terminal.event_id = crate::runtime::identity::EventId::new("later-terminal");
-    later_terminal.event = crate::events::types::RuntimeEvent::ModelRequestCompleted {
-        owner: crate::model::ModelRequestOwner::Agent {
+    later_terminal.event = rustx_events::types::RuntimeEvent::ModelRequestCompleted {
+        owner: rustx_model::snapshot::ModelRequestOwner::Agent {
             identity: later_request.identity.clone(),
         },
         request_id: later_request.request_id,
-        finish_reason: crate::model::ModelFinishReason::Stop,
+        finish_reason: rustx_transcript::model::finish::ModelFinishReason::Stop,
         usage: None,
-        generation: Some(crate::model::generation_evidence::GenerationEvidence {
+        generation: Some(rustx_model::generation_evidence::GenerationEvidence {
             dispatch_after_start_ms: None,
             first_output_ms: None,
             last_output_ms: None,
             terminal_ms: 99,
         }),
     };
-    store.append_event(later_terminal).unwrap();
+    store.append_fixture_event(later_terminal).unwrap();
     for database in [catalog.database_path(&session), child_path] {
         let checkpoint = rusqlite::Connection::open(database).unwrap();
         checkpoint.busy_timeout(std::time::Duration::ZERO).unwrap();
@@ -414,7 +424,7 @@ async fn archive_enumerates_more_than_256_unique_settled_references() {
     if let MessageBlock::User(user) = &mut message {
         for i in 1..=257u16 {
             user.content.push(UserContentBlock::File(
-                crate::message::content::FileReference {
+                rustx_transcript::message::content::FileReference {
                     artifact_id: artifacts.put_bounded(&i.to_le_bytes()).unwrap(),
                     name: None,
                     mime_type: None,
@@ -461,7 +471,7 @@ async fn archive_streams_deduplicated_large_artifact_and_rejects_missing_bytes()
     for _ in 0..64 {
         writer.write_all(&block).unwrap();
     }
-    let reference = UserContentBlock::File(crate::message::content::FileReference {
+    let reference = UserContentBlock::File(rustx_transcript::message::content::FileReference {
         artifact_id: id.clone(),
         name: Some("large.bin".into()),
         mime_type: None,
@@ -571,9 +581,13 @@ impl Write for GatedWriter {
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn archive_request_projection_excludes_infrastructure_and_preserves_authored_history() {
-    use crate::message::types::{AssistantContentBlock, AssistantMessageBlock, ReasoningBlock};
-    use crate::model::error::{ModelError, ModelErrorKind, ModelRetryDisposition};
-    use crate::runtime::continuation::{AnthropicContinuation, ProviderContinuationState};
+    use rustx_model::error::{ModelError, ModelErrorKind, ModelRetryDisposition};
+    use rustx_transcript::message::types::{
+        AssistantContentBlock, AssistantMessageBlock, ReasoningBlock,
+    };
+    use rustx_transcript::runtime::continuation::{
+        AnthropicContinuation, ProviderContinuationState,
+    };
     let (directory, catalog, _) = open_catalog();
     let (conversation, session, _) = append_history(
         &catalog,
@@ -619,7 +633,7 @@ async fn archive_request_projection_excludes_infrastructure_and_preserves_author
     let history = store.load_canonical().unwrap();
     let mut prior = snapshot.clone();
     prior.canonical_frontier =
-        crate::context::resources::LedgerFrontier(store.load_head().unwrap().revision.get());
+        rustx_model::context::resources::LedgerFrontier(store.load_head().unwrap().revision.get());
     prior.identity.turn = crate::runtime::identity::TurnId::new("archive-source");
     prior.request_id = prior.identity.request_id();
     prior.provisional_message_id = prior.identity.provisional_message_id();
@@ -629,14 +643,14 @@ async fn archive_request_projection_excludes_infrastructure_and_preserves_author
     prior
         .freeze_input(
             &conversation,
-            &crate::model::ModelRequest {
+            &rustx_model::types::ModelRequest {
                 prompt_fallback_authorization:
-                    crate::model::types::PromptFallbackAuthorization::default(),
+                    rustx_model::types::PromptFallbackAuthorization::default(),
                 response_schema: None,
                 response_byte_limit: None,
-                images: crate::model::images::ResolvedImages::new(),
+                images: rustx_model::images::ResolvedImages::new(),
                 invocation: prior.invocation.clone(),
-                messages: crate::model::input::canonical_input(&history).into(),
+                messages: rustx_model::input::canonical_input(&history).into(),
                 tools: prior.tool_definitions.clone(),
                 effective_system_prompt: prior.effective_system_prompt.clone(),
                 continuation: None,
@@ -644,6 +658,7 @@ async fn archive_request_projection_excludes_infrastructure_and_preserves_author
             },
         )
         .unwrap();
+    store.open_request_turn(&prior).unwrap();
     store
         .commit_model_turn_start(&[], &prior, Utc::now())
         .unwrap();
@@ -657,34 +672,36 @@ async fn archive_request_projection_excludes_infrastructure_and_preserves_author
         })],
     });
     store.append_canonical(&output).unwrap();
-    snapshot.canonical_frontier =
-        crate::context::resources::LedgerFrontier(store.load_head().unwrap().revision.next().get());
+    snapshot.canonical_frontier = rustx_model::context::resources::LedgerFrontier(
+        store.load_head().unwrap().revision.next().get(),
+    );
     snapshot.continuation = private("ARCHIVE_CONTINUATION_SECRET");
-    let source =
-        crate::runtime::continuation::AcceptedOutputContinuationSource::from_accepted_output(
-            prior.request_id,
-            &conversation,
-            crate::model::SelectedModelInput::from(crate::model::input::canonical_input(&history))
-                .semantic_fingerprint(),
-            &output,
-        )
-        .unwrap();
-    let mut input = crate::model::input::canonical_input(&history);
-    input.push(crate::model::ModelInputMessage::Canonical(output));
-    input.push(crate::model::ModelInputMessage::Canonical(todo_status(
-        status_id.as_str(),
-    )));
+    let source = rustx_model::accepted::AcceptedOutputContinuationSource::from_accepted_output(
+        prior.request_id,
+        &conversation,
+        rustx_model::selected_input::SelectedModelInput::from(rustx_model::input::canonical_input(
+            &history,
+        ))
+        .semantic_fingerprint(),
+        &output,
+    )
+    .unwrap();
+    let mut input = rustx_model::input::canonical_input(&history);
+    input.push(rustx_model::input::ModelInputMessage::Canonical(output));
+    input.push(rustx_model::input::ModelInputMessage::Canonical(
+        todo_status(status_id.as_str()),
+    ));
     snapshot.history_cut = store.projected_history().unwrap().cut;
     snapshot
         .freeze_input(
             &conversation,
-            &crate::model::ModelRequest {
+            &rustx_model::types::ModelRequest {
                 prompt_fallback_authorization:
-                    crate::model::types::PromptFallbackAuthorization::default(),
+                    rustx_model::types::PromptFallbackAuthorization::default(),
                 response_schema: None,
                 response_byte_limit: None,
                 continuation_source: Some(source),
-                images: crate::model::images::ResolvedImages::new(),
+                images: rustx_model::images::ResolvedImages::new(),
                 invocation: snapshot.invocation.clone(),
                 messages: input.into(),
                 tools: snapshot.tool_definitions.clone(),
@@ -693,14 +710,21 @@ async fn archive_request_projection_excludes_infrastructure_and_preserves_author
             },
         )
         .unwrap();
+    store
+        .advance_turn(
+            &snapshot.identity.attempt_id,
+            1,
+            rustx_session::TurnStep::Start,
+        )
+        .unwrap();
     let receipt = store
         .commit_model_turn_start(&[todo_status(status_id.as_str())], &snapshot, Utc::now())
         .unwrap();
     let mut event = receipt.started;
     event.sequence = 0;
     event.event_id = crate::runtime::identity::EventId::new("safe-model-failed");
-    event.event = crate::events::types::RuntimeEvent::ModelRequestFailed {
-        owner: crate::model::ModelRequestOwner::Agent {
+    event.event = rustx_events::types::RuntimeEvent::ModelRequestFailed {
+        owner: rustx_model::snapshot::ModelRequestOwner::Agent {
             identity: snapshot.identity.clone(),
         },
         request_id: snapshot.request_id.clone(),
@@ -718,7 +742,7 @@ async fn archive_request_projection_excludes_infrastructure_and_preserves_author
         usage: None,
         generation: None,
     };
-    store.append_event(event).unwrap();
+    store.append_fixture_event(event).unwrap();
     let files = decode(
         SessionArchiveProducer::prepare(directory.path(), &session, &CancellationToken::new())
             .unwrap(),
@@ -776,10 +800,7 @@ async fn archive_request_projection_excludes_infrastructure_and_preserves_author
     }
 }
 
-fn claim_child(
-    parent: &SqliteConversationStore,
-    child: &ConversationId,
-) -> Result<(), crate::durable::ConversationStoreError> {
+fn claim_child(parent: &Session, child: &ConversationId) -> Result<(), rustx_session::StoreError> {
     use crate::runtime::identity::{AgentId, SubagentId};
     let subagent = SubagentId::for_conversation(parent.conversation_id(), 1);
     let (event, authority) = crate::local_runtime::session::tests::deletion_tests::admit_agent(
@@ -789,26 +810,26 @@ fn claim_child(
             &subagent,
             &AgentId::new("duplicate-owner"),
             child,
-            Some(&rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap()),
-            &crate::runtime::subagent::AgentActivationOrigin::CreationTool {
+            Some(&rustx_events::runtime::subagent::AgentTaskName::parse("explore_1").unwrap()),
+            &rustx_events::runtime::subagent::AgentActivationOrigin::CreationTool {
                 delivery: None,
-                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new("duplicate-call"),
                 },
             },
-            &crate::runtime::subagent::SubagentName::parse("explore").unwrap(),
+            &rustx_events::runtime::subagent::SubagentName::parse("explore").unwrap(),
             serde_json::from_value::<String>(serde_json::json!("sha256:definition")).unwrap(),
             serde_json::from_value::<String>(serde_json::json!(format!(
                 "sha256:{}",
                 "a".repeat(64)
             )))
             .unwrap(),
-            crate::events::types::SubagentOwnershipKind::Normal,
+            rustx_events::types::SubagentOwnershipKind::Normal,
             &std::path::PathBuf::from("/authored/workspace"),
             Utc::now(),
         ),
     );
-    parent.append_agent_admission(event, &authority).map(|_| ())
+    parent.admit_agent_fixture(event, &authority).map(|_| ())
 }
 
 fn assert_ownership_rejected_before_archive_capture(root: &std::path::Path, session: &SessionId) {
@@ -840,7 +861,7 @@ fn archive_global_ownership_rejects_same_child_across_sessions_before_cut() {
     claim_child(&other_store, &child).unwrap();
     let foreign_path = catalog.allocation_path(&other.session_id, &child);
     fs::create_dir_all(&foreign_path).unwrap();
-    SqliteConversationStore::open(child.clone(), &catalog.database_path(&other.session_id))
+    Session::open(child.clone(), &catalog.database_path(&other.session_id))
         .unwrap()
         .initialize(&[])
         .unwrap();
@@ -879,10 +900,10 @@ fn archive_global_ownership_rejects_two_parents_and_cycles_before_cut() {
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn archive_tool_status_diagnostics_are_excluded_but_canonical_tool_history_is_exact() {
-    use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
     use crate::runtime::identity::EventId;
-    use crate::tools::invocation::NativeInvocationFact;
-    use crate::tools::types::{ToolInvocationId, ToolResultContent};
+    use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
+    use rustx_transcript::tools::invocation::NativeInvocationFact;
+    use rustx_transcript::tools::types::{ToolInvocationId, ToolResultContent};
     let authored = "AUTHORED_TOOL_TEXT_SECRET /tmp/user-visible/example /home/user/project Authorization: Bearer AUTHORED_VALUE";
     let mut history = source_history();
     let MessageBlock::Tool(tool) = &mut history[2] else {
@@ -898,7 +919,7 @@ async fn archive_tool_status_diagnostics_are_excluded_but_canonical_tool_history
     let (directory, catalog, _) = open_catalog();
     let (conversation, session, _) = append_history(&catalog, &history);
     let store = store_for(&catalog, &session, &conversation);
-    let mut node = crate::runtime::workflow::test_instance("archive-test", "implement");
+    let mut node = rustx_transcript::runtime::workflow::test_instance("archive-test", "implement");
     node.block.run.conversation_id = conversation.clone();
     let mut markers = vec!["ARCHIVE_WORKFLOW_OUTER_DIAGNOSTIC".to_owned()];
     for family in ["NATIVE", "WORKFLOW_FAILED", "TOOL_COMPLETED"] {
@@ -957,7 +978,7 @@ async fn archive_tool_status_diagnostics_are_excluded_but_canonical_tool_history
                 _ => unreachable!(),
             };
             store
-                .append_event(RuntimeEventEnvelope {
+                .append_fixture_event(RuntimeEventEnvelope {
                     tool_occurrence: None,
                     observation: None,
                     event_id: EventId::new(format!("{family}-{kind}")),
@@ -993,9 +1014,9 @@ async fn archive_tool_status_diagnostics_are_excluded_but_canonical_tool_history
 
 #[tokio::test]
 async fn archive_managed_output_projects_journal_but_preserves_canonical_tool() {
-    use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
     use crate::runtime::identity::EventId;
-    use crate::tools::types::ManagedOutputContinuation as Continuation;
+    use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
+    use rustx_transcript::tools::types::ManagedOutputContinuation as Continuation;
 
     let locator = std::path::PathBuf::from("/home/user/project/tool-output/result.txt");
     let partial_diagnostic = "AUTHORED_OR_CANONICAL_MANAGED_OUTPUT_DETAIL";
@@ -1027,7 +1048,7 @@ async fn archive_managed_output_projects_journal_but_preserves_canonical_tool() 
         let mut result = original_result.clone();
         std::sync::Arc::make_mut(&mut result).managed_output = Some(Box::new(continuation));
         store
-            .append_event(RuntimeEventEnvelope {
+            .append_fixture_event(RuntimeEventEnvelope {
                 tool_occurrence: None,
                 observation: None,
                 event_id: EventId::new(format!("managed-output-{index}")),
@@ -1071,7 +1092,7 @@ async fn private_agent_authority_never_enters_archive_or_lineage_copy() {
     let database = catalog.database_path(&session);
     let private = rusqlite::Connection::open(database).unwrap();
     private.execute(
-        "UPDATE document_revisions SET content=replace(content, 'fixture', 'ARCHIVE_PRIVATE_AUTHORITY_CANARY') WHERE kind='authority'",
+        "UPDATE documents SET content=replace(content, 'fixture', 'ARCHIVE_PRIVATE_AUTHORITY_CANARY') WHERE kind='authority'",
         [],
     ).unwrap();
     assert_eq!(
@@ -1104,14 +1125,11 @@ async fn private_agent_authority_never_enters_archive_or_lineage_copy() {
     );
     assert_eq!(
         copied.read_events(None, 256).unwrap().events,
-        [] as [crate::events::types::RuntimeEventEnvelope; 0]
+        [] as [rustx_events::types::RuntimeEventEnvelope; 0]
     );
 }
 
-fn prepare_archive_fixture_fork(
-    catalog: &SessionCatalog,
-    store: &SqliteConversationStore,
-) -> PreparedLineage {
+fn prepare_archive_fixture_fork(catalog: &SessionCatalog, store: &Session) -> PreparedLineage {
     let boundary = MessageId::new("archive-fork-boundary");
     store
         .append_canonical(&user(boundary.as_str(), "fork boundary"))
@@ -1137,9 +1155,9 @@ async fn archive_message_backed_incomplete_at_cut_stays_frozen_after_source_term
 
 #[allow(clippy::too_many_lines)]
 async fn inherited_turn_archive(member: bool) {
-    use crate::durable::reading::{ConversationTurnId, InheritedTurnOutcome};
-    use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
     use crate::runtime::identity::{AttemptId, EventId};
+    use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
+    use rustx_session::reading::{ConversationTurnId, InheritedTurnOutcome};
     let (directory, mut catalog, _) = open_catalog();
     let (conversation, session, _) = append_history(&catalog, &[user("input", "input")]);
     let store = store_for(&catalog, &session, &conversation);
@@ -1166,7 +1184,7 @@ async fn inherited_turn_archive(member: bool) {
         event: kind,
     };
     store
-        .append_event(event(
+        .append_fixture_event(event(
             RuntimeEvent::AttemptStarted {
                 attempt_id: origin.attempt_id.clone(),
             },
@@ -1194,7 +1212,7 @@ async fn inherited_turn_archive(member: bool) {
             .unwrap();
     } else {
         store
-            .append_event(event(
+            .append_fixture_event(event(
                 RuntimeEvent::AttemptTimedOut {
                     attempt_id: origin.attempt_id.clone(),
                 },
@@ -1213,7 +1231,7 @@ async fn inherited_turn_archive(member: bool) {
         .unwrap();
     if member {
         store
-            .append_event(event(
+            .append_fixture_event(event(
                 RuntimeEvent::AttemptTimedOut {
                     attempt_id: origin.attempt_id.clone(),
                 },
@@ -1232,11 +1250,8 @@ async fn inherited_turn_archive(member: bool) {
     let source_before = store.conversation_read_cut().unwrap();
     let source_events = store.read_events(None, 64).unwrap().events;
     for copy in 0..2 {
-        let destination = SqliteConversationStore::open(
-            prepared.conversation_id.clone(),
-            &prepared.database_path,
-        )
-        .unwrap();
+        let destination =
+            Session::open(prepared.conversation_id.clone(), &prepared.database_path).unwrap();
         let frozen = destination
             .read_lineage_cut(destination.load_head().unwrap().revision)
             .unwrap();
@@ -1250,13 +1265,15 @@ async fn inherited_turn_archive(member: bool) {
         if member {
             assert_eq!(
                 turn.process_message_ids[0],
-                crate::conversation::message_id_of(&frozen.canonical[1])
+                rustx_session::working_set::message_id_of(&frozen.canonical[1])
             );
             assert!(turn.preceding_message_id.is_none());
         } else {
             assert_eq!(
                 turn.preceding_message_id,
-                Some(crate::conversation::message_id_of(&frozen.canonical[0]))
+                Some(rustx_session::working_set::message_id_of(
+                    &frozen.canonical[0]
+                ))
             );
         }
         let before = destination.conversation_read_cut().unwrap();
@@ -1299,7 +1316,7 @@ async fn inherited_turn_archive(member: bool) {
         assert_eq!(destination.conversation_read_cut().unwrap(), before);
         assert_eq!(
             destination.read_events(None, 64).unwrap().events,
-            [] as [crate::events::types::RuntimeEventEnvelope; 0]
+            [] as [rustx_events::types::RuntimeEventEnvelope; 0]
         );
         assert_eq!(
             destination
@@ -1330,11 +1347,11 @@ async fn lossy_archive_reports_missing_old_encrypted_input_without_invalidating_
     store.append_canonical(&MessageBlock::Assistant(AssistantMessageBlock {
         aborted: false,
         id: MessageId::new("old-native"),
-        content: vec![AssistantContentBlock::Reasoning(crate::message::types::ReasoningBlock {
+        content: vec![AssistantContentBlock::Reasoning(rustx_transcript::message::types::ReasoningBlock {
             origin: None,
             text: None,
-            provider_state: Some(crate::runtime::continuation::ProviderContinuationState::OpenAiResponses(
-                crate::runtime::continuation::OpenAiResponsesContinuation::Stateless {
+            provider_state: Some(rustx_transcript::runtime::continuation::ProviderContinuationState::OpenAiResponses(
+                rustx_transcript::runtime::continuation::OpenAiResponsesContinuation::Stateless {
                     items: vec![serde_json::json!({"type":"reasoning", "id":"rs-old", "encrypted_content":"OLD_ENCRYPTED_INPUT_BYTES"})].into(),
                 },
             )),
@@ -1352,24 +1369,25 @@ async fn lossy_archive_reports_missing_old_encrypted_input_without_invalidating_
     old.contributions.clear();
     old.invocation.protocol = ModelProtocol::OpenAiResponses;
     old.invocation.compat.responses_storage =
-        crate::model::catalog::ResponsesStorageMode::Stateless;
+        rustx_model::capabilities::ResponsesStorageMode::Stateless;
     freeze_session_test_input(&store, &mut old, &[]);
+    store.open_request_turn(&old).unwrap();
     let receipt = store
         .commit_model_turn_start(&[], &old, Utc::now())
         .unwrap();
     let mut terminal = receipt.started;
     terminal.event_id = crate::runtime::identity::EventId::new("old-terminal");
     terminal.sequence = 0;
-    terminal.event = crate::events::RuntimeEvent::ModelRequestCompleted {
-        owner: crate::model::ModelRequestOwner::Agent {
+    terminal.event = rustx_events::types::RuntimeEvent::ModelRequestCompleted {
+        owner: rustx_model::snapshot::ModelRequestOwner::Agent {
             identity: old.identity.clone(),
         },
         request_id: old.request_id.clone(),
-        finish_reason: crate::model::ModelFinishReason::Stop,
+        finish_reason: rustx_transcript::model::finish::ModelFinishReason::Stop,
         usage: None,
         generation: None,
     };
-    store.append_event(terminal).unwrap();
+    store.append_fixture_event(terminal).unwrap();
     store
         .commit_projection(
             crate::scripted_suites::support::context::checkpoint_commit_fixture(
@@ -1380,7 +1398,7 @@ async fn lossy_archive_reports_missing_old_encrypted_input_without_invalidating_
                     2,
                     "complete current summary",
                 ),
-                None,
+                Some(old.identity.attempt_id.clone()),
             ),
         )
         .unwrap();

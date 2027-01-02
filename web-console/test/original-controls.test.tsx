@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { ForegroundToolExecution } from '../../protocol/app-server/v108';
+import type { ForegroundToolExecution } from '../../protocol/app-server/v109';
 import { JournalSourceProvider } from '../src/app/agent/ObservationSource';
 import { Tool } from '../src/app/agent/Tool';
 import { CopyMessage } from '../src/app/agent/TurnTail';
@@ -12,11 +12,11 @@ afterEach(cleanup);
 function fixture(code: boolean) {
   const cut = checkpoint(snapshot()).read_cut;
   const delta = 'x'.repeat(131072) + 'final bytes';
-  const content_ref: import('../../protocol/app-server/v108').ContentRef = {
+  const content_ref: import('../../protocol/app-server/v109').ContentRef = {
     conversation_id: cut.conversation_id, representation: 'utf8_text' as const, content_revision: 1, readable_end: delta.length,
     source: {type:'canonical_message_block' as const, component:'payload' as const, locator:{type:'by_message_id' as const,message_id:'msg'}, block_index:0},
   };
-  const binding: import('../../protocol/app-server/v108').ContentBinding = {path:['state','arguments'],content_ref,deferred:true};
+  const binding: import('../../protocol/app-server/v109').ContentBinding = {path:['state','arguments'],content_ref,deferred:true};
   const readContent = vi.fn(async (_target, _agent, _ref, offset: number) => {
     const end = Math.min(offset + 65536, delta.length);
     return { content_ref, offset, end_offset:end, readable_end:delta.length, complete:end === delta.length,
@@ -41,7 +41,7 @@ function fixture(code: boolean) {
     }))}};
   });
   const source = {client:{request,reads:{readContent}} as unknown as AppServerClient,
-    target:{runtime_incarnation:'r',attachment_id:'one',session_id:'A',conversation_id:cut.conversation_id},cut:()=>cut,owned:()=>true,
+    target:{runtime_incarnation:'r',attachment_id:'one',node_id: 'node_00000000-0000-7000-8000-000000000001', session_id:'A',conversation_id:cut.conversation_id},cut:()=>cut,owned:()=>true,
     content:[binding],messages:[{role:'assistant' as const,id:'msg',content:[{type:'text' as const,text:''}]}]};
   return { source, tool, readContent };
 }

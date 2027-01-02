@@ -2,29 +2,29 @@ use super::super::config::CurrentRuntimeConfigError;
 use super::LocalConversationCore;
 use super::LocalRuntimeDependencies;
 use super::LocalRuntimeError;
-use super::runtimes::LocalConversationRuntime;
+use super::runtimes::LocalSessionDriver;
 use crate::capabilities::AgentActivation;
 use crate::capabilities::CapabilityCoordinator;
 use crate::capabilities::CapabilityCoordinatorConfig;
-use crate::durable::ConversationStoreBinding;
-use crate::durable::SqliteConversationStore;
+
 use crate::model::session::SessionModelState;
-use crate::runtime::conversation_runtime::ConversationContextConfig;
-use crate::runtime::conversation_runtime::ConversationRuntime;
-use crate::runtime::conversation_runtime::RuntimeConversationConfig;
+use crate::runtime::driver::ConversationContextConfig;
+use crate::runtime::driver::SessionConfig;
+use crate::runtime::driver::SessionDriver;
 use crate::runtime::interaction::InteractionRoute;
 use crate::runtime::resources::RuntimeResourceSnapshot;
 use crate::runtime::subagent::{
     ResolvedSubagentTool, child_conversation_allocation_path, session_store_path,
 };
 use crate::runtime::workflow::{WorkflowChildTerminal, WorkflowOutputLatch};
-use crate::runtime_client::host::RuntimeClientHost;
-use crate::runtime_client::host::RuntimeClientHostConfig;
+use crate::session_view::host::ViewHost;
+use crate::session_view::host::ViewHostConfig;
 use crate::skills::SkillDiscoveryConfig;
 use crate::tools::environment::ToolEnvironment;
 use crate::tools::executor::ToolRegistry;
 use crate::tools::runtime::ConversationToolRuntime;
-use crate::tools::types::ToolDefinition;
+use rustx_session::Session;
+use rustx_transcript::tools::types::ToolDefinition;
 use std::sync::Arc;
 
 pub(crate) fn configured_child_environment(
@@ -52,7 +52,7 @@ pub(crate) fn configured_child_environment(
 /// of the child observes that signal, so either authority physically
 /// cancels the in-flight preparation work.
 pub(crate) struct ChildPreparation {
-    cancellation: crate::runtime::cancellation::CancellationSignal,
+    cancellation: rustx_transcript::runtime::cancellation::CancellationSignal,
     parent_lost: Option<crate::local_runtime::dispatcher::ChildControlHandle>,
     pub(crate) execution_scope:
         Option<crate::local_runtime::session_runtime_manager::SessionExecutionScope>,
@@ -62,7 +62,7 @@ pub(crate) struct ChildPreparation {
 
 impl ChildPreparation {
     pub(crate) fn new(
-        cancellation: crate::runtime::cancellation::CancellationSignal,
+        cancellation: rustx_transcript::runtime::cancellation::CancellationSignal,
         parent_lost: crate::local_runtime::dispatcher::ChildControlHandle,
     ) -> Self {
         Self {
@@ -77,7 +77,7 @@ impl ChildPreparation {
     #[cfg(test)]
     pub(crate) fn detached() -> Self {
         Self {
-            cancellation: crate::runtime::cancellation::CancellationSignal::new(),
+            cancellation: rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             parent_lost: None,
             capability: std::sync::Mutex::new(None),
             execution_scope: None,
@@ -113,7 +113,9 @@ impl ChildPreparation {
         }
     }
 
-    pub(crate) fn cancellation(&self) -> crate::runtime::cancellation::CancellationSignal {
+    pub(crate) fn cancellation(
+        &self,
+    ) -> rustx_transcript::runtime::cancellation::CancellationSignal {
         self.cancellation.clone()
     }
 
@@ -141,9 +143,14 @@ impl ChildPreparation {
     pub(crate) async fn guard<T, F>(
         &self,
         step: F,
-    ) -> Result<T, crate::capabilities::CapabilityPreparationError>
+    ) -> Result<T, rustx_transcript::capabilities::error::CapabilityPreparationError>
     where
-        F: std::future::Future<Output = Result<T, crate::capabilities::CapabilityPreparationError>>,
+        F: std::future::Future<
+                Output = Result<
+                    T,
+                    rustx_transcript::capabilities::error::CapabilityPreparationError,
+                >,
+            >,
     {
         let parent_lost = async {
             match &self.parent_lost {
@@ -160,7 +167,7 @@ impl ChildPreparation {
                 // before returning.
                 let _ = step.await;
                 Err(
-                    crate::capabilities::CapabilityPreparationError::PreparationSettled(
+                    rustx_transcript::capabilities::error::CapabilityPreparationError::PreparationSettled(
                         "the spawn attempt cancelled this child before it was owned".to_owned(),
                     ),
                 )
@@ -173,7 +180,7 @@ impl ChildPreparation {
                 self.cancellation.cancel();
                 let _ = step.await;
                 Err(
-                    crate::capabilities::CapabilityPreparationError::PreparationSettled(
+                    rustx_transcript::capabilities::error::CapabilityPreparationError::PreparationSettled(
                         "the parent runtime disappeared while this child was still composing"
                             .to_owned(),
                     ),
@@ -213,7 +220,8 @@ pub(crate) struct TestPreparationGate {
     hold_cancelled: bool,
     entered: tokio::sync::watch::Sender<bool>,
     release: tokio::sync::watch::Sender<bool>,
-    cancellation: std::sync::Mutex<Option<crate::runtime::cancellation::CancellationSignal>>,
+    cancellation:
+        std::sync::Mutex<Option<rustx_transcript::runtime::cancellation::CancellationSignal>>,
 }
 
 #[cfg(test)]
@@ -277,7 +285,9 @@ impl TestPreparationGate {
     /// The exact preparation cancellation signal the gated step runs
     /// under; valid once [`Self::entered`] resolved (the step captures its
     /// authority before announcing its entry).
-    pub(crate) fn cancellation(&self) -> crate::runtime::cancellation::CancellationSignal {
+    pub(crate) fn cancellation(
+        &self,
+    ) -> rustx_transcript::runtime::cancellation::CancellationSignal {
         self.cancellation
             .lock()
             .expect("gate cancellation")
@@ -300,8 +310,8 @@ impl TestPreparationGate {
     /// step and the surrounding settlement checks are what must hold.
     async fn run(
         &self,
-        cancellation: &crate::runtime::cancellation::CancellationSignal,
-    ) -> Result<(), crate::capabilities::CapabilityPreparationError> {
+        cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
+    ) -> Result<(), rustx_transcript::capabilities::error::CapabilityPreparationError> {
         *self.cancellation.lock().expect("gate cancellation") = Some(cancellation.clone());
         // Subscribe BEFORE announcing the entry so a release can never be
         // missed once `entered` resolved, and `send_replace` the entry
@@ -314,13 +324,13 @@ impl TestPreparationGate {
             released = release.changed() => match released {
                 Ok(()) => Ok(()),
                 Err(error) => Err(
-                    crate::capabilities::CapabilityPreparationError::PreparationSettled(format!(
+                    rustx_transcript::capabilities::error::CapabilityPreparationError::PreparationSettled(format!(
                         "the test preparation gate closed without a release: {error}"
                     )),
                 ),
             },
             () = cancellation.cancelled(), if !self.hold_cancelled => Err(
-                crate::capabilities::CapabilityPreparationError::PreparationSettled(
+                rustx_transcript::capabilities::error::CapabilityPreparationError::PreparationSettled(
                     "the preparation cancellation settled the gated external step".to_owned(),
                 ),
             ),
@@ -342,8 +352,8 @@ const fn preparation_gate_armed(_runtime_root: &std::path::Path) -> bool {
 #[cfg(test)]
 async fn run_preparation_gate_if_armed(
     runtime_root: &std::path::Path,
-    cancellation: &crate::runtime::cancellation::CancellationSignal,
-) -> Result<(), crate::capabilities::CapabilityPreparationError> {
+    cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
+) -> Result<(), rustx_transcript::capabilities::error::CapabilityPreparationError> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
     if let Some(gate) = registered_preparation_gate(runtime_root) {
@@ -355,18 +365,18 @@ async fn run_preparation_gate_if_armed(
     let stream = tokio::net::UnixStream::connect(path)
         .await
         .map_err(|error| {
-            crate::capabilities::CapabilityPreparationError::PreparationSettled(format!(
-                "the test preparation gate is unreachable: {error}"
-            ))
+            rustx_transcript::capabilities::error::CapabilityPreparationError::PreparationSettled(
+                format!("the test preparation gate is unreachable: {error}"),
+            )
         })?;
     let (read, mut write) = stream.into_split();
     write
         .write_all(b"entered-external-preparation\n")
         .await
         .map_err(|error| {
-            crate::capabilities::CapabilityPreparationError::PreparationSettled(format!(
-                "the test preparation gate announcement failed: {error}"
-            ))
+            rustx_transcript::capabilities::error::CapabilityPreparationError::PreparationSettled(
+                format!("the test preparation gate announcement failed: {error}"),
+            )
         })?;
     let mut lines = tokio::io::BufReader::new(read).lines();
     tokio::select! {
@@ -374,13 +384,13 @@ async fn run_preparation_gate_if_armed(
         line = lines.next_line() => match line {
             Ok(Some(line)) if line == "release" => Ok(()),
             other => Err(
-                crate::capabilities::CapabilityPreparationError::PreparationSettled(format!(
+                rustx_transcript::capabilities::error::CapabilityPreparationError::PreparationSettled(format!(
                     "the test preparation gate closed without a release: {other:?}"
                 )),
             ),
         },
         () = cancellation.cancelled() => Err(
-            crate::capabilities::CapabilityPreparationError::PreparationSettled(
+            rustx_transcript::capabilities::error::CapabilityPreparationError::PreparationSettled(
                 "the preparation cancellation settled the gated external step".to_owned(),
             ),
         ),
@@ -391,8 +401,8 @@ async fn run_preparation_gate_if_armed(
 #[allow(clippy::unused_async)]
 async fn run_preparation_gate_if_armed(
     _runtime_root: &std::path::Path,
-    _cancellation: &crate::runtime::cancellation::CancellationSignal,
-) -> Result<(), crate::capabilities::CapabilityPreparationError> {
+    _cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
+) -> Result<(), rustx_transcript::capabilities::error::CapabilityPreparationError> {
     Ok(())
 }
 
@@ -417,9 +427,9 @@ fn frozen_skills(
 
 fn selected_capability_plan(
     spec: &crate::runtime::subagent::ipc::SubagentChildSpec,
-) -> crate::capabilities::SelectedCapabilityPlan {
+) -> rustx_transcript::capabilities::selected::SelectedCapabilityPlan {
     use crate::runtime::subagent::ResolvedSubagentTool;
-    let mut plan = crate::capabilities::SelectedCapabilityPlan {
+    let mut plan = rustx_transcript::capabilities::selected::SelectedCapabilityPlan {
         terminal: spec.resolved.selection.terminal,
         resource_sources: spec.resolved.resource_sources.clone(),
         routes: spec.resolved.selection.routes.clone(),
@@ -433,14 +443,14 @@ fn selected_capability_plan(
                 definition,
                 identity,
                 ..
-            } => plan
-                .source_tools
-                .push(crate::capabilities::SelectedSourceTool {
+            } => plan.source_tools.push(
+                rustx_transcript::capabilities::selected::SelectedSourceTool {
                     source_id: source_id.clone(),
                     raw_name: definition.source_local_name().to_owned(),
                     exposed_name: definition.name.clone(),
                     identity: identity.clone(),
-                }),
+                },
+            ),
         }
     }
     plan
@@ -466,7 +476,7 @@ fn subagent_child_registry(
         resolved.selection.terminal,
     )
     .map_err(native_error)?;
-    if resolved.selection.terminal == crate::tools::types::TerminalPolicy::Background {
+    if resolved.selection.terminal == rustx_transcript::tools::types::TerminalPolicy::Background {
         for job in crate::tools::native::jobs::registrations(runtime.background()) {
             registry
                 .register_registration(job.into_tool_registration())
@@ -481,7 +491,7 @@ impl LocalConversationCore {
     /// specification (Issue #60).
     ///
     /// This is the same semantic stack as [`LocalConversationCore::compose`]
-    /// — the real `ConversationRuntime`, Agent Loop, Context Assembly, Tool
+    /// — the real `SessionDriver`, Agent Loop, Context Assembly, Tool
     /// Plane, and `ModelAdapter` — with the child-specific composition
     /// differences made explicit and deny-by-construction:
     ///
@@ -547,12 +557,6 @@ impl LocalConversationCore {
                         detail: e.to_string(),
                     })?,
             );
-            let execution_lease =
-                lifecycle
-                    .execution_lease()
-                    .map_err(|error| LocalRuntimeError::ToolRuntime {
-                        detail: error.to_string(),
-                    })?;
             lifecycle
                 .confined(&runtime_root)
                 .map_err(|e| LocalRuntimeError::ToolRuntime {
@@ -567,7 +571,7 @@ impl LocalConversationCore {
 
             let base_environment = configured_child_environment(spec.resolved.environment.clone())
                 .map_err(LocalRuntimeError::RuntimeConfig)?;
-            let mut runtime_config = crate::tools::runtime::ConversationRuntimeConfig::new(
+            let mut runtime_config = crate::tools::runtime::ToolRuntimeConfig::new(
                 &spec.workspace,
                 child_conversation_allocation_path(
                     lifecycle.root(),
@@ -584,23 +588,21 @@ impl LocalConversationCore {
             runtime_config.session_artifacts_dir = Some(
                 crate::tools::artifacts::ArtifactStore::session_root(&durable_store_path),
             );
-            runtime_config.lifecycle = Some(lifecycle);
+            let (store, execution_lease) = Session::open_with_lease(
+                spec.child_conversation_id.clone(),
+                &durable_store_path,
+                || lifecycle.execution_lease(),
+            )
+            .map_err(|error| LocalRuntimeError::ToolRuntime {
+                detail: format!(
+                    "open child durable conversation store {}: {error}",
+                    durable_store_path.display()
+                ),
+            })?;
+            runtime_config.lifecycle = Some(lifecycle.clone());
             runtime_config.environment = Some(base_environment.clone());
             runtime_config.execution_scope = preparation.execution_scope.clone();
-            let durable_store = Arc::new(
-                SqliteConversationStore::open(
-                    spec.child_conversation_id.clone(),
-                    &durable_store_path,
-                )
-                .map_err(|error| LocalRuntimeError::ToolRuntime {
-                    detail: format!(
-                        "open child durable conversation store {}: {error}",
-                        durable_store_path.display()
-                    ),
-                })?
-                .with_lifecycle(runtime_config.lifecycle.as_ref().unwrap().clone()),
-            );
-            runtime_config.durable_binding = Some(ConversationStoreBinding::new(durable_store));
+            runtime_config.durable_binding = Some(Arc::new(store.with_lifecycle(lifecycle)));
             let mut tool_runtime = ConversationToolRuntime::from_config(
                 spec.child_conversation_id.clone(),
                 runtime_config,
@@ -724,7 +726,7 @@ impl LocalConversationCore {
                             return Err(LocalRuntimeError::Capability {
                                 detail: format!(
                                 "{:?}",
-                                crate::capabilities::CapabilityPreparationError::PreparationSettled(
+                                rustx_transcript::capabilities::error::CapabilityPreparationError::PreparationSettled(
                                     "a settlement authority won before the candidate completed"
                                         .to_owned(),
                                 )
@@ -785,7 +787,7 @@ impl LocalConversationCore {
                 .map(
                     |latch| -> Arc<dyn crate::runtime::workflow::WorkflowOutputTerminal> { latch },
                 );
-            let runtime = ConversationRuntime::new(RuntimeConversationConfig {
+            let runtime = SessionDriver::new(SessionConfig {
                 explicit_model: true,
                 agent_id: spec.child_agent_id.clone(),
                 model,
@@ -809,11 +811,11 @@ impl LocalConversationCore {
                 subagents: None,
                 role: match &workflow_terminal {
                     Some(_) => {
-                        crate::runtime::conversation_runtime::ConversationRole::WorkflowAgentRun {
+                        crate::runtime::ConversationRole::WorkflowAgentRun {
                             output: workflow_output,
                         }
                     }
-                    None => crate::runtime::conversation_runtime::ConversationRole::SubagentChild,
+                    None => crate::runtime::ConversationRole::SubagentChild,
                 },
             })?;
 
@@ -834,14 +836,14 @@ impl LocalConversationCore {
         self,
         activation: crate::runtime::identity::SubagentId,
         route: Arc<dyn InteractionRoute>,
-    ) -> Result<LocalConversationRuntime, LocalRuntimeError> {
-        let host = RuntimeClientHost::new_for_activation(
-            RuntimeClientHostConfig {
+    ) -> Result<LocalSessionDriver, LocalRuntimeError> {
+        let host = ViewHost::new_for_activation(
+            ViewHostConfig {
                 runtime: self.runtime.clone(),
             },
             activation,
         )?;
-        let runtime = LocalConversationRuntime { core: self, host };
+        let runtime = LocalSessionDriver { core: self, host };
         runtime.runtime().install_interaction_route(route);
         runtime
             .runtime()

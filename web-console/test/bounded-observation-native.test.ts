@@ -15,7 +15,7 @@ import type { AppServerSession } from '../../tui/src/app-server/session.ts';
 import { AppServerClient } from '../src/client/app-server';
 import type { Socket } from '../src/client/contracts';
 import { RpcFailure } from '../src/client/errors';
-import type { AttachmentTarget, ContentRef, RuntimeClientCheckpoint } from '../../protocol/app-server/v108';
+import type { AttachmentTarget, ContentRef, ViewCheckpoint } from '../../protocol/app-server/v109';
 
 it('T10 T11 disconnect preserves native execution and WebUI/TUI recover exact bounded content over real connections', async () => {
   const binary = process.env.RUSTX_BINARY ?? fileURLToPath(new URL('../../target/debug/rustx', import.meta.url));
@@ -28,7 +28,7 @@ it('T10 T11 disconnect preserves native execution and WebUI/TUI recover exact bo
     session: target.session_id.slice(0, 256), conversation: target.conversation_id.slice(0, 256),
     incarnation: target.runtime_incarnation, attachment: target.attachment_id.slice(0, 256),
   };
-  const cutEvidence = (checkpoint?: RuntimeClientCheckpoint) => {
+  const cutEvidence = (checkpoint?: ViewCheckpoint) => {
     const source = checkpoint?.read_cut.source_cut;
     return checkpoint && { cursor: checkpoint.cursor, through: checkpoint.read_cut.through,
       source: source && { journal: source.read.journal, transcript: source.read.transcript,
@@ -87,7 +87,7 @@ it('T10 T11 disconnect preserves native execution and WebUI/TUI recover exact bo
     stage = 'provider execution gate'; await provider.awaitGate('observation-execution');
     const attempt=session.state.attempt!.attemptId,incarnation=session.target.runtime_incarnation;
     const conversation=session.state.conversationId;
-    async function reconstruct(ref:ContentRef,read:(offset:number)=>Promise<import('../../protocol/app-server/v108').ContentChunk>){const parts:Buffer[]=[];let offset=0;do{const chunk=await read(offset);const part=Buffer.from(chunk.data_base64,'base64');expect(part.length).toBeLessThanOrEqual(65536);expect(chunk.content_ref).toEqual(ref);expect(chunk.offset).toBe(offset);expect(chunk.end_offset).toBe(offset+part.length);parts.push(part);offset=chunk.end_offset;expect(chunk.next_offset??null).toBe(offset<ref.readable_end?offset:null);}while(offset<ref.readable_end);return Buffer.concat(parts);}
+    async function reconstruct(ref:ContentRef,read:(offset:number)=>Promise<import('../../protocol/app-server/v109').ContentChunk>){const parts:Buffer[]=[];let offset=0;do{const chunk=await read(offset);const part=Buffer.from(chunk.data_base64,'base64');expect(part.length).toBeLessThanOrEqual(65536);expect(chunk.content_ref).toEqual(ref);expect(chunk.offset).toBe(offset);expect(chunk.end_offset).toBe(offset+part.length);parts.push(part);offset=chunk.end_offset;expect(chunk.next_offset??null).toBe(offset<ref.readable_end?offset:null);}while(offset<ref.readable_end);return Buffer.concat(parts);}
     stage = 'first terminal disconnect'; terminal.client.close();await terminal.shutdown();terminal=undefined;
     expect(session.state.attempt?.phase.type).toBe('running');
     web.setSessionAdmission(async(_id,current)=>({current,validate:async()=>current()}));

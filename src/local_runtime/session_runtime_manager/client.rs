@@ -6,7 +6,7 @@ use super::RuntimeManagerError;
 use super::RuntimeResidencyPin;
 use super::SessionRuntimeManager;
 use super::error;
-use super::{NativeOperationReply, NativeOperationTail};
+use crate::session_view::ViewError;
 use std::sync::Arc;
 use std::sync::Weak;
 use std::sync::atomic::Ordering;
@@ -14,9 +14,23 @@ use std::sync::atomic::Ordering;
 pub(crate) struct OperationLease(Option<Arc<ResidentRuntime>>);
 
 impl OperationLease {
+    pub(super) fn input_owner(
+        &self,
+    ) -> Result<Arc<crate::session_view::host::ClientInner>, RuntimeManagerError> {
+        self.0
+            .as_ref()
+            .expect("operation resident")
+            .composition
+            .lock()
+            .expect("composition mutex")
+            .as_ref()
+            .map(|composition| composition.host().inner.clone())
+            .ok_or(RuntimeManagerError::StaleIncarnation)
+    }
+
     pub(super) fn schedule_runtime(
         &self,
-    ) -> Result<crate::runtime::ConversationRuntime, RuntimeManagerError> {
+    ) -> Result<crate::runtime::SessionDriver, RuntimeManagerError> {
         Ok(self
             .0
             .as_ref()
@@ -98,11 +112,11 @@ impl Drop for OperationLease {
 /// Native terminal observation and execution tails transfer out of those leases. No
 /// global registry lock covers runtime work or an asynchronous wait.
 #[derive(Clone, Debug)]
-pub struct ManagedRuntimeClient {
+pub struct ManagedView {
     pub(super) runtime: Weak<ManagedRuntime>,
 }
 
-impl ManagedRuntimeClient {
+impl ManagedView {
     pub(super) fn admit_operation(&self) -> Result<OperationLease, RuntimeManagerError> {
         let identity = self
             .runtime
@@ -164,19 +178,14 @@ impl ManagedRuntimeClient {
         Ok(receiver)
     }
 
-    pub(crate) fn start_native_tail_operation<F, Fut>(
+    pub(crate) fn start_native_tail_operation<T: Send + 'static, F, Fut, Tail>(
         &self,
         admission: F,
-    ) -> Result<tokio::sync::oneshot::Receiver<NativeOperationReply>, RuntimeManagerError>
+    ) -> Result<tokio::sync::oneshot::Receiver<Result<T, ViewError>>, RuntimeManagerError>
     where
         F: FnOnce(&OperationLease) -> Fut + Send + 'static,
-        Fut: std::future::Future<
-                Output = Result<
-                    NativeOperationTail,
-                    crate::runtime_client::types::RuntimeClientError,
-                >,
-            > + Send
-            + 'static,
+        Fut: std::future::Future<Output = Result<Tail, ViewError>> + Send + 'static,
+        Tail: std::future::Future<Output = Result<T, ViewError>> + Send + 'static,
     {
         let lease = self.admit_operation()?;
         #[cfg(test)]
@@ -210,6 +219,21 @@ impl ManagedRuntimeClient {
         });
         Ok(receiver)
     }
+    /// An admission fence may be temporary. Keep existing subscriptions alive
+    /// until the owning incarnation actually starts unloading.
+    pub(crate) fn subscription_live(&self) -> bool {
+        let Some(identity) = self.runtime.upgrade() else {
+            return false;
+        };
+        let Some(registry) = identity.registry.upgrade() else {
+            return false;
+        };
+        let state = registry.0.lock().expect("registry mutex");
+        !state.draining
+            && matches!(state.entries.get(&identity.conversation),
+            Some(Entry::Loaded(resident)) if Arc::ptr_eq(&resident.identity, &identity))
+    }
+
     /// Reject use of an unloaded, unloading or replaced incarnation.
     /// # Errors
     /// Returns `StaleIncarnation` when residency has ended.
@@ -221,7 +245,7 @@ impl ManagedRuntimeClient {
         &self,
     ) -> Result<
         (
-            crate::runtime_client::attachment::RuntimeAttachment,
+            crate::session_view::attachment::RuntimeAttachment,
             RuntimeResidencyPin,
         ),
         RuntimeManagerError,
@@ -286,12 +310,14 @@ impl ManagedRuntimeClient {
     /// Panics if an internal residency mutex was poisoned.
     pub async fn submit_inbound(
         &self,
-        content: Vec<crate::message::types::UserContentBlock>,
-    ) -> Result<crate::runtime::conversation_runtime::InboundAdmission, RuntimeManagerError> {
-        if content
-            .iter()
-            .any(|block| !matches!(block, crate::message::types::UserContentBlock::Text(_)))
-        {
+        content: Vec<rustx_transcript::message::types::UserContentBlock>,
+    ) -> Result<crate::runtime::driver::InboundAdmission, RuntimeManagerError> {
+        if content.iter().any(|block| {
+            !matches!(
+                block,
+                rustx_transcript::message::types::UserContentBlock::Text(_)
+            )
+        }) {
             return Err(error("user uploads require server-issued Session receipts"));
         }
         let lease = self.admit_operation()?;
@@ -310,15 +336,14 @@ impl ManagedRuntimeClient {
             .map_err(|e| error(format!("{e:?}")))
     }
 
-    /// Read owned projection facts from the existing Runtime Client host.
+    /// Read owned projection facts from the existing session view host.
     /// # Errors
     /// Rejects stale incarnations and projection failures.
     /// # Panics
     /// Panics if an internal residency mutex was poisoned.
     pub fn checkpoint(
         &self,
-    ) -> Result<crate::runtime_client::checkpoint::RuntimeClientCheckpoint, RuntimeManagerError>
-    {
+    ) -> Result<crate::session_view::checkpoint::ViewCheckpoint, RuntimeManagerError> {
         let lease = self.admit_operation()?;
         let runtime = lease.0.as_ref().expect("operation resident");
         let composition = runtime.composition.lock().expect("composition mutex");

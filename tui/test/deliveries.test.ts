@@ -40,7 +40,7 @@ import {
 } from "../src/app-server/delivery-files.ts";
 import { deliveryType, pageDeliveries } from "../src/presentation/deliveries.ts";
 import { correlateTools } from "../src/presentation/tools.ts";
-import type { RuntimeClientTranscriptPage, SessionFileReference } from "../src/protocol/app-server.ts";
+import type { ViewTranscriptPage, SessionFileReference } from "../src/protocol/app-server.ts";
 import { DeliverySelector } from "../src/ui/components/delivery-selector.ts";
 import { rendererFor } from "../src/ui/components/tool-renderers.ts";
 import { renderTranscript } from "../src/ui/components/transcript.ts";
@@ -188,7 +188,7 @@ const FIDELITY_NAMES = ["report.md", " report.md", "report.md ", "  report final
 const DATA = file("data set.csv");
 const ARGS = { files: [{ path: "out/报告 final.md" }, { path: "out/data set.csv" }] };
 
-function page(entries: RuntimeClientTranscriptPage["entries"], next?: string): RuntimeClientTranscriptPage {
+function page(entries: ViewTranscriptPage["entries"], next?: string): ViewTranscriptPage {
   return { entries, next_cursor: next ?? null };
 }
 function entry(cursor: string, message: ReturnType<typeof toolMessage>) {

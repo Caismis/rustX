@@ -186,8 +186,8 @@ async fn receipt(
     f: &Fixture,
     p: &BoardPost,
     index: usize,
-) -> Option<crate::durable::inbox::InboundAcceptance> {
-    use crate::durable::{InboxStore, SqliteConversationStore};
+) -> Option<rustx_session::inbox::InboundAcceptance> {
+    use rustx_session::Session;
     let m = &p.recipients[index];
     let access = f
         .manager
@@ -195,10 +195,9 @@ async fn receipt(
         .acquire_read(&m.session_id, None)
         .await
         .unwrap();
-    let store =
-        SqliteConversationStore::open_existing(access.conversation_id, &access.database_path)
-            .unwrap()
-            .with_lifecycle(access.allocation);
+    let store = Session::open_existing(access.conversation_id, &access.database_path)
+        .unwrap()
+        .with_lifecycle(access.allocation);
     store.lookup_fleet(&p.key(m), &p.text(m)).unwrap()
 }
 

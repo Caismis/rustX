@@ -22,36 +22,26 @@
 
 pub mod agent_profile;
 pub mod auxiliary;
-pub use rustx_types::runtime::cancellation;
 pub mod capability_inspection;
 /// Native configuration-adoption contracts: prepared candidates, adoption
 /// eligibility/refusal, admitted Attempt configuration, and cache impact.
 pub mod configuration_commit;
-pub mod continuation;
-pub mod conversation_runtime;
+pub mod driver;
 pub use rustx_identity as identity;
 pub mod inbound;
 pub(crate) mod interaction;
-pub(crate) mod wait;
-/// Runtime-owned monotonic elapsed time for deterministic policy deadlines.
-/// This is separate from the UTC [`RuntimeClock`] timestamp boundary.
-pub use rustx_types::runtime::monotonic;
 /// Fixed execution-permission modes, resource overrides, and the built-in
 /// permission matrix (Issue #544).
 pub mod permission;
+pub(crate) mod wait;
 
 pub(crate) mod observation;
-pub(crate) use rustx_durable::process_death;
+pub(crate) use rustx_session::process_death;
 pub mod hooks;
 pub(crate) mod process_output;
 /// SQLite-free domain contracts and backend boundary for conversation recall.
 pub mod recall;
 pub(crate) mod recall_cursor;
-/// Durable startup recovery (Issue #12, M9a): the reconstruct → classify →
-/// reconcile → resume pipeline the conversation runtime owns. Recovery policy
-/// lives here, above the durable store and below nothing: no client, no
-/// provider adapter, no mailbox, and no background producer participates.
-pub mod recovery;
 /// The runtime-owned provider-neutral request read handle (M8 / Issue #11):
 /// immutable request snapshots are persisted at request start and resolved on
 /// demand from the native durable conversation authority. Not client
@@ -65,60 +55,70 @@ pub mod resources;
 /// owner is the driver task; the message bus is always the destination
 /// conversation's ordinary durable inbound path.
 pub mod subagent;
-pub use rustx_types::runtime::types;
 /// Native bounded Workflow definitions, immutable compiled programs, and
 /// catalog admission (Issue #83).
 pub mod workflow;
 
-pub use cancellation::{CancellationCause, CancellationSignal, ExecutionCancellation};
-pub use continuation::{
-    AnthropicContinuation, OpenAiResponsesContinuation, ProviderContinuationState,
-};
-pub use conversation_runtime::{
-    ApprovalModeUpdateError, CancelAttemptError, ConversationContextConfig, ConversationRuntime,
-    ConversationRuntimeError, InboundAdmission, InboundAdmissionError, ModelUpdateError,
-    RuntimeConversationConfig,
+pub use driver::{
+    ApprovalModeUpdateError, CancelAttemptError, ConversationContextConfig, InboundAdmission,
+    InboundAdmissionError, ModelUpdateError, SessionConfig, SessionDriver, SessionDriverError,
 };
 pub use identity::{
     AgentId, AgentVersionId, ArtifactId, AttemptId, CapabilityRevision, ConversationId, EventId,
     InteractionId, McpServerId, MessageId, RequestId, RuntimeResourceRevision, SkillId,
     SkillVersionId, ToolCallId, ToolExecutionId, ToolId, TurnId,
 };
-pub use inbound::{
-    ConversationInboundMailbox, InboundBatch, InboundItem, InboundSequence, MailboxError,
-};
-pub use interaction::{
-    AnswerSpecification, ApprovalDecision, BooleanAnswer, CustomAnswer, ExactInteger, FiniteNumber,
-    IntegerAnswer, IntegerAnswerSpecification, InteractionKind, InteractionOutcome, InteractionRef,
-    InteractionRequest, InteractionRequester, InteractionResponse, InteractionSource,
-    MultiChoiceSpecification, NumberAnswer, NumberAnswerSpecification, OptionAnswer,
-    OptionSpecification, OptionsAnswer, QuestionSpecification, QuestionnaireAnswer,
-    QuestionnaireAnswerEntry, QuestionnaireDeclined, QuestionnaireResponse,
-    QuestionnaireSpecification, QuestionnaireSubmission, RoutedInteraction,
-    SingleChoiceSpecification, TextAnswer, TextAnswerSpecification, TextFormat,
-};
-pub use monotonic::{ManualMonotonicClock, MonotonicClock, SystemMonotonicClock};
-pub use recovery::{
-    AttemptRecoveryClass, BackgroundEvidence, BackgroundRecoveryClass, KnownModelOutcome,
-    RecoveryError, RecoveryEvidence, RecoveryPlan, RecoveryReconciliation, RecoveryReport,
-    RequestOutcome, ResumeDisposition,
-};
+pub use inbound::{ConversationInboundMailbox, InboundItem, InboundSequence, MailboxError};
 pub use request_history::{RequestHistory, RequestHistoryError};
 pub use resources::{
     PreparedRuntimeResources, ProjectContextFile, RuntimeResourceLoadError,
     RuntimeResourceSnapshot, load_project_context_files,
 };
-pub use types::{
-    ApprovalMode, CancellationReason, ConversationLifecycle, ConversationLifecycleState,
-    RuntimeClock, RuntimeError, SystemClock, TokenMeasurement, TokenMeasurementSource,
-};
 pub use workflow::{
     WorkflowAgentProgram, WorkflowBlock, WorkflowCatalog, WorkflowCatalogError,
     WorkflowCompileError, WorkflowDefinition, WorkflowEdgeDefinition, WorkflowEdgeProgram,
-    WorkflowId, WorkflowIdError, WorkflowNodeDefinition, WorkflowNodeProgram, WorkflowOutputLatch,
-    WorkflowOutputSubmission, WorkflowOutputTerminal, WorkflowPort, WorkflowPredicate,
-    WorkflowProgram, WorkflowRun, WorkflowRunError, WorkflowRuntime, WorkflowTerminalState,
-    WorkflowValue,
+    WorkflowNodeDefinition, WorkflowNodeProgram, WorkflowOutputLatch, WorkflowOutputSubmission,
+    WorkflowOutputTerminal, WorkflowPredicate, WorkflowProgram, WorkflowRun, WorkflowRunError,
+    WorkflowRuntime, WorkflowTerminalState, WorkflowValue,
 };
 
 pub mod local_storage;
+
+/// Role assigned when the Host opens a conversation.
+#[derive(Clone)]
+pub enum ConversationRole {
+    /// A user-facing root conversation runtime.
+    Root,
+    /// A child runtime driven by a parent through parent guidance, turn
+    /// permits, terminal seal and physical rollback.
+    SubagentChild,
+    /// A headless child runtime executing one Workflow-owned `AgentRun`:
+    /// it carries the reserved output terminal plus turn
+    /// permits/settlement/rollback, but never parent guidance or the
+    /// terminal seal.
+    WorkflowAgentRun {
+        /// The reserved Workflow Agent terminal protocol; `None` for a
+        /// schema-free run (`WorkflowChildTerminal::Text`) whose final
+        /// reply is itself the result.
+        output: Option<std::sync::Arc<dyn crate::runtime::workflow::WorkflowOutputTerminal>>,
+    },
+}
+
+impl ConversationRole {
+    pub(crate) const fn is_root(&self) -> bool {
+        matches!(self, Self::Root)
+    }
+
+    pub(crate) const fn is_child(&self) -> bool {
+        !self.is_root()
+    }
+
+    pub(crate) const fn workflow_output(
+        &self,
+    ) -> Option<&std::sync::Arc<dyn crate::runtime::workflow::WorkflowOutputTerminal>> {
+        match self {
+            Self::WorkflowAgentRun { output } => output.as_ref(),
+            Self::Root | Self::SubagentChild => None,
+        }
+    }
+}

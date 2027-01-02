@@ -11,8 +11,8 @@ use super::observation::SubagentState;
 use super::observation::publish_snapshot;
 use super::settlement::abort_deadline_task;
 use crate::runtime::identity::SubagentId;
-use crate::runtime::types::CancellationReason;
-use crate::runtime::workflow::WorkflowId;
+use rustx_transcript::runtime::types::CancellationReason;
+use rustx_transcript::runtime::workflow::WorkflowId;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
@@ -52,7 +52,7 @@ pub enum SubagentSteerError {
         /// The Workflow that owns this child's semantic input.
         workflow_id: WorkflowId,
         /// The Workflow node that owns this `AgentRun`.
-        node_id: Box<crate::runtime::workflow::WorkflowNodeInstance>,
+        node_id: Box<rustx_transcript::runtime::workflow::WorkflowNodeInstance>,
     },
     /// Terminal authority already won: the child is settling or settled, so
     /// no semantic input can still reach an Agent Loop boundary.
@@ -167,6 +167,7 @@ impl SubagentRegistry {
         reason: CancellationReason,
         project: impl FnOnce(&SubagentRecord) -> T,
     ) -> Result<Option<T>, crate::runtime::inbound::MailboxError> {
+        self.ensure_activation(subagent_id);
         let _settlement = self.config.mailbox.begin_settlement_admission()?;
         #[cfg(test)]
         let cancellation_boundary_hook = {
@@ -200,7 +201,7 @@ impl SubagentRegistry {
             ) {
                 record.lifecycle = SubagentLifecycle::Cancelling;
                 record.cancel_reason = Some(reason);
-                if record.ownership == crate::events::types::SubagentOwnershipKind::Workflow {
+                if record.ownership == rustx_events::types::SubagentOwnershipKind::Workflow {
                     workflow_child = Some(record.child_conversation_id.clone());
                 }
                 record.steer_tickets.clear();
@@ -279,7 +280,7 @@ impl SubagentRegistry {
         &self,
         subagent_id: &SubagentId,
         message: &str,
-        attachments: &[crate::message::content::UploadedFileRef],
+        attachments: &[rustx_transcript::message::content::UploadedFileRef],
     ) -> Result<
         (
             u64,
@@ -297,7 +298,7 @@ impl SubagentRegistry {
         state: &mut RegistryState,
         subagent_id: &SubagentId,
         message: &str,
-        attachments: &[crate::message::content::UploadedFileRef],
+        attachments: &[rustx_transcript::message::content::UploadedFileRef],
     ) -> Result<
         (
             u64,

@@ -1,8 +1,9 @@
-use super::{Value, WorkflowContentRef, WorkflowExecutionContext, WorkflowRunError};
-use crate::runtime::cancellation::ExecutionCancellation;
+use super::{Value, WorkflowExecutionContext, WorkflowRunError};
 use crate::tools::artifacts::{ArtifactReadHandle, ArtifactStore, seal};
-use crate::tools::output::stdout::StdoutRef;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use rustx_transcript::runtime::cancellation::ExecutionCancellation;
+use rustx_transcript::tools::output::stdout::BashStdout;
+use rustx_transcript::tools::output::stdout::StdoutRef;
 use serde::Deserialize as _;
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
@@ -40,12 +41,12 @@ fn invalid() -> WorkflowRunError {
     WorkflowRunError::InvalidValue("invalid or unavailable Workflow ContentRef".into())
 }
 
-pub(super) fn parse(value: &Value) -> Result<WorkflowContentRef, WorkflowRunError> {
-    if !rustx_bounded_file::json_fits(value, super::MAX_VALUE_BYTES) {
+pub(super) fn parse(value: &Value) -> Result<BashStdout, WorkflowRunError> {
+    if !rustx_bounded_file::json_fits(value, rustx_transcript::runtime::workflow::MAX_VALUE_BYTES) {
         return Err(invalid());
     }
-    let content = WorkflowContentRef::deserialize(value).map_err(|_| invalid())?;
-    if let WorkflowContentRef::Artifact(reference) = &content {
+    let content = BashStdout::deserialize(value).map_err(|_| invalid())?;
+    if let BashStdout::Artifact(reference) = &content {
         let id = reference.artifact_id.as_str();
         let ordinal = id
             .strip_prefix("artifact_")
@@ -72,7 +73,7 @@ pub(super) fn visit(
     artifact: &mut impl FnMut(StdoutRef),
 ) -> Result<(), WorkflowRunError> {
     if declared(schema) {
-        if let WorkflowContentRef::Artifact(reference) = parse(value)? {
+        if let BashStdout::Artifact(reference) = parse(value)? {
             artifact(reference);
         }
     } else if let (Some(fields), Some(properties)) = (value.as_object(), schema.get("properties")) {
@@ -200,7 +201,7 @@ impl WorkflowExecutionContext {
 
     pub(super) async fn read_content(
         &self,
-        content: WorkflowContentRef,
+        content: BashStdout,
         offset: u64,
         limit: u32,
         cancellation: &ExecutionCancellation,
@@ -215,7 +216,7 @@ impl WorkflowExecutionContext {
             ));
         }
         let (bytes, total) = match content {
-            WorkflowContentRef::Inline { text } => {
+            BashStdout::Inline { text } => {
                 let start = usize::try_from(offset).map_err(|_| invalid())?;
                 let remaining = text.as_bytes().get(start..).ok_or_else(invalid)?;
                 (
@@ -223,7 +224,7 @@ impl WorkflowExecutionContext {
                     text.len() as u64,
                 )
             }
-            WorkflowContentRef::Artifact(reference) => {
+            BashStdout::Artifact(reference) => {
                 if offset > reference.bytes {
                     return Err(invalid());
                 }

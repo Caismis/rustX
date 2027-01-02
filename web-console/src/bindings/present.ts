@@ -1,11 +1,11 @@
 import { CODE_MODE_TOOL_ID } from '../../../protocol/app-server/code-mode';
 import { parseModelToolCall } from '../../../protocol/app-server/model-tool-call';
 import { canonicalLocatorKey } from '../../../protocol/app-server/content-identity';
-import type { CanonicalContentLocator, RuntimeClientDeliveryHead, RuntimeClientDeliveryItem, RuntimeClientMessageDescriptor, RuntimeClientTranscriptEntry, RuntimeClientTranscriptPage, TurnProcessView } from '../../../protocol/app-server/v108';
+import type { CanonicalContentLocator, ViewDeliveryHead, ViewDeliveryItem, ViewMessageDescriptor, ViewTranscriptEntry, ViewTranscriptPage, TurnProcessView } from '../../../protocol/app-server/v109';
 import { attemptOwnerKey } from '../../../protocol/app-server/attempt-identity';
 import { messageDescriptor } from '../../../protocol/app-server/message-descriptor';
 import type { CardTool } from './tools';
-import type { SessionFileReference, ToolExecutionResult } from '../../../protocol/app-server/v108';
+import type { SessionFileReference, ToolExecutionResult } from '../../../protocol/app-server/v109';
 import type { PresentRowView } from '../presentation/agent/PresentRow';
 
 function declaredPaths(raw: string): string {
@@ -39,10 +39,10 @@ export function presentedDeliveries(locator: CanonicalContentLocator, toolId: st
 }
 
 /** One original committed result; bounded heads retain their native read domain. */
-export type DeliveryBatch = { position: string; messageIdentity?: string | null } & ({ deliveries: PresentedDelivery[]; head?: never } | { head: RuntimeClientDeliveryHead; deliveries?: never });
+export type DeliveryBatch = { position: string; messageIdentity?: string | null } & ({ deliveries: PresentedDelivery[]; head?: never } | { head: ViewDeliveryHead; deliveries?: never });
 
 /** Canonical ledger coordinates never stand in for transcript positions. */
-export function descriptorTranscriptPosition(descriptor: RuntimeClientMessageDescriptor, entries: readonly RuntimeClientTranscriptEntry[], page: RuntimeClientTranscriptPage) {
+export function descriptorTranscriptPosition(descriptor: ViewMessageDescriptor, entries: readonly ViewTranscriptEntry[], page: ViewTranscriptPage) {
   const id = descriptor.identity ?? (descriptor.locator.type === 'by_message_id' ? descriptor.locator.message_id : undefined);
   const entry = id == null ? undefined : entries.find(entry => entry.item.type === 'message' && entry.item.message.id === id);
   if (entry) return entry.cursor;
@@ -53,7 +53,7 @@ export function descriptorTranscriptPosition(descriptor: RuntimeClientMessageDes
 }
 
 /** Exact native membership, never adjacent prose, assigns declarations to a Turn. */
-export function turnDeliveries(entries: readonly RuntimeClientTranscriptEntry[], descriptors: readonly RuntimeClientMessageDescriptor[], page: RuntimeClientTranscriptPage) {
+export function turnDeliveries(entries: readonly ViewTranscriptEntry[], descriptors: readonly ViewMessageDescriptor[], page: ViewTranscriptPage) {
   const turns = new Map<string, { owner: TurnProcessView; batches: DeliveryBatch[] }>();
   const add = (owner: TurnProcessView, batch: DeliveryBatch) => {
     const key = attemptOwnerKey(owner), turn = turns.get(key) ?? { owner, batches: [] };
@@ -79,7 +79,7 @@ export function turnDeliveries(entries: readonly RuntimeClientTranscriptEntry[],
 }
 
 /** Harness keeps first-seen path order and the latest declaration's exact address. */
-export function latestTurnDeliveries(batches: readonly { messageIdentity?: string | null; deliveries?: readonly PresentedDelivery[]; head?: { items: readonly RuntimeClientDeliveryItem[] } }[]): PresentedDelivery[] {
+export function latestTurnDeliveries(batches: readonly { messageIdentity?: string | null; deliveries?: readonly PresentedDelivery[]; head?: { items: readonly ViewDeliveryItem[] } }[]): PresentedDelivery[] {
   const files = new Map<string, PresentedDelivery>();
   for (const batch of batches) {
     const deliveries = batch.head ? batch.head.items.flatMap(item => {

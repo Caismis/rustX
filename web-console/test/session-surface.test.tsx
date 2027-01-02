@@ -11,7 +11,7 @@ import { sessionDeletionNotice } from '../src/bindings/session-deletion';
 import { deriveSessionProductState } from '../src/bindings/session-product';
 import { Server, endpoint, interaction, snapshot } from './fixture';
 import { cfg3Effective, cfg3Source } from './cfg3-data';
-import type { RuntimeClientSnapshot, RuntimeClientSessionDeletionResult } from '../../protocol/app-server/v108';
+import type { ViewSnapshot, ViewSessionDeletionResult } from '../../protocol/app-server/v109';
 
 let server: Server;
 beforeEach(() => {
@@ -37,10 +37,10 @@ it.each([
   [{ status: 'blocked', session_id: 'private-id', reason: { kind: 'resource_conflict' } }, 'external resource owner'],
   [{ status: 'blocked', session_id: 'private-id', reason: { kind: 'invalid_ownership' } }, 'could not be verified'],
 ] as const)('preserves the native deletion outcome without raw DTOs: %j', (result, copy) => {
-  const notice = displayText(translator('en'), sessionDeletionNotice(result as RuntimeClientSessionDeletionResult));
+  const notice = displayText(translator('en'), sessionDeletionNotice(result as ViewSessionDeletionResult));
   expect(notice).toContain(copy); expect(notice).not.toContain('private-id');
 });
-function canonicalUser(content: string | null): RuntimeClientSnapshot {
+function canonicalUser(content: string | null): ViewSnapshot {
   return { ...snapshot(), transcript: { entries: [{ cursor: '1', item: { type: 'message', message: { role: 'user', id: 'canonical-user', source: 'human', content: content === null ? [{ type: 'uploaded_file', batch_id: 'native-batch', name: 'notes.txt' }] : [{ type: 'text', text: content }] } } }] } };
 }
 
@@ -667,7 +667,7 @@ it('routes metadata invalidation by Session identity alone', async () => {
 const previews = () => Object.fromEntries(server.client.getSnapshot().sessions.map(row => [row.id, row.preview ?? null]));
 const reads = (id?: string) => server.requests.filter(({ request }) => request.method === 'session/summary'
   && (!id || ('session_id' in request.params && request.params.session_id === id))).length;
-function freeze(request: import('../../protocol/app-server/v108').Request) { server.commit(request); return request; }
+function freeze(request: import('../../protocol/app-server/v109').Request) { server.commit(request); return request; }
 async function settle() { for (let i = 0; i < 4; i++) await act(async () => { await Promise.resolve(); }); }
 
 it('A1 an invalidation observed before an initial list introduces its row still converges', async () => {

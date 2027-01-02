@@ -1,5 +1,5 @@
 use super::*;
-use rustx::durable::JournalStore;
+
 use rustx::runtime::subagent::{AgentState, SubagentState};
 
 #[cfg(feature = "mcp-fixture")]
@@ -273,7 +273,7 @@ async fn real_child_resumes_same_identity_history_and_frozen_authority() {
     let first_turn = first_outline.turns[0].clone();
     assert_eq!(first_turn.id.conversation_id, first.child_conversation_id);
     assert!(first_turn.id.attempt_id_source.is_none());
-    let native_first_turn = rustx::durable::reading::ConversationTurnId {
+    let native_first_turn = rustx_session::reading::ConversationTurnId {
         conversation_id: first_turn.id.conversation_id.clone(),
         attempt_id: first_turn
             .id
@@ -392,7 +392,7 @@ async fn real_child_resumes_same_identity_history_and_frozen_authority() {
         .call(Method::AgentTranscript {
             target: process.target(),
             agent_id: first.agent_id.clone(),
-            at: rustx::durable::reading::ConversationWindowAt::Latest,
+            at: rustx_session::reading::ConversationWindowAt::Latest,
             limit: 64,
         })
         .await;
@@ -473,7 +473,7 @@ async fn real_child_resumes_same_identity_history_and_frozen_authority() {
             .call(Method::AgentTranscript {
                 target: process.target(),
                 agent_id: first.agent_id.clone(),
-                at: rustx::durable::reading::ConversationWindowAt::Turn {
+                at: rustx_session::reading::ConversationWindowAt::Turn {
                     id: foreign_turn,
                     cut: first_outline.cut.clone()
                 },
@@ -490,7 +490,7 @@ async fn real_child_resumes_same_identity_history_and_frozen_authority() {
             .call(Method::AgentTranscript {
                 target: process.target(),
                 agent_id: first.agent_id.clone(),
-                at: rustx::durable::reading::ConversationWindowAt::Turn {
+                at: rustx_session::reading::ConversationWindowAt::Turn {
                     id: native_first_turn.clone(),
                     cut: foreign_cut
                 },
@@ -633,7 +633,7 @@ async fn real_child_resumes_same_identity_history_and_frozen_authority() {
 
 async fn assert_agent_page_matches_snapshot(
     process: &mut Parent,
-    expected: &rustx::runtime_client::snapshot::RuntimeClientAgent,
+    expected: &rustx::session_view::snapshot::ViewAgent,
 ) {
     let result = process
         .call(Method::AgentStatus {
@@ -682,7 +682,7 @@ async fn assert_agent_page_matches_snapshot(
     let collection_original = process
         .selected_value(None, &collection.read_cut, "agents", 0, &[])
         .await;
-    let collection_original: rustx::runtime_client::snapshot::RuntimeClientAgent =
+    let collection_original: rustx::session_view::snapshot::ViewAgent =
         rustx::observation::bounded::decode_domain_value(collection_original).unwrap();
     assert_eq!(
         &collection_original, expected,
@@ -691,7 +691,7 @@ async fn assert_agent_page_matches_snapshot(
     let original = process
         .selected_value(None, &page.read_cut, &page.domain, 0, &[])
         .await;
-    let original: rustx::runtime_client::snapshot::RuntimeClientAgent =
+    let original: rustx::session_view::snapshot::ViewAgent =
         rustx::observation::bounded::decode_domain_value(original).unwrap();
     assert_eq!(
         &original, expected,
@@ -699,16 +699,16 @@ async fn assert_agent_page_matches_snapshot(
     );
 }
 
-async fn snapshot(process: &mut Parent) -> rustx::runtime_client::RuntimeClientSnapshot {
+async fn snapshot(process: &mut Parent) -> rustx::session_view::ViewSnapshot {
     process.snapshot().await
 }
 
-fn report_count(snapshot: &rustx::runtime_client::RuntimeClientSnapshot, marker: &str) -> usize {
+fn report_count(snapshot: &rustx::session_view::ViewSnapshot, marker: &str) -> usize {
     snapshot.messages.iter().filter(|message| match message {
-        rustx::message::types::MessageBlock::User(user) => {
-            matches!(user.source, rustx::message::types::UserSource::Agent { .. })
+        rustx_transcript::message::types::MessageBlock::User(user) => {
+            matches!(user.source, rustx_transcript::message::types::UserSource::Agent { .. })
                 && user.content.iter().any(|block| matches!(block,
-                    rustx::message::types::UserContentBlock::Text(text) if text.text.contains(marker)))
+                    rustx_transcript::message::types::UserContentBlock::Text(text) if text.text.contains(marker)))
         }
         _ => false,
     }).count()
@@ -717,7 +717,7 @@ fn report_count(snapshot: &rustx::runtime_client::RuntimeClientSnapshot, marker:
 async fn snapshot_with_reports(
     process: &mut Parent,
     markers: &[&str],
-) -> rustx::runtime_client::RuntimeClientSnapshot {
+) -> rustx::session_view::ViewSnapshot {
     tokio::time::timeout(LIVENESS, async {
         loop {
             let value = snapshot(process).await;
@@ -791,7 +791,7 @@ async fn recovered_resume_diagnostic(
         Err(error) => return format!("{shutdown}\ncold diagnostic identity={error}"),
     };
     assert_eq!(access.node.conversation_id, target.conversation_id);
-    let store = match rustx::durable::SqliteConversationStore::open_existing(
+    let store = match rustx_session::Session::open_existing(
         access.node.conversation_id.clone(),
         &access.database_path,
     ) {
@@ -802,14 +802,17 @@ async fn recovered_resume_diagnostic(
     let mut admissions = Vec::new();
     while after < cut.read.journal {
         let page = store.read_events(Some(after), 32).unwrap();
-        assert_ne!(page.events, [] as [rustx::events::RuntimeEventEnvelope; 0]);
+        assert_ne!(
+            page.events,
+            [] as [rustx_events::types::RuntimeEventEnvelope; 0]
+        );
         for envelope in page.events {
             assert!(envelope.sequence > after);
             after = envelope.sequence;
             if after > cut.read.journal {
                 break;
             }
-            if let rustx::events::types::RuntimeEvent::AgentActivationAdmission {
+            if let rustx_events::types::RuntimeEvent::AgentActivationAdmission {
                 agent_id: original_agent,
                 activation_id,
                 phase,
@@ -840,13 +843,13 @@ async fn child_turn_window(
     process: &mut Parent,
     agent_id: &rustx::runtime::identity::AgentId,
     ordinal: u64,
-    cut: &rustx::durable::reading::ConversationReadCut,
-) -> rustx::runtime_client::snapshot::ConversationWindow {
+    cut: &rustx_session::reading::ConversationReadCut,
+) -> rustx::session_view::snapshot::ConversationWindow {
     let result = process
         .call(Method::AgentTranscript {
             target: process.target(),
             agent_id: agent_id.clone(),
-            at: rustx::durable::reading::ConversationWindowAt::TurnOrdinal {
+            at: rustx_session::reading::ConversationWindowAt::TurnOrdinal {
                 ordinal,
                 cut: cut.clone(),
             },
@@ -868,7 +871,7 @@ struct ColdTraceEvidence {
 
 async fn cold_trace_evidence(
     process: &mut Parent,
-    agent: &rustx::runtime_client::snapshot::RuntimeClientAgent,
+    agent: &rustx::session_view::snapshot::ViewAgent,
 ) -> ColdTraceEvidence {
     use rustx::observation::trace::{TraceFieldKind, TraceFieldSource, TraceKind, TraceState};
     let trace = process
@@ -933,7 +936,7 @@ async fn cold_trace_evidence(
         .await;
     assert_eq!(
         original,
-        serde_json::to_value(rustx::model::ModelFinishReason::Stop).unwrap()
+        serde_json::to_value(rustx_transcript::model::finish::ModelFinishReason::Stop).unwrap()
     );
     let request = page
         .records
@@ -971,7 +974,7 @@ async fn cold_trace_evidence(
 
 async fn assert_trace_cut_rejected(
     process: &mut Parent,
-    agent: &rustx::runtime_client::snapshot::RuntimeClientAgent,
+    agent: &rustx::session_view::snapshot::ViewAgent,
     evidence: &ColdTraceEvidence,
     cut: &rustx::observation::cut::ViewSources,
 ) {

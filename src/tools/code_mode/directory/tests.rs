@@ -1,10 +1,15 @@
 use super::*;
-use crate::runtime::CancellationSignal;
 use crate::runtime::identity::{McpServerId, ToolId};
-use crate::runtime::types::CancellationReason;
-use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
-use crate::tools::types::{ToolDefinition, ToolExecutionPolicy, ToolInvocation, ToolReplayPolicy};
+use rustx_transcript::runtime::cancellation::CancellationSignal;
+use rustx_transcript::runtime::types::CancellationReason;
+use rustx_transcript::tools::types::{
+    ToolDefinition, ToolExecutionPolicy, ToolInvocation, ToolReplayPolicy,
+};
 use serde_json::json;
+use {
+    crate::tools::executor::{ToolExecutionContext, ToolExecutor},
+    rustx_host::tools::ToolExecutionHandle,
+};
 
 struct NeverExecute;
 
@@ -17,8 +22,8 @@ impl ToolExecutor for NeverExecute {
         panic!("discovery and resolution must never execute a tool")
     }
 
-    fn progress_capability(&self) -> crate::tools::deadline::ToolProgressCapability {
-        crate::tools::deadline::ToolProgressCapability::None
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::None
     }
 }
 
@@ -219,7 +224,7 @@ async fn namespace_shorthand_resolves_only_admitted_registrations() {
 async fn retired_names_cannot_reach_direct_or_script_dispatch() {
     use crate::runtime::identity::ToolCallId;
     use crate::tools::executor::{PreflightOutcome, ToolRegistry};
-    use crate::tools::types::ToolCall;
+    use rustx_transcript::tools::types::ToolCall;
 
     let schemas: std::collections::BTreeMap<String, Value> =
         serde_json::from_str(include_str!("../../../../tests/fixtures/tool-schemas.json")).unwrap();
@@ -306,11 +311,11 @@ async fn deferred_groups_expose_only_admitted_members_under_their_real_names() {
 
 #[tokio::test]
 async fn plugin_resolution_keeps_the_raw_tool_and_qualified_server_identity() {
-    use crate::plugins::{
+    use rustx_declarations::plugins::{
         PluginBindingKey, PluginProvenance, PluginRef, PluginRelease, PluginSourceId,
         PluginSourceScope,
     };
-    use crate::tools::types::PluginToolOrigin;
+    use rustx_transcript::tools::types::PluginToolOrigin;
 
     let binding = PluginBindingKey::try_from("cad".to_owned()).unwrap();
     let mut plugin = registration("allocated_name", "Render an image.", json!({}));
@@ -538,12 +543,14 @@ async fn missing_tool_points_to_admitted_tools_and_namespace_discovery() {
 
 #[tokio::test]
 async fn mcp_annotations_apply_to_direct_and_resolved_script_calls() {
-    use crate::runtime::permission::{
-        ExecutionPermissionMode::{Automatic, Plan},
-        ResourcePermissionSet, ResourcePermissionValue as Rule,
-    };
     use crate::tools::executor::PreflightOutcome;
-    use crate::tools::types::{McpToolAnnotations, ToolInvocationId};
+    use rustx_transcript::tools::types::{McpToolAnnotations, ToolInvocationId};
+    use {
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::{Automatic, Plan},
+        rustx_declarations::runtime::permission::resource::{
+            ResourcePermissionSet, ResourcePermissionValue as Rule,
+        },
+    };
     let prepare = |registration: &ToolRegistration, arguments| {
         let PreflightOutcome::Ready(call) = registration
             .prepare_fixed(
@@ -606,10 +613,12 @@ async fn mcp_annotations_apply_to_direct_and_resolved_script_calls() {
 
 #[test]
 fn pending_policy_respects_exact_denials_before_any_connection() {
-    use crate::runtime::ApprovalMode::{Automatic, FullAccess, Plan};
-    use crate::runtime::permission::{
-        ResourcePermissionSet,
-        ResourcePermissionValue::{Allow, Deny},
+    use rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::{
+        Automatic, FullAccess, Plan,
+    };
+    use {
+        rustx_declarations::runtime::permission::resource::ResourcePermissionSet,
+        rustx_declarations::runtime::permission::resource::ResourcePermissionValue::{Allow, Deny},
     };
     let mut binding = McpServerBinding {
         transport: mcp::McpTransportConfig::StreamableHttp {
@@ -617,7 +626,7 @@ fn pending_policy_respects_exact_denials_before_any_connection() {
             headers: std::collections::BTreeMap::new(),
         },
         credentials: crate::credentials::SourceCredentials::default(),
-        policy: crate::tools::types::ToolInvocationPolicy::default(),
+        policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
         selection: None,
         resources: false,
         paused: false,

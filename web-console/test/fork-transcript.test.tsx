@@ -1,13 +1,13 @@
 import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
-import type { RuntimeClientTranscriptEntry } from '../../protocol/app-server/v108';
+import type { ViewTranscriptEntry } from '../../protocol/app-server/v109';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { ConversationLive } from '../src/app/agent/ConversationLive';
 import { Server, snapshot } from './fixture';
 
 let server: Server | undefined;
 afterEach(() => { cleanup(); server?.client.disconnect(); });
-const entry = (cursor: string, id: string, text: string): RuntimeClientTranscriptEntry => ({ cursor,
+const entry = (cursor: string, id: string, text: string): ViewTranscriptEntry => ({ cursor,
   item: { type: 'message', message: { id, role: 'assistant', content: [{ type: 'text', text }] } } });
 function forkSnapshot() {
   const state = snapshot(); state.messages = []; state.attempt = null;

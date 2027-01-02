@@ -22,12 +22,21 @@
 //! translation alone.
 
 use futures_util::StreamExt;
-use rustx::model::{
-    AnthropicAdapterConfig, AnthropicMessagesAdapter, ModelAdapter, ModelCapabilities, ModelCompat,
-    ModelEvent, ModelInvocationConfig, ModelProtocol, ModelRequest, ModelStreamItem,
-    OpenAiAdapterConfig, OpenAiChatCompletionsAdapter, OpenAiResponsesAdapter, RequestParams,
+use rustx_transcript::runtime::cancellation::CancellationSignal;
+use {
+    rustx_declarations::model::protocol::ModelProtocol,
+    rustx_declarations::model::request_params::RequestParams,
+    rustx_host::adapter::ModelAdapter,
+    rustx_host::adapter::anthropic::AnthropicMessagesAdapter,
+    rustx_host::adapter::openai::{OpenAiChatCompletionsAdapter, OpenAiResponsesAdapter},
+    rustx_model::capabilities::{ModelCapabilities, ModelCompat},
+    rustx_model::event::ModelEvent,
+    rustx_model::invocation_config::ModelInvocationConfig,
+    rustx_model::stream::ModelStreamItem,
+    rustx_model::types::ModelRequest,
+    rustx_provider::anthropic::config::AnthropicAdapterConfig,
+    rustx_provider::openai::config::OpenAiAdapterConfig,
 };
-use rustx::runtime::CancellationSignal;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -64,6 +73,7 @@ fn main() {
         let mut stream = adapter.stream(request, cancellation);
         while let Some(item) = stream.next().await {
             match &item {
+                ModelStreamItem::Deferred { .. } => println!("[deferred]"),
                 ModelStreamItem::Progress(progress) => println!("[progress] {progress:?}"),
                 ModelStreamItem::Event(event) => match event {
                     ModelEvent::Started => println!("[started]"),
@@ -150,11 +160,11 @@ fn parse_args(args: &[String]) -> (String, String, String) {
 }
 
 fn build_request(protocol: &str, model: &str, prompt: &str) -> ModelRequest {
-    use rustx::message::content::TextBlock;
-    use rustx::message::types::{
+    use rustx::runtime::identity::MessageId;
+    use rustx_transcript::message::content::TextBlock;
+    use rustx_transcript::message::types::{
         InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
     };
-    use rustx::runtime::identity::MessageId;
     let protocol = match protocol {
         "openai-chat" => ModelProtocol::OpenAiChatCompletions,
         "openai-responses" => ModelProtocol::OpenAiResponses,
@@ -162,7 +172,7 @@ fn build_request(protocol: &str, model: &str, prompt: &str) -> ModelRequest {
         _ => unreachable!("validated in main"),
     };
     ModelRequest {
-        prompt_fallback_authorization: rustx::model::types::PromptFallbackAuthorization::default(),
+        prompt_fallback_authorization: rustx_model::types::PromptFallbackAuthorization::default(),
         response_schema: None,
         response_byte_limit: None,
         continuation_source: None,
@@ -176,7 +186,7 @@ fn build_request(protocol: &str, model: &str, prompt: &str) -> ModelRequest {
             capabilities: ModelCapabilities::text_only(),
             compat: ModelCompat::default(),
         },
-        messages: vec![rustx::model::ModelInputMessage::Canonical(
+        messages: vec![rustx_model::input::ModelInputMessage::Canonical(
             MessageBlock::User(UserMessageBlock {
                 id: MessageId::new("msg-smoke-1"),
                 content: vec![UserContentBlock::Text(TextBlock {

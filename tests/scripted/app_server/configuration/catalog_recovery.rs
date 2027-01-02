@@ -28,7 +28,7 @@ async fn issue459_inbound_accepted_before_publication_waits_for_explicit_recover
         applied(&fixture, 0).await;
         fixture.gates[0].release();
 
-        let gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
+        let gate = Arc::new(crate::runtime::driver::Gate::default());
         let release = gate.arm_scoped();
         runtime.install_configuration_admission_gate(gate.clone());
         runtime
@@ -70,7 +70,7 @@ async fn issue459_inbound_accepted_before_publication_waits_for_explicit_recover
                 .0
                 .inbound
                 .pending,
-            [] as [crate::runtime_client::snapshot::InboundItemView; 0]
+            [] as [crate::session_view::snapshot::InboundItemView; 0]
         );
         fixture.close().await;
     }))
@@ -80,9 +80,9 @@ async fn issue459_inbound_accepted_before_publication_waits_for_explicit_recover
 #[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue459_removed_model_with_instructions_change_commits_and_recovers_explicitly() {
-    use crate::model::catalog::ModelRef;
     use crate::model::session::SessionModelConfig;
-    use crate::runtime::conversation_runtime::InboundAdmissionError;
+    use crate::runtime::driver::InboundAdmissionError;
+    use rustx_declarations::model::catalog::ModelRef;
     use serde_json::json;
     Box::pin(bounded(async {
         let fixture = Fixture::new().await;
@@ -90,9 +90,7 @@ async fn issue459_removed_model_with_instructions_change_commits_and_recovers_ex
         fixture.manager.load(&id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
         let host = fixture.manager.configuration_host(&id).unwrap();
-        let (client, _) = host
-            .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-            .unwrap();
+        let client = host.attach().unwrap();
         let model = |id: &str| SessionModelConfig::of(ModelRef::parse(id).unwrap());
         issue459_apply_instructions(&fixture, "issue459 adopted instructions").await;
         fixture
@@ -189,9 +187,9 @@ async fn issue459_removed_model_with_instructions_change_commits_and_recovers_ex
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue459_cold_session_receives_mixed_publication_on_residency() {
-    use crate::model::catalog::ModelRef;
     use crate::model::session::SessionModelConfig;
-    use crate::runtime::conversation_runtime::InboundAdmissionError;
+    use crate::runtime::driver::InboundAdmissionError;
+    use rustx_declarations::model::catalog::ModelRef;
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(None, 1).await;
         let id = fixture.sessions[0].id.clone();
@@ -303,9 +301,7 @@ async fn issue459_removed_profile_with_capability_change_commits_and_recovers_ex
         fixture.manager.load(&id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
         let host = fixture.manager.configuration_host(&id).unwrap();
-        let (client, _) = host
-            .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-            .unwrap();
+        let client = host.attach().unwrap();
         let authored = issue459_authored_a(&fixture).await;
         write(
             &fixture,

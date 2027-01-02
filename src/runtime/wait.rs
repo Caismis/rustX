@@ -1,10 +1,11 @@
-use crate::durable::{
-    ConversationStore, ConversationStoreError,
-    wait::{Observation, ObservationWait, WaitOwner},
-};
-use crate::runtime::{cancellation::ExecutionCancellation, identity::AttemptId};
-use crate::tools::types::{ToolExecutionResult, ToolInvocationId};
+use rustx_session::StoreError;
+use rustx_session::wait::{Observation, ObservationWait, WaitOwner};
+use rustx_transcript::tools::types::{ToolExecutionResult, ToolInvocationId};
 use std::{sync::Arc, time::Duration};
+use {
+    crate::runtime::identity::AttemptId,
+    rustx_transcript::runtime::cancellation::ExecutionCancellation,
+};
 
 tokio::task_local! {
     static OWNER: NativeWait;
@@ -12,20 +13,24 @@ tokio::task_local! {
 
 #[derive(Clone)]
 pub(crate) struct NativeWait {
-    pub(crate) store: Arc<dyn ConversationStore>,
+    pub(crate) store: Arc<rustx_session::Session>,
     pub(crate) owner: WaitOwner,
+    pub(crate) previous_approval: Option<Arc<rustx_session::wait::ApprovalWait>>,
+    pub(crate) approval: Option<Arc<rustx_session::wait::ApprovalIntent>>,
     registered: Arc<dyn Fn(bool) + Send + Sync>,
 }
 
 impl NativeWait {
     pub(crate) fn new(
-        store: Arc<dyn ConversationStore>,
+        store: Arc<rustx_session::Session>,
         attempt: AttemptId,
         invocation: ToolInvocationId,
         registered: Arc<dyn Fn(bool) + Send + Sync>,
     ) -> Self {
         Self {
             store,
+            previous_approval: None,
+            approval: None,
             owner: WaitOwner {
                 attempt,
                 invocation,
@@ -36,10 +41,10 @@ impl NativeWait {
     }
 
     pub(crate) fn direct(
-        store: Arc<dyn ConversationStore>,
+        store: Arc<rustx_session::Session>,
         attempt: AttemptId,
         invocation: ToolInvocationId,
-        occurrence: &crate::message::types::ToolCallOccurrenceRef,
+        occurrence: &rustx_transcript::message::types::ToolCallOccurrenceRef,
     ) -> Self {
         let mut wait = Self::new(store, attempt, invocation, Arc::new(|_| {}));
         wait.owner.direct = Some(occurrence.clone());
@@ -57,6 +62,21 @@ impl NativeWait {
             .filter(|wait| &wait.owner.invocation == id)
     }
 
+    pub(crate) fn pending_approval(
+        id: &ToolInvocationId,
+    ) -> Option<Arc<rustx_session::wait::ApprovalWait>> {
+        OWNER
+            .try_with(|wait| {
+                if wait.approval.is_some() && &wait.owner.invocation == id {
+                    wait.previous_approval.clone()
+                } else {
+                    None
+                }
+            })
+            .ok()
+            .flatten()
+    }
+
     pub(crate) fn ready(&self) -> Registration {
         (self.registered)(true);
         Registration(self.registered.clone())
@@ -66,10 +86,10 @@ impl NativeWait {
         &self,
         timeout: std::time::Duration,
         subject: Observation,
-    ) -> Result<ObservationWait, ConversationStoreError> {
+    ) -> Result<ObservationWait, StoreError> {
         if let Some(wait) = self.store.observation_wait(&self.owner)? {
             if wait.timeout_seconds.duration() != timeout || wait.subject != subject {
-                return Err(ConversationStoreError::InvalidReference(
+                return Err(StoreError::InvalidReference(
                     "observation subject or timeout changed".into(),
                 ));
             }

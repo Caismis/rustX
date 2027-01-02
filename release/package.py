@@ -81,7 +81,7 @@ def build_client(target: Path) -> None:
     # Process identities and save receipts use private temporary SQLite databases.
     # Keep the Server's Session store and model providers out of the Client.
     audit("rustx-execution-client",
-          {"rustx", "rustx-execution-server", "async-openai", "rustx-durable", "rustx-conversation", "reqwest",
+          {"rustx", "rustx-execution-server", "async-openai", "rustx-session", "reqwest",
            CODE_MODE_WORKER, "rquickjs", "rquickjs-sys"},
           target / "dependency-audit")
     run("cargo", "build", "--locked", "--release", "--target-dir", str(target),
@@ -194,8 +194,9 @@ def install_runtime(source: Path, target: Path, revision: str, *, standalone: bo
     native = "host/workspace-fs/build/Release/workspace_fs.node"
     for path in ("scripts/installed-carrier.ts", native):
         copy(source / "web-console" / path, web / path)
-    runtime_modules(source, "dev", ["open"], target / "dev/node_modules")
-    runtime_modules(source, "tui", ["@earendil-works/pi-tui", "ajv", "ajv-formats"], target / "tui/node_modules")
+    for project in ("dev", "tui"):
+        dependencies = json.loads((source / project / "package.json").read_text())["dependencies"]
+        runtime_modules(source, project, sorted(dependencies), target / project / "node_modules")
     runtime_modules(source, "web-console", ["@noble/hashes"], target / "node_modules")
     copy(source / "tui/THIRD_PARTY_NOTICES.md", target / "tui/THIRD_PARTY_NOTICES.md")
 

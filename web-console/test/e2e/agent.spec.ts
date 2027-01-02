@@ -359,7 +359,7 @@ for (const locale of ['en', 'zh'] as const) for (const theme of ['light', 'dark'
     await page.evaluate(() => window.composerFixture.holdCancellation());
     await input.press('Escape'); await input.press('Escape');
     await expect.poll(() => page.evaluate(() => window.composerFixture.cancellations())).toHaveLength(1);
-    expect(await page.evaluate(() => window.composerFixture.cancellations())).toEqual([{ session_id: 'A', conversation_id: 'conversation-A', runtime_incarnation: '9007199254740993', attachment_id: 'A-1' }]);
+    expect(await page.evaluate(() => window.composerFixture.cancellations())).toEqual([{ node_id: 'node-A', session_id: 'A', conversation_id: 'conversation-A', runtime_incarnation: '9007199254740993', attachment_id: 'A-1' }]);
     await input.press('Escape'); await input.press('Escape');
     expect(await page.evaluate(() => window.composerFixture.cancellations())).toHaveLength(1); await expect(input).toHaveValue('Line one\nLine two');
     await page.evaluate(() => window.composerFixture.acknowledgeCancellation()); await expect(primary).toHaveAccessibleName(names.send);

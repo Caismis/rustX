@@ -1,16 +1,15 @@
 use crate::launch_fixture::LaunchFixture;
-use rustx::durable::CanonicalStore;
+
 use std::sync::Arc;
 
 use crate::common::provider_emulator::ProviderEmulator;
 use rustx::local_runtime::composition::{
-    HeadlessConversationRuntime, LocalConversationRuntime, LocalRuntimeDependencies,
+    HeadlessSessionDriver, LocalRuntimeDependencies, LocalSessionDriver,
 };
-use rustx::message::content::TextBlock;
-use rustx::message::types::UserContentBlock;
 use rustx::model::catalog::MapCredentialEnvironment;
 use rustx::model::session::SessionModelView;
-use rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::UserContentBlock;
 
 const CREDENTIAL_VARIABLE: &str = "RUSTX_CONFORMANCE_KEY";
 const CREDENTIAL_VALUE: &str = "conformance-secret";
@@ -125,7 +124,7 @@ async fn interactive_and_headless_share_one_semantic_composition() {
             .unwrap();
         let projection = executor.block_on(async {
             let interactive =
-                LocalConversationRuntime::compose(&interactive_paths, &self::dependencies())
+                LocalSessionDriver::compose(&interactive_paths, &self::dependencies())
                     .await
                     .expect("the interactive composition succeeds");
             assert!(interactive.runtime().is_activated());
@@ -138,17 +137,11 @@ async fn interactive_and_headless_share_one_semantic_composition() {
                 interactive.capability(),
             );
             assert!(
-                interactive.tool_runtime().is_runtime_client_bound(),
-                "the interactive runtime bound its Runtime Client"
+                interactive.tool_runtime().is_session_view_bound(),
+                "the interactive runtime bound its session view"
             );
-            let (attachment, result) = interactive
-                .host()
-                .attach(RUNTIME_CLIENT_PROTOCOL_VERSION)
-                .expect("attach");
-            assert!(matches!(
-                result,
-                rustx::runtime_client::types::RuntimeClientResult::Initialized { .. }
-            ));
+            let attachment = interactive.host().attach().expect("attach");
+
             interactive.shutdown().await.unwrap();
             drop(attachment);
             drop(interactive);
@@ -159,7 +152,7 @@ async fn interactive_and_headless_share_one_semantic_composition() {
     })
     .await
     .unwrap();
-    let headless = HeadlessConversationRuntime::compose(&(paths).resolve(), &dependencies)
+    let headless = HeadlessSessionDriver::compose(&(paths).resolve(), &dependencies)
         .await
         .expect("the headless composition succeeds after the first owner releases storage");
     assert!(headless.runtime().is_activated());
@@ -204,12 +197,12 @@ async fn interactive_and_headless_share_one_semantic_composition() {
     );
 
     assert!(
-        !headless.tool_runtime().is_runtime_client_bound(),
-        "no Runtime Client host was ever constructed for the headless runtime"
+        !headless.tool_runtime().is_session_view_bound(),
+        "no session view host was ever constructed for the headless runtime"
     );
     assert!(
-        !headless.capability().is_runtime_client_bound(),
-        "the headless runtime claimed no Runtime Client capability binding"
+        !headless.capability().is_session_view_bound(),
+        "the headless runtime claimed no session view capability binding"
     );
 }
 
@@ -240,12 +233,12 @@ async fn headless_production_turn_runs_without_any_client_host() {
         &emulator_models_json(&emulator),
         &emulator_session_json(),
     );
-    let runtime = HeadlessConversationRuntime::compose(&(paths).resolve(), &dependencies())
+    let runtime = HeadlessSessionDriver::compose(&(paths).resolve(), &dependencies())
         .await
         .expect("the headless composition succeeds");
     assert!(
-        !runtime.tool_runtime().is_runtime_client_bound(),
-        "the headless runtime has no Runtime Client host"
+        !runtime.tool_runtime().is_session_view_bound(),
+        "the headless runtime has no session view host"
     );
 
     let settled = runtime.runtime().settlement_signal().notified();
@@ -285,29 +278,23 @@ async fn interactive_production_turn_still_builds_over_the_same_composition() {
         &emulator_models_json(&emulator),
         &emulator_session_json(),
     );
-    let runtime = LocalConversationRuntime::compose(&(paths).resolve(), &dependencies())
+    let runtime = LocalSessionDriver::compose(&(paths).resolve(), &dependencies())
         .await
         .expect("the interactive composition succeeds");
     assert!(
-        runtime.tool_runtime().is_runtime_client_bound(),
-        "the interactive runtime bound its Runtime Client"
+        runtime.tool_runtime().is_session_view_bound(),
+        "the interactive runtime bound its session view"
     );
     assert!(runtime.runtime().is_activated());
 
-    let (attachment, initialized) = runtime
-        .host()
-        .attach(RUNTIME_CLIENT_PROTOCOL_VERSION)
-        .expect("attach");
-    let cursor = match initialized {
-        rustx::runtime_client::RuntimeClientResult::Initialized { .. } => {
-            let checkpoint = runtime.host().checkpoint().expect("bounded checkpoint");
-            assert!(
-                checkpoint.snapshot.attempt.is_none(),
-                "no attempt precedes the cut"
-            );
-            checkpoint.cursor
-        }
-        other => panic!("attach result: {other:?}"),
+    let attachment = runtime.host().attach().expect("attach");
+    let cursor = {
+        let checkpoint = runtime.host().checkpoint().expect("bounded checkpoint");
+        assert!(
+            checkpoint.snapshot.attempt.is_none(),
+            "no attempt precedes the cut"
+        );
+        checkpoint.cursor
     };
     let subscription = attachment.subscribe_view(cursor).expect("subscribe");
     runtime
@@ -316,7 +303,7 @@ async fn interactive_production_turn_still_builds_over_the_same_composition() {
         .await
         .expect("inbound accepted");
     let mut settled = false;
-    while let rustx::runtime_client::host::ViewDelivery::View(published) =
+    while let rustx::session_view::host::ViewDelivery::View(published) =
         tokio::time::timeout(std::time::Duration::from_secs(30), subscription.next())
             .await
             .expect("the observation stream stays open")
@@ -324,7 +311,7 @@ async fn interactive_production_turn_still_builds_over_the_same_composition() {
         if published.snapshot.attempt.as_ref().is_some_and(|attempt| {
             matches!(
                 attempt.phase,
-                rustx::runtime_client::RuntimeClientAttemptPhase::Settled { .. }
+                rustx::session_view::ViewAttemptPhase::Settled { .. }
             )
         }) {
             settled = true;
@@ -339,9 +326,9 @@ async fn interactive_production_turn_still_builds_over_the_same_composition() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn active_session_a_executes_while_historical_b_preflight_retains_authority() {
-    use rustx::durable::SqliteConversationStore;
     use rustx::local_runtime::session_deletion::DeletionTargetSnapshot;
-    use rustx::runtime_client::types::{RequestId, RuntimeClientRequest, RuntimeClientResult};
+
+    use rustx_session::Session;
     let Some(emulator) = ProviderEmulator::start("openai_chat_streamed_turn").await else {
         return;
     };
@@ -367,14 +354,14 @@ async fn active_session_a_executes_while_historical_b_preflight_retains_authorit
         .join("sessions")
         .join(b.as_str())
         .join("store.sqlite");
-    let store = SqliteConversationStore::open(b_conversation.clone(), &database).unwrap();
+    let store = Session::open(b_conversation.clone(), &database).unwrap();
     store
-        .append_canonical(&rustx::message::types::MessageBlock::User(
-            rustx::message::types::UserMessageBlock {
+        .append_canonical(&rustx_transcript::message::types::MessageBlock::User(
+            rustx_transcript::message::types::UserMessageBlock {
                 id: rustx::runtime::identity::MessageId::new("historical-user"),
                 content: submit_content("historical work"),
-                source: rustx::message::types::UserSource::Human,
-                kind: rustx::message::types::InboundKind::Message,
+                source: rustx_transcript::message::types::UserSource::Human,
+                kind: rustx_transcript::message::types::InboundKind::Message,
                 timestamp: None,
             },
         ))
@@ -387,16 +374,7 @@ async fn active_session_a_executes_while_historical_b_preflight_retains_authorit
         .into_iter()
         .find(|id| *id != b)
         .expect("an independent Session A");
-    let endpoint = product.endpoint();
-    assert!(matches!(
-        endpoint
-            .handle_request(RuntimeClientRequest::Initialize {
-                id: RequestId::new(1),
-                protocol_version: RUNTIME_CLIENT_PROTOCOL_VERSION
-            })
-            .result,
-        Some(RuntimeClientResult::Initialized { .. })
-    ));
+    let endpoint = product.host().attach().unwrap();
     let live_target = DeletionTargetSnapshot::inspect(&paths.runtime_root, &a).unwrap();
     assert!(
         rustx::local_runtime::session_deletion::DeletionExclusion::acquire(
@@ -416,15 +394,9 @@ async fn active_session_a_executes_while_historical_b_preflight_retains_authorit
     tokio::pin!(settled);
     settled.as_mut().enable();
     let submitted = endpoint
-        .handle_request_async(RuntimeClientRequest::SubmitInbound {
-            id: RequestId::new(2),
-            content: submit_content("conformance: turn one"),
-        })
+        .submit_inbound(submit_content("conformance: turn one"))
         .await;
-    assert!(matches!(
-        submitted.result,
-        Some(RuntimeClientResult::InboundAccepted { .. })
-    ));
+    assert!(submitted.is_ok());
     settled.await;
     assert_eq!(emulator.requests().await.len(), 1);
     assert_eq!(

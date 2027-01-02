@@ -1,0 +1,548 @@
+use crate::model::snapshot::RequestSnapshot;
+use crate::observation::RequestFieldSource;
+use crate::sqlite::test_support::*;
+use crate::sqlite::*;
+
+use crate::StoreError;
+use chrono::Utc;
+use rusqlite::params;
+use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
+use rustx_identity::{ConversationId, MessageId, ToolCallId, ToolId};
+use rustx_transcript::message::types::{AssistantContentBlock, ContentBlockIndex, MessageBlock};
+use rustx_transcript::message::types::{AssistantMessageBlock, ToolMessageBlock};
+use rustx_transcript::tools::types::{ToolCall, ToolExecutionResult, ToolExecutionStatus};
+
+pub fn inspection_request(
+    store: &Session,
+    retry: u32,
+    description: &str,
+) -> (RequestSnapshot, u64) {
+    let request = inspection_request_snapshot(store, retry, description);
+    if retry == 0 {
+        store.open_request_turn(&request).unwrap();
+    }
+    let start = store
+        .commit_model_turn_start(&[], &request, Utc::now())
+        .unwrap()
+        .started
+        .sequence;
+    (request, start)
+}
+
+pub fn inspection_request_snapshot(
+    store: &Session,
+    retry: u32,
+    description: &str,
+) -> RequestSnapshot {
+    let mut request = inspection_request_header(store, retry, description);
+    freeze_test_input(store, &mut request, &[]);
+    request
+}
+
+pub fn inspection_request_header(
+    store: &Session,
+    retry: u32,
+    description: &str,
+) -> RequestSnapshot {
+    let mut request = progress_request_snapshot(
+        "inspection-original-owner",
+        "1",
+        retry,
+        store.load_head().unwrap().revision,
+        Vec::new(),
+    );
+    request.tool_definitions = vec![
+        rustx_transcript::tools::types::ModelToolDefinition {
+            id: ToolId::new("different-original-tool"),
+            name: "Other".into(),
+            description: "Other original schema".into(),
+            input_schema: serde_json::json!({"type":"null"}).into(),
+        },
+        rustx_transcript::tools::types::ModelToolDefinition {
+            id: ToolId::new("same-original-tool"),
+            name: format!("Original {retry}"),
+            description: description.into(),
+            input_schema: serde_json::json!({"opaque":u64::MAX,"zero":-0.0,"retry":retry}).into(),
+        },
+        rustx_transcript::tools::types::ModelToolDefinition {
+            id: ToolId::new("same-original-tool"),
+            name: "Later duplicate".into(),
+            description: "Must never replace the native first definition".into(),
+            input_schema: serde_json::json!({"duplicate":true}).into(),
+        },
+    ];
+    request
+}
+pub fn inspection_assistant(
+    store: &Session,
+    request: &RequestSnapshot,
+) -> (
+    MessageBlock,
+    RuntimeEventEnvelope,
+    rustx_events::types::ToolObservationOccurrence,
+) {
+    let message = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
+        id: request.provisional_message_id.clone(),
+        content: vec![AssistantContentBlock::ToolCall(ToolCall {
+            id: ToolCallId::new("reused-call"),
+            tool_id: ToolId::new("same-original-tool"),
+            name: "same wire name".into(),
+            arguments: serde_json::json!({"n":u64::MAX}),
+            arguments_error: None,
+        })],
+    });
+    let mut event = envelope(
+        store.conversation_id(),
+        &format!("inspection-assistant-{}", request.identity.retry_number),
+        Some(request.identity.attempt_id.clone()),
+        RuntimeEvent::AssistantMessageCommitted {
+            aborted: false,
+            message_id: request.provisional_message_id.clone(),
+        },
+    );
+    event.turn_id = Some(request.identity.turn.clone());
+    let (event, receipt) = store.append_canonical_with_event(&message, event).unwrap();
+    (
+        message,
+        event,
+        rustx_events::types::ToolObservationOccurrence {
+            tool_ordinal: 0,
+            ledger_position: receipt.ledger_position,
+            block_index: ContentBlockIndex::new(0),
+        },
+    )
+}
+pub fn inspection_result(store: &Session, request: &RequestSnapshot) {
+    store
+        .append_canonical(&MessageBlock::Tool(ToolMessageBlock {
+            id: MessageId::new(format!("result:{}", request.provisional_message_id)),
+            occurrence: rustx_transcript::message::types::ToolCallOccurrenceRef::new(
+                request.provisional_message_id.clone(),
+                ContentBlockIndex::new(0),
+            ),
+            tool_call_id: ToolCallId::new("reused-call"),
+            tool_id: ToolId::new("same-original-tool"),
+            result: ToolExecutionResult {
+                status: ToolExecutionStatus::Success,
+                content: vec![],
+                duration_ms: 1,
+                exit_code: None,
+                artifacts: vec![],
+                todo_effects: Vec::new(),
+                deliveries: vec![],
+                truncation: None,
+                workflow: None,
+                managed_output: None,
+            }
+            .into(),
+        }))
+        .unwrap();
+}
+
+#[test]
+fn t08_t12_t15_t19_trace_definition_uses_exact_original_retry_catalog() {
+    use crate::observation::trace::{TraceFieldKind, TraceFieldSource};
+    let store = store();
+    store.initialize(&[]).unwrap();
+    let (first, first_start) = inspection_request(&store, 0, &"original🙂schema".repeat(70_000));
+    let before = store.observation_read_cut().unwrap();
+    store.fail_request_for_retry(&first).unwrap();
+    let (second, second_start) = inspection_request(&store, 1, "SECOND_ORIGINAL_SCHEMA");
+    let (first_message, _, first_occurrence) = inspection_assistant(&store, &first);
+    let first_cut = store.observation_read_cut().unwrap();
+    let (_, _, second_occurrence) = inspection_assistant(&store, &second);
+    let current = store.observation_read_cut().unwrap();
+    let expected = serde_json::json!({"tool_id":"same-original-tool","name":"Original 0","description":{"text":first.tool_definitions[1].description,"truncated":false},"input_schema":{"value":first.tool_definitions[1].input_schema,"truncated":false}});
+    assert!(matches!(
+        store.observation_trace_tool_definition(&before, &first_occurrence),
+        Err(StoreError::InvalidReference(_))
+    ));
+    let field = store
+        .observation_trace_tool_definition(&current, &first_occurrence)
+        .unwrap()
+        .unwrap();
+    let TraceFieldSource::Value {
+        field: kind,
+        domain,
+        item_offset,
+        path,
+        encoded_bytes,
+    } = field
+    else {
+        panic!("original catalog field")
+    };
+    assert_eq!(kind, TraceFieldKind::Definition);
+    assert_eq!(
+        domain,
+        format!("trace.records.{first_start}.detail.request.tools")
+    );
+    assert_eq!(item_offset, 1);
+    assert_eq!(path, [] as [std::string::String; 0]);
+    assert_eq!(
+        store
+            .observation_trace_tool_definition(&first_cut, &first_occurrence)
+            .unwrap()
+            .unwrap(),
+        store
+            .observation_trace_tool_definition(&current, &first_occurrence)
+            .unwrap()
+            .unwrap()
+    );
+    let TraceFieldSource::Value {
+        domain: second_domain,
+        ..
+    } = store
+        .observation_trace_tool_definition(&current, &second_occurrence)
+        .unwrap()
+        .unwrap()
+    else {
+        panic!("second original catalog")
+    };
+    assert_eq!(
+        second_domain,
+        format!("trace.records.{second_start}.detail.request.tools")
+    );
+    assert_ne!(domain, second_domain);
+    let original = inspection_definition_bytes(&store, first_start, current.read.journal);
+    assert_eq!(original.len() as u64, encoded_bytes);
+    assert_eq!(original, serde_json::to_vec(&expected).unwrap());
+    let mut foreign = current.clone();
+    foreign.read.conversation_id = ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e19");
+    assert!(
+        store
+            .observation_trace_tool_definition(&foreign, &first_occurrence)
+            .is_err()
+    );
+    assert_eq!(
+        store.load_request_snapshot(&first.request_id).unwrap(),
+        first
+    );
+    assert!(store.load_canonical().unwrap().contains(&first_message));
+}
+#[test]
+fn t10_t12_t19_trace_definition_missing_and_ambiguous_catalogs_never_become_absent() {
+    for ambiguous in [false, true] {
+        let store = store();
+        store.initialize(&[]).unwrap();
+        let (request, start) = inspection_request(&store, 0, "original");
+        if ambiguous {
+            store.fail_request_for_retry(&request).unwrap();
+            let (other, _) = inspection_request(&store, 1, "other");
+            store.lock().unwrap().execute("UPDATE documents SET content=json_set(content,'$.snapshot.provisional_message_id',?1) WHERE kind='request' AND key=?2",params![request.provisional_message_id.as_str(),other.request_id.as_str()]).unwrap();
+        } else {
+            store
+                .lock()
+                .unwrap()
+                .execute(
+                    "DELETE FROM documents WHERE kind='tool-catalog' AND key=(SELECT content->>'$.snapshot.catalog_digest' FROM request_documents WHERE wire_sequence=?1)",
+                    [start],
+                )
+                .unwrap();
+        }
+        let (message, event, occurrence) = inspection_assistant(&store, &request);
+        let cut = store.observation_read_cut().unwrap();
+        assert!(matches!(
+            store.observation_trace_tool_definition(&cut, &occurrence),
+            Err(StoreError::Storage(_))
+        ));
+        assert!(
+            store
+                .observation_trace_tool_proposal(&cut, &occurrence)
+                .is_ok()
+        );
+        assert!(store.load_canonical().unwrap().contains(&message));
+        assert_eq!(
+            store
+                .read_events(Some(event.sequence - 1), 1)
+                .unwrap()
+                .events[0],
+            event
+        );
+    }
+    let store = store();
+    store.initialize(&[]).unwrap();
+    let (original, _) = inspection_request(&store, 0, "original");
+    store.fail_request_for_retry(&original).unwrap();
+    let mut request = progress_request_snapshot(
+        "inspection-original-owner",
+        "1",
+        1,
+        store.load_head().unwrap().revision,
+        Vec::new(),
+    );
+    freeze_test_input(&store, &mut request, &[]);
+    store
+        .commit_model_turn_start(&[], &request, Utc::now())
+        .unwrap();
+    let (_, _, occurrence) = inspection_assistant(&store, &request);
+    assert!(
+        store
+            .observation_trace_tool_definition(&store.observation_read_cut().unwrap(), &occurrence)
+            .unwrap()
+            .is_none()
+    );
+}
+#[test]
+#[allow(clippy::too_many_lines)] // rustfmt now formats this former include! fragment
+fn t08_t12_t15_t19_trace_adoption_advances_and_validates_only_selected_native_members() {
+    let store = store();
+    store.initialize(&[]).unwrap();
+    let mut watermark = None;
+    for index in 0..19 {
+        watermark = Some(
+            store
+                .accept_inbound(draft(&format!(
+                    "original adopted {index} {}",
+                    if index == 9 {
+                        "水".repeat(400_000)
+                    } else {
+                        String::new()
+                    }
+                )))
+                .unwrap()
+                .sequence,
+        );
+    }
+    let before = store.observation_read_cut().unwrap();
+    let batch = store.adopt_pending_batch(watermark.unwrap(), None).unwrap();
+    let sequence = batch.adoption.as_ref().unwrap().sequence;
+    let cut = store.observation_read_cut().unwrap();
+    let native = store.load_canonical().unwrap();
+    assert_eq!(native.len(), 19);
+    assert!(
+        store
+            .observation_trace_adoption(&before, sequence, 0, 8)
+            .is_err()
+    );
+    Session::trace_read_work();
+    let first = store
+        .observation_trace_adoption(&cut, sequence, 0, 8)
+        .unwrap();
+    assert_eq!(first.total, 19);
+    assert_eq!(first.items.len(), 8);
+    assert_eq!(first.next_offset, Some(8));
+    let (rows, bytes) = Session::trace_read_work();
+    assert!(rows <= 9);
+    assert!(bytes <= 9 * 16_384);
+    let next = store
+        .observation_trace_adoption(&cut, sequence, 8, 8)
+        .unwrap();
+    assert_eq!(next.next_offset, Some(16));
+    assert_eq!(
+        next.items[0].locator,
+        rustx_observation::content::CanonicalContentLocator::ByLedgerPosition { position: 9 }
+    );
+    let last = store
+        .observation_trace_adoption(&cut, sequence, 16, 8)
+        .unwrap();
+    assert_eq!(last.items.len(), 3);
+    assert!(last.next_offset.is_none());
+    assert!(
+        store
+            .observation_trace_adoption(&cut, sequence, 0, 33)
+            .is_err()
+    );
+    assert!(
+        store
+            .observation_trace_adoption(&cut, sequence, u64::MAX, 1)
+            .is_err()
+    );
+    {
+        let connection = store.lock().unwrap();
+        connection.execute_batch("SAVEPOINT member_damage").unwrap();
+        connection.execute(
+            "UPDATE entries SET event_json=json_set(event_json,'$.event.message_ids[8]','absent-member') WHERE wire_sequence=?1",
+            [sequence],
+        ).unwrap();
+        assert!(matches!(
+            observation_trace::adoption_page(&connection, &cut, sequence, 8, 1),
+            Err(StoreError::Storage(message)) if message.contains("original adoption member evidence differs")
+        ));
+        assert_eq!(
+            observation_trace::adoption_page(&connection, &cut, sequence, 0, 8)
+                .unwrap()
+                .items,
+            first.items
+        );
+        connection
+            .execute_batch("ROLLBACK TO member_damage; RELEASE member_damage")
+            .unwrap();
+    }
+    assert_eq!(store.load_canonical().unwrap(), native);
+    assert_eq!(
+        store.read_events(Some(sequence - 1), 1).unwrap().events[0],
+        batch.adoption.unwrap()
+    );
+}
+pub fn inspection_definition_bytes(store: &Session, start: u64, through: u64) -> Vec<u8> {
+    let mut original = Vec::new();
+    let mut offset = 0;
+    loop {
+        let chunk = store
+            .request_value_read_at(
+                RequestFieldSource::Frozen(start),
+                through,
+                &["tools".into(), "1".into()],
+                offset,
+                65_536,
+            )
+            .unwrap();
+        assert!(chunk.bytes.len() <= 65_536);
+        original.extend(chunk.bytes);
+        let Some(next) = chunk.next_offset else { break };
+        assert!(next > offset);
+        offset = next;
+    }
+    original
+}
+
+#[test]
+fn request_and_assistant_tool_inspection_retain_original_facts() {
+    use crate::observation::{TraceFactKind, TraceFactQuery, TraceFactScope};
+    use base64::Engine as _;
+    let store = store();
+    store.initialize(&[]).unwrap();
+    let (request, start) = inspection_request(&store, 0, "original native schema");
+    let (message, committed, occurrence) = inspection_assistant(&store, &request);
+    let mut tool = envelope(
+        store.conversation_id(),
+        "body-layout-fault-tool-start",
+        Some(request.identity.attempt_id.clone()),
+        RuntimeEvent::ToolExecutionStarted {
+            tool_call_id: ToolCallId::new("reused-call"),
+            tool_id: ToolId::new("same-original-tool"),
+        },
+    );
+    tool.turn_id = Some(request.identity.turn.clone());
+    let tool = store.append_fixture_event(tool).unwrap();
+    let cut = store.observation_read_cut().unwrap();
+    assert!(
+        store
+            .request_field_header_at(RequestFieldSource::Frozen(start), cut.read.journal, &[])
+            .is_ok()
+    );
+    assert!(
+        store
+            .observation_trace_tool_definition(&cut, &occurrence)
+            .unwrap()
+            .is_some()
+    );
+    let own = store
+        .observation_trace_facts(
+            &cut,
+            &TraceFactQuery {
+                scope: TraceFactScope::All,
+                kinds: vec![
+                    TraceFactKind::AssistantMessageCommitted,
+                    TraceFactKind::ToolExecutionStarted,
+                ],
+                before: None,
+                after: 0,
+                ascending: true,
+                limit: 2,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        own.iter().map(|header| header.sequence).collect::<Vec<_>>(),
+        [committed.sequence, tool.sequence]
+    );
+    let proposal = store
+        .observation_trace_tool_proposal(&cut, &occurrence)
+        .unwrap();
+    let reference = trace_arguments_reference(&proposal.fields);
+    let bytes = store.content_read(&reference, 0, 65_536).unwrap();
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD
+            .decode(bytes.data_base64)
+            .unwrap(),
+        br#"{"n":18446744073709551615}"#
+    );
+    assert_eq!(store.load_canonical().unwrap(), [message]);
+    assert_eq!(
+        store.load_request_snapshot(&request.request_id).unwrap(),
+        request
+    );
+    assert_eq!(
+        store
+            .read_events(Some(committed.sequence - 1), 1)
+            .unwrap()
+            .events[0],
+        committed
+    );
+    assert_eq!(
+        store
+            .read_events(Some(tool.sequence - 1), 1)
+            .unwrap()
+            .events[0],
+        tool
+    );
+    inspection_result(&store, &request);
+    store.fail_request_for_retry(&request).unwrap();
+    let (next, _) = inspection_request(&store, 1, "healthy original schema");
+    let (_, _, next_occurrence) = inspection_assistant(&store, &next);
+    assert!(
+        store
+            .observation_trace_tool_definition(
+                &store.observation_read_cut().unwrap(),
+                &next_occurrence
+            )
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn request_context_reads_frozen_order_and_rejects_missing_or_corrupt_evidence() {
+    let store = store();
+    store.initialize(&[]).unwrap();
+    let context = [
+        request_context_message("context-first", "first original context"),
+        request_context_message("context-second", "second original context"),
+    ];
+    let mut snapshot = context_start_snapshot(
+        store.load_head().unwrap().revision.next().next(),
+        context.iter().map(|message| message.id().clone()).collect(),
+    );
+    freeze_test_input(&store, &mut snapshot, &context);
+    store.open_request_turn(&snapshot).unwrap();
+    let start = store
+        .commit_model_turn_start(&context, &snapshot, Utc::now())
+        .unwrap()
+        .started
+        .sequence;
+    let cut = store.observation_read_cut().unwrap();
+    let expected = store
+        .observation_request_context_at(&cut, start, 0, 16)
+        .unwrap();
+    assert_eq!(expected.items.len(), 2);
+    assert_ne!(expected.items[0].preview, expected.items[1].preview);
+    let connection = store.lock().unwrap();
+    connection
+        .execute_batch("SAVEPOINT context_rebind")
+        .unwrap();
+    connection.execute(
+        "UPDATE documents SET content=json_set(content,'$.snapshot.request_context_ids', json_array(?2, ?3)) WHERE kind='request' AND position=(SELECT position FROM entries WHERE wire_sequence=?1)",
+        params![start, context[1].id().as_str(), context[0].id().as_str()],
+    ).unwrap();
+    let actual = observation_trace::context(&connection, &cut, start, 0, 16).unwrap();
+    assert_eq!(
+        actual.items,
+        expected.items.iter().rev().cloned().collect::<Vec<_>>()
+    );
+    connection
+        .execute_batch("ROLLBACK TO context_rebind; RELEASE context_rebind")
+        .unwrap();
+    connection
+        .execute_batch("SAVEPOINT context_damage")
+        .unwrap();
+    connection.execute(
+        "UPDATE documents SET content=json_set(content,'$.snapshot.request_context_ids[1]','missing-context') WHERE kind='request' AND position=(SELECT position FROM entries WHERE wire_sequence=?1)",
+        [start],
+    ).unwrap();
+    assert!(observation_trace::context(&connection, &cut, start, 0, 16).is_err());
+    connection
+        .execute_batch("ROLLBACK TO context_damage; RELEASE context_damage")
+        .unwrap();
+}

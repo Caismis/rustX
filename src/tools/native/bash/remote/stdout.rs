@@ -9,12 +9,14 @@ use sha2::{Digest as _, Sha256};
 use super::{
     BashCaptureState, DecimalU64, ProcessReply, ProcessRequest, RemoteBash, SettledSnapshot,
 };
-use crate::runtime::cancellation::ExecutionCancellation;
 use crate::tools::artifacts::ArtifactStore;
 use crate::tools::capture::Publication;
 use crate::tools::executor::ToolExecutionContext;
-use crate::tools::output::stdout::{BoundedStdoutCapture, StdoutContent, StdoutFormat, StdoutRef};
-use crate::tools::types::{
+use rustx_transcript::runtime::cancellation::ExecutionCancellation;
+use rustx_transcript::tools::output::stdout::{
+    BoundedStdoutCapture, StdoutContent, StdoutFormat, StdoutRef,
+};
+use rustx_transcript::tools::types::{
     ManagedOutputContinuation, ToolCancellationPhase, ToolExecutionResult, ToolExecutionStatus,
     ToolResultContent,
 };
@@ -37,15 +39,17 @@ impl RemoteBash {
             {
                 Ok(captured) => {
                     if let StdoutContent::Artifact(reference) = &captured {
-                        result.artifacts.push(crate::message::FileReference {
-                            artifact_id: reference.artifact_id.clone(),
-                            name: Some("stdout".into()),
-                            mime_type: Some("application/octet-stream".into()),
-                            description: Some(format!(
-                                "Bash stdout ({} bytes, SHA-256 {})",
-                                reference.bytes, reference.sha256
-                            )),
-                        });
+                        result
+                            .artifacts
+                            .push(rustx_transcript::message::content::FileReference {
+                                artifact_id: reference.artifact_id.clone(),
+                                name: Some("stdout".into()),
+                                mime_type: Some("application/octet-stream".into()),
+                                description: Some(format!(
+                                    "Bash stdout ({} bytes, SHA-256 {})",
+                                    reference.bytes, reference.sha256
+                                )),
+                            });
                     }
                     stdout.publish(Ok(captured));
                 }
@@ -236,9 +240,9 @@ fn finish_stdout(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::cancellation::CancellationSignal;
     use crate::runtime::identity::ConversationId;
-    use crate::runtime::types::CancellationReason;
+    use rustx_transcript::runtime::cancellation::CancellationSignal;
+    use rustx_transcript::runtime::types::CancellationReason;
 
     #[tokio::test]
     async fn workflow_stdout_rejects_cancelled_unpublished_and_corrupt_originals() {

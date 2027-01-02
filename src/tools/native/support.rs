@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use crate::runtime::types::CancellationReason;
 use crate::tools::managed_output::ManagedToolOutput;
-use crate::tools::types::{
+use rustx_transcript::runtime::types::CancellationReason;
+use rustx_transcript::tools::types::{
     ToolCancellationPhase, ToolExecutionResult, ToolExecutionStatus, ToolResultContent,
 };
 
@@ -103,15 +103,15 @@ pub use super::mutation::{BoundMutationTarget, PreparedRemoteMutation};
 /// Returns `Err` for a missing or escaping relative path, a managed-output
 /// guard denial, or a Client preparation failure.
 pub async fn bind_invocation_mutation_target(
-    origin: &crate::tools::types::ToolOrigin,
+    origin: &rustx_transcript::tools::types::ToolOrigin,
     tool_name: &str,
     arguments: &serde_json::Value,
     workspace: &crate::tools::workspace::Workspace,
     tool_output: &ManagedToolOutput,
     artifacts: &crate::tools::ArtifactStore,
-    cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+    cancellation: &rustx_transcript::runtime::cancellation::ExecutionCancellation,
 ) -> Result<Option<BoundMutationTarget>, String> {
-    if !matches!(origin, crate::tools::types::ToolOrigin::Builtin)
+    if !matches!(origin, rustx_transcript::tools::types::ToolOrigin::Builtin)
         || !matches!(tool_name, "write" | "edit")
     {
         return Ok(None);
@@ -281,14 +281,14 @@ pub fn success_json(value: serde_json::Value) -> ToolExecutionResult {
 #[must_use]
 pub fn success_text(
     text: impl Into<String>,
-    truncation: Option<crate::tools::types::TruncationState>,
+    truncation: Option<rustx_transcript::tools::types::TruncationState>,
 ) -> ToolExecutionResult {
     ToolExecutionResult {
         todo_effects: Vec::new(),
         deliveries: Vec::new(),
         status: ToolExecutionStatus::Success,
         content: vec![ToolResultContent::Text(
-            crate::message::content::TextBlock { text: text.into() },
+            rustx_transcript::message::content::TextBlock { text: text.into() },
         )],
         duration_ms: 0,
         exit_code: None,
@@ -307,7 +307,7 @@ pub(super) fn capture_result(
         text.text.push_str(
             "\n\n[Partial capture. The saved log does not contain the entire command output.]",
         );
-        result.truncation = Some(crate::tools::types::TruncationState {
+        result.truncation = Some(rustx_transcript::tools::types::TruncationState {
             truncated: true,
             original_bytes: None,
         });
@@ -319,9 +319,9 @@ pub(super) async fn render_list(
     list: impl serde::Serialize + Send + 'static,
     mut save: crate::tools::managed_import::BufferedImport,
 ) -> Result<ToolExecutionResult, String> {
-    use crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES;
     use crate::tools::output::{TextPreviewCapture, ToolOutputWriter};
-    use crate::tools::types::{ManagedOutputContinuation, TruncationState};
+    use rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES;
+    use rustx_transcript::tools::types::{ManagedOutputContinuation, TruncationState};
     let (preview, save) = tokio::task::spawn_blocking(move || {
         let mut preview = TextPreviewCapture::new(FOREGROUND_TOOL_RESULT_PREVIEW_BYTES);
         let mut writer = ToolOutputWriter::over_sink(|text| {
@@ -371,16 +371,16 @@ mod tests {
         (dir, workspace)
     }
 
-    fn cancellation() -> crate::runtime::cancellation::ExecutionCancellation {
-        crate::runtime::cancellation::ExecutionCancellation::detached(
-            crate::runtime::cancellation::CancellationSignal::new(),
-            crate::runtime::types::CancellationReason::UserRequested,
+    fn cancellation() -> rustx_transcript::runtime::cancellation::ExecutionCancellation {
+        rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+            rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+            rustx_transcript::runtime::types::CancellationReason::UserRequested,
         )
     }
 
     #[tokio::test]
     async fn external_write_and_edit_names_never_bind_mutation_targets() {
-        use crate::tools::types::ToolOrigin;
+        use rustx_transcript::tools::types::ToolOrigin;
         let (dir, workspace) = workspace();
         let output = ManagedToolOutput::new(
             crate::runtime::identity::ConversationId::new(

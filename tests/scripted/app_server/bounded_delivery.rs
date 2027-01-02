@@ -1,13 +1,12 @@
 use super::*;
-use crate::durable::SqliteConversationStore;
-use crate::message::types::{
+use crate::runtime::identity::{MessageId, ToolCallId, ToolId};
+use base64::Engine as _;
+use rustx_observation::content::CanonicalContentLocator;
+use rustx_session::Session;
+use rustx_transcript::message::types::{
     AssistantContentBlock, AssistantMessageBlock, ContentBlockIndex, InboundKind, MessageBlock,
     ToolCallOccurrenceRef, ToolMessageBlock, UserContentBlock, UserMessageBlock, UserSource,
 };
-use crate::observation::content::CanonicalContentLocator;
-use crate::runtime::identity::{MessageId, ToolCallId, ToolId};
-use base64::Engine as _;
-use rustx::durable::{CanonicalStore, JournalStore, ObservationStore};
 
 async fn granted_connection(
     fixture: &Fixture,
@@ -28,7 +27,7 @@ async fn granted_connection(
             .await
         });
         let offered = format!(
-            "rustx.app-server.v108, {}",
+            "rustx.app-server.v109, {}",
             driver::credential_offer(driver::TOKEN)
         );
         (driver::websocket_offering(&url, &offered).await, server)
@@ -56,18 +55,18 @@ async fn t08_t11_t12_t14_t19_numeric_delivery_carrier_keeps_real_stdio_and_webso
             let file_path = fixture.workspaces[0].join("原始 report.md");
             let original_bytes = b"# Original protected bytes\r\n";
             std::fs::write(&file_path, original_bytes).unwrap();
-            let mut file = crate::tools::session_files::declare(
+            let mut file = rustx_transcript::tools::session_files::declare(
                 &fixture.workspaces[0], &session.active_conversation_id, "原始 report.md", Some("Original metadata".into()),
             ).unwrap();
             let access = fixture.manager.session_controller().acquire_session(&session.id, None).await.unwrap();
             super::super::protocol::delivery::seal_delivery_fixture(&mut file, &crate::tools::ArtifactStore::session_root(&access.database_path), "bounded-delivery-call", original_bytes);
-            let store = SqliteConversationStore::open(session.active_conversation_id.clone(), &access.database_path).unwrap();
+            let store = Session::open(session.active_conversation_id.clone(), &access.database_path).unwrap();
             let mut originals = Vec::new();
             for index in 0..5 {
                 let message = MessageBlock::User(UserMessageBlock {
                     id: MessageId::new(format!("bounded-delivery-retained-{index}")),
                     source: UserSource::Human, kind: InboundKind::Message, timestamp: None,
-                    content: vec![UserContentBlock::Text(crate::message::content::TextBlock {text:"retained original 水🙂".repeat(35_000)})],
+                    content: vec![UserContentBlock::Text(rustx_transcript::message::content::TextBlock {text:"retained original 水🙂".repeat(35_000)})],
                 });
                 assert!(serde_json::to_vec(&message).unwrap().len() < crate::context::resources::ResourceLimits::default().record_bytes);
                 store.append_canonical(&message).unwrap();
@@ -79,7 +78,7 @@ async fn t08_t11_t12_t14_t19_numeric_delivery_carrier_keeps_real_stdio_and_webso
             store.append_canonical(&MessageBlock::Assistant(AssistantMessageBlock {
                 aborted: false,
                 id: proposal.clone(),
-                content: vec![AssistantContentBlock::ToolCall(crate::tools::ToolCall {
+                content: vec![AssistantContentBlock::ToolCall(rustx_transcript::tools::types::ToolCall {
                     id: call_id.clone(), tool_id: tool_id.clone(), name: "present".into(), arguments: serde_json::json!({"files":[{"path":file.path}]}),
                     arguments_error: None,
                 })],
@@ -87,9 +86,9 @@ async fn t08_t11_t12_t14_t19_numeric_delivery_carrier_keeps_real_stdio_and_webso
             let original_id = MessageId::new("original-delivery🙂水".repeat(100));
             let original = MessageBlock::Tool(ToolMessageBlock {
                 id: original_id.clone(), occurrence: ToolCallOccurrenceRef::new(proposal, ContentBlockIndex::new(0)), tool_call_id: call_id, tool_id,
-                result: crate::tools::types::ToolExecutionResult {
-                    status: crate::tools::types::ToolExecutionStatus::Success,
-                    content: vec![crate::tools::types::ToolResultContent::Text(crate::message::content::TextBlock { text: "original result 水🙂".repeat(30_000) })],
+                result: rustx_transcript::tools::types::ToolExecutionResult {
+                    status: rustx_transcript::tools::types::ToolExecutionStatus::Success,
+                    content: vec![rustx_transcript::tools::types::ToolResultContent::Text(rustx_transcript::message::content::TextBlock { text: "original result 水🙂".repeat(30_000) })],
                     duration_ms: 1, exit_code: None, artifacts: vec![], deliveries: vec![file.clone(); 9], todo_effects: vec![], truncation: None, workflow: None, managed_output: None,
                 }.into(),
             });
@@ -119,7 +118,7 @@ async fn t08_t11_t12_t14_t19_numeric_delivery_carrier_keeps_real_stdio_and_webso
             let MethodResult::CheckpointPage { page: last } = call(&client, 46_792, Method::ConversationCheckpointPage { target: target.clone(), agent_id: None, cut: checkpoint.read_cut.clone(), domain: head.domain.clone(), offset: page.next_offset.unwrap(), limit: 8 }).await else { panic!("advancing delivery page"); };
             assert_eq!(last.read_cut, checkpoint.read_cut);
             assert_eq!((last.total, last.items.len(), last.next_offset), (9, 1, None));
-            let item: crate::observation::delivery::RuntimeClientDeliveryItem = crate::observation::bounded::decode_domain_value(last.items[0].value.clone().unwrap()).unwrap();
+            let item: crate::observation::delivery::ViewDeliveryItem = crate::observation::bounded::decode_domain_value(last.items[0].value.clone().unwrap()).unwrap();
             assert_eq!(item.index, 8);
             assert_eq!(item.locator, locator);
             let mut metadata = Vec::new();
@@ -140,7 +139,7 @@ async fn t08_t11_t12_t14_t19_numeric_delivery_carrier_keeps_real_stdio_and_webso
                 offset = next;
                 request += 1;
             }
-            assert_eq!(serde_json::from_slice::<crate::tools::session_files::SessionFileReference>(&metadata).unwrap(), file);
+            assert_eq!(serde_json::from_slice::<rustx_transcript::tools::session_files::SessionFileReference>(&metadata).unwrap(), file);
             let read = Method::DeliveryRead { target: target.clone(), locator: locator.clone(), delivery_index: usize::try_from(item.index).unwrap() };
             let MethodResult::SessionFileBytes { file: selected, data } = call(&client, 46_900, read.clone()).await else { panic!("protected original file"); };
             assert_eq!(selected, file);
@@ -153,12 +152,12 @@ async fn t08_t11_t12_t14_t19_numeric_delivery_carrier_keeps_real_stdio_and_webso
             assert_eq!(checkpoint.snapshot.conversation_id, target.conversation_id);
             assert!(fixture.provider.request_bodies().is_empty(), "observation never starts model work");
             let access = fixture.manager.session_controller().acquire_read(&session.id, Some(&session.active_node)).await.unwrap();
-            let retained = SqliteConversationStore::open_existing(session.active_conversation_id.clone(), &access.database_path).unwrap();
+            let retained = Session::open_existing(session.active_conversation_id.clone(), &access.database_path).unwrap();
             assert_eq!(retained.observation_read_cut().unwrap(), *checkpoint.read_cut.source_cut.as_ref().unwrap());
             for original in &originals {
                 assert_eq!(retained.load_messages(std::slice::from_ref(original.id())).unwrap(), vec![original.clone()]);
             }
-            assert!(retained.read_events(None, 32).unwrap().events.iter().all(|entry| !matches!(entry.event, crate::events::types::RuntimeEvent::AttemptStarted { .. } | crate::events::types::RuntimeEvent::ToolExecutionStarted { .. } | crate::events::types::RuntimeEvent::ToolExecutionCompleted { .. })), "no fabricated execution facts");
+            assert!(retained.read_events(None, 32).unwrap().events.iter().all(|entry| !matches!(entry.event, rustx_events::types::RuntimeEvent::AttemptStarted { .. } | rustx_events::types::RuntimeEvent::ToolExecutionStarted { .. } | rustx_events::types::RuntimeEvent::ToolExecutionCompleted { .. })), "no fabricated execution facts");
             drop(retained); drop(access);
             client.close().await;
             match serving.await.unwrap() {

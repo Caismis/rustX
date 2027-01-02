@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { AttachmentIntake, AttachmentIntakes, intake, pasteText, transferInputs, type UploadPort } from '../src/client/uploads';
 import { AgentComposer } from '../src/app/agent/AgentComposer';
 import { capabilities } from './fixture';
-import type { UploadedFile, UploadOutcome } from '../../protocol/app-server/v108';
+import type { UploadedFile, UploadOutcome } from '../../protocol/app-server/v109';
 const policy = capabilities.upload_policy;
 const file = (name = 'document.md', size = 1) => new File([new Uint8Array(size)], name);
 const ready: UploadedFile = { receipt: { session_id: 'A', batch_id: 'original', name: 'document.md', token: 'original' }, file: { batch_id: 'original', name: 'document.md' }, path: '/native/document.md' };
@@ -184,7 +184,7 @@ it('native message acknowledgement releases Files even while the sending promise
   const owner = new AttachmentIntake(); owner.add([{ file: file() }], policy);
   await owner.upload(owner.snapshot()[0].id, { upload: async () => [ready], status: async () => ({ state: 'unresolved' }) });
   const reply = deferred<boolean>(); let acknowledged: (() => void) | undefined;
-  const ui = render(<AgentComposer intakeOwner={owner} uploadPolicy={policy} disabled={false} busy={false} active={false} onUpload={async () => []} onSend={(_text, _receipts, _delivery, ack) => { acknowledged = ack; return reply.promise; }} onCancel={() => {}} />);
+  const ui = render(<AgentComposer intakeOwner={owner} uploadPolicy={policy} disabled={false} busy={false} active={false} onUpload={async () => []} onSend={(_text, _receipts, _delivery, receipt) => { acknowledged = receipt.acknowledged; return reply.promise; }} onCancel={() => {}} />);
   fireEvent.keyDown(ui.getByLabelText('Message'), { key: 'Enter' });
   expect(owner.snapshot()).toHaveLength(1);
   act(() => acknowledged!()); expect(owner.snapshot()).toEqual([]);

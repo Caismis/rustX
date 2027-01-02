@@ -4,17 +4,17 @@ import { afterEach, beforeEach, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { ContextSeat, projectCompactionSeat } from '../src/app/agent/ContextSeat';
 import { checkpoint, Server, snapshot, projectionHead } from './fixture';
-import type { CompactionOperationPhase, RuntimeClientContextView, RuntimeClientCompactionOperation } from '../../protocol/app-server/v108';
+import type { CompactionOperationPhase, ViewContext, ViewCompactionOperation } from '../../protocol/app-server/v109';
 let server: Server;
 beforeEach(async () => { server = new Server(); await server.attached('A'); });
 afterEach(() => { cleanup(); server.client.disconnect(); });
 const base = { compaction_count: 0, compaction_in_progress: false };
-async function observe(context: RuntimeClientContextView) {
+async function observe(context: ViewContext) {
   await act(() => server.update('A', { ...snapshot(), context }));
 }
 function compact() { act(() => { expect(server.client.compact('A')).toBe(true); }); }
 const count = () => server.requests.filter(item => item.request.method === 'context/compact').length;
-const operation = (phase: CompactionOperationPhase, live = true): RuntimeClientCompactionOperation => ({
+const operation = (phase: CompactionOperationPhase, live = true): ViewCompactionOperation => ({
   live, status: { operation_id: 'background-operation', admission_generation: '1',
     triggering_attempt_id: 'ended-attempt', waiting_attempt_id: null,
     phase, accepted_fragments: 2, diagnostic: null },
@@ -64,7 +64,7 @@ it.each(['blocking', 'overflow'] as const)('a %s operation blocking the main req
 it('projects each native fact to exactly one seat', () => {
   const op = { live: true, status: { operation_id: 'op', admission_generation: '1', phase: 'generating' as const, accepted_fragments: 0, diagnostic: null } };
   const progress = { operation_id: 'op', mode: 'proactive' as const, accepted_fragments: 0, source_manifest: null, generation: null };
-  const seat = (context: RuntimeClientContextView) => projectCompactionSeat(context, undefined, undefined).map(node => node.placement);
+  const seat = (context: ViewContext) => projectCompactionSeat(context, undefined, undefined).map(node => node.placement);
   expect(seat({ ...base, compaction_operations: [op] })).toEqual(['periphery']);
   expect(seat({ ...base, compaction_in_progress: true, compaction_operations: [op], compaction_progress: progress })).toEqual(['periphery']);
   expect(seat({ ...base, compaction_in_progress: true, compaction_operations: [op], compaction_progress: { ...progress, mode: 'blocking' } })).toEqual(['center']);

@@ -3,9 +3,7 @@
 //! Every identifier is a transparent string-backed newtype. The types are
 //! distinct so that unrelated identifier domains cannot be mixed
 //! accidentally, and they serialize deterministically as plain JSON strings
-//! for persistence. Most identifiers are supplied by their owning boundary;
-//! the conversation runtime derives interaction identities from the already
-//! non-reused attempt domain in `InteractionId::for_attempt`.
+//! for persistence. Identifiers are supplied by their owning boundary.
 
 #![allow(rustdoc::broken_intra_doc_links)]
 #![allow(
@@ -262,14 +260,10 @@ id_type! {
 }
 
 id_type! {
-    /// Identifies one process-owned native human interaction.
+    /// Identifies one native human interaction.
     ///
-    /// Interaction identities are derived from the conversation runtime's
-    /// non-reused [`AttemptId`] domain plus an ordinal owned by the
-    /// interaction coordinator.  They are deliberately not allocated from
-    /// a process-local counter alone: a response retained by a client from a
-    /// crashed process can therefore never name a different interaction in a
-    /// restarted runtime.
+    /// A waiting execution retains its ID on reentry. A new interaction always
+    /// gets a new ID, including when a process resumes the same Attempt.
     InteractionId
 }
 
@@ -481,12 +475,9 @@ impl AttemptId {
 }
 
 impl InteractionId {
-    const INTERACTION_INFIX: &'static str = "-interaction-";
-
-    /// Allocates an interaction identity within one attempt.
     #[must_use]
-    pub fn for_attempt(attempt: &AttemptId, ordinal: u64) -> Self {
-        Self::new(format!("{attempt}{}{ordinal}", Self::INTERACTION_INFIX))
+    pub fn generate() -> Self {
+        Self::new(format!("interaction_{}", uuid::Uuid::now_v7()))
     }
 }
 

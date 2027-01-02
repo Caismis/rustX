@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { RuntimeClientGoalSnapshot, RuntimeClientSnapshot, TodoTask } from '../../protocol/app-server/v108';
+import type { ViewGoalSnapshot, ViewSnapshot, TodoTask } from '../../protocol/app-server/v109';
 import { App } from '../src/app/App';
 import { ComposerContextStack } from '../src/app/composer/ComposerContextStack';
 import { GoalDock } from '../src/app/composer/GoalDock';
@@ -17,23 +17,23 @@ import { ArtifactResources } from '../src/client/artifacts';
 import { Server, snapshot } from './fixture';
 
 const task = (id: string, status: TodoTask['status'], extra: Partial<TodoTask> = {}): TodoTask => ({ content: `Task ${id}`, status, ...extra });
-const goal = (extra: Partial<RuntimeClientGoalSnapshot> = {}): RuntimeClientGoalSnapshot => ({
+const goal = (extra: Partial<ViewGoalSnapshot> = {}): ViewGoalSnapshot => ({
   objective_deferred: false, blocked_reason_deferred: false, last_round_message_id_deferred: false, fields: [],
   reference: { id: 'goal-1', revision: '3' }, objective: 'Ship the docks', phase: 'active', activation: 'armed',
   autonomous_round_budget: 4, autonomous_rounds_consumed: 1, origin: { kind: 'runtime_control' }, ...extra,
 });
-const withTodos = (tasks: TodoTask[] | undefined, base = snapshot()): RuntimeClientSnapshot => ({ ...base, todos: tasks && { todos: tasks, counts: {
+const withTodos = (tasks: TodoTask[] | undefined, base = snapshot()): ViewSnapshot => ({ ...base, todos: tasks && { todos: tasks, counts: {
   pending: tasks.filter(task => task.status === 'pending').length, inProgress: tasks.filter(task => task.status === 'in_progress').length, completed: tasks.filter(task => task.status === 'completed').length,
 } } });
-const withGoal = (current: RuntimeClientGoalSnapshot | null, base = snapshot()): RuntimeClientSnapshot => ({ ...base, goal: { current } });
-const running = (base = snapshot()): RuntimeClientSnapshot => ({ ...base, attempt: { attempt_id: 'attempt-A', phase: { type: 'running' }, turn: 1 } });
+const withGoal = (current: ViewGoalSnapshot | null, base = snapshot()): ViewSnapshot => ({ ...base, goal: { current } });
+const running = (base = snapshot()): ViewSnapshot => ({ ...base, attempt: { attempt_id: 'attempt-A', phase: { type: 'running' }, turn: 1 } });
 const inbound = (sequence: string, text: string, message: { id?: string; source?: 'human' | 'runtime'; kind?: 'message' | 'inject' | 'required_result' | { goal_continuation: { id: string; revision: string } } } = {}) =>
   ({ revision: "0", sequence, message: { id: `message-${sequence}`, source: 'human' as const, kind: 'queued_message' as const, content: [{ type: 'text' as const, text }], ...message } });
-const withQueue = (rows: ReturnType<typeof inbound>[], base = snapshot()): RuntimeClientSnapshot => {
+const withQueue = (rows: ReturnType<typeof inbound>[], base = snapshot()): ViewSnapshot => {
   const followups = rows.filter(row => row.message.kind === 'queued_message');
   return { ...base, inbound: { pending: rows, followups, followup_total: String(followups.length) } };
 };
-const withStatusHistory = (base = snapshot()): RuntimeClientSnapshot => {
+const withStatusHistory = (base = snapshot()): ViewSnapshot => {
   const history = withTodoHistory(base);
   const entries = [
     { cursor: '0', item: { type: 'message' as const, message: { role: 'user' as const, id: 'u1', source: 'human' as const, content: [{ type: 'text' as const, text: 'Plan the work' }] } } },
@@ -48,7 +48,7 @@ const withStatusHistory = (base = snapshot()): RuntimeClientSnapshot => {
   }] };
 };
 
-const withTodoHistory = (base = snapshot()): RuntimeClientSnapshot => {
+const withTodoHistory = (base = snapshot()): ViewSnapshot => {
   const call = { role: 'assistant' as const, id: 'history-call', content: [{ type: 'tool_call' as const, id: 'call-todo', tool_id: 'tool-todo-write', name: 'todo_write', arguments: { todos: [{ content: 'Historical task', status: 'pending' }] } }] };
   const result = { role: 'tool' as const, occurrence: { assistant_message_id: 'history-call', block_index: 0 }, id: 'history-result', tool_call_id: 'call-todo', tool_id: 'tool-todo-write', result: { status: { type: 'success' as const }, duration_ms: '1' } };
   return { ...base, transcript: { entries: [call, result].map((message, index) => ({ cursor: String(index + 1), item: { type: 'message' as const, message }, tool_calls: message.role === 'assistant' ? [{ message_id: call.id, occurrence: { locator: { type: 'by_message_id' as const, message_id: call.id }, block_index: 0 }, block_index: 0, call_id: 'call-todo', tool_id: 'tool-todo-write', name: 'todo_write', assembly_complete: true, committed_result_deferred: false, committed_result: result.result, state: { type: 'assembled' as const, arguments: JSON.stringify(call.content[0].arguments) } }] : [] })) } };
@@ -57,7 +57,7 @@ const withTodoHistory = (base = snapshot()): RuntimeClientSnapshot => {
 let server: Server;
 beforeEach(() => { localStorage.clear(); server = new Server(); });
 afterEach(() => { cleanup(); server.client.disconnect(); });
-async function mount(initial: RuntimeClientSnapshot, ...others: string[]) {
+async function mount(initial: ViewSnapshot, ...others: string[]) {
   server.snapshots.set('A', initial);
   await server.attached('A', ...others);
   localStorage.setItem('rustx-console-view-v3', JSON.stringify({ endpoint: 'ws://127.0.0.1:8080/', openViews: ['A', ...others], route: { kind: 'session', sessionId: 'A' } }));
@@ -70,7 +70,7 @@ const goalControls = () => server.requests.flatMap(item => item.request.method =
 const snapshotReads = () => methods().filter(method => method === 'session/checkpoint').length;
 const goalButton = (name: string) => within(dock('Goal')).getByRole('button', { name });
 const CONFIGURATION_WRITES = ['settings/replace', 'configuration/sourceWrite', 'configuration/reconcile', 'session/setModel', 'thread/start'];
-const update = (next: RuntimeClientSnapshot) => act(() => server.update('A', next));
+const update = (next: ViewSnapshot) => act(() => server.update('A', next));
 const failRead = (request: { id: string | number }) => act(async () => {
   server.socket.deliver({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: 'Snapshot unavailable' } });
 });
@@ -723,7 +723,7 @@ describe('Queue dock binds the native inbound mailbox', () => {
     expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
     await act(async () => fireEvent.keyDown(screen.getByLabelText('Message'), { key: 'Enter', ctrlKey: true }));
     const steered = await server.waitFor('turn/steer', 1);
-    expect(steered.params).toMatchObject({ target: server.target('A'), content: [{ type: 'text', text: 'Steer running attempt' }] });
+    expect(steered.params).toMatchObject({ target: {session_id:'A',node_id:'node-A',conversation_id:'conversation-A'}, content: [{ type: 'text', text: 'Steer running attempt' }] });
     await update(snapshot());
     expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy();
     expect(screen.queryByLabelText('Delivery')).toBeNull();

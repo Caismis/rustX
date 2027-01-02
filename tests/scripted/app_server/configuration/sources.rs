@@ -455,7 +455,7 @@ async fn c11_c12_model_selection_and_source_authoring_have_disjoint_durable_owne
             .await
             .unwrap();
         let selection = crate::model::session::SessionModelConfig::of(
-            crate::model::catalog::ModelRef::parse("local/b").unwrap(),
+            rustx_declarations::model::catalog::ModelRef::parse("local/b").unwrap(),
         );
         f.manager
             .set_model(&f.sessions[0].id, selection.clone())

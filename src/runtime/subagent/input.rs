@@ -6,12 +6,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::ipc::{DelegationFrame, MAX_FRAME_BYTES};
-use crate::message::content::TextBlock;
-use crate::message::types::UserContentBlock;
-use crate::runtime::cancellation::CancellationSignal;
 use crate::runtime::identity::ConversationId;
 use crate::tools::ArtifactStore;
 use crate::tools::text_input::{TextInput, TextRef};
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::UserContentBlock;
+use rustx_transcript::runtime::cancellation::CancellationSignal;
 
 pub(super) const TASK_INLINE_BYTES: usize = 32 * 1024;
 pub(super) const CONTEXT_INLINE_BYTES: usize = 64 * 1024;
@@ -268,8 +268,9 @@ impl DelegationFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::subagent::{
-        ActivationAdmission, AgentActivationOrigin, SubagentTerminalMode,
+    use {
+        crate::runtime::subagent::{ActivationAdmission, SubagentTerminalMode},
+        rustx_events::runtime::subagent::AgentActivationOrigin,
     };
 
     fn admission(task: String, context: String) -> ActivationAdmission {
@@ -279,7 +280,8 @@ mod tests {
             attachments: Vec::new(),
             origin: AgentActivationOrigin::ClientControl,
             terminal: SubagentTerminalMode::Normal,
-            approval_mode: crate::runtime::ApprovalMode::FullAccess,
+            approval_mode:
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
         }
     }
 
@@ -465,7 +467,7 @@ mod tests {
         let mut oversized = admission("task".into(), "context".into());
         oversized
             .attachments
-            .push(crate::message::content::UploadedFileRef {
+            .push(rustx_transcript::message::content::UploadedFileRef {
                 name: "\n".repeat(MAX_FRAME_BYTES / 2),
                 batch_id: "batch".into(),
             });

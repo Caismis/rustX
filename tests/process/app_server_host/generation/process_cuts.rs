@@ -348,7 +348,7 @@ if sys.argv[2] == 'stay':
         .acquire_session(&session, Some(&node))
         .await
         .unwrap();
-    let store = SqliteConversationStore::open_existing(thread, &access.database_path).unwrap();
+    let store = Session::open_existing(thread, &access.database_path).unwrap();
     assert_eq!(
         store.load_canonical().unwrap().len(),
         0,

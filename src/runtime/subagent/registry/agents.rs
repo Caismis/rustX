@@ -4,7 +4,10 @@ use super::{
     SubagentObservation, SubagentRecord, SubagentRegistry, SubagentSnapshot, SubagentStartError,
     SubagentStartOutcome, SubagentStartSpec, SubagentSteerError, SubagentTerminalMode,
 };
-use crate::runtime::subagent::catalog::AgentTaskName;
+use rustx_events::runtime::subagent::AgentTaskName;
+use rustx_events::types::RuntimeEvent;
+use rustx_session::StoreError;
+use rustx_session::sqlite::children::{ChildHead, ChildQuery};
 #[cfg(test)]
 mod wait;
 use serde::{Deserialize, Serialize};
@@ -27,7 +30,7 @@ pub struct DurableAgentAuthority {
     /// Immutable task label, independent of the named execution profile.
     pub title: Arc<str>,
     pub resolved: ResolvedSubagentSpec,
-    pub execution_policy: super::super::InheritedExecutionPolicy,
+    pub execution_policy: rustx_events::runtime::subagent::InheritedExecutionPolicy,
 }
 
 pub(super) struct AgentRecord {
@@ -138,7 +141,7 @@ pub(super) struct ResumeReservation {
     pub activation_id: SubagentId,
     /// Public identity is withheld until its durable allocation is installed.
     pub identity_persisted: bool,
-    pub origin: super::super::AgentActivationOrigin,
+    pub origin: rustx_events::runtime::subagent::AgentActivationOrigin,
     pub cancellation: CancellationSignal,
     pub completion: tokio::sync::watch::Sender<AdmissionSettlement>,
 }
@@ -201,6 +204,12 @@ impl RegistryState {
         self.inherited_names.contains(name)
             || self.agent_names.contains_key(name)
             || self.task_name_reservations.contains_key(name)
+            || self.historical.as_ref().is_some_and(|history| {
+                history
+                    .store
+                    .agent_name_taken(name.as_str())
+                    .unwrap_or(true)
+            })
     }
 
     fn ordinal(name: &AgentTaskName) -> Option<(&str, u64)> {
@@ -242,15 +251,27 @@ impl RegistryState {
         loop {
             let name = AgentTaskName::fallback(profile, next);
             let (prefix, _) = Self::ordinal(&name).expect("generated numeric suffix");
-            let Some(range) = self
+            let end = if let Some(range) = self
                 .occupied_ordinals
                 .get(prefix)
                 .and_then(|ranges| ranges.get(&next))
-            else {
+            {
+                *range.end()
+            } else if let Some(history) = &self.historical
+                && let Some(end) =
+                    history
+                        .store
+                        .occupied_name_end(name.as_str())
+                        .map_err(|error| SubagentStartError::Durability {
+                            detail: error.to_string(),
+                        })?
+            {
+                end
+            } else {
                 return Ok(name);
             };
             let boundary = 10_u64.checked_pow(next.ilog10() + 1);
-            next = match (range.end().checked_add(1), boundary) {
+            next = match (end.checked_add(1), boundary) {
                 (Some(free), Some(limit)) => free.min(limit),
                 (Some(free), None) => free,
                 (None, Some(limit)) => limit,
@@ -279,9 +300,14 @@ impl RegistryState {
     }
 
     pub(super) fn index_agent_creation(&mut self, id: &AgentId, sequence: u64) {
-        let ordinal = self.agent_observation_order.len();
-        self.agent_observation_index.insert(id.clone(), ordinal);
-        self.agent_observation_order.push(id.clone());
+        let ordinal = self.agent_total;
+        self.agent_total += 1;
+        self.index_identity(id, sequence, ordinal);
+    }
+    fn index_identity(&mut self, id: &AgentId, sequence: u64, ordinal: usize) {
+        self.agent_observation_index
+            .insert(id.clone(), (ordinal, sequence));
+        self.agent_observation_order.insert(ordinal, id.clone());
         self.observation_layouts.insert(id.clone(), Arc::default());
         self.agent_creation_order
             .insert((Reverse(sequence), id.clone()));
@@ -356,6 +382,7 @@ impl SubagentRegistry {
         ))
     }
     pub(crate) fn agent_workspace(&self, id: &AgentId) -> Option<std::path::PathBuf> {
+        self.ensure_agent(id);
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state
             .agents
@@ -366,7 +393,7 @@ impl SubagentRegistry {
                     .records
                     .iter()
                     .find(|record| {
-                        record.ownership == crate::events::types::SubagentOwnershipKind::Workflow
+                        record.ownership == rustx_events::types::SubagentOwnershipKind::Workflow
                             && record.child_agent_id == *id
                     })
                     .map(|record| record.workspace.clone())
@@ -374,7 +401,7 @@ impl SubagentRegistry {
     }
     pub(crate) fn interaction_inspection_source(
         &self,
-        interaction: &crate::runtime::interaction::InteractionRef,
+        interaction: &rustx_events::runtime::interaction::InteractionRef,
     ) -> Option<(
         std::path::PathBuf,
         crate::runtime::identity::ConversationId,
@@ -471,6 +498,16 @@ impl SubagentRegistry {
     pub fn resolve_agent(&self, address: &str) -> Result<AgentId, AgentControlError> {
         let unknown = || AgentControlError::UnknownName(address.to_owned());
         let name = AgentTaskName::resolve_address(address).map_err(|_| unknown())?;
+        if !self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .agent_names
+            .contains_key(&name)
+        {
+            self.load_history(ChildQuery::Name(name.as_str()))
+                .map_err(|_| AgentControlError::Settlement)?;
+        }
         self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -483,6 +520,7 @@ impl SubagentRegistry {
     /// The task name a durable Agent is bound to.
     #[must_use]
     pub fn agent_task_name(&self, id: &AgentId) -> Option<AgentTaskName> {
+        self.ensure_agent(id);
         self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -498,6 +536,7 @@ impl SubagentRegistry {
     }
 
     pub fn agent_snapshot(&self, id: &AgentId) -> Option<AgentSnapshot> {
+        self.ensure_agent(id);
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         Self::agent_snapshot_locked(&state, id)
     }
@@ -507,6 +546,7 @@ impl SubagentRegistry {
         &self,
         id: &AgentId,
     ) -> Option<(AgentSnapshot, SubagentSnapshot)> {
+        self.ensure_agent(id);
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let agent = Self::agent_snapshot_locked(&state, id)?;
         let activation = state.records[*state.index.get(&agent.latest_activation)?].snapshot();
@@ -514,12 +554,13 @@ impl SubagentRegistry {
     }
 
     pub(crate) fn workflow_inspection_snapshot(&self, id: &AgentId) -> Option<SubagentSnapshot> {
+        self.ensure_agent(id);
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state
             .records
             .iter()
             .find(|record| {
-                record.ownership == crate::events::types::SubagentOwnershipKind::Workflow
+                record.ownership == rustx_events::types::SubagentOwnershipKind::Workflow
                     && record.child_agent_id == *id
             })
             .map(SubagentRecord::snapshot)
@@ -540,8 +581,8 @@ impl SubagentRegistry {
 
     pub(crate) fn has_running_delegates(&self) -> bool {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.records.iter().any(|record| {
-            record.ownership == crate::events::types::SubagentOwnershipKind::Normal
+        state.unresolved().any(|record| {
+            record.ownership == rustx_events::types::SubagentOwnershipKind::Normal
                 && record.lifecycle.is_active()
         })
     }
@@ -562,6 +603,13 @@ impl SubagentRegistry {
         archived: bool,
         limit: usize,
     ) -> AgentListing {
+        if let Err(error) = self.load_history(ChildQuery::Page {
+            before,
+            archived,
+            limit,
+        }) {
+            tracing::warn!(%error,"historical agent page unavailable");
+        }
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let agents = state
             .agent_creation_order
@@ -585,30 +633,29 @@ impl SubagentRegistry {
             .collect();
         AgentListing {
             agents,
-            matched: state.agents.len(),
+            matched: state.agent_total,
         }
     }
 
     pub(crate) fn agent_cursor(&self, id: &AgentId) -> Option<u64> {
+        self.ensure_agent(id);
         self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .agent_creation_order
-            .iter()
-            .find(|(_, agent)| agent == id)
-            .map(|(Reverse(seq), _)| *seq)
+            .agent_observation_index
+            .get(id)
+            .map(|(_, sequence)| *sequence)
     }
 
     pub(crate) fn agent_background_job_ids(
         &self,
         activation: &SubagentId,
     ) -> Result<Vec<crate::runtime::identity::JobId>, AgentControlError> {
-        use crate::durable::JournalStore;
         let store = self
             .transcript_store(activation)
             .map_err(|_| AgentControlError::Settlement)?;
-        let frontier = store
-            .recovery_frontier()
+        let jobs = store
+            .active_job_handles()
             .map_err(|_| AgentControlError::Settlement)?;
         {
             let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -617,12 +664,6 @@ impl SubagentRegistry {
                 return Ok(Vec::new());
             }
         }
-        let mut jobs: Vec<_> = frontier
-            .background
-            .into_values()
-            .map(|job| job.job_id)
-            .collect();
-        jobs.sort_unstable();
         Ok(jobs)
     }
 
@@ -676,6 +717,16 @@ impl SubagentRegistry {
         wait: bool,
     ) -> Result<BoundAgentTarget, AgentControlError> {
         let agent = self.resolve_agent(address)?;
+        if matches!(operation, AgentOperation::Wait)
+            && let Some(n) = requested
+                .and_then(|s| s.strip_prefix('a'))
+                .and_then(|s| s.parse().ok())
+        {
+            self.ensure_activation(&SubagentId::for_conversation(
+                &self.config.conversation_id,
+                n,
+            ));
+        }
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let selected_state =
             Self::agent_state_locked(&state, &agent).ok_or(AgentControlError::Settlement)?;
@@ -738,10 +789,10 @@ impl SubagentRegistry {
         &self,
         id: &SubagentId,
         timeout: std::time::Duration,
-    ) -> Result<(), crate::durable::wait::DeliveryState> {
-        use crate::durable::wait::DeliveryState;
-        use crate::message::types::{InboundKind, UserSource};
-        use rustx_types::message::types::ProducerTrigger;
+    ) -> Result<(), rustx_session::wait::DeliveryState> {
+        use rustx_session::wait::DeliveryState;
+        use rustx_transcript::message::types::ProducerTrigger;
+        use rustx_transcript::message::types::{InboundKind, UserSource};
         let mut inbox = self.config.mailbox.subscribe_pending();
         let input = async {
             loop {
@@ -811,7 +862,7 @@ impl SubagentRegistry {
     pub(crate) async fn report_for(
         &self,
         id: &SubagentId,
-    ) -> Result<Option<crate::durable::wait::AgentAnswer>, AgentControlError> {
+    ) -> Result<Option<rustx_session::wait::AgentAnswer>, AgentControlError> {
         let mut answer = self
             .config
             .mailbox
@@ -822,8 +873,8 @@ impl SubagentRegistry {
             && let Some(archive) = &mut report.archive
         {
             archive.client_path = self.report_file(&archive.artifact_id).await;
-            if let Some(crate::message::types::UserContentBlock::RuntimeArchive(text)) =
-                crate::durable::subagent_facts::archive_guidance(report)
+            if let Some(rustx_transcript::message::types::UserContentBlock::RuntimeArchive(text)) =
+                rustx_session::subagent_facts::archive_guidance(report)
             {
                 answer.archive = Some(text.text);
             }
@@ -962,6 +1013,7 @@ impl SubagentRegistry {
         &self,
         id: &AgentId,
     ) -> futures_util::future::BoxFuture<'static, Result<AgentWaitResult, AgentControlError>> {
+        self.ensure_agent(id);
         self.settle_captured_agent(
             id,
             false,
@@ -977,6 +1029,7 @@ impl SubagentRegistry {
         &self,
         id: &AgentId,
     ) -> Result<AgentWaitResult, AgentControlError> {
+        self.ensure_agent(id);
         self.settle_captured_agent(
             id,
             true,
@@ -992,6 +1045,7 @@ impl SubagentRegistry {
         &self,
         id: &AgentId,
     ) -> Result<Option<SubagentId>, AgentControlError> {
+        self.ensure_agent(id);
         let _settlement = self
             .config
             .mailbox
@@ -1023,7 +1077,7 @@ impl SubagentRegistry {
         &self,
         id: &AgentId,
         message: &str,
-        origin: super::AgentActivationOrigin,
+        origin: rustx_events::runtime::subagent::AgentActivationOrigin,
         permissions: super::super::ActivationPermissions,
         cancellation: CancellationSignal,
     ) -> Result<AgentMessageAccepted, AgentControlError> {
@@ -1031,6 +1085,7 @@ impl SubagentRegistry {
             .await
     }
     pub(crate) fn check_message_target(&self, id: &AgentId) -> Result<(), AgentControlError> {
+        self.ensure_agent(id);
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let agent = state
             .agents
@@ -1057,8 +1112,8 @@ impl SubagentRegistry {
         &self,
         id: &AgentId,
         message: &str,
-        attachments: &[crate::message::content::UploadedFileRef],
-        origin: super::AgentActivationOrigin,
+        attachments: &[rustx_transcript::message::content::UploadedFileRef],
+        origin: rustx_events::runtime::subagent::AgentActivationOrigin,
         permissions: super::super::ActivationPermissions,
         caller_cancellation: CancellationSignal,
     ) -> Result<AgentMessageAccepted, AgentControlError> {
@@ -1079,8 +1134,8 @@ impl SubagentRegistry {
         &self,
         id: &AgentId,
         message: &str,
-        attachments: &[crate::message::content::UploadedFileRef],
-        origin: super::AgentActivationOrigin,
+        attachments: &[rustx_transcript::message::content::UploadedFileRef],
+        origin: rustx_events::runtime::subagent::AgentActivationOrigin,
         permissions: super::super::ActivationPermissions,
         caller_cancellation: CancellationSignal,
         bound: Option<&BoundAgentTarget>,
@@ -1097,7 +1152,7 @@ impl SubagentRegistry {
                 Box<ResumeIdentity>,
                 CancellationSignal,
                 tokio::sync::watch::Sender<AdmissionSettlement>,
-                Option<crate::runtime::types::LifecycleAdmission>,
+                Option<rustx_transcript::runtime::types::LifecycleAdmission>,
                 ResumeActivity,
             ),
         }
@@ -1189,6 +1244,7 @@ impl SubagentRegistry {
                             );
                             state.next_ordinal += 1;
                             let cancellation = caller_cancellation.child();
+                            state.resuming_agents.insert(id.clone());
                             let agent =
                                 state.agents.get_mut(id).expect("looked up under same lock");
                             let spec = SubagentStartSpec {
@@ -1388,7 +1444,7 @@ impl SubagentRegistry {
                                     &identity.agent_id,
                                     &identity.activation_id,
                                     &spec.admission.origin,
-                                    crate::events::types::AgentActivationAdmissionPhase::Reserved,
+                                    rustx_events::types::AgentActivationAdmissionPhase::Reserved,
                                     registry.config.clock.now(),
                                 ),
                             )
@@ -1396,6 +1452,11 @@ impl SubagentRegistry {
                                 detail: error.to_string(),
                             })?;
                         reserved = true;
+                        super::super::physical_recovery::install_owned(
+                            &registry.config.spawn,
+                            &identity.conversation_id,
+                            &identity.activation_id,
+                        );
                         {
                             let mut state = registry
                                 .state
@@ -1469,7 +1530,7 @@ impl SubagentRegistry {
                             registry.config.mailbox.commit_agent_activation_admission(&ownership, super::super::admission_event(
                                 &registry.config.conversation_id, &identity.agent_id, &identity.activation_id,
                                 &spec.admission.origin,
-                                crate::events::types::AgentActivationAdmissionPhase::RolledBack { physical_settlement_proven },
+                                rustx_events::types::AgentActivationAdmissionPhase::RolledBack { physical_settlement_proven },
                                 registry.config.clock.now(),
                             )).map_err(|error| error.to_string())
                         }.await;
@@ -1507,19 +1568,8 @@ impl SubagentRegistry {
                         } else {
                             agent.finish_resume(&identity.activation_id);
                         }
-                        if state.agents[&identity.agent_id]
-                            .resuming
-                            .as_ref()
-                            .is_some_and(|reservation| {
-                                matches!(
-                                    *reservation.completion.borrow(),
-                                    AdmissionSettlement::Failed
-                                )
-                            })
-                        {
-                            state.failed_admissions.insert(identity.agent_id.clone());
-                        } else {
-                            state.failed_admissions.remove(&identity.agent_id);
+                        if agent.resuming.is_none() {
+                            state.resuming_agents.remove(&identity.agent_id);
                         }
                         let index =
                             state.index[&state.agents[&identity.agent_id].latest_activation];
@@ -1601,6 +1651,7 @@ impl SubagentRegistry {
     }
 }
 
+#[cfg(test)]
 pub(super) const SUBAGENT_LIFECYCLE_KINDS: &[&str] = &[
     "agent_activation_admission",
     "subagent_ownership_committed",
@@ -1610,15 +1661,13 @@ pub(super) const SUBAGENT_LIFECYCLE_KINDS: &[&str] = &[
 ];
 
 fn load_durable_agent_authority(
-    store: &dyn crate::durable::JournalStore,
+    store: &rustx_session::SessionReader,
     agent_id: &rustx_identity::AgentId,
-) -> Result<DurableAgentAuthority, crate::durable::ConversationStoreError> {
+) -> Result<DurableAgentAuthority, rustx_session::StoreError> {
     let private = store.load_agent_authority(agent_id)?;
     let mut authority: DurableAgentAuthority =
         serde_json::from_value(private.authority).map_err(|_| {
-            crate::durable::ConversationStoreError::InvalidReference(
-                "decode private Agent authority".to_owned(),
-            )
+            rustx_session::StoreError::InvalidReference("decode private Agent authority".to_owned())
         })?;
     let credentials = crate::credentials::CredentialSnapshot::new(private.credentials);
     authority
@@ -1626,7 +1675,7 @@ fn load_durable_agent_authority(
         .model
         .restore_admitted_credentials(&credentials)
         .map_err(|_| {
-            crate::durable::ConversationStoreError::InvalidReference(
+            rustx_session::StoreError::InvalidReference(
                 "restore private Agent provider credentials".to_owned(),
             )
         })?;
@@ -1638,277 +1687,356 @@ fn load_durable_agent_authority(
     Ok(authority)
 }
 
+#[derive(Clone)]
+pub(super) struct HistoricalAgents {
+    store: rustx_session::SessionReader,
+    through: u64,
+}
+
+fn invalid(reason: &str) -> StoreError {
+    StoreError::InvalidReference(reason.to_owned())
+}
+
 impl SubagentRegistry {
-    #[allow(clippy::too_many_lines)]
-    pub(crate) fn restore_agents(
-        &self,
-        store: &dyn crate::durable::JournalStore,
-    ) -> Result<(), crate::durable::ConversationStoreError> {
-        use crate::durable::ConversationStoreError;
-        use crate::events::types::RuntimeEvent;
-        let mut pending_admissions = std::collections::BTreeMap::new();
-        let mut unsettled = std::collections::BTreeSet::new();
-        let mut events = Vec::new();
-        let mut authorities = std::collections::BTreeMap::new();
-        for envelope in crate::durable::presentation::all_facts(store, SUBAGENT_LIFECYCLE_KINDS)? {
-            if let RuntimeEvent::SubagentOwnershipCommitted {
-                admitted_authority: Some(agent_id),
-                ..
-            } = &envelope.event
-            {
-                authorities.insert(
-                    agent_id.clone(),
-                    load_durable_agent_authority(store, agent_id)?,
-                );
-            }
-            events.push(envelope);
+    pub(super) fn ensure_agent(&self, id: &AgentId) {
+        if !self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .agents
+            .contains_key(id)
+            && let Err(error) = self.load_history(ChildQuery::Agent(id))
+        {
+            tracing::warn!(%error,"historical agent unavailable");
         }
-        let consumed = super::super::physical_recovery::consumed_session_allocations(
+    }
+
+    pub(super) fn ensure_activation(&self, id: &SubagentId) {
+        let history = {
+            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.index.contains_key(id) {
+                return;
+            }
+            state.historical.clone()
+        };
+        let Some(history) = history else { return };
+        if let Err(error) = history.store.child_activation(id).and_then(|head| {
+            if let Some(head) = head
+                && head.owner.sequence <= history.through
+            {
+                if let RuntimeEvent::SubagentOwnershipCommitted { child_agent_id, .. } =
+                    &head.owner.event
+                {
+                    self.ensure_agent(child_agent_id);
+                }
+                self.install_head(&history.store, head)?;
+            }
+            Ok(())
+        }) {
+            tracing::warn!(%error,"historical activation unavailable");
+        }
+    }
+
+    pub(super) fn ensure_ordinals(
+        &self,
+        total: u64,
+        offset: u64,
+        limit: usize,
+    ) -> Result<(), crate::runtime::identity::ObservationCollectionReadError> {
+        use crate::runtime::identity::ObservationCollectionReadError as Error;
+        let Some(last) = total
+            .checked_sub(offset)
+            .and_then(|n| usize::try_from(n).ok())
+        else {
+            return Ok(());
+        };
+        let start = last.saturating_sub(limit);
+        if self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .agent_observation_order
+            .range(start..last)
+            .count()
+            != last - start
+        {
+            self.load_history(ChildQuery::Ordinals {
+                first: start + 1,
+                last,
+            })
+            .map_err(|_| Error::Unavailable("retained Agent unavailable"))?;
+            if self
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .agent_observation_order
+                .range(start..last)
+                .count()
+                != last - start
+            {
+                return Err(Error::Unavailable("retained Agent unavailable"));
+            }
+        }
+        Ok(())
+    }
+
+    fn load_history(&self, query: ChildQuery<'_>) -> Result<(), StoreError> {
+        let Some(history) = self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .historical
+            .clone()
+        else {
+            return Ok(());
+        };
+        let query = match query {
+            ChildQuery::Page {
+                before,
+                archived,
+                limit,
+            } => ChildQuery::Page {
+                before: Some(
+                    before
+                        .unwrap_or(u64::MAX)
+                        .min(history.through.saturating_add(1)),
+                ),
+                archived,
+                limit,
+            },
+            other => other,
+        };
+        let workflows = matches!(&query, ChildQuery::Workflows(_));
+        let mut heads = history.store.child_heads(query)?;
+        if workflows {
+            // The observer walks the newest records in reverse insertion order.
+            heads.reverse();
+        }
+        for head in heads {
+            if head.owner.sequence <= history.through {
+                self.install_head(&history.store, head)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn restore_terminal(
+        record: &mut SubagentRecord,
+        subagent_id: &SubagentId,
+        terminal: Option<rustx_events::types::RuntimeEventEnvelope>,
+        settled: bool,
+    ) -> Result<(), StoreError> {
+        if let Some(terminal) = terminal {
+            let (RuntimeEvent::SubagentTerminalPublished {
+                subagent_id: id,
+                state,
+                physical_settlement_proven,
+                ..
+            }
+            | RuntimeEvent::SubagentTerminalSettled {
+                subagent_id: id,
+                state,
+                physical_settlement_proven,
+                ..
+            }) = terminal.event
+            else {
+                return Err(invalid("invalid child terminal"));
+            };
+            if &id != subagent_id || physical_settlement_proven && !settled {
+                return Err(invalid("child terminal changed identity"));
+            }
+            record.lifecycle = SubagentLifecycle::from_terminal(state, physical_settlement_proven);
+            record.physical_settlement_proven = settled;
+        } else {
+            record.publication_abandoned = true;
+        }
+        Ok(())
+    }
+
+    fn install_head(
+        &self,
+        store: &rustx_session::SessionReader,
+        head: ChildHead,
+    ) -> Result<(), StoreError> {
+        use rustx_events::types::SubagentOwnershipKind;
+        let RuntimeEvent::SubagentOwnershipCommitted {
+            parent_agent_id,
+            subagent_id,
+            child_agent_id,
+            child_conversation_id,
+            origin,
+            workspace,
+            task_name,
+            ownership,
+            agent,
+            definition_digest,
+            profile_digest,
+            ..
+        } = head.owner.event
+        else {
+            return Err(invalid("invalid child owner"));
+        };
+        {
+            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.index.contains_key(&subagent_id) {
+                return Ok(());
+            }
+        }
+        let mut evidence = rustx_session::work::SubagentEvidence {
+            subagent_id: subagent_id.clone(),
+            child_agent_id: child_agent_id.clone(),
+            child_conversation_id: child_conversation_id.clone(),
+            origin,
+            agent,
+            definition_digest,
+            profile_digest,
+            ownership,
+            workspace: workspace.clone(),
+            started_at: head.owner.timestamp,
+        };
+        let authority = if ownership == SubagentOwnershipKind::Normal {
+            let spec = Arc::new(load_durable_agent_authority(store, &child_agent_id)?);
+            spec.resolved.agent.as_str().clone_into(&mut evidence.agent);
+            spec.resolved
+                .definition_digest
+                .as_str()
+                .clone_into(&mut evidence.definition_digest);
+            spec.resolved
+                .profile_digest()
+                .as_str()
+                .clone_into(&mut evidence.profile_digest);
+            Some(spec)
+        } else {
+            None
+        };
+        let mut record = SubagentRecord::recovered(parent_agent_id, &evidence, task_name.clone())?;
+        if let Some(spec) = &authority {
+            record.profile = Some(Arc::new(SubagentExecutionProfile::from_frozen(
+                &spec.resolved.model,
+            )));
+        }
+        Self::restore_terminal(&mut record, &subagent_id, head.terminal, head.settled)?;
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.index.contains_key(&subagent_id) {
+            return Ok(());
+        }
+        if let Some(ordinal) = head.ordinal {
+            let (Some(name), Some(auth)) = (task_name, authority) else {
+                return Err(invalid("Agent lost its identity"));
+            };
+            if state.agent_names.contains_key(&name)
+                || state.inherited_names.contains(&name)
+                || state.agents.contains_key(&child_agent_id)
+            {
+                return Err(invalid("duplicate retained Agent identity"));
+            }
+            state.occupy_name(&name);
+            state.index_identity(&child_agent_id, head.created, ordinal - 1);
+            state
+                .agent_names
+                .insert(name.clone(), child_agent_id.clone());
+            state.agents.insert(
+                child_agent_id,
+                AgentRecord {
+                    authority: auth,
+                    workspace,
+                    conversation_id: child_conversation_id,
+                    task_name: name,
+                    latest_activation: subagent_id.clone(),
+                    resuming: None,
+                },
+            );
+        }
+        if !record.physical_settlement_proven && !record.publication_abandoned {
+            state.recovery_pending.insert(subagent_id.clone());
+        }
+        let index = state.records.len();
+        state.index.insert(subagent_id, index);
+        state.records.push(record);
+        state.refresh_activity(index);
+        Ok(())
+    }
+
+    pub(crate) fn restore_agents(&self, store: &rustx_session::Session) -> Result<(), StoreError> {
+        let inherited = store.inherited_addresses()?;
+        let (total, highest, through) = store.agent_frontier()?;
+        {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            for name in &inherited.agent_names {
+                state.occupy_name(name);
+            }
+            state.inherited_names = inherited.agent_names;
+            state.agent_total = total;
+            state.next_ordinal = state.next_ordinal.max(highest.saturating_add(1));
+            if through > 0 {
+                state.historical = Some(HistoricalAgents {
+                    store: rustx_session::SessionReader::clone(store),
+                    through,
+                });
+            }
+        }
+        self.load_history(ChildQuery::Unresolved)?;
+        if total > 0 {
+            self.load_history(ChildQuery::Ordinals {
+                first: total.saturating_sub(32) + 1,
+                last: total,
+            })?;
+        }
+        self.load_history(ChildQuery::Workflows(32))?;
+        let mut pending_admissions = Vec::new();
+        for admission in store.pending_agent_admissions()? {
+            let RuntimeEvent::AgentActivationAdmission {
+                agent_id,
+                activation_id,
+                origin,
+                ..
+            } = admission.event
+            else {
+                return Err(invalid("invalid child admission"));
+            };
+            self.load_history(ChildQuery::Agent(&agent_id))?;
+            pending_admissions.push((activation_id, (agent_id, origin)));
+        }
+        let consumed = super::super::physical_recovery::pending_allocations(
             &self.config.spawn.product_root,
             &self.config.spawn.session_id,
         )
-        .map_err(|error| ConversationStoreError::InvalidReference(error.to_string()))?;
-        let next_ordinal = consumed
-            .iter()
-            .map(|(activation, _)| activation)
-            .chain(events.iter().filter_map(|envelope| match &envelope.event {
-                RuntimeEvent::SubagentOwnershipCommitted { subagent_id, .. } => Some(subagent_id),
-                RuntimeEvent::AgentActivationAdmission { activation_id, .. } => Some(activation_id),
-                _ => None,
-            }))
-            .filter_map(|id| id.conversation_ordinal(&self.config.conversation_id))
-            .map(|ordinal| ordinal.saturating_add(1))
-            .max()
-            .unwrap_or(1);
-        let recorded: std::collections::BTreeSet<_> = events
-            .iter()
-            .filter_map(|envelope| match &envelope.event {
-                RuntimeEvent::SubagentOwnershipCommitted { subagent_id, .. } => {
-                    Some(subagent_id.clone())
-                }
-                RuntimeEvent::AgentActivationAdmission { activation_id, .. } => {
-                    Some(activation_id.clone())
-                }
-                _ => None,
-            })
-            .collect();
-        let inherited = store.inherited_addresses()?;
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        for name in &inherited.agent_names {
-            state.occupy_name(name);
-        }
-        state.inherited_names = inherited.agent_names;
-        state.next_ordinal = state.next_ordinal.max(next_ordinal);
-        for envelope in events {
-            match envelope.event {
-                RuntimeEvent::AgentActivationAdmission {
-                    agent_id,
-                    activation_id,
-                    origin,
-                    phase,
-                } => match phase {
-                    crate::events::types::AgentActivationAdmissionPhase::Reserved => {
-                        pending_admissions.insert(activation_id, (agent_id, origin));
-                    }
-                    crate::events::types::AgentActivationAdmissionPhase::RolledBack {
-                        physical_settlement_proven: true,
-                    } => {
-                        pending_admissions.remove(&activation_id);
-                    }
-                    crate::events::types::AgentActivationAdmissionPhase::RolledBack {
-                        physical_settlement_proven: false,
-                    } => {}
-                },
-                RuntimeEvent::SubagentOwnershipCommitted {
-                    parent_agent_id,
-                    expires_at,
-                    subagent_id,
-                    child_agent_id,
-                    child_conversation_id,
-                    origin,
-                    admitted_authority,
-                    workspace,
-                    task_name,
-                    ownership: crate::events::types::SubagentOwnershipKind::Normal,
-                    ..
-                } => {
-                    let Some(task_name) = task_name else {
-                        return Err(ConversationStoreError::InvalidReference(format!(
-                            "Agent {child_agent_id} activation has no task name"
-                        )));
-                    };
-                    if let Some(existing) = state.agents.get(&child_agent_id) {
-                        let prior = &state.records[state.index[&existing.latest_activation]];
-                        if admitted_authority.is_some()
-                            || existing.task_name != task_name
-                            || existing.conversation_id != child_conversation_id
-                            || prior.parent_agent_id != parent_agent_id
-                            || prior.workspace != workspace
-                        {
-                            return Err(ConversationStoreError::InvalidReference(format!(
-                                "Agent {child_agent_id} changed admitted authority or identity"
-                            )));
-                        }
-                    } else if admitted_authority.is_none() {
-                        return Err(ConversationStoreError::InvalidReference(format!(
-                            "Agent {child_agent_id} has no initial frozen authority"
-                        )));
-                    }
-                    pending_admissions.remove(&subagent_id);
-                    unsettled.insert(subagent_id.clone());
-                    if let Some(reference) = admitted_authority {
-                        if reference != child_agent_id {
-                            return Err(ConversationStoreError::InvalidReference(
-                                "Agent authority reference names a different identity".to_owned(),
-                            ));
-                        }
-                        if state.task_name_taken(&task_name) {
-                            return Err(ConversationStoreError::InvalidReference(format!(
-                                "Agent {child_agent_id} reuses the task name {task_name}"
-                            )));
-                        }
-                        let authority = authorities
-                            .remove(&child_agent_id)
-                            .expect("referenced Agent authority loaded before registry replay");
-                        state.occupy_name(&task_name);
-                        state.index_agent_creation(&child_agent_id, envelope.sequence);
-                        state
-                            .agent_names
-                            .insert(task_name.clone(), child_agent_id.clone());
-                        state.agents.insert(
-                            child_agent_id.clone(),
-                            AgentRecord {
-                                authority: Arc::new(authority),
-                                workspace: workspace.clone(),
-                                conversation_id: child_conversation_id.clone(),
-                                task_name: task_name.clone(),
-                                latest_activation: subagent_id.clone(),
-                                resuming: None,
-                            },
-                        );
-                    }
-                    let agent = state
-                        .agents
-                        .get_mut(&child_agent_id)
-                        .expect("initial authority validated above");
-                    agent.latest_activation = subagent_id.clone();
-                    let spec = agent.authority.clone();
-                    if !state.index.contains_key(&subagent_id) {
-                        let index = state.records.len();
-                        state.index.insert(subagent_id.clone(), index);
-                        let evidence = crate::runtime::recovery::SubagentEvidence {
-                            subagent_id,
-                            child_agent_id,
-                            child_conversation_id,
-                            origin,
-                            agent: spec.resolved.agent.as_str().to_owned(),
-                            definition_digest: spec.resolved.definition_digest.as_str().to_owned(),
-                            profile_digest: spec.resolved.profile_digest().as_str().to_owned(),
-                            ownership: crate::events::types::SubagentOwnershipKind::Normal,
-                            workspace,
-                            started_at: envelope.timestamp,
-                            expires_at,
-                        };
-                        let mut record =
-                            SubagentRecord::recovered(parent_agent_id, &evidence, Some(task_name))?;
-                        record.profile = Some(Arc::new(SubagentExecutionProfile::from_frozen(
-                            &spec.resolved.model,
-                        )));
-                        state.records.push(record);
-                    }
-                }
-                RuntimeEvent::SubagentOwnershipCommitted {
-                    parent_agent_id,
-                    expires_at,
-                    subagent_id,
-                    child_agent_id,
-                    child_conversation_id,
-                    origin,
-                    agent,
-                    definition_digest,
-                    profile_digest,
-                    admitted_authority,
-                    workspace,
-                    task_name,
-                    ownership: crate::events::types::SubagentOwnershipKind::Workflow,
-                } => {
-                    if admitted_authority.is_some() || task_name.is_some() {
-                        return Err(ConversationStoreError::InvalidReference(
-                            "a finite Workflow child cannot own durable Agent authority".into(),
-                        ));
-                    }
-                    unsettled.insert(subagent_id.clone());
-                    if !state.index.contains_key(&subagent_id) {
-                        let index = state.records.len();
-                        state.index.insert(subagent_id.clone(), index);
-                        let evidence = crate::runtime::recovery::SubagentEvidence {
-                            subagent_id,
-                            child_agent_id,
-                            child_conversation_id,
-                            origin,
-                            agent,
-                            definition_digest,
-                            profile_digest,
-                            ownership: crate::events::types::SubagentOwnershipKind::Workflow,
-                            workspace,
-                            started_at: envelope.timestamp,
-                            expires_at,
-                        };
-                        state.records.push(SubagentRecord::recovered(
-                            parent_agent_id,
-                            &evidence,
-                            None,
-                        )?);
-                    }
-                }
-                RuntimeEvent::SubagentTerminalPublished {
-                    subagent_id,
-                    state: terminal,
-                    physical_settlement_proven,
-                    ..
-                }
-                | RuntimeEvent::SubagentTerminalSettled {
-                    subagent_id,
-                    state: terminal,
-                    physical_settlement_proven,
-                    ..
-                } => {
-                    unsettled.remove(&subagent_id);
-                    if let Some(&index) = state.index.get(&subagent_id) {
-                        state.records[index].physical_settlement_proven =
-                            physical_settlement_proven;
-                        state.records[index].lifecycle =
-                            SubagentLifecycle::from_terminal(terminal, physical_settlement_proven);
-                        if !physical_settlement_proven {
-                            state.recovery_pending.insert(subagent_id);
-                        }
-                    }
-                }
-                RuntimeEvent::SubagentPhysicalSettlementProven { subagent_id, .. } => {
-                    state.recovery_pending.remove(&subagent_id);
-                    if let Some(&index) = state.index.get(&subagent_id) {
-                        state.records[index].physical_settlement_proven = true;
-                    }
-                }
-                _ => {}
-            }
-        }
+        .map_err(|e| invalid(&e.to_string()))?;
+        let mut unreserved = Vec::new();
         for (activation, conversation) in consumed {
-            if activation
-                .conversation_ordinal(&self.config.conversation_id)
-                .is_none()
-                || recorded.contains(&activation)
-            {
-                continue;
+            if let Some(ordinal) = activation.conversation_ordinal(&self.config.conversation_id) {
+                if store.child_allocation_recorded(&activation)? {
+                    super::super::physical_recovery::install_owned(
+                        &self.config.spawn,
+                        &conversation,
+                        &activation,
+                    );
+                    continue;
+                }
+                self.load_history(ChildQuery::Conversation(&conversation))?;
+                unreserved.push((ordinal, activation, conversation));
             }
+        }
+        let watermark = unreserved
+            .iter()
+            .map(|(ordinal, _, _)| *ordinal)
+            .max()
+            .unwrap_or_default();
+        if watermark > highest {
+            store.consume_abandoned_ordinal(watermark)?;
+        }
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.recovery_watermark = watermark;
+        for (ordinal, activation, conversation) in unreserved {
+            state.next_ordinal = state.next_ordinal.max(ordinal.saturating_add(1));
             if let Some(previous) = state
                 .recovery_unreserved
                 .insert(activation.clone(), conversation.clone())
                 && previous != conversation
             {
-                return Err(ConversationStoreError::InvalidReference(format!(
-                    "physical allocation {activation} names multiple child Conversations"
-                )));
+                return Err(invalid(
+                    "physical allocation names multiple child Conversations",
+                ));
             }
             state.recovery_pending.insert(activation);
         }
@@ -1922,25 +2050,9 @@ impl SubagentRegistry {
                     cancellation: CancellationSignal::new(),
                     completion,
                 });
-                state.failed_admissions.insert(agent_id);
+                state.resuming_agents.insert(agent_id);
                 state.recovery_pending.insert(activation_id);
             }
-        }
-        for activation in unsettled {
-            if let Some(&index) = state.index.get(&activation)
-                && state
-                    .agents
-                    .contains_key(&state.records[index].child_agent_id)
-            {
-                // Recovery terminalizes every orphan before this replay, so an
-                // ownership without any terminal fact has an unresolvable
-                // canonical publication obligation. Fail closed on its own
-                // record; no later proof can make it a completed activation.
-                state.records[index].publication_abandoned = true;
-            }
-        }
-        for index in 0..state.records.len() {
-            state.refresh_activity(index);
         }
         drop(state);
         self.reconcile_recovered_settlements();

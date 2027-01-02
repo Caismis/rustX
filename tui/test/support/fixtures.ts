@@ -1,7 +1,7 @@
 /**
  * Protocol-shaped fixtures for the deterministic client suites.
  *
- * These build well-formed Runtime Client values so tests read as protocol
+ * These build well-formed session view values so tests read as protocol
  * scripts rather than as object literals. They are test data only: no fixture
  * here decides semantics, and the real-child integration test exercises the
  * same shapes against bytes the Rust runtime actually wrote.
@@ -11,22 +11,22 @@ import type {
   AssistantContentBlock,
   AgentStatusGenerationMetadata,
   AgentStatusView,
-  RuntimeClientStatusSection,
+  ViewStatusSection,
   AttemptModelView,
   CapabilityView,
   CatalogModelView,
   ForegroundToolExecution,
   MessageBlock,
-  RuntimeClientAttempt,
+  ViewAttempt,
   InteractionRequest,
   ModelInvocationView,
-  RuntimeClientJob,
-  RuntimeClientSnapshot,
-  RuntimeClientAgent,
-  RuntimeClientAgentObservation,
-  RuntimeClientTranscriptCursor,
-  RuntimeClientCursor,
-  RuntimeClientTranscriptPage,
+  ViewJob,
+  ViewSnapshot,
+  ViewAgent,
+  ViewAgentObservation,
+  ViewTranscriptCursor,
+  ViewCursor,
+  ViewTranscriptPage,
   SessionNodeView,
   SessionView,
   SessionModelView,
@@ -42,18 +42,18 @@ import type {
  * constructors take a JavaScript number because that is what a fixture wants to
  * write, and produce the canonical spelling the protocol actually carries.
  */
-export function runtimeCursor(value: number | bigint): RuntimeClientCursor {
+export function runtimeCursor(value: number | bigint): ViewCursor {
   return value.toString();
 }
 
 export function transcriptCursor(
   value: number | bigint,
-): RuntimeClientTranscriptCursor {
+): ViewTranscriptCursor {
   return value.toString();
 }
 
 /** The next position in an exact cursor domain, without leaving that domain. */
-export function nextCursor(cursor: RuntimeClientCursor): RuntimeClientCursor {
+export function nextCursor(cursor: ViewCursor): ViewCursor {
   return (BigInt(cursor) + 1n).toString();
 }
 
@@ -263,10 +263,10 @@ export function capabilities(revision: number): CapabilityView {
 }
 
 export function snapshot(
-  overrides: Omit<Partial<RuntimeClientSnapshot>, "pending_interactions"> & {pending_interactions?: Array<RoutedInteraction | import('../../../protocol/app-server/v108.ts').RuntimeClientInteractionHeader>} = {},
-): RuntimeClientSnapshot {
+  overrides: Omit<Partial<ViewSnapshot>, "pending_interactions"> & {pending_interactions?: Array<RoutedInteraction | import('../../../protocol/app-server/v109.ts').ViewInteractionHeader>} = {},
+): ViewSnapshot {
   const messages = overrides.messages ?? [];
-  const transcript: RuntimeClientTranscriptPage =
+  const transcript: ViewTranscriptPage =
     overrides.transcript ?? {
       entries: messages.map((message, index) => ({
         cursor: transcriptCursor(index + 1),
@@ -305,7 +305,7 @@ export function snapshot(
  * nothing.
  */
 export function agentStatus(
-  overrides: Partial<AgentStatusView> & ({ status_message_id: string } | {source_locator: import("../../../protocol/app-server/v108.ts").CanonicalContentLocator}),
+  overrides: Partial<AgentStatusView> & ({ status_message_id: string } | {source_locator: import("../../../protocol/app-server/v109.ts").CanonicalContentLocator}),
 ): AgentStatusView {
   return {
     attempt_id: "a1",
@@ -321,7 +321,7 @@ export function agentStatus(
 export function temporalSection(
   currentTime = "2026-08-14T15:42:00Z",
   timezone?: string,
-): RuntimeClientStatusSection {
+): ViewStatusSection {
   return {
     type: "temporal",
     reasons: ["first_request"],
@@ -332,8 +332,8 @@ export function temporalSection(
 
 /** The `todo` section, with the runtime's own committed counts. */
 export function todoSection(
-  overrides: Partial<Extract<RuntimeClientStatusSection, { type: "todo" }>> = {},
-): RuntimeClientStatusSection {
+  overrides: Partial<Extract<ViewStatusSection, { type: "todo" }>> = {},
+): ViewStatusSection {
   return {
     type: "todo",
     reason: "stale",
@@ -347,9 +347,9 @@ export function todoSection(
 
 /** The `background_executions` section, in registry allocation order. */
 export function backgroundSection(
-  executions: RuntimeClientJob[],
+  executions: ViewJob[],
   omittedCount = 0,
-): RuntimeClientStatusSection {
+): ViewStatusSection {
   return {
     type: "background_executions",
     evidence: { jobs: [], delegates: [] },
@@ -448,9 +448,9 @@ export function toolResult(
 
 export function backgroundExecution(
   executionId: string,
-  state: RuntimeClientJob["state"],
-  overrides: Partial<RuntimeClientJob> = {},
-): RuntimeClientJob {
+  state: ViewJob["state"],
+  overrides: Partial<ViewJob> = {},
+): ViewJob {
   return {
     handle: '1000', job_id: executionId,
     tool_id: "tool-background",
@@ -462,11 +462,11 @@ export function backgroundExecution(
 
 /** The neutral live-activity projection of one subagent child (Issue #178). */
 export function subagentObservation(
-  activity: RuntimeClientAgentObservation["activity"] = {
+  activity: ViewAgentObservation["activity"] = {
     type: "awaiting_activity",
   },
-  overrides: Partial<RuntimeClientAgentObservation> = {},
-): RuntimeClientAgentObservation {
+  overrides: Partial<ViewAgentObservation> = {},
+): ViewAgentObservation {
   return {
     revision: "0",
     activity,
@@ -479,9 +479,9 @@ export function subagentObservation(
 export function subagent(
   agent: string,
   definitionDigest: string,
-  state: RuntimeClientAgent["state"] = "active",
-  overrides: Partial<RuntimeClientAgent> = {},
-): RuntimeClientAgent {
+  state: ViewAgent["state"] = "active",
+  overrides: Partial<ViewAgent> = {},
+): ViewAgent {
   return { title: agent,
     activation_id: "activation-one",
     current_activation: state === "inactive" ? null : "activation-one",
@@ -545,8 +545,8 @@ export function toolMessage(
 
 /** One attempt view with a foreground execution list. */
 export function attemptView(
-  overrides: Partial<RuntimeClientAttempt> = {},
-): RuntimeClientAttempt {
+  overrides: Partial<ViewAttempt> = {},
+): ViewAttempt {
   return {
     attempt_id: "a1",
     phase: { type: "running" },
@@ -593,31 +593,31 @@ export function catalogModel(
   };
 }
 
-export function checkpoint(value: RuntimeClientSnapshot, cursor: string = '0'): import('../../../protocol/app-server/v108.ts').RuntimeClientCheckpoint {
+export function checkpoint(value: ViewSnapshot, cursor: string = '0'): import('../../../protocol/app-server/v109.ts').ViewCheckpoint {
   return {snapshot:value,cursor,read_cut:{conversation_id:value.conversation_id,through:cursor,domain_revisions:{},collection_cuts:{}},content:[],collections:[]};
 }
 
-export function boundedSettings(value:import('../../../protocol/app-server/v108.ts').SourceSettings):Extract<import('../../../protocol/app-server/v108.ts').MethodResult,{type:'source_settings'}>['projection'] {
+export function boundedSettings(value:import('../../../protocol/app-server/v109.ts').SourceSettings):Extract<import('../../../protocol/app-server/v109.ts').MethodResult,{type:'source_settings'}>['projection'] {
  return {target:value.target,revision:'fixture-native-source',inline:value,fields:[],collections:[]};
 }
 
 export const utf8Length = (text: string) => new TextEncoder().encode(text).length;
 
-export function settingsReceipt(settings: import('../../../protocol/app-server/v108.ts').SessionPersistentState,revision='0'): Extract<import('../../../protocol/app-server/v108.ts').MethodResult,{type:'settings'}> {return {type:'settings',projection:{revision,cwd:settings.cwd,inline:settings,reference:null}};}
+export function settingsReceipt(settings: import('../../../protocol/app-server/v109.ts').SessionPersistentState,revision='0'): Extract<import('../../../protocol/app-server/v109.ts').MethodResult,{type:'settings'}> {return {type:'settings',projection:{revision,cwd:settings.cwd,inline:settings,reference:null}};}
 
-export function domainReceipt(domain:string,items:unknown[],options:{total?:number;next?:number|null}={}):Extract<import('../../../protocol/app-server/v108.ts').MethodResult,{type:'domain_page'}>{const cut=checkpoint(snapshot()).read_cut;return {type:'domain_page',page:{domain,read_cut:cut,total:String(options.total??items.length),items:items.map((value,index)=>({offset:String(index),identity:String(index),value,content:[],deferred:false})),next_offset:options.next==null?null:String(options.next)}};}
-export function jobReceipt(job:Pick<import('../../../protocol/app-server/v108.ts').RuntimeClientJob,'job_id'|'state'> & Partial<Omit<import('../../../protocol/app-server/v108.ts').RuntimeClientJob,'job_id'|'state'>>):Extract<import('../../../protocol/app-server/v108.ts').MethodResult,{type:'job_outcome'}>{return {type:'job_outcome',job_id:job.job_id,state:job.state};}
-export function goalReceipt(view:import('../../../protocol/app-server/v108.ts').RuntimeClientGoalView):Extract<import('../../../protocol/app-server/v108.ts').MethodResult,{type:'goal_mutation'}>{return {type:'goal_mutation',reference:view.current?.reference??null};}
-export function compactReceipt(context:Partial<import('../../../protocol/app-server/v108.ts').RuntimeClientContextView>):Extract<import('../../../protocol/app-server/v108.ts').MethodResult,{type:'context_compacted'}>{return {type:'context_compacted',compaction:context.latest_compaction??null};}
+export function domainReceipt(domain:string,items:unknown[],options:{total?:number;next?:number|null}={}):Extract<import('../../../protocol/app-server/v109.ts').MethodResult,{type:'domain_page'}>{const cut=checkpoint(snapshot()).read_cut;return {type:'domain_page',page:{domain,read_cut:cut,total:String(options.total??items.length),items:items.map((value,index)=>({offset:String(index),identity:String(index),value,content:[],deferred:false})),next_offset:options.next==null?null:String(options.next)}};}
+export function jobReceipt(job:Pick<import('../../../protocol/app-server/v109.ts').ViewJob,'job_id'|'state'> & Partial<Omit<import('../../../protocol/app-server/v109.ts').ViewJob,'job_id'|'state'>>):Extract<import('../../../protocol/app-server/v109.ts').MethodResult,{type:'job_outcome'}>{return {type:'job_outcome',job_id:job.job_id,state:job.state};}
+export function goalReceipt(view:import('../../../protocol/app-server/v109.ts').ViewGoal):Extract<import('../../../protocol/app-server/v109.ts').MethodResult,{type:'goal_mutation'}>{return {type:'goal_mutation',reference:view.current?.reference??null};}
+export function compactReceipt(context:Partial<import('../../../protocol/app-server/v109.ts').ViewContext>):Extract<import('../../../protocol/app-server/v109.ts').MethodResult,{type:'context_compacted'}>{return {type:'context_compacted',compaction:context.latest_compaction??null};}
 
-export function readCut(conversation_id=snapshot().conversation_id):import('../../../protocol/app-server/v108.ts').ConversationReadCut {return {conversation_id,through:'0', journal:'0',transcript:'0',mutation_revision:'0',ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'};}
+export function readCut(conversation_id=snapshot().conversation_id):import('../../../protocol/app-server/v109.ts').ConversationReadCut {return {conversation_id,through:'0', journal:'0',transcript:'0',mutation_revision:'0',ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'};}
 
-export function applicationReceipt(value:import('../../../protocol/app-server/v108.ts').ConfigurationApplication):import('../../../protocol/app-server/v108.ts').BoundedSessionApplication;
+export function applicationReceipt(value:import('../../../protocol/app-server/v109.ts').ConfigurationApplication):import('../../../protocol/app-server/v109.ts').BoundedSessionApplication;
 export function applicationReceipt(value:null|undefined):null;
-export function applicationReceipt(value:import('../../../protocol/app-server/v108.ts').ConfigurationApplication|null|undefined):import('../../../protocol/app-server/v108.ts').BoundedSessionApplication|null;
-export function applicationReceipt(value:import('../../../protocol/app-server/v108.ts').ConfigurationApplication|null|undefined):import('../../../protocol/app-server/v108.ts').BoundedSessionApplication|null{return value==null?null:{scope:value.scope,sources:value.sources,version:value.version,inline:value,reference:null};}
+export function applicationReceipt(value:import('../../../protocol/app-server/v109.ts').ConfigurationApplication|null|undefined):import('../../../protocol/app-server/v109.ts').BoundedSessionApplication|null;
+export function applicationReceipt(value:import('../../../protocol/app-server/v109.ts').ConfigurationApplication|null|undefined):import('../../../protocol/app-server/v109.ts').BoundedSessionApplication|null{return value==null?null:{scope:value.scope,sources:value.sources,version:value.version,inline:value,reference:null};}
 
-export function nativeInteraction(value: RoutedInteraction | import('../../../protocol/app-server/v108.ts').RuntimeClientInteractionHeader): import('../../../protocol/app-server/v108.ts').RuntimeClientInteractionHeader {
+export function nativeInteraction(value: RoutedInteraction | import('../../../protocol/app-server/v109.ts').ViewInteractionHeader): import('../../../protocol/app-server/v109.ts').ViewInteractionHeader {
  if(!('request' in value)) return value;
  return {source_offset:0,interaction:value.interaction,source:value.source,request_id:value.request.id,conversation_id:value.request.conversation_id,execution:value.request.execution,kind:value.request.kind.type,body:value.request,body_complete:true,workflow_node_deferred:false,workflow_node_path:null,workflow_node:value.request.kind.type==='review'?value.request.kind.review.instance:null};
 }

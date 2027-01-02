@@ -15,8 +15,8 @@
 use std::time::Duration;
 
 use crate::common::{native_fixture_with_execution, run_tool, run_tool_with_cancellation};
-use rustx::runtime::CancellationSignal;
-use rustx::tools::types::{
+use rustx_transcript::runtime::cancellation::CancellationSignal;
+use rustx_transcript::tools::types::{
     ToolExecutionResult, ToolExecutionStatus, ToolInvocation, ToolInvocationMode, ToolResultContent,
 };
 
@@ -641,8 +641,8 @@ async fn bash_cancellation_does_not_kill_unrelated_processes() {
 
 #[tokio::test]
 async fn bash_background_cancellation_uses_the_same_process_group_path() {
-    use rustx::tools::background::BackgroundLifecycle;
     use rustx_process_supervisor::bash_supervisor::diagnostics::{Entry, Event};
+    use rustx_transcript::tools::background::BackgroundLifecycle;
     let trace_dir = tempfile::tempdir().unwrap();
     let trace = trace_dir.path().join("supervision.jsonl");
     let fixture = fixture_with_trace(&trace);
@@ -655,7 +655,7 @@ async fn bash_background_cancellation_uses_the_same_process_group_path() {
         .registry
         .executor(&rustx::runtime::identity::ToolId::new("tool-bash"));
     let invocation = ToolInvocation {
-        id: rustx::tools::types::ToolInvocationId::Agent {
+        id: rustx_transcript::tools::types::ToolInvocationId::Agent {
             call_id: rustx::runtime::identity::ToolCallId::new("call-bg"),
         },
         tool_id: rustx::runtime::identity::ToolId::new("tool-bash"),
@@ -740,8 +740,10 @@ async fn bash_background_cancellation_uses_the_same_process_group_path() {
 
 #[tokio::test]
 async fn bash_immediate_job_ignores_timeout_and_survives_attempt_cancellation() {
-    use rustx::durable::{InboxStore, JournalStore};
-    use rustx::tools::background::{BackgroundDispatchOutcome, BackgroundLifecycle};
+    use {
+        rustx::tools::background::BackgroundDispatchOutcome,
+        rustx_transcript::tools::background::BackgroundLifecycle,
+    };
     let fixture = native_fixture_with_execution(Vec::new());
     let registry = fixture.runtime.background();
     registry
@@ -751,13 +753,13 @@ async fn bash_immediate_job_ignores_timeout_and_survives_attempt_cancellation() 
         )
         .unwrap();
     let signal = CancellationSignal::new();
-    let cancellation = rustx::runtime::ExecutionCancellation::detached(
+    let cancellation = rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
         signal.clone(),
-        rustx::runtime::types::CancellationReason::UserRequested,
+        rustx_transcript::runtime::types::CancellationReason::UserRequested,
     );
     let running = SignalPipe::new(&fixture.runtime.workspace().root().join("started"));
     let release = SignalPipe::new(&fixture.runtime.workspace().root().join("release"));
-    let call = rustx::tools::types::ToolCall {
+    let call = rustx_transcript::tools::types::ToolCall {
         id: rustx::runtime::identity::ToolCallId::new("direct-job"),
         tool_id: bash_definition(&fixture).id,
         name: "bash".into(),
@@ -823,8 +825,8 @@ async fn bash_immediate_job_ignores_timeout_and_survives_attempt_cancellation() 
             .iter()
             .any(|event| matches!(
                 event.event,
-                rustx::events::RuntimeEvent::BackgroundExecutionCommitted {
-                    intent: rustx::tools::background::JobIntent::FailureOnly,
+                rustx_events::types::RuntimeEvent::BackgroundExecutionCommitted {
+                    intent: rustx_transcript::tools::background::JobIntent::FailureOnly,
                     ..
                 }
             ))
@@ -837,7 +839,7 @@ async fn bash_immediate_job_ignores_timeout_and_survives_attempt_cancellation() 
 
 #[tokio::test]
 async fn bash_natural_exit_beats_late_cancel_in_the_registry() {
-    use rustx::tools::background::BackgroundLifecycle;
+    use rustx_transcript::tools::background::BackgroundLifecycle;
     let fixture = native_fixture_with_execution(Vec::new());
     let registry = fixture.runtime.background().clone();
     registry
@@ -847,7 +849,7 @@ async fn bash_natural_exit_beats_late_cancel_in_the_registry() {
         )
         .unwrap();
     let invocation = ToolInvocation {
-        id: rustx::tools::types::ToolInvocationId::Agent {
+        id: rustx_transcript::tools::types::ToolInvocationId::Agent {
             call_id: rustx::runtime::identity::ToolCallId::new("call-bg"),
         },
         tool_id: rustx::runtime::identity::ToolId::new("tool-bash"),
@@ -855,9 +857,9 @@ async fn bash_natural_exit_beats_late_cancel_in_the_registry() {
         mode: ToolInvocationMode::Background,
         arguments: serde_json::json!({"command": "echo done"}),
     };
-    let cancellation = rustx::runtime::ExecutionCancellation::detached(
+    let cancellation = rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
         CancellationSignal::new(),
-        rustx::runtime::types::CancellationReason::UserRequested,
+        rustx_transcript::runtime::types::CancellationReason::UserRequested,
     );
     let prepared = registry
         .prepare_native_bash(
@@ -970,7 +972,7 @@ async fn bash_large_output_spills_to_managed_output() {
     let content = json_content(&result);
     assert!(
         content["output"].as_str().expect("output").len()
-            <= rustx::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES,
+            <= rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES,
         "the model-facing preview stays bounded"
     );
     assert!(
@@ -982,7 +984,7 @@ async fn bash_large_output_spills_to_managed_output() {
     assert!(truncation.original_bytes.is_some());
     assert_eq!(content["truncated"], true);
     assert!(content.get("full_output_error").is_none());
-    let Some(rustx::tools::ManagedOutputContinuation::Complete { locator }) =
+    let Some(rustx_transcript::tools::types::ManagedOutputContinuation::Complete { locator }) =
         result.managed_output.as_deref()
     else {
         panic!(
@@ -1064,7 +1066,7 @@ async fn bash_non_utf8_output_spills_as_deterministic_text() {
         serde_json::json!({"command": r"printf 'x%.0s' {1..20000}; printf '\377\376\001\002end\n'"}),
     ).await;
     assert_eq!(result.status, ToolExecutionStatus::Success);
-    let Some(rustx::tools::ManagedOutputContinuation::Complete { locator }) =
+    let Some(rustx_transcript::tools::types::ManagedOutputContinuation::Complete { locator }) =
         result.managed_output.as_deref()
     else {
         panic!(
@@ -1343,7 +1345,7 @@ fn bash_preflights_flat_calls_and_rejects_unsupported_options() {
     let preflight = |arguments| {
         fixture
             .registry
-            .preflight(&rustx::tools::types::ToolCall {
+            .preflight(&rustx_transcript::tools::types::ToolCall {
                 id: rustx::runtime::identity::ToolCallId::new("flat-bash"),
                 tool_id: bash.id.clone(),
                 name: bash.name.clone(),
@@ -1416,7 +1418,9 @@ fn bash_compiles_flat_fields_and_describes_foreground_waiting() {
     assert!(!bash.description.contains("600"));
 }
 
-fn bash_definition(fixture: &crate::common::NativeFixture) -> rustx::tools::types::ToolDefinition {
+fn bash_definition(
+    fixture: &crate::common::NativeFixture,
+) -> rustx_transcript::tools::types::ToolDefinition {
     fixture
         .registry
         .definitions()
@@ -1468,8 +1472,8 @@ async fn background_cancel_records_term_before_trap_and_physical_terminal() {
 }
 
 async fn background_cancel_at_native_gate() {
-    use rustx::tools::background::BackgroundLifecycle;
     use rustx_process_supervisor::bash_supervisor::diagnostics::{Entry, Event, FixtureControl};
+    use rustx_transcript::tools::background::BackgroundLifecycle;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     // Bounded native socket namespace, independent of macOS TMPDIR length.
     let dir = tempfile::Builder::new()
@@ -1510,7 +1514,7 @@ async fn background_cancel_at_native_gate() {
         before_term_socket: Some(socket),
     });
     let invocation = ToolInvocation {
-        id: rustx::tools::types::ToolInvocationId::Agent {
+        id: rustx_transcript::tools::types::ToolInvocationId::Agent {
             call_id: rustx::runtime::identity::ToolCallId::new("gated-term"),
         },
         tool_id: rustx::runtime::identity::ToolId::new("tool-bash"),

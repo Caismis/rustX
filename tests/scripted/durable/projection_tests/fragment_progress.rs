@@ -1,13 +1,15 @@
 use super::*;
 use crate::context::chunks::ChunkPlan;
-use crate::context::coverage::{PrefixCoverage, VerifiedPrefixCoverage};
-use crate::context::operation::{
-    CompactionMode, CompactionOperationPhase, CompactionOperationStatus,
-    RuntimeClientCompactionProgress,
-};
 use crate::context::summarizer::SummaryGeneration;
-use crate::model::SelectedModelInput;
-use crate::model::structured::StructuredOutputStrategy;
+use rustx_events::context::operation::{
+    CompactionMode, CompactionOperationPhase, CompactionOperationStatus, ViewCompactionProgress,
+};
+use rustx_model::selected_input::SelectedModelInput;
+use rustx_model::structured::StructuredOutputStrategy;
+use {
+    crate::context::coverage::VerifiedPrefixCoverage,
+    rustx_model::context::coverage::PrefixCoverage,
+};
 
 const BODY: &str = concat!(
     "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz",
@@ -26,7 +28,7 @@ pub(crate) fn next_byte(
 }
 
 fn commit_coverage(
-    store: &SqliteConversationStore,
+    store: &Session,
     operation: &CompactionOperationId,
     mut checkpoint: CheckpointCandidate,
     input: &SelectedModelInput,
@@ -52,7 +54,7 @@ fn commit_coverage(
     let ProjectedMessage::User { kind, .. } = &mut body.message else {
         panic!()
     };
-    *kind = crate::model::projected::ProjectedUserKind::CompactionContext;
+    *kind = rustx_model::projected::ProjectedUserKind::CompactionContext;
     let proof = VerifiedPrefixCoverage::seal(
         record.clone(),
         input,
@@ -85,7 +87,7 @@ fn commit_coverage(
     assert_eq!(evidence.accepted_fragments, fragments);
 }
 
-fn envelope(store: &SqliteConversationStore, event: RuntimeEvent) -> RuntimeEventEnvelope {
+fn envelope(store: &Session, event: RuntimeEvent) -> RuntimeEventEnvelope {
     RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
@@ -116,7 +118,7 @@ fn proactive_status_persists_257_fragments_and_rejects_unearned_progress() {
     run(None);
 }
 
-fn admit(store: &SqliteConversationStore, operation: &CompactionOperationId, proactive: bool) {
+fn admit(store: &Session, operation: &CompactionOperationId, proactive: bool) {
     if proactive {
         let started = envelope(
             store,
@@ -139,11 +141,11 @@ fn admit(store: &SqliteConversationStore, operation: &CompactionOperationId, pro
 }
 
 fn append_fragment(
-    store: &SqliteConversationStore,
+    store: &Session,
     operation: &CompactionOperationId,
     count: u32,
-    ranges: &[crate::model::auxiliary::AuxiliarySourceRange],
-    generation: &crate::context::checkpoint::SummaryGenerationRef,
+    ranges: &[rustx_model::auxiliary::AuxiliarySourceRange],
+    generation: &rustx_model::context::checkpoint::SummaryGenerationRef,
 ) {
     let event = |accepted_fragments| {
         envelope(
@@ -151,26 +153,26 @@ fn append_fragment(
             RuntimeEvent::CompactionChunkAccepted {
                 operation_id: operation.clone(),
                 accepted_fragments,
-                source_manifest: crate::model::auxiliary::AuxiliarySourceManifest::new(ranges)
+                source_manifest: rustx_model::auxiliary::AuxiliarySourceManifest::new(ranges)
                     .unwrap(),
                 generation: Some(generation.clone()),
             },
         )
     };
     if count == 257 {
-        assert!(store.append_event(event(256)).is_err());
-        assert!(store.append_event(event(258)).is_err());
+        assert!(store.append_fixture_event(event(256)).is_err());
+        assert!(store.append_fixture_event(event(258)).is_err());
     }
-    store.append_event(event(count)).unwrap();
+    store.append_fixture_event(event(count)).unwrap();
 }
 
-type Replay = fn(&SqliteConversationStore, u32, &mut ChunkPlan) -> RuntimeClientCompactionProgress;
+type Replay = fn(&Session, u32, &mut ChunkPlan) -> ViewCompactionProgress;
 
 pub(crate) fn run(replay: Option<Replay>) {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("fragments.sqlite");
     let conversation = ConversationId::generate();
-    let mut store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+    let mut store = Session::open(conversation.clone(), &path).unwrap();
     let mut source = message(1);
     let MessageBlock::User(user) = &mut source else {
         panic!()
@@ -223,10 +225,16 @@ pub(crate) fn run(replay: Option<Replay>) {
             let update = |count| RuntimeEvent::CompactionOperationUpdated {
                 status: status(&operation, count),
             };
-            assert!(store.append_event(envelope(&store, update(258))).is_err());
-            let saved = store.append_event(envelope(&store, update(257))).unwrap();
+            assert!(
+                store
+                    .append_fixture_event(envelope(&store, update(258)))
+                    .is_err()
+            );
+            let saved = store
+                .append_fixture_event(envelope(&store, update(257)))
+                .unwrap();
             drop(store);
-            let reopened = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+            let reopened = Session::open(conversation.clone(), &path).unwrap();
             let page = reopened.read_events(Some(saved.sequence - 1), 1).unwrap();
             assert!(
                 matches!(&page.events[0].event, RuntimeEvent::CompactionOperationUpdated { status } if status.accepted_fragments == 257)
@@ -235,7 +243,7 @@ pub(crate) fn run(replay: Option<Replay>) {
         }
         let restored = if count == 257 || plan.is_complete() {
             drop(store);
-            store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+            store = Session::open(conversation.clone(), &path).unwrap();
             let evidence = store.compaction_restart_evidence(&operation).unwrap();
             assert!(!evidence.committed);
             assert_eq!(evidence.accepted_fragments, count);
@@ -245,7 +253,7 @@ pub(crate) fn run(replay: Option<Replay>) {
             assert_eq!(progress.accepted_fragments, evidence.accepted_fragments);
             assert_eq!(
                 progress.source_manifest,
-                crate::model::auxiliary::AuxiliarySourceManifest::new(&ranges)
+                rustx_model::auxiliary::AuxiliarySourceManifest::new(&ranges)
             );
             assert_eq!(progress.generation.as_ref(), Some(&generation));
             status(&operation, progress.accepted_fragments)

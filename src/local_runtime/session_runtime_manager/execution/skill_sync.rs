@@ -86,7 +86,7 @@ pub(super) struct SyncFlights {
 
 struct SyncFlight {
     deadline: Instant,
-    signal: crate::runtime::CancellationSignal,
+    signal: rustx_transcript::runtime::cancellation::CancellationSignal,
     state: std::sync::Mutex<FlightState>,
     ready: std::sync::Condvar,
     #[cfg(test)]
@@ -123,7 +123,10 @@ struct FlightState {
 }
 
 impl SyncFlight {
-    fn new(signal: crate::runtime::CancellationSignal, deadline: Instant) -> Self {
+    fn new(
+        signal: rustx_transcript::runtime::cancellation::CancellationSignal,
+        deadline: Instant,
+    ) -> Self {
         Self {
             deadline,
             signal,
@@ -278,7 +281,10 @@ struct FlightError {
 }
 
 impl FlightError {
-    fn from_error(error: &io::Error, signal: &crate::runtime::CancellationSignal) -> Self {
+    fn from_error(
+        error: &io::Error,
+        signal: &rustx_transcript::runtime::cancellation::CancellationSignal,
+    ) -> Self {
         Self {
             kind: error.kind(),
             cold_copy_limit: SkillColdCopyLimit::in_error(error).cloned(),
@@ -363,7 +369,7 @@ impl SyncFlights {
     fn run(
         &self,
         key: &Path,
-        signal: &crate::runtime::CancellationSignal,
+        signal: &rustx_transcript::runtime::cancellation::CancellationSignal,
         deadline: Instant,
         work: impl FnOnce(&SyncFlight) -> io::Result<UserSkillSync> + Send + 'static,
     ) -> io::Result<UserSkillSync> {
@@ -461,14 +467,17 @@ fn flight_timeout(sync_unresolved: bool) -> FlightError {
             "User Skill eager synchronization exceeded its absolute bind deadline",
         )
     };
-    FlightError::from_error(&error, &crate::runtime::CancellationSignal::new())
+    FlightError::from_error(
+        &error,
+        &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+    )
 }
 
 fn check_sync_budget(
-    signal: &crate::runtime::CancellationSignal,
+    signal: &rustx_transcript::runtime::cancellation::CancellationSignal,
     deadline: Instant,
 ) -> io::Result<()> {
-    crate::package_io::check_cancelled(signal)?;
+    rustx_packages::package_io::check_cancelled(signal)?;
     if Instant::now() >= deadline {
         return Err(io::Error::new(
             io::ErrorKind::TimedOut,
@@ -479,13 +488,13 @@ fn check_sync_budget(
 }
 
 fn with_marker_refresh<T>(
-    signal: &crate::runtime::CancellationSignal,
+    signal: &rustx_transcript::runtime::cancellation::CancellationSignal,
     deadline: Instant,
     mut capture: impl FnMut() -> io::Result<T>,
 ) -> io::Result<T> {
     let mut refreshes = 0;
     loop {
-        crate::package_io::check_cancelled(signal)?;
+        rustx_packages::package_io::check_cancelled(signal)?;
         if Instant::now() >= deadline {
             return Err(io::ErrorKind::TimedOut.into());
         }
@@ -699,7 +708,7 @@ fn recover_collection_proof_stage(collection: &PackageDirectory) -> io::Result<b
 
 fn lock_collection_proof(
     collection: &PackageDirectory,
-    signal: &crate::runtime::CancellationSignal,
+    signal: &rustx_transcript::runtime::cancellation::CancellationSignal,
     deadline: Instant,
 ) -> io::Result<Option<File>> {
     collection.verify()?;
@@ -726,7 +735,7 @@ fn lock_collection_proof(
         return Ok(None);
     }
     loop {
-        crate::package_io::check_cancelled(signal)?;
+        rustx_packages::package_io::check_cancelled(signal)?;
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Err(io::ErrorKind::TimedOut.into());
@@ -749,7 +758,7 @@ fn lock_collection_proof(
 /// create of the empty publication file makes it usable without rename flags.
 fn collection_proof_directory(
     collection: &PackageDirectory,
-    signal: &crate::runtime::CancellationSignal,
+    signal: &rustx_transcript::runtime::cancellation::CancellationSignal,
     deadline: Instant,
 ) -> io::Result<Option<PackageDirectory>> {
     // This proof only skips a copy. Filesystem obstructions must leave the
@@ -770,7 +779,7 @@ fn collection_proof_directory(
 
 fn initialize_collection_proof(
     collection: &PackageDirectory,
-    signal: &crate::runtime::CancellationSignal,
+    signal: &rustx_transcript::runtime::cancellation::CancellationSignal,
     deadline: Instant,
 ) -> io::Result<Option<PackageDirectory>> {
     collection.verify()?;
@@ -879,13 +888,13 @@ fn host_candidate_identities(
     collection: &PackageDirectory,
     root: &Path,
     files: &[CapturedMarker],
-    signal: &crate::runtime::CancellationSignal,
+    signal: &rustx_transcript::runtime::cancellation::CancellationSignal,
     deadline: Instant,
 ) -> io::Result<Vec<Option<CandidateIdentity>>> {
     let mut identities = Vec::with_capacity(files.len());
     let mounts = NestedMounts::inspect(root);
     for marker in files {
-        crate::package_io::check_cancelled(signal)?;
+        rustx_packages::package_io::check_cancelled(signal)?;
         if Instant::now() >= deadline {
             return Err(io::ErrorKind::TimedOut.into());
         }
@@ -1019,7 +1028,7 @@ impl LocalExecutionEndpoint {
         client_identity: Option<&EntryIdentity>,
         root_proof: &SharedRoot,
         files: &[CapturedMarker],
-        signal: &crate::runtime::CancellationSignal,
+        signal: &rustx_transcript::runtime::cancellation::CancellationSignal,
         deadline: Instant,
     ) -> io::Result<Vec<bool>> {
         let unshared = || vec![false; files.len()];
@@ -1101,7 +1110,7 @@ impl LocalExecutionEndpoint {
     fn verify_candidate_identities(
         &self,
         identities: &[Option<CandidateIdentity>],
-        signal: &crate::runtime::CancellationSignal,
+        signal: &rustx_transcript::runtime::cancellation::CancellationSignal,
         deadline: Instant,
     ) -> io::Result<Vec<bool>> {
         let mut shared = vec![false; identities.len()];
@@ -1114,7 +1123,7 @@ impl LocalExecutionEndpoint {
             })
             .collect();
         for batch in packages.chunks(16) {
-            crate::package_io::check_cancelled(signal)?;
+            rustx_packages::package_io::check_cancelled(signal)?;
             let Reply::Packages { packages: actual } = self.user_skills_inquiry(
                 &Request::Packages {
                     packages: batch.iter().map(|(_, path, _)| (*path).clone()).collect(),
@@ -1139,7 +1148,7 @@ impl LocalExecutionEndpoint {
             })
             .collect();
         for batch in standalone.chunks(16) {
-            crate::package_io::check_cancelled(signal)?;
+            rustx_packages::package_io::check_cancelled(signal)?;
             let Reply::Standalone { identities: actual } = self.user_skills_inquiry(
                 &Request::Standalone {
                     names: batch.iter().map(|(_, name, _)| (*name).clone()).collect(),
@@ -1264,7 +1273,7 @@ impl LocalExecutionEndpoint {
     pub(crate) fn sync_user_skills(
         self: &std::sync::Arc<Self>,
         host_home: &Path,
-        signal: &crate::runtime::CancellationSignal,
+        signal: &rustx_transcript::runtime::cancellation::CancellationSignal,
         deadline: Instant,
     ) -> io::Result<UserSkillSync> {
         let endpoint = self.clone();
@@ -1302,7 +1311,7 @@ impl LocalExecutionEndpoint {
     fn sync_user_skills_owned(
         self: &std::sync::Arc<Self>,
         host_home: &Path,
-        signal: &crate::runtime::CancellationSignal,
+        signal: &rustx_transcript::runtime::cancellation::CancellationSignal,
         deadline: Instant,
         flight: &SyncFlight,
     ) -> io::Result<UserSkillSync> {
@@ -1613,13 +1622,13 @@ fn sync_packages(
     host_collection: &Path,
     client_collection: &Path,
     files: &[CapturedMarker],
-    signal: &crate::runtime::CancellationSignal,
+    signal: &rustx_transcript::runtime::cancellation::CancellationSignal,
     deadline: Instant,
     flight: &SyncFlight,
     lease: uuid::Uuid,
 ) -> io::Result<BTreeMap<PathBuf, PathBuf>> {
     loop {
-        crate::package_io::check_cancelled(signal)?;
+        rustx_packages::package_io::check_cancelled(signal)?;
         if Instant::now() >= deadline {
             return Err(io::ErrorKind::TimedOut.into());
         }
@@ -1684,7 +1693,7 @@ fn sync_locked(
     host_collection: &Path,
     client_collection: &Path,
     files: &[CapturedMarker],
-    signal: &crate::runtime::CancellationSignal,
+    signal: &rustx_transcript::runtime::cancellation::CancellationSignal,
     flight: &SyncFlight,
 ) -> io::Result<BTreeMap<PathBuf, PathBuf>> {
     let deadline = flight.deadline;
@@ -1928,7 +1937,7 @@ fn marker_source(
 fn marker_digest(
     source: &PackageDirectory,
     name: &std::ffi::OsStr,
-    signal: &crate::runtime::CancellationSignal,
+    signal: &rustx_transcript::runtime::cancellation::CancellationSignal,
     cutoff: Instant,
 ) -> io::Result<Option<Sha256Hex>> {
     let mut file = source.file(Path::new(name))?;
@@ -1948,7 +1957,7 @@ fn marker_digest(
     let mut buffer = [0u8; 16 * 1024];
     let deadline = cutoff.min(wire_deadline());
     loop {
-        crate::package_io::check_cancelled(signal)?;
+        rustx_packages::package_io::check_cancelled(signal)?;
         if Instant::now() >= deadline {
             return Err(io::ErrorKind::TimedOut.into());
         }
@@ -2017,7 +2026,7 @@ impl QueuedSource {
     fn read_small_file(
         &self,
         file: &mut File,
-        signal: &crate::runtime::CancellationSignal,
+        signal: &rustx_transcript::runtime::cancellation::CancellationSignal,
         deadline: Instant,
     ) -> io::Result<Vec<u8>> {
         let length = self.revision.size;
@@ -2066,7 +2075,7 @@ struct CopyBudget<'a> {
     bytes: u64,
     entries: usize,
     total: &'a mut u64,
-    signal: &'a crate::runtime::CancellationSignal,
+    signal: &'a rustx_transcript::runtime::cancellation::CancellationSignal,
     deadline: Instant,
     flight: &'a SyncFlight,
     marker: Option<&'a CapturedMarker>,
@@ -2247,7 +2256,7 @@ impl<'a> CopyBudget<'a> {
 pub(super) fn copy_plugin_package(
     connection: &mut LocalConnection,
     path: &Path,
-    signal: &crate::runtime::CancellationSignal,
+    signal: &rustx_transcript::runtime::cancellation::CancellationSignal,
     deadline: Instant,
     #[cfg(test)] plugin_io: &super::package_sync::PluginIo,
 ) -> io::Result<Vec<PathBuf>> {
@@ -2605,7 +2614,7 @@ fn queue_small_file(
 fn read_skill_chunk(
     reader: &mut impl Read,
     buffer: &mut [u8],
-    signal: &crate::runtime::CancellationSignal,
+    signal: &rustx_transcript::runtime::cancellation::CancellationSignal,
     deadline: Instant,
 ) -> io::Result<usize> {
     let mut filled = 0;
@@ -2640,7 +2649,7 @@ mod tests {
             path: package.join("SKILL.md"),
             revision: directory.entry_metadata(Path::new("SKILL.md")).unwrap(),
         };
-        let signal = crate::runtime::CancellationSignal::new();
+        let signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
         let flight = SyncFlight::new(signal.clone(), wire_deadline());
         let mut total = 0;
         let mut budget = CopyBudget {
@@ -2704,7 +2713,7 @@ mod tests {
             collection,
             "exceeds the active limit of 16384 entries",
         );
-        let signal = crate::runtime::CancellationSignal::new();
+        let signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
         let restored = FlightError::from_error(&error, &signal)
             .clone()
             .into_error();
@@ -2733,7 +2742,7 @@ mod tests {
             path: temporary.path().join("SKILL.md"),
             revision: directory.entry_metadata(Path::new("SKILL.md")).unwrap(),
         };
-        let signal = crate::runtime::CancellationSignal::new();
+        let signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
         let flight = SyncFlight::new(signal.clone(), wire_deadline());
         let mut total = 0;
         let budget = CopyBudget {
@@ -2807,7 +2816,7 @@ mod tests {
                 marker,
             };
             let mut file = File::open(&path).unwrap();
-            let signal = crate::runtime::CancellationSignal::new();
+            let signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
             assert_eq!(
                 source
                     .read_small_file(&mut file, &signal, wire_deadline())
@@ -2885,7 +2894,7 @@ mod tests {
             path,
             revision: directory.entry_metadata(Path::new("SKILL.md")).unwrap(),
         };
-        let signal = crate::runtime::CancellationSignal::new();
+        let signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
         let flight = SyncFlight::new(signal.clone(), wire_deadline());
         flight.state.lock().unwrap().transfer_remaining = 10;
         let mut total = 7;
@@ -2955,7 +2964,7 @@ mod tests {
             calls: 0,
         };
         let mut buffer = vec![0u8; MAX_SKILL_CHUNK_BYTES];
-        let signal = crate::runtime::CancellationSignal::new();
+        let signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
         assert_eq!(
             read_skill_chunk(&mut source, &mut buffer, &signal, wire_deadline()).unwrap(),
             MAX_SKILL_CHUNK_BYTES
@@ -2995,7 +3004,7 @@ mod tests {
             let temp = tempfile::tempdir().unwrap();
             let capture = crate::skills::package::capture_user_skills(
                 &temp.path().join("missing"),
-                &crate::runtime::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
             .unwrap();
             let (entered, started) = std::sync::mpsc::channel();
@@ -3005,7 +3014,7 @@ mod tests {
             let owner = std::thread::spawn(move || {
                 owner_flights.run(
                     key,
-                    &crate::runtime::CancellationSignal::new(),
+                    &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
                     cutoff,
                     move |flight| {
                         flight.state.lock().unwrap().sync_unresolved = sync_unresolved;
@@ -3059,7 +3068,7 @@ mod tests {
             let error = flights
                 .run(
                     key,
-                    &crate::runtime::CancellationSignal::new(),
+                    &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
                     wire_deadline(),
                     |_| panic!("an unsettled worker cannot be replaced"),
                 )
@@ -3096,7 +3105,7 @@ mod tests {
     fn cancelled_caller_preserves_unknown_while_mutation_is_unsettled() {
         let flights = std::sync::Arc::new(SyncFlights::default());
         let worker_flights = flights.clone();
-        let signal = crate::runtime::CancellationSignal::new();
+        let signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
         let owner_signal = signal.clone();
         let (entered, started) = std::sync::mpsc::channel();
         let (release, released) = std::sync::mpsc::channel();
@@ -3106,7 +3115,7 @@ mod tests {
                 flight.begin_mutation()?;
                 entered.send(()).unwrap();
                 released.recv().unwrap();
-                crate::package_io::check_cancelled(&flight.signal)?;
+                rustx_packages::package_io::check_cancelled(&flight.signal)?;
                 panic!("cancelled physical operation must not publish readiness")
             })
         });
@@ -3134,7 +3143,7 @@ mod tests {
             for cancel in [false, true] {
                 let flights = std::sync::Arc::new(SyncFlights::default());
                 let worker_flights = flights.clone();
-                let signal = crate::runtime::CancellationSignal::new();
+                let signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
                 let owner_signal = signal.clone();
                 let (entered, backoff) = std::sync::mpsc::channel();
                 let (release, released) = std::sync::mpsc::channel();
@@ -3223,7 +3232,7 @@ mod tests {
         for cancel in [false, true] {
             let flights = std::sync::Arc::new(SyncFlights::default());
             let worker_flights = flights.clone();
-            let signal = crate::runtime::CancellationSignal::new();
+            let signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
             let owner_signal = signal.clone();
             let (entered, in_exchange) = std::sync::mpsc::channel();
             let (reply, withheld) = std::sync::mpsc::channel();
@@ -3282,7 +3291,7 @@ mod tests {
 
     #[test]
     fn marker_refresh_is_bounded_and_retries_actual_revisions() {
-        let signal = crate::runtime::CancellationSignal::new();
+        let signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
         let mut attempts = 0;
         let result: io::Result<()> = with_marker_refresh(&signal, wire_deadline(), || {
             attempts += 1;
@@ -3308,7 +3317,7 @@ mod tests {
     #[test]
     fn optional_collection_proof_obstructions_fall_back_without_removing_entries() {
         use std::os::unix::fs::DirBuilderExt as _;
-        let signal = crate::runtime::CancellationSignal::new();
+        let signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
         for name in [
             COLLECTION_PROOF_LOCK,
             COLLECTION_PROOF_INTENT,
@@ -3380,8 +3389,8 @@ mod tests {
     fn uncancelled_follower_replaces_a_cancelled_leader() {
         let flights = SyncFlights::default();
         let key = Path::new("/home/cancelled-leader");
-        let leader_signal = crate::runtime::CancellationSignal::new();
-        let follower_signal = crate::runtime::CancellationSignal::new();
+        let leader_signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
+        let follower_signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
         let temp = tempfile::tempdir().unwrap();
         let capture = crate::skills::package::capture_user_skills(
             &temp.path().join("missing"),
@@ -3398,7 +3407,7 @@ mod tests {
                 leader_flights.run(key, leader_cancellation, deadline, move |flight| {
                     entered.send(()).unwrap();
                     released.recv().unwrap();
-                    crate::package_io::check_cancelled(&flight.signal)?;
+                    rustx_packages::package_io::check_cancelled(&flight.signal)?;
                     panic!("leader must observe its cancellation")
                 })
             });
@@ -3444,7 +3453,7 @@ mod tests {
     fn extra_collection_proof_recovers_after_interrupted_initialization() {
         use std::os::unix::fs::DirBuilderExt as _;
 
-        let signal = crate::runtime::CancellationSignal::new();
+        let signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
         for cut in 0..=4 {
             let temp = tempfile::tempdir().unwrap();
             let collection = PackageDirectory::open(temp.path()).unwrap();
@@ -3503,7 +3512,7 @@ mod tests {
 
     #[test]
     fn collection_proof_does_not_adopt_unknown_final_or_stage_directories() {
-        let signal = crate::runtime::CancellationSignal::new();
+        let signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
         for reserved_name in [COLLECTION_PROOF_PUBLICATION, COLLECTION_PROOF_DIRECTORY] {
             let temp = tempfile::tempdir().unwrap();
             let collection = PackageDirectory::open(temp.path()).unwrap();
@@ -3589,7 +3598,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let capture = crate::skills::package::capture_user_skills(
             &directory.path().join("missing"),
-            &crate::runtime::CancellationSignal::new(),
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
         )
         .unwrap();
         let key = PathBuf::from("/home/example");
@@ -3604,7 +3613,7 @@ mod tests {
             let owner = scope.spawn(move || {
                 owner_flights.run(
                     &owner_key,
-                    &crate::runtime::CancellationSignal::new(),
+                    &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
                     deadline,
                     move |_| {
                         owner_captures.fetch_add(1, Ordering::SeqCst);
@@ -3623,12 +3632,12 @@ mod tests {
             let waiter = scope.spawn(|| {
                 flights.run(
                     &key,
-                    &crate::runtime::CancellationSignal::new(),
+                    &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
                     deadline,
                     |_| panic!("concurrent caller must join"),
                 )
             });
-            let cancel_signal = crate::runtime::CancellationSignal::new();
+            let cancel_signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
             let wait_signal = cancel_signal.clone();
             let cancelled_flights = flights.clone();
             let cancelled_key = key.clone();
@@ -3666,7 +3675,7 @@ mod tests {
         flights
             .run(
                 &key,
-                &crate::runtime::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
                 deadline,
                 move |_| {
                     next_captures.fetch_add(1, Ordering::SeqCst);
@@ -3700,13 +3709,13 @@ mod tests {
             marker_digest(
                 &root,
                 &name,
-                &crate::runtime::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
                 wire_deadline()
             )
             .unwrap(),
             Some(Sha256Hex::of(b"instructions"))
         );
-        let cancelled = crate::runtime::CancellationSignal::new();
+        let cancelled = rustx_transcript::runtime::cancellation::CancellationSignal::new();
         cancelled.cancel();
         assert!(marker_digest(&root, &name, &cancelled, wire_deadline()).is_err());
         symlink(temporary.path(), package.join("outside-link")).unwrap();
@@ -3719,7 +3728,7 @@ mod tests {
             marker_digest(
                 &root,
                 &name,
-                &crate::runtime::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
                 wire_deadline()
             )
             .is_err()
@@ -3731,7 +3740,7 @@ mod tests {
 
     #[test]
     fn package_boundaries_roll_full_transfer_batches_without_resetting_the_flight() {
-        let signal = crate::runtime::CancellationSignal::new();
+        let signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
         let flight = SyncFlight::new(signal, wire_deadline());
         let mut total = 0;
         for _ in 0..2 {

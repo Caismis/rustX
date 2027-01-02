@@ -1,7 +1,7 @@
 use super::*;
-use crate::runtime::ApprovalMode;
-use crate::runtime::conversation_runtime::NativeAttemptOutcome;
-use crate::runtime::interaction::{ApprovalDecision, InteractionResponse};
+use crate::runtime::driver::NativeAttemptOutcome;
+use rustx_declarations::runtime::permission::mode::ExecutionPermissionMode as ApprovalMode;
+use rustx_events::runtime::interaction::{ApprovalDecision, InteractionResponse};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -11,7 +11,7 @@ pub(super) async fn turn(client: &AppServerConnection, target: &AttachmentTarget
         70,
         Method::TurnStart {
             input_id: uuid::Uuid::new_v4().to_string(),
-            target: target.clone(),
+            target: target.input_target(),
             content: wire_text(text),
         },
     )
@@ -28,7 +28,7 @@ pub(super) fn offers(request: &Value, name: &str) -> bool {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fleet_tools_follow_root_routes_and_never_enter_child_catalogs() {
-    use crate::runtime::conversation_runtime::ConversationRole;
+    use crate::runtime::ConversationRole;
     use crate::tools::native::{fleet::NAMES, session};
     bounded(async {
         let f = Fixture::new().await;
@@ -73,9 +73,9 @@ async fn fleet_tools_follow_root_routes_and_never_enter_child_catalogs() {
             }
             directory
         };
-        let cancel = crate::runtime::ExecutionCancellation::detached(
-            crate::runtime::CancellationSignal::new(),
-            crate::runtime::types::CancellationReason::UserRequested,
+        let cancel = rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+            rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+            rustx_transcript::runtime::types::CancellationReason::UserRequested,
         );
         let ordinary = check_routes(true);
         let fleet = running(&f, &client).await;

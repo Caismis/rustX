@@ -2,10 +2,10 @@
 
 use super::*;
 use crate::local_runtime::configuration::settings::SourceTarget;
-use crate::model::catalog::{ModelProfileId, ModelRef};
 use crate::model::session::{AuxiliaryModelPolicy, SessionModelConfig};
-use crate::runtime::conversation_runtime::{Gate, ModelUpdateError};
-use crate::runtime_client::ViewDelivery;
+use crate::runtime::driver::{Gate, ModelUpdateError};
+use crate::session_view::ViewDelivery;
+use rustx_declarations::model::catalog::{ModelProfileId, ModelRef};
 
 struct SelectionGate {
     entered: Option<tokio::sync::oneshot::Receiver<()>>,
@@ -248,7 +248,7 @@ async fn t13_t15_catalog_selection_resolves_original_large_identities_at_exact_g
             "resolved native identities and independent Summary exceed one complete record"
         );
         assert!(
-            crate::observation::bounded::bounded_bytes(&model_view, 1_048_576).is_none(),
+            rustx_observation::bounded::bounded_bytes(&model_view, 1_048_576).is_none(),
             "native model body exceeds the complete transport record budget"
         );
         let configured = model_view.configured;
@@ -269,7 +269,7 @@ async fn t13_t15_catalog_selection_resolves_original_large_identities_at_exact_g
         assert!(checkpoint.snapshot.model.is_none());
         assert_eq!(
             checkpoint.snapshot.model_status,
-            Some(crate::runtime_client::snapshot::RuntimeClientModelStatus {
+            Some(crate::session_view::snapshot::ViewModelStatus {
                 available: true,
                 body_deferred: true,
                 binding_revision: Some(
@@ -281,7 +281,7 @@ async fn t13_t15_catalog_selection_resolves_original_large_identities_at_exact_g
                 )
             })
         );
-        assert!(crate::observation::bounded::bounded_bytes(&checkpoint, 786_432).is_some());
+        assert!(rustx_observation::bounded::bounded_bytes(&checkpoint, 786_432).is_some());
     })
     .await;
 }
@@ -356,9 +356,7 @@ async fn r04_manager_selection_and_attempt_admission_have_both_complete_orders()
                 .unwrap()
                 .adopted_binding;
             let settings_revision = f.manager.sessions.read_settings(id).await.unwrap().0;
-            let (attachment, _) = host
-                .attach_read_only(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-                .unwrap();
+            let attachment = host.attach_read_only().unwrap();
             let checkpoint = host.checkpoint().unwrap();
             let (_, before_cursor) = (checkpoint.snapshot, checkpoint.cursor);
             let observations = attachment.subscribe_view(before_cursor).unwrap();
@@ -807,12 +805,8 @@ async fn r10_native_selection_survives_request_waiter_abort_without_replay() {
         pending.abort();
         assert!(pending.await.unwrap_err().is_cancelled());
 
-        let (readback, initialized) = host
-            .attach_read_only(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-            .unwrap();
-        let crate::runtime_client::RuntimeClientResult::Initialized { .. } = initialized else {
-            panic!("fresh readback")
-        };
+        let readback = host.attach_read_only().unwrap();
+
         let checkpoint = readback.checkpoint().unwrap();
         let (snapshot, cursor) = (checkpoint.snapshot, checkpoint.cursor);
         assert_eq!(snapshot.model.unwrap().configured, selection("local/a"));
@@ -846,12 +840,8 @@ async fn r10_native_selection_survives_request_waiter_abort_without_replay() {
         super::configuration::settled(&f, 0).await;
         assert_authority(&f, &selection("local/b")).await;
         readback.detach();
-        let (reconnected, initialized) = host
-            .attach_read_only(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-            .unwrap();
-        let crate::runtime_client::RuntimeClientResult::Initialized { .. } = initialized else {
-            panic!("reconnect")
-        };
+        let reconnected = host.attach_read_only().unwrap();
+
         let snapshot = reconnected.checkpoint().unwrap().snapshot;
         assert_eq!(snapshot.model.unwrap().configured, selection("local/b"));
         assert_eq!(
@@ -875,12 +865,8 @@ async fn f4_later_deliberate_selection_fences_a_prepared_request_after_old_readb
         let mut gate = SelectionGate::prepared(&f);
         let pending = select(&f, selection("local/b"));
         gate.entered().await;
-        let (readback, initialized) = host
-            .attach_read_only(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-            .unwrap();
-        let crate::runtime_client::RuntimeClientResult::Initialized { .. } = initialized else {
-            panic!("old readback")
-        };
+        let readback = host.attach_read_only().unwrap();
+
         let snapshot = readback.checkpoint().unwrap().snapshot;
         assert_eq!(snapshot.model.unwrap().configured, selection("local/a"));
         let mut deliberate = selection("local/a");
@@ -907,12 +893,8 @@ async fn f4_later_deliberate_selection_fences_a_prepared_request_after_old_readb
         );
         assert_eq!(host.checkpoint().unwrap().cursor, cursor);
         readback.detach();
-        let (reconnected, initialized) = host
-            .attach_read_only(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-            .unwrap();
-        let crate::runtime_client::RuntimeClientResult::Initialized { .. } = initialized else {
-            panic!("new readback")
-        };
+        let reconnected = host.attach_read_only().unwrap();
+
         let snapshot = reconnected.checkpoint().unwrap().snapshot;
         assert_eq!(snapshot.model.unwrap().configured, deliberate);
         assert_eq!(f.provider.request_bodies(), [] as [std::string::String; 0]);

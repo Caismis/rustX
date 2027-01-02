@@ -1,11 +1,11 @@
 //! Artifact storage lives in the durable crate.
-pub use rustx_durable::artifacts::*;
+pub use rustx_session::artifacts::*;
 
 pub(crate) fn result_json(
     store: &ArtifactStore,
     name: &str,
     encode: impl FnOnce(&mut dyn std::io::Write) -> std::io::Result<()>,
-) -> Result<crate::message::content::FileReference, String> {
+) -> Result<rustx_transcript::message::content::FileReference, String> {
     use std::io::{BufWriter, Write as _};
     let id = store.create_artifact().map_err(|error| error.to_string())?;
     let mut writer = store.open_writer(&id).map_err(|error| error.to_string())?;
@@ -16,7 +16,7 @@ pub(crate) fn result_json(
             .map_err(|error| error.to_string())?;
     }
     writer.finish().map_err(|error| error.to_string())?;
-    Ok(crate::message::content::FileReference {
+    Ok(rustx_transcript::message::content::FileReference {
         artifact_id: id,
         name: Some(name.into()),
         mime_type: Some("application/json".into()),

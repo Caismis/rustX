@@ -9,13 +9,11 @@ use rusqlite::config::DbConfig;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::types::Value;
 use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior, params, params_from_iter};
-use rustx_durable::history::{
+use rustx_identity::{ConversationId, MessageId, SessionId, SessionNodeId, ToolCallId, ToolId};
+use rustx_session::history::{
     CompactionRetirement, ConversationHistoryScope, LineageSegment, RetiredPartition,
 };
-use rustx_types::message::types::ContentBlockIndex;
-use rustx_types::runtime::identity::{
-    ConversationId, MessageId, SessionId, SessionNodeId, ToolCallId, ToolId,
-};
+use rustx_transcript::message::types::ContentBlockIndex;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -178,6 +176,33 @@ pub struct SearchIndexStore {
     connection: Mutex<Connection>,
     read_only: bool,
     file_id: FileIdentity,
+}
+
+/// Physical interval delivered directly from a successful session commit.
+#[derive(Clone, Copy)]
+pub(super) struct CommittedBatch<'a> {
+    pub session_id: &'a SessionId,
+    pub conversation_id: &'a ConversationId,
+    pub after_entry_id: u64,
+    pub examined_through: u64,
+    pub documents: &'a [super::types::ExtractedSearchDocument],
+    pub excluded_tool_occurrences: &'a [ToolOccurrenceAnchor],
+    /// Only a newly created root can seed lineage without reading the session.
+    pub fresh_root: bool,
+}
+
+impl<'a> From<&'a IndexBatch> for CommittedBatch<'a> {
+    fn from(batch: &'a IndexBatch) -> Self {
+        Self {
+            session_id: &batch.session_id,
+            conversation_id: &batch.conversation_id,
+            after_entry_id: batch.after_entry_id,
+            examined_through: batch.examined_through,
+            documents: &batch.documents,
+            excluded_tool_occurrences: &batch.excluded_tool_occurrences,
+            fresh_root: false,
+        }
+    }
 }
 
 impl SearchIndexStore {
@@ -368,35 +393,8 @@ impl SearchIndexStore {
             return Err(SearchError::Cancelled);
         }
         self.with_interrupt(interrupt, |conn| {
-            let rev = read_revision(conn)?;
-            let row = conn
-                .query_row(
-                    "SELECT index_epoch, examined_through, generation
-                     FROM cursors
-                     WHERE session_id = ?1 AND conversation_id = ?2",
-                    params![session_id.as_str(), conversation_id.as_str()],
-                    |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, i64>(1)?,
-                            row.get::<_, i64>(2)?,
-                        ))
-                    },
-                )
-                .optional()
-                .map_err(|error| map_sqlite_error(&error, "read cursor state"))?;
-            Ok(match row {
-                Some((index_epoch, examined_through, generation))
-                    if index_epoch == rev.index_epoch =>
-                {
-                    (
-                        rev.index_epoch,
-                        to_u64(examined_through, "cursor examined_through")?,
-                        to_u64(generation, "cursor generation")?,
-                    )
-                }
-                _ => (rev.index_epoch, 0, 0),
-            })
+            let state = read_cursor_snapshot(conn, session_id, conversation_id)?;
+            Ok((state.revision.index_epoch, state.through, state.generation))
         })
     }
 
@@ -432,7 +430,7 @@ impl SearchIndexStore {
     where
         F: FnOnce(&SessionId) -> bool,
     {
-        self.apply_batch_inner(batch, live_session_check, None)
+        self.apply_batch_with_interrupt(batch, live_session_check, None)
     }
 
     pub(crate) fn apply_batch_with_interrupt<F>(
@@ -444,12 +442,30 @@ impl SearchIndexStore {
     where
         F: FnOnce(&SessionId) -> bool,
     {
-        self.apply_batch_inner(batch, live_session_check, interrupt)
+        self.apply_batch_inner(
+            batch.into(),
+            Some(&batch.index_epoch),
+            batch.expected_generation,
+            live_session_check,
+            interrupt,
+        )
+    }
+
+    pub(super) fn apply_committed_batch(
+        &self,
+        batch: CommittedBatch<'_>,
+        live_session_check: impl FnOnce(&SessionId) -> bool,
+    ) -> Result<BatchApplyOutcome, SearchError> {
+        // A rewind invalidates outstanding commit notifications. Only a fresh scan
+        // can establish that its physical interval belongs to a later generation.
+        self.apply_batch_inner(batch, None, 0, live_session_check, None)
     }
 
     fn apply_batch_inner<F>(
         &self,
-        batch: &IndexBatch,
+        batch: CommittedBatch<'_>,
+        expected_epoch: Option<&str>,
+        expected_generation: u64,
         live_session_check: F,
         interrupt: Option<&InterruptCondition>,
     ) -> Result<BatchApplyOutcome, SearchError>
@@ -467,18 +483,20 @@ impl SearchIndexStore {
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|error| map_sqlite_error(&error, "begin apply_batch"))?;
 
-            let current_revision = read_revision(&tx)?;
-            if batch.index_epoch != current_revision.index_epoch {
+            let CursorSnapshot {
+                revision: current_revision,
+                through: current_through,
+                generation: current_generation,
+                deleted,
+                retired,
+            } = read_cursor_snapshot(&tx, batch.session_id, batch.conversation_id)?;
+            if expected_epoch.is_some_and(|epoch| epoch != current_revision.index_epoch) {
                 return Ok(BatchApplyOutcome::StaleEpoch);
             }
-            if is_session_deleted(&tx, &batch.session_id)? || !live_session_check(&batch.session_id)
-            {
+            if deleted || !live_session_check(batch.session_id) {
                 return Ok(BatchApplyOutcome::SessionDeleted);
             }
-
-            let (current_through, current_generation) =
-                read_cursor_or_default(&tx, &batch.session_id, &batch.conversation_id)?;
-            if batch.expected_generation != current_generation {
+            if expected_generation != current_generation {
                 return Ok(BatchApplyOutcome::StaleGeneration { current_generation });
             }
             if batch.examined_through <= current_through {
@@ -488,13 +506,24 @@ impl SearchIndexStore {
                 return Ok(BatchApplyOutcome::GapRejected { current_through });
             }
 
+            if expected_epoch.is_none() && retired != Some(false) {
+                if retired.is_some() || !batch.fresh_root || current_through != 0 {
+                    return Ok(BatchApplyOutcome::GapRejected { current_through });
+                }
+                tx.execute(
+                    "INSERT INTO conversation_lineage(session_id, conversation_id, retired)
+                     VALUES (?1, ?2, 0)",
+                    params![batch.session_id.as_str(), batch.conversation_id.as_str()],
+                )
+                .map_err(|error| map_sqlite_error(&error, "seed search root"))?;
+            }
             let inserted_documents =
-                insert_batch_documents(&tx, current_through, &batch.documents)?;
+                insert_batch_documents(&tx, current_through, batch.documents)?;
 
             delete_excluded_tool_occurrences_across_session(
                 &tx,
-                &batch.session_id,
-                &batch.excluded_tool_occurrences,
+                batch.session_id,
+                batch.excluded_tool_occurrences,
             )?;
 
             tx.execute(
@@ -588,16 +617,19 @@ impl SearchIndexStore {
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|error| map_sqlite_error(&error, "begin rewind_conversation"))?;
 
-            let current_revision = read_revision(&tx)?;
+            let CursorSnapshot {
+                revision: current_revision,
+                through: current_through,
+                generation: current_generation,
+                deleted,
+                ..
+            } = read_cursor_snapshot(&tx, session_id, conversation_id)?;
             if expected_epoch != current_revision.index_epoch {
                 return Ok(RewindOutcome::StaleEpoch);
             }
-            if is_session_deleted(&tx, session_id)? {
+            if deleted {
                 return Ok(RewindOutcome::SessionDeleted);
             }
-
-            let (current_through, current_generation) =
-                read_cursor_or_default(&tx, session_id, conversation_id)?;
             if expected_generation != current_generation {
                 return Ok(RewindOutcome::StaleGeneration { current_generation });
             }
@@ -2530,19 +2562,19 @@ fn push_param(params: &mut Vec<Value>, value: Value) -> String {
     format!("?{}", params.len())
 }
 
-fn validate_batch(batch: &IndexBatch) -> Result<(), SearchError> {
+fn validate_batch(batch: CommittedBatch<'_>) -> Result<(), SearchError> {
     if batch.examined_through < batch.after_entry_id {
         return Err(SearchError::InvalidBatch(
             "examined_through must be >= after_entry_id".to_owned(),
         ));
     }
-    for doc in &batch.documents {
-        if doc.session_id != batch.session_id {
+    for doc in batch.documents {
+        if &doc.session_id != batch.session_id {
             return Err(SearchError::InvalidBatch(
                 "document session_id does not match batch".to_owned(),
             ));
         }
-        if doc.source_conversation_id != batch.conversation_id {
+        if &doc.source_conversation_id != batch.conversation_id {
             return Err(SearchError::InvalidBatch(
                 "document source_conversation_id does not match batch".to_owned(),
             ));
@@ -2784,11 +2816,26 @@ fn read_meta_value(conn: &Connection, key: &str) -> Result<Option<String>, Searc
 }
 
 fn read_revision(conn: &Connection) -> Result<IndexRevision, SearchError> {
-    let epoch = read_meta_value(conn, "index_epoch")?
+    let (epoch, revision) = conn
+        .query_row(
+            "SELECT (SELECT value FROM index_meta WHERE key='index_epoch'),
+                (SELECT value FROM index_meta WHERE key='revision')",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|error| map_sqlite_error(&error, "read revision"))?;
+    parse_revision(epoch, revision)
+}
+
+fn parse_revision(
+    epoch: Option<String>,
+    revision: Option<String>,
+) -> Result<IndexRevision, SearchError> {
+    let epoch = epoch
         .filter(|value| !value.is_empty())
         .ok_or_else(|| SearchError::IndexCorrupt("missing index_epoch".to_owned()))?;
-    let revision_raw = read_meta_value(conn, "revision")?
-        .ok_or_else(|| SearchError::IndexCorrupt("missing revision".to_owned()))?;
+    let revision_raw =
+        revision.ok_or_else(|| SearchError::IndexCorrupt("missing revision".to_owned()))?;
     let revision = revision_raw
         .parse::<u64>()
         .map_err(|_| SearchError::IndexCorrupt(format!("invalid revision `{revision_raw}`")))?;
@@ -2826,28 +2873,51 @@ fn is_session_deleted(conn: &Connection, session_id: &SessionId) -> Result<bool,
     Ok(found.is_some())
 }
 
-fn read_cursor_or_default(
+struct CursorSnapshot {
+    revision: IndexRevision,
+    through: u64,
+    generation: u64,
+    deleted: bool,
+    retired: Option<bool>,
+}
+
+fn read_cursor_snapshot(
     conn: &Connection,
     session_id: &SessionId,
     conversation_id: &ConversationId,
-) -> Result<(u64, u64), SearchError> {
-    let row = conn
-        .query_row(
-            "SELECT examined_through, generation
-             FROM cursors
-             WHERE session_id = ?1 AND conversation_id = ?2",
-            params![session_id.as_str(), conversation_id.as_str()],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+) -> Result<CursorSnapshot, SearchError> {
+    let (epoch, revision, through, generation, deleted, retired) = conn
+        .prepare_cached(
+            "SELECT m.epoch, m.revision, coalesce(c.examined_through,0), coalesce(c.generation,0),
+                   EXISTS(SELECT 1 FROM deleted_sessions WHERE session_id=?1), l.retired
+            FROM (SELECT (SELECT value FROM index_meta WHERE key='index_epoch') AS epoch,
+                         (SELECT value FROM index_meta WHERE key='revision') AS revision) m
+            LEFT JOIN cursors c ON c.session_id=?1 AND c.conversation_id=?2 AND c.index_epoch=m.epoch
+            LEFT JOIN conversation_lineage l ON l.session_id=?1 AND l.conversation_id=?2",
         )
-        .optional()
-        .map_err(|error| map_sqlite_error(&error, "read cursor"))?;
-    match row {
-        None => Ok((0, 0)),
-        Some((through, generation)) => Ok((
-            to_u64(through, "cursor examined_through")?,
-            to_u64(generation, "cursor generation")?,
-        )),
-    }
+        .and_then(|mut stmt| {
+            stmt.query_row(
+                params![session_id.as_str(), conversation_id.as_str()],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
+            )
+        })
+        .map_err(|error| map_sqlite_error(&error, "read index cursor snapshot"))?;
+    Ok(CursorSnapshot {
+        revision: parse_revision(epoch, revision)?,
+        through: to_u64(through, "cursor examined_through")?,
+        generation: to_u64(generation, "cursor generation")?,
+        deleted,
+        retired,
+    })
 }
 
 pub(crate) fn rebuild_atomically(path: &Path) -> Result<(), SearchError> {

@@ -1,20 +1,21 @@
-use crate::durable::model::snapshot::RequestSnapshot;
-use crate::durable::sqlite::request::snapshot::*;
-use crate::durable::sqlite::test_support::*;
-use crate::durable::sqlite::*;
-use crate::durable::{CanonicalStore, JournalStore, ObservationStore, RequestStore};
-use crate::durable::{ConversationStore, ConversationStoreError};
+use rustx_session::model::snapshot::RequestSnapshot;
+use rustx_session::sqlite::request::snapshot::*;
+use rustx_session::sqlite::test_support::*;
+use rustx_session::sqlite::*;
+
 use chrono::Utc;
 use rusqlite::{Connection, params};
-use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
-use rustx_types::model::finish::ModelFinishReason;
-use rustx_types::runtime::identity::{AttemptId, EventId, RequestId, TurnId};
+use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
+use rustx_identity::{AttemptId, EventId, RequestId, TurnId};
+use rustx_session::StoreError;
+use rustx_transcript::model::finish::ModelFinishReason;
 
 pub(super) fn seeded_probe_request(
-    store: &SqliteConversationStore,
+    store: &Session,
 ) -> (RequestSnapshot, RuntimeEventEnvelope, RuntimeEventEnvelope) {
     store.initialize(&[]).unwrap();
     let snapshot = test_request_snapshot(store.load_head().unwrap().revision, invocation());
+    store.open_request_turn(&snapshot).unwrap();
     let mut started = store
         .commit_model_turn_start(&[], &snapshot, Utc::now())
         .unwrap()
@@ -25,7 +26,7 @@ pub(super) fn seeded_probe_request(
         "selected-request-outcome",
         Some(snapshot.identity.attempt_id.clone()),
         RuntimeEvent::ModelRequestCompleted {
-            owner: crate::durable::model::snapshot::ModelRequestOwner::Agent {
+            owner: rustx_model::snapshot::ModelRequestOwner::Agent {
                 identity: snapshot.identity.clone(),
             },
             request_id: snapshot.request_id.clone(),
@@ -35,7 +36,7 @@ pub(super) fn seeded_probe_request(
         },
     );
     completed.turn_id = Some(snapshot.identity.turn.clone());
-    let mut completed = store.append_event(completed).unwrap();
+    let mut completed = store.append_fixture_event(completed).unwrap();
     completed.observation = None;
     (snapshot, started, completed)
 }
@@ -87,6 +88,7 @@ pub(super) fn assert_original_probe_event(
 fn t14_t19_t20_native_request_probes_skip_unrelated_giant_original_journal_rows() {
     let store = store();
     let (snapshot, started, completed) = seeded_probe_request(&store);
+    response_complete(&store, &snapshot.identity.attempt_id);
     let baseline = {
         let connection = store.lock().unwrap();
         [REQUEST_START_PROBE_SQL, REQUEST_OUTCOME_PROBE_SQL]
@@ -97,15 +99,16 @@ fn t14_t19_t20_native_request_probes_skip_unrelated_giant_original_journal_rows(
     for ordinal in 0..16 {
         let attempt = AttemptId::new(format!("unrelated-probe-attempt-{ordinal}"));
         store
-            .append_event(envelope(
+            .append_fixture_event(envelope(
                 store.conversation_id(),
                 &format!("{ordinal}-{giant}"),
                 Some(attempt.clone()),
                 RuntimeEvent::AttemptStarted {
-                    attempt_id: attempt,
+                    attempt_id: attempt.clone(),
                 },
             ))
             .unwrap();
+        response_complete(&store, &attempt);
     }
     let cut = store.observation_read_cut().unwrap();
     let mut connection = store.lock().unwrap();
@@ -179,7 +182,7 @@ fn t14_t19_native_request_probe_rejects_duplicate_original_starts_and_owner_mism
         .unwrap();
     assert!(matches!(
         require_started_request_tx(&transaction, store.conversation_id(), &snapshot.request_id),
-        Err(ConversationStoreError::InvalidReference(_))
+        Err(StoreError::InvalidReference(_))
     ));
     transaction
         .execute(
@@ -190,18 +193,18 @@ fn t14_t19_native_request_probe_rejects_duplicate_original_starts_and_owner_mism
     let (metadata, actual_start, actual_completion) =
         require_started_request_tx(&transaction, store.conversation_id(), &snapshot.request_id)
             .unwrap();
-    assert_eq!(*metadata.0, snapshot);
+    assert_eq!(metadata.0, snapshot);
     assert_eq!(
         (actual_start, actual_completion),
         (started.sequence, Some(completed.sequence))
     );
     let mut duplicate = started;
-    duplicate.sequence = 3;
+    duplicate.sequence = completed.sequence + 1;
     duplicate.event_id = EventId::new("corrupt-duplicate-request-start");
     insert_corrupt_probe_fact(&transaction, &duplicate);
     REQUEST_PROBE_WORK.with(|work| work.set((0, 0)));
     assert!(
-        matches!(find_request_start_event(&transaction, &snapshot.request_id), Err(ConversationStoreError::InvalidReference(message)) if message.contains("duplicate request-start"))
+        matches!(find_request_start_event(&transaction, &snapshot.request_id), Err(StoreError::InvalidReference(message)) if message.contains("duplicate request-start"))
     );
     assert_eq!(REQUEST_PROBE_WORK.with(std::cell::Cell::get).0, 2);
 }
@@ -213,15 +216,15 @@ fn t14_t19_native_request_outcome_probe_keeps_earliest_original_success_or_failu
     let mut connection = store.lock().unwrap();
     let transaction = connection.transaction().unwrap();
     let mut failed = completed.clone();
-    failed.sequence = 3;
+    failed.sequence += 1;
     failed.event_id = EventId::new("corrupt-later-request-failure");
     failed.event = RuntimeEvent::ModelRequestFailed {
-        owner: crate::durable::model::snapshot::ModelRequestOwner::Agent {
+        owner: rustx_model::snapshot::ModelRequestOwner::Agent {
             identity: snapshot.identity.clone(),
         },
         request_id: snapshot.request_id.clone(),
-        error: rustx_types::model::error::ModelError::timeout(
-            rustx_types::model::deadline::ModelTimeoutPhase::ResponseStart,
+        error: rustx_model::error::ModelError::timeout(
+            rustx_model::deadline::ModelTimeoutPhase::ResponseStart,
         ),
         usage: None,
         generation: None,
@@ -234,7 +237,7 @@ fn t14_t19_native_request_outcome_probe_keeps_earliest_original_success_or_failu
     failed.sequence = completed.sequence;
     failed.event_id = completed.event_id.clone();
     let mut later_success = completed;
-    later_success.sequence = 3;
+    later_success.sequence += 1;
     later_success.event_id = EventId::new("corrupt-later-request-failure");
     for event in [&failed, &later_success] {
         transaction

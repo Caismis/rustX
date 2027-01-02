@@ -1,19 +1,17 @@
 use super::*;
-use crate::durable::reading::{ConversationWindowAt, InheritedTurnOutcome};
-use crate::durable::{
-    CanonicalStore, InboxStore, JournalStore, ObservationStore, ProjectionStore, RequestStore,
-};
-use crate::durable::{InboundDraft, LineageSeed};
-use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
-use crate::message::content::FileReference;
-use crate::model::finish::ModelFinishReason;
+use rustx_session::reading::{ConversationWindowAt, InheritedTurnOutcome};
+
 use crate::runtime::identity::{ArtifactId, AttemptId, EventId};
 use crate::tools::ArtifactStore;
+use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
+use rustx_session::{InboundDraft, LineageSeed};
+use rustx_transcript::message::content::FileReference;
+use rustx_transcript::model::finish::ModelFinishReason;
 
 mod continuations;
 mod integrity_tests;
 
-fn complete_turn(store: &SqliteConversationStore, conversation: &ConversationId, index: u32) {
+fn complete_turn(store: &Session, conversation: &ConversationId, index: u32) {
     let attempt = AttemptId::new(format!("native-attempt-{index}"));
     let timestamp = Utc
         .with_ymd_and_hms(2026, 10, 10, 12, 0, index * 3 - 2)
@@ -33,13 +31,15 @@ fn complete_turn(store: &SqliteConversationStore, conversation: &ConversationId,
         event: kind,
     };
     let mut snapshot = RequestSnapshot::new(
-        crate::runtime::types::ApprovalMode::FullAccess,
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
         RequestIdentity {
             attempt_id: attempt.clone(),
             turn: TurnId::new(format!("native-step-{index}")),
             retry_number: 0,
         },
-        crate::context::resources::LedgerFrontier((store.load_head().unwrap().revision).get()),
+        rustx_model::context::resources::LedgerFrontier(
+            (store.load_head().unwrap().revision).get(),
+        ),
         "frozen lineage context".into(),
         Vec::new(),
         crate::runtime::RuntimeResourceRevision::new(1),
@@ -56,7 +56,7 @@ fn complete_turn(store: &SqliteConversationStore, conversation: &ConversationId,
         None,
         Vec::new(),
         CapabilityRevision::new(1),
-        crate::context::assembly::ContextGeneration {
+        rustx_transcript::context::assembly::ContextGeneration {
             id: 1,
             contributors: Vec::new(),
         },
@@ -64,16 +64,19 @@ fn complete_turn(store: &SqliteConversationStore, conversation: &ConversationId,
         Vec::new(),
     );
     freeze_session_test_input(store, &mut snapshot, &[]);
+    let mut turn = event(RuntimeEvent::TurnStarted);
+    turn.turn_id = Some(snapshot.identity.turn.clone());
+    store.append_fixture_event(turn).unwrap();
     store
         .commit_model_turn_start(&[], &snapshot, timestamp)
         .unwrap();
     let mut terminal = event(RuntimeEvent::ModelRequestCompleted {
-        owner: crate::model::ModelRequestOwner::Agent {
+        owner: rustx_model::snapshot::ModelRequestOwner::Agent {
             identity: snapshot.identity.clone(),
         },
         request_id: snapshot.request_id,
         finish_reason: ModelFinishReason::Stop,
-        usage: Some(crate::model::types::ModelUsage {
+        usage: Some(rustx_model::types::ModelUsage {
             input_tokens: Some(u64::from(index) * 32),
             output_tokens: Some(4),
             total_tokens: Some(u64::from(index) * 32 + 4),
@@ -82,7 +85,7 @@ fn complete_turn(store: &SqliteConversationStore, conversation: &ConversationId,
         generation: None,
     });
     terminal.turn_id = Some(snapshot.identity.turn);
-    store.append_event(terminal).unwrap();
+    store.append_fixture_event(terminal).unwrap();
     let id = MessageId::new(format!("answer-{index}"));
     store
         .append_canonical_with_event(
@@ -100,17 +103,14 @@ fn complete_turn(store: &SqliteConversationStore, conversation: &ConversationId,
         )
         .unwrap();
     store
-        .append_event(event(RuntimeEvent::AttemptCompleted {
+        .append_fixture_event(event(RuntimeEvent::AttemptCompleted {
             attempt_id: attempt.clone(),
             finish_reason: ModelFinishReason::Stop,
         }))
         .unwrap();
 }
 
-pub(super) fn source(
-    catalog: &SessionCatalog,
-    artifact: bool,
-) -> (SqliteConversationStore, LineageReadCut) {
+pub(super) fn source(catalog: &SessionCatalog, artifact: bool) -> (Session, LineageReadCut) {
     source_with_files(catalog, |artifacts, content| {
         if !artifact {
             return;
@@ -132,7 +132,7 @@ pub(super) fn source(
 fn source_with_files(
     catalog: &SessionCatalog,
     populate: impl FnOnce(&ArtifactStore, &mut Vec<UserContentBlock>),
-) -> (SqliteConversationStore, LineageReadCut) {
+) -> (Session, LineageReadCut) {
     let (conversation, session, _) = append_history(catalog, &[]);
     let store = store_for(catalog, &session, &conversation);
     let mut content = vec![text("First prompt")];
@@ -153,7 +153,7 @@ fn source_with_files(
         })
         .unwrap();
     store
-        .append_event(RuntimeEventEnvelope {
+        .append_fixture_event(RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
             event_id: EventId::new("start-1"),
@@ -196,7 +196,7 @@ fn source_with_files(
         })
         .unwrap();
     store
-        .append_event(RuntimeEventEnvelope {
+        .append_fixture_event(RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
             event_id: EventId::new("start-2"),
@@ -229,8 +229,8 @@ fn summary_checkpoint_overlap_does_not_inherit_auxiliary_execution() {
     assert!(!cut.projections.is_empty());
     let (summary_call, summary_request) = super::archive_tests::start_auxiliary(
         &store,
-        crate::model::auxiliary::AuxiliaryAttribution::new("summary").unwrap(),
-        crate::model::auxiliary::AuxiliaryAttribution::new("automatic").unwrap(),
+        rustx_model::auxiliary::AuxiliaryAttribution::new("summary").unwrap(),
+        rustx_model::auxiliary::AuxiliaryAttribution::new("automatic").unwrap(),
     );
     super::archive_tests::settle_auxiliary(
         &store,
@@ -247,8 +247,7 @@ fn summary_checkpoint_overlap_does_not_inherit_auxiliary_execution() {
         )
         .unwrap();
     let destination =
-        SqliteConversationStore::open_existing(fork.conversation_id.clone(), &fork.database_path)
-            .unwrap();
+        Session::open_existing(fork.conversation_id.clone(), &fork.database_path).unwrap();
     let inherited = destination
         .read_lineage_cut(destination.load_head().unwrap().revision)
         .unwrap();
@@ -259,7 +258,7 @@ fn summary_checkpoint_overlap_does_not_inherit_auxiliary_execution() {
     );
     assert_eq!(
         destination.read_events(None, 64).unwrap().events,
-        [] as [crate::events::types::RuntimeEventEnvelope; 0]
+        [] as [rustx_events::types::RuntimeEventEnvelope; 0]
     );
     let cut = destination.auxiliary_audit_cut().unwrap();
     assert_eq!(
@@ -267,7 +266,7 @@ fn summary_checkpoint_overlap_does_not_inherit_auxiliary_execution() {
             .read_auxiliary_audit(cut, None, 32)
             .unwrap()
             .records,
-        [] as [crate::model::auxiliary::AuxiliaryAuditRecord; 0]
+        [] as [rustx_model::auxiliary::AuxiliaryAuditRecord; 0]
     );
     assert!(
         destination
@@ -300,14 +299,14 @@ fn fork_does_not_inherit_overlapping_auxiliary_execution_after_source_deletion()
     let (store, cut) = source(&catalog, false);
     let (btw_call, btw_request) = super::archive_tests::start_auxiliary(
         &store,
-        crate::model::auxiliary::AuxiliaryAttribution::new("btw").unwrap(),
-        crate::model::auxiliary::AuxiliaryAttribution::new("manual").unwrap(),
+        rustx_model::auxiliary::AuxiliaryAttribution::new("btw").unwrap(),
+        rustx_model::auxiliary::AuxiliaryAttribution::new("manual").unwrap(),
     );
     super::archive_tests::settle_auxiliary(&store, btw_call.clone(), btw_request.clone(), true);
     let (classification_call, classification_request) = super::archive_tests::start_auxiliary(
         &store,
-        crate::model::auxiliary::AuxiliaryAttribution::new("classification").unwrap(),
-        crate::model::auxiliary::AuxiliaryAttribution::new("automatic").unwrap(),
+        rustx_model::auxiliary::AuxiliaryAttribution::new("classification").unwrap(),
+        rustx_model::auxiliary::AuxiliaryAttribution::new("automatic").unwrap(),
     );
     super::archive_tests::settle_auxiliary(
         &store,
@@ -331,7 +330,7 @@ fn fork_does_not_inherit_overlapping_auxiliary_execution_after_source_deletion()
                 .unwrap()
                 .unwrap()
                 .outcome,
-            Some(crate::model::auxiliary::AuxiliaryCallOutcome::Completed)
+            Some(rustx_model::auxiliary::AuxiliaryCallOutcome::Completed)
         );
     }
 
@@ -360,7 +359,7 @@ fn fork_does_not_inherit_overlapping_auxiliary_execution_after_source_deletion()
                 .read_auxiliary_audit(target_cut, None, 32)
                 .unwrap()
                 .records,
-            [] as [crate::model::auxiliary::AuxiliaryAuditRecord; 0]
+            [] as [rustx_model::auxiliary::AuxiliaryAuditRecord; 0]
         );
         for call_id in [&btw_call, &classification_call] {
             assert!(
@@ -391,13 +390,13 @@ fn fork_does_not_inherit_overlapping_auxiliary_execution_after_source_deletion()
             .unwrap();
         assert_ne!(
             inherited.canonical,
-            [] as [crate::message::types::MessageBlock; 0]
+            [] as [rustx_transcript::message::types::MessageBlock; 0]
         );
         assert_eq!(inherited.turns.len(), expected_turns);
         assert_eq!(inherited.completed_responses.len(), expected_responses);
         assert_eq!(
             target.read_events(None, 64).unwrap().events,
-            [] as [crate::events::types::RuntimeEventEnvelope; 0]
+            [] as [rustx_events::types::RuntimeEventEnvelope; 0]
         );
     }
 
@@ -429,7 +428,7 @@ fn fork_does_not_inherit_overlapping_auxiliary_execution_after_source_deletion()
             .unwrap();
         assert_ne!(
             inherited.canonical,
-            [] as [crate::message::types::MessageBlock; 0]
+            [] as [rustx_transcript::message::types::MessageBlock; 0]
         );
         assert_eq!(inherited.turns.len(), expected_turns);
         assert_eq!(inherited.completed_responses.len(), expected_responses);
@@ -439,7 +438,7 @@ fn fork_does_not_inherit_overlapping_auxiliary_execution_after_source_deletion()
                 .read_auxiliary_audit(target_cut, None, 32)
                 .unwrap()
                 .records,
-            [] as [crate::model::auxiliary::AuxiliaryAuditRecord; 0]
+            [] as [rustx_model::auxiliary::AuxiliaryAuditRecord; 0]
         );
         for call_id in [&btw_call, &classification_call] {
             assert!(
@@ -466,11 +465,8 @@ fn fork_does_not_inherit_overlapping_auxiliary_execution_after_source_deletion()
 fn verify_copy(copy: &PreparedLineage, expected: &LineageSeed, artifact: bool, count: usize) {
     for _ in 0..2 {
         // Each iteration closes the SQLite store, then reads only destination authority.
-        let store = SqliteConversationStore::open_existing(
-            copy.conversation_id.clone(),
-            &copy.database_path,
-        )
-        .unwrap();
+        let store =
+            Session::open_existing(copy.conversation_id.clone(), &copy.database_path).unwrap();
         let inherited = store
             .read_lineage_cut(store.load_head().unwrap().revision)
             .unwrap();
@@ -483,7 +479,10 @@ fn verify_copy(copy: &PreparedLineage, expected: &LineageSeed, artifact: bool, c
             inherited.completed_responses,
             expected.completed_responses()
         );
-        assert_eq!(inherited.surface_history, expected.surface_history());
+        assert_eq!(
+            inherited.surface_revision.get(),
+            expected.canonical().len() as u64
+        );
         assert_eq!(inherited.projections.len(), expected.projections().len());
         for (actual, expected) in inherited
             .projections
@@ -548,7 +547,7 @@ fn verify_copy(copy: &PreparedLineage, expected: &LineageSeed, artifact: bool, c
         );
         assert_eq!(
             store.read_events(None, 64).unwrap().events,
-            [] as [crate::events::types::RuntimeEventEnvelope; 0]
+            [] as [rustx_events::types::RuntimeEventEnvelope; 0]
         );
         assert_eq!(
             store.read_request_snapshots(None, 64).unwrap().snapshots,
@@ -598,11 +597,11 @@ fn verify_copy(copy: &PreparedLineage, expected: &LineageSeed, artifact: bool, c
             assert_eq!(window.target_cursor, turn.cursor);
             let mut page =
                 crate::observation::transcript::transcript_page_view(window.page).unwrap();
-            crate::runtime_client::response::native_oracle_decorate(&store, &mut page).unwrap();
+            crate::session_view::response::native_oracle_decorate(&store, &mut page).unwrap();
             let process = page.entries[0].turn_process.as_ref().unwrap();
             assert_eq!(
                 process.outcome,
-                crate::durable::reading::TurnProcessOutcome::Completed
+                rustx_session::reading::TurnProcessOutcome::Completed
             );
             assert!(process.event_id.is_none());
             assert_eq!(process.ended_at, expected.turns()[index].ended_at);
@@ -651,8 +650,7 @@ fn artifact_fork_remaps_more_than_256_distinct_files_and_over_64_mib_once() {
         257
     );
     let destination =
-        SqliteConversationStore::open_existing(copy.conversation_id.clone(), &copy.database_path)
-            .unwrap();
+        Session::open_existing(copy.conversation_id.clone(), &copy.database_path).unwrap();
     let inherited = destination
         .read_lineage_cut(destination.load_head().unwrap().revision)
         .unwrap();
@@ -759,8 +757,8 @@ fn artifact_tree_preserves_selected_occupancy_and_native_history_after_restart()
             let selected = if count == 1 {
                 store
                     .read_projection_lineage_cut(
-                        crate::context::resources::LedgerFrontier(2),
-                        crate::context::checkpoint::ProjectionActivationId(0),
+                        rustx_model::context::resources::LedgerFrontier(2),
+                        rustx_model::context::checkpoint::ProjectionActivationId(0),
                     )
                     .unwrap()
             } else {
@@ -775,7 +773,10 @@ fn artifact_tree_preserves_selected_occupancy_and_native_history_after_restart()
                     super::super::LineageSide::After,
                 )
                 .unwrap();
-            assert_eq!(draft, [] as [crate::message::types::UserContentBlock; 0]);
+            assert_eq!(
+                draft,
+                [] as [rustx_transcript::message::types::UserContentBlock; 0]
+            );
             drop(store_for(&catalog, &session_id, &copy.conversation_id));
             let node = store_for(&catalog, &session_id, &copy.conversation_id);
             let inherited = node
@@ -784,13 +785,13 @@ fn artifact_tree_preserves_selected_occupancy_and_native_history_after_restart()
             assert_eq!(inherited.canonical, selected.canonical);
             assert_eq!(inherited.turns, selected.turns);
             assert_eq!(inherited.completed_responses, selected.completed_responses);
-            assert_eq!(inherited.surface_history, selected.surface_history);
+            assert_eq!(inherited.surface_revision, selected.surface_revision);
             assert_eq!(inherited.projections, selected.projections);
             let occupancy = crate::context::occupancy::read(&node, 0).unwrap().unwrap();
             assert_eq!(occupancy.input_tokens, count as u64 * 32);
             assert_eq!(
                 node.read_events(None, 64).unwrap().events,
-                [] as [crate::events::types::RuntimeEventEnvelope; 0]
+                [] as [rustx_events::types::RuntimeEventEnvelope; 0]
             );
             let outline = node.conversation_turns(0, 64).unwrap();
             assert_eq!(outline.total, count);

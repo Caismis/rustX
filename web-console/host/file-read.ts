@@ -1,6 +1,6 @@
 import { sameSessionFile } from '../shared/session-file-identity.ts';
 import type { DeliveryBytes, DeliveryRead } from '../shared/workspaces/host.ts';
-import type { AttachmentTarget, RpcError } from '../../protocol/app-server/v108.ts';
+import type { AttachmentTarget, RpcError } from '../../protocol/app-server/v109.ts';
 import { WorkspaceHostError } from '../shared/workspaces/host.ts';
 import { FILE_PREVIEW_LIMITS, PreviewCancelled, validateFileRead, type FileBytes, type FileReadOptions } from '../shared/file-preview.ts';
 
@@ -23,9 +23,9 @@ export function validDeliveryLocator(value: unknown): boolean {
 export function validateDeliveryRead(read: unknown): asserts read is DeliveryRead {
   if (!object(read) || Object.keys(read).some(key => !['target', 'locator', 'delivery_index', 'agent_id', 'read'].includes(key))
     || !Number.isSafeInteger(read.delivery_index) || Number(read.delivery_index) < 0 || !validDeliveryLocator(read.locator)
-    || !object(read.target) || Object.keys(read.target).some(key => !['session_id', 'conversation_id', 'attachment_id', 'runtime_incarnation'].includes(key))
-    || !['session_id', 'conversation_id', 'attachment_id', 'runtime_incarnation'].every(key => coordinate((read.target as Record<string, unknown>)[key]))) throw new Error('Invalid delivery coordinates');
-  if (!nativeId(read.target.session_id, 'ses_') || !nativeId(read.target.conversation_id, 'conv_') || !identityNumber(read.target.runtime_incarnation)) throw new Error('Invalid delivery coordinates');
+    || !object(read.target) || Object.keys(read.target).some(key => !['session_id', 'node_id', 'conversation_id', 'attachment_id', 'runtime_incarnation'].includes(key))
+    || !['session_id', 'node_id', 'conversation_id', 'attachment_id', 'runtime_incarnation'].every(key => coordinate((read.target as Record<string, unknown>)[key]))) throw new Error('Invalid delivery coordinates');
+  if (!nativeId(read.target.session_id, 'ses_') || !nativeId(read.target.node_id, 'node_') || !nativeId(read.target.conversation_id, 'conv_') || !identityNumber(read.target.runtime_incarnation)) throw new Error('Invalid delivery coordinates');
   if (read.agent_id !== undefined && !coordinate(read.agent_id)) throw new Error('Invalid Agent coordinates');
   validateFileRead(read.read === undefined ? { kind: 'bytes' } : read.read as FileReadOptions);
 }

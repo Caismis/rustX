@@ -18,12 +18,12 @@ mod source_repair;
 mod startup_measurements;
 pub(crate) mod transports;
 use super::*;
-use crate::events::types::RuntimeEvent;
 use crate::local_runtime::configuration::SessionConfigInput;
 use crate::local_runtime::launch::{self, HostEnvironment, LaunchRequest};
 use crate::local_runtime::session::{SessionPersistentState, SessionSnapshot};
-use crate::message::types::UserContentBlock;
 use crate::scripted_suites::common::{FixtureReply, FixtureServer, HeaderGate};
+use rustx_events::types::RuntimeEvent;
+use rustx_transcript::message::types::UserContentBlock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 mod deletion;
 mod fixture;
@@ -35,7 +35,7 @@ mod schedule_benchmark;
 mod session_claim;
 mod session_title;
 mod workflow_run_snapshot;
-use crate::scripted_suites::support::runtime_client_conformance::text as input;
+use crate::scripted_suites::support::session_view_conformance::text as input;
 use fixture::{Fixture, FixturePhase, bounded, events, gate_entered};
 
 #[derive(Debug)]
@@ -126,24 +126,22 @@ pub(super) struct Probe {
     pub(super) before_configuration_prepare: AsyncGate,
     pub(super) before_configuration_publish: AsyncGate,
     pub(super) before_catalog_publication: AsyncGate,
-    pub(super) idle_before_claim: Arc<crate::runtime::conversation_runtime::Gate>,
-    pub(super) idle_after_claim: Arc<crate::runtime::conversation_runtime::Gate>,
-    pub(super) archive_before_idle: Arc<crate::runtime::conversation_runtime::Gate>,
-    pub(super) archive_before_claim: Arc<crate::runtime::conversation_runtime::Gate>,
+    pub(super) idle_before_claim: Arc<crate::runtime::driver::Gate>,
+    pub(super) idle_after_claim: Arc<crate::runtime::driver::Gate>,
+    pub(super) archive_before_idle: Arc<crate::runtime::driver::Gate>,
+    pub(super) archive_before_claim: Arc<crate::runtime::driver::Gate>,
     pub(super) status_before_recovery: AsyncGate,
     pub(super) peer_answer_ready: AsyncGate,
-    pub(super) status_before_publish: Arc<crate::runtime::conversation_runtime::Gate>,
+    pub(super) status_before_publish: Arc<crate::runtime::driver::Gate>,
     pub(super) status_before_wait: AsyncGate,
     pub(super) status_captures: AtomicUsize,
     pub(super) status_wakes: AtomicUsize,
     pub(super) status_exits: watch::Sender<usize>,
-    pub(super) status_recovery_holding_runtime: Arc<crate::runtime::conversation_runtime::Gate>,
+    pub(super) status_recovery_holding_runtime: Arc<crate::runtime::driver::Gate>,
     pub(super) draining_status: watch::Sender<bool>,
-    pub(super) activation: Mutex<Option<Arc<crate::runtime::conversation_runtime::Gate>>>,
-    pub(super) catalog_observer_start:
-        Mutex<Option<Arc<crate::runtime::conversation_runtime::Gate>>>,
-    pub(super) initialization_admission:
-        Mutex<Option<Arc<crate::runtime::conversation_runtime::Gate>>>,
+    pub(super) activation: Mutex<Option<Arc<crate::runtime::driver::Gate>>>,
+    pub(super) catalog_observer_start: Mutex<Option<Arc<crate::runtime::driver::Gate>>>,
+    pub(super) initialization_admission: Mutex<Option<Arc<crate::runtime::driver::Gate>>>,
     pub(super) compositions: AtomicUsize,
     pub(super) acquisitions: AtomicUsize,
     pub(super) before_allocation: AsyncGate,
@@ -160,7 +158,7 @@ pub(super) struct Probe {
     pub(super) before_resident_publication: AsyncGate,
     pub(super) after_delete_fence: AsyncGate,
     pub(super) before_shutdown: AsyncGate,
-    pub(super) fleet_writer: Arc<crate::runtime::conversation_runtime::Gate>,
+    pub(super) fleet_writer: Arc<crate::runtime::driver::Gate>,
     pub(super) before_operation: AsyncGate,
     pub(super) draining_operations: watch::Sender<bool>,
 }

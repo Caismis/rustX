@@ -9,21 +9,21 @@ use base64::Engine as _;
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
-use rustx::{
-    app_server::protocol::{
-        AttachmentTarget, Method, MethodResult, RequestId, ServerMessage, ServerOutput,
-        ServerRequestMethod, TurnInputDisposition, UserInputBlock,
-    },
-    message::content::TextBlock,
-    runtime::{identity::AttemptId, types::ApprovalMode},
-    runtime_client::{
-        RuntimeClientAttemptPhase, RuntimeClientOutcome, checkpoint::RuntimeClientCheckpoint,
-    },
-    tools::mcp::fixture::FixtureServer as McpFixture,
-};
 use serde_json::{Value, json};
 use tokio::io::AsyncBufReadExt as _;
 use tokio_util::task::AbortOnDropHandle;
+use {
+    rustx::app_server::protocol::{
+        AttachmentTarget, Method, MethodResult, RequestId, ServerMessage, ServerOutput,
+        ServerRequestMethod, TurnInputDisposition, UserInputBlock,
+    },
+    rustx::runtime::identity::AttemptId,
+    rustx::session_view::checkpoint::ViewCheckpoint,
+    rustx::session_view::{ViewAttemptPhase, ViewOutcome},
+    rustx::tools::mcp::fixture::FixtureServer as McpFixture,
+    rustx_declarations::runtime::permission::mode::ExecutionPermissionMode as ApprovalMode,
+    rustx_transcript::message::content::TextBlock,
+};
 
 use super::{
     Child, Fixture, bounded, installed_products, isolated_server_pair, terminate, websocket_startup,
@@ -356,6 +356,7 @@ url = "http://{address}/mcp"
             let MethodResult::Session { session, .. } = peer
                 .rpc(Method::SessionRead {
                     session_id: fixture.sessions[0].clone(),
+                    browse: false,
                 })
                 .await
             else {
@@ -394,7 +395,7 @@ url = "http://{address}/mcp"
         } = self
             .peer
             .rpc(Method::TurnStart {
-                target: self.target.clone(),
+                target: self.target.input_target(),
                 input_id: uuid::Uuid::new_v4().to_string(),
                 content: vec![UserInputBlock::Text(TextBlock {
                     text: task.to_owned(),
@@ -410,7 +411,7 @@ url = "http://{address}/mcp"
         }
     }
 
-    async fn checkpoint(&mut self) -> Box<RuntimeClientCheckpoint> {
+    async fn checkpoint(&mut self) -> Box<ViewCheckpoint> {
         let MethodResult::Checkpoint { checkpoint } = self
             .peer
             .rpc(Method::SessionCheckpoint {
@@ -435,14 +436,13 @@ url = "http://{address}/mcp"
         );
         let attempt = checkpoint.snapshot.attempt.as_ref().unwrap();
         assert_eq!(attempt.attempt_id.as_ref(), Some(&turn.id));
-        let RuntimeClientAttemptPhase::Settled { outcome } = &attempt.phase else {
+        let ViewAttemptPhase::Settled { outcome } = &attempt.phase else {
             panic!("{attempt:?}")
         };
         assert!(
             matches!(
                 (cancelled, outcome),
-                (true, RuntimeClientOutcome::Cancelled { .. })
-                    | (false, RuntimeClientOutcome::Completed { .. })
+                (true, ViewOutcome::Cancelled { .. }) | (false, ViewOutcome::Completed { .. })
             ),
             "{outcome:?}"
         );

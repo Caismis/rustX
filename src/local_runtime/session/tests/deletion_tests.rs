@@ -1,4 +1,3 @@
-use crate::durable::{CanonicalStore, InboxStore, JournalStore};
 mod durable_agents;
 mod lifecycle;
 
@@ -7,15 +6,15 @@ use crate::local_runtime::session_deletion::DeletionTargetSnapshot;
 use crate::runtime::identity::{AgentId, SubagentId};
 
 pub(crate) fn admit_agent(
-    mut envelope: crate::events::types::RuntimeEventEnvelope,
+    mut envelope: rustx_events::types::RuntimeEventEnvelope,
 ) -> (
-    crate::events::types::RuntimeEventEnvelope,
-    rustx_durable::PrivateAgentAuthority,
+    rustx_events::types::RuntimeEventEnvelope,
+    rustx_session::PrivateAgentAuthority,
 ) {
-    if let crate::events::types::RuntimeEvent::SubagentOwnershipCommitted {
+    if let rustx_events::types::RuntimeEvent::SubagentOwnershipCommitted {
         admitted_authority,
         child_agent_id,
-        ownership: crate::events::types::SubagentOwnershipKind::Normal,
+        ownership: rustx_events::types::SubagentOwnershipKind::Normal,
         agent,
         definition_digest,
         ..
@@ -30,7 +29,7 @@ pub(crate) fn admit_agent(
                 generation: crate::runtime::identity::RuntimeResourceRevision::new(1),
                 skill_roots: Vec::new(),
                 selection: crate::runtime::agent_profile::FrozenAgentSelection::default(),
-                agent: crate::runtime::subagent::SubagentName::parse(agent).unwrap(),
+                agent: rustx_events::runtime::subagent::SubagentName::parse(agent).unwrap(),
                 definition_digest: serde_json::from_value::<
                     crate::runtime::subagent::NamedAgentDefinitionDigest,
                 >(serde_json::json!(definition_digest))
@@ -49,7 +48,7 @@ pub(crate) fn admit_agent(
                 )
                 .and_todo(),
             },
-            execution_policy: crate::runtime::subagent::InheritedExecutionPolicy::default(),
+            execution_policy: rustx_events::runtime::subagent::InheritedExecutionPolicy::default(),
         };
         return (
             envelope,
@@ -62,7 +61,7 @@ pub(crate) fn admit_agent(
 
 pub(crate) fn child(
     root: &std::path::Path,
-    parent: &SqliteConversationStore,
+    parent: &Session,
     ordinal: u64,
     settled: bool,
 ) -> ConversationId {
@@ -75,7 +74,7 @@ pub(crate) fn child(
         crate::runtime::subagent::child_conversation_allocation_path(root, &session, &id);
     std::fs::create_dir_all(&allocation).unwrap();
     let database = crate::runtime::subagent::session_store_path(root, &session);
-    SqliteConversationStore::open(id.clone(), &database)
+    Session::open(id.clone(), &database)
         .unwrap()
         .initialize(&[])
         .unwrap();
@@ -87,34 +86,34 @@ pub(crate) fn child(
             &subagent,
             &AgentId::new(format!("agent-{id}")),
             &id,
-            Some(&rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap()),
-            &crate::runtime::subagent::AgentActivationOrigin::CreationTool {
+            Some(&rustx_events::runtime::subagent::AgentTaskName::parse("explore_1").unwrap()),
+            &rustx_events::runtime::subagent::AgentActivationOrigin::CreationTool {
                 delivery: None,
-                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new(format!("call-{id}")),
                 },
             },
-            &crate::runtime::subagent::SubagentName::parse("explore").unwrap(),
+            &rustx_events::runtime::subagent::SubagentName::parse("explore").unwrap(),
             serde_json::from_value::<String>(serde_json::json!("sha256:definition")).unwrap(),
             serde_json::from_value::<String>(serde_json::json!(format!(
                 "sha256:{}",
                 "a".repeat(64)
             )))
             .unwrap(),
-            crate::events::types::SubagentOwnershipKind::Normal,
+            rustx_events::types::SubagentOwnershipKind::Normal,
             &workspace,
             Utc::now(),
         ),
     );
-    parent.append_agent_admission(event, &authority).unwrap();
+    parent.admit_agent_fixture(event, &authority).unwrap();
     if settled {
         let (draft, event) = crate::runtime::subagent::terminal_publication(
             parent.conversation_id(),
             &subagent,
             &AgentId::new(format!("agent-{id}")),
-            crate::events::types::SubagentTerminalState::Interrupted,
-            vec![crate::message::types::UserContentBlock::Text(
-                crate::message::content::TextBlock {
+            rustx_events::types::SubagentTerminalState::Interrupted,
+            vec![rustx_transcript::message::types::UserContentBlock::Text(
+                rustx_transcript::message::content::TextBlock {
                     text: "fixture physical settlement proven".into(),
                 },
             )],
@@ -224,7 +223,7 @@ fn deletion_nested_durable_children_restart_without_owning_the_shared_workspace(
         .unwrap();
     let parent = store_for(&catalog, &session, &node.conversation_id);
     let child_id = child(directory.path(), &parent, 1, true);
-    let child_store = SqliteConversationStore::open(
+    let child_store = Session::open(
         child_id.clone(),
         &crate::runtime::subagent::session_store_path(directory.path(), &session),
     )
@@ -233,7 +232,7 @@ fn deletion_nested_durable_children_restart_without_owning_the_shared_workspace(
     let unrelated = ConversationId::new("conv_924dfff8-a386-7858-88ff-2bfe3c6f79cd");
     let path = crate::runtime::subagent::session_store_path(directory.path(), &session);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    SqliteConversationStore::open(unrelated.clone(), &path)
+    Session::open(unrelated.clone(), &path)
         .unwrap()
         .initialize(&[])
         .unwrap();
@@ -286,7 +285,7 @@ fn deletion_unknown_and_missing_lookup_never_creates_state() {
         std::fs::read(directory.path().join("sessions/catalog.json")).unwrap()
     );
     assert!(
-        SqliteConversationStore::open_existing(
+        Session::open_existing(
             ConversationId::new("conv_b23a6a84-39c0-7de5-8158-93e7c90c1e32"),
             &directory.path().join("unknown.sqlite")
         )
@@ -380,7 +379,7 @@ fn deletion_process_writer_gate() {
     )
     .unwrap();
     let child_id = child(root, &store, 1, false);
-    let child_store = SqliteConversationStore::open(
+    let child_store = Session::open(
         child_id.clone(),
         &crate::runtime::subagent::session_store_path(root, &session),
     )
@@ -450,7 +449,7 @@ fn deletion_duplicate_and_cyclic_child_identity_fail_closed() {
         .unwrap();
     let parent = store_for(&catalog, &session, &node.conversation_id);
     let id = child(root.path(), &parent, 1, false);
-    let child_store = SqliteConversationStore::open(
+    let child_store = Session::open(
         id.clone(),
         &crate::runtime::subagent::session_store_path(root.path(), &session),
     )
@@ -463,27 +462,27 @@ fn deletion_duplicate_and_cyclic_child_identity_fail_closed() {
             &subagent,
             &AgentId::new("agent-cycle"),
             &node.conversation_id,
-            Some(&rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap()),
-            &crate::runtime::subagent::AgentActivationOrigin::CreationTool {
+            Some(&rustx_events::runtime::subagent::AgentTaskName::parse("explore_1").unwrap()),
+            &rustx_events::runtime::subagent::AgentActivationOrigin::CreationTool {
                 delivery: None,
-                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new("cycle"),
                 },
             },
-            &crate::runtime::subagent::SubagentName::parse("explore").unwrap(),
+            &rustx_events::runtime::subagent::SubagentName::parse("explore").unwrap(),
             serde_json::from_value::<String>(serde_json::json!("sha256:definition")).unwrap(),
             serde_json::from_value::<String>(serde_json::json!(format!(
                 "sha256:{}",
                 "a".repeat(64)
             )))
             .unwrap(),
-            crate::events::types::SubagentOwnershipKind::Normal,
+            rustx_events::types::SubagentOwnershipKind::Normal,
             &root.path().join("external"),
             Utc::now(),
         ),
     );
     child_store
-        .append_agent_admission(event.clone(), &authority)
+        .admit_agent_fixture(event.clone(), &authority)
         .unwrap();
     assert!(DeletionTargetSnapshot::inspect(root.path(), &session).is_err());
     let path = crate::runtime::subagent::session_store_path(root.path(), &session);
@@ -537,23 +536,25 @@ fn deletion_hot_journal_reads_are_nonmutating_and_startup_recovers_owned_stores(
     process.kill().unwrap();
     process.wait().unwrap();
     let catalog = SessionCatalog::open_existing(root.path()).unwrap().unwrap();
-    let session = catalog.snapshot(&first_session(&catalog)).unwrap();
-    let database = catalog.database_path(&session.id);
+    let session = catalog.persisted_session_ids().pop().unwrap();
+    assert!(matches!(
+        catalog.snapshot(&session),
+        Err(SessionError::Store(_))
+    ));
+    let database = catalog.database_path(&session);
     let journal = database.with_file_name("store.sqlite-journal");
     let before = std::fs::read(&database).unwrap();
     let journal_before = std::fs::read(&journal).unwrap();
-    assert!(DeletionTargetSnapshot::inspect(root.path(), &first_session(&catalog)).is_err());
+    assert!(DeletionTargetSnapshot::inspect(root.path(), &session).is_err());
     assert_eq!(before, std::fs::read(&database).unwrap());
     assert_eq!(journal_before, std::fs::read(&journal).unwrap());
     let writer = std::sync::Arc::new(
         crate::runtime::local_storage::ProductController::acquire(root.path()).unwrap(),
     );
-    let catalog = SessionCatalog::open_existing(root.path()).unwrap().unwrap();
-    catalog
-        .recover_session_storage(&first_session(&catalog), &writer)
-        .unwrap();
+    let catalog = SessionCatalog::start(&writer).unwrap().unwrap();
+    catalog.recover_session_storage(&session, &writer).unwrap();
     drop((catalog, writer));
-    let preflight = DeletionTargetSnapshot::inspect(root.path(), &session.id).unwrap();
+    let preflight = DeletionTargetSnapshot::inspect(root.path(), &session).unwrap();
     assert_eq!(preflight.conversations().len(), 3);
 }
 
@@ -587,10 +588,10 @@ fn revision(root: &std::path::Path, session: &SessionId) -> [u8; 32] {
         .ownership_revision()
 }
 
-fn activity(store: &SqliteConversationStore, ordinal: u64) {
+fn activity(store: &Session, ordinal: u64) {
     let attempt = crate::runtime::identity::AttemptId::new(format!("ordinary-{ordinal}"));
     store
-        .append_event(crate::events::types::RuntimeEventEnvelope {
+        .append_fixture_event(rustx_events::types::RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
             event_id: crate::runtime::identity::EventId::new(format!("ordinary-{ordinal}")),
@@ -599,7 +600,7 @@ fn activity(store: &SqliteConversationStore, ordinal: u64) {
             attempt_id: Some(attempt.clone()),
             turn_id: None,
             timestamp: Utc::now(),
-            event: crate::events::types::RuntimeEvent::AttemptStarted {
+            event: rustx_events::types::RuntimeEvent::AttemptStarted {
                 attempt_id: attempt,
             },
         })
@@ -607,6 +608,10 @@ fn activity(store: &SqliteConversationStore, ordinal: u64) {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Keep the setup and assertions for this lifecycle scenario together"
+)]
 fn deletion_revision_ignores_unrelated_metadata_and_irrelevant_execution_history() {
     let (root, mut catalog, _) = open_catalog();
     let (conversation, target, node) = append_history(&catalog, &source_history());
@@ -641,7 +646,7 @@ fn deletion_revision_ignores_unrelated_metadata_and_irrelevant_execution_history
         }))
         .unwrap();
     other_store
-        .append_event(crate::events::types::RuntimeEventEnvelope {
+        .append_fixture_event(rustx_events::types::RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
             event_id: crate::runtime::identity::EventId::new("unrelated-tool-start"),
@@ -650,7 +655,7 @@ fn deletion_revision_ignores_unrelated_metadata_and_irrelevant_execution_history
             attempt_id: None,
             turn_id: None,
             timestamp: Utc::now(),
-            event: crate::events::types::RuntimeEvent::ToolExecutionStarted {
+            event: rustx_events::types::RuntimeEvent::ToolExecutionStarted {
                 tool_call_id: ToolCallId::new("unrelated-call"),
                 tool_id: ToolId::new("tool-test"),
             },
@@ -674,6 +679,23 @@ fn deletion_revision_ignores_unrelated_metadata_and_irrelevant_execution_history
         "selection does not change membership"
     );
     activity(&store, 2);
+    let attempt = crate::runtime::identity::AttemptId::new("ordinary-2");
+    store
+        .append_fixture_event(rustx_events::types::RuntimeEventEnvelope {
+            tool_occurrence: None,
+            observation: None,
+            event_id: crate::runtime::identity::EventId::new("ordinary-2-finished"),
+            sequence: 0,
+            conversation_id: store.conversation_id().clone(),
+            attempt_id: Some(attempt.clone()),
+            turn_id: None,
+            timestamp: Utc::now(),
+            event: rustx_events::types::RuntimeEvent::AttemptCancelled {
+                attempt_id: attempt,
+                reason: rustx_transcript::runtime::types::CancellationReason::UserRequested,
+            },
+        })
+        .unwrap();
     activity(&store, 3);
     assert_eq!(
         revision(root.path(), &target),
@@ -721,7 +743,7 @@ fn deletion_revision_changes_for_target_nodes_children_and_nested_children() {
     let id = child(root.path(), &store, 1, false);
     let with_child = revision(root.path(), &session);
     assert_ne!(with_node, with_child, "a durable child adds owned scope");
-    let nested_parent = SqliteConversationStore::open(
+    let nested_parent = Session::open(
         id.clone(),
         &crate::runtime::subagent::session_store_path(root.path(), &session),
     )
@@ -804,28 +826,28 @@ fn deletion_snapshot_freezes_native_ownership_commits_but_not_ordinary_events() 
             &id,
             &AgentId::new("agent"),
             &ConversationId::generate(),
-            Some(&rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap()),
-            &crate::runtime::subagent::AgentActivationOrigin::CreationTool {
+            Some(&rustx_events::runtime::subagent::AgentTaskName::parse("explore_1").unwrap()),
+            &rustx_events::runtime::subagent::AgentActivationOrigin::CreationTool {
                 delivery: None,
-                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new("call"),
                 },
             },
-            &crate::runtime::subagent::SubagentName::parse("explore").unwrap(),
+            &rustx_events::runtime::subagent::SubagentName::parse("explore").unwrap(),
             serde_json::from_value::<String>(serde_json::json!("sha256:definition")).unwrap(),
             serde_json::from_value::<String>(serde_json::json!(format!(
                 "sha256:{}",
                 "a".repeat(64)
             )))
             .unwrap(),
-            crate::events::types::SubagentOwnershipKind::Normal,
+            rustx_events::types::SubagentOwnershipKind::Normal,
             &root.path().join("external"),
             Utc::now(),
         ),
     );
     assert!(
         store
-            .append_agent_admission(event.clone(), &authority)
+            .admit_agent_fixture(event.clone(), &authority)
             .is_err(),
         "no graph transition can race the retained ownership freeze"
     );
@@ -835,7 +857,7 @@ fn deletion_snapshot_freezes_native_ownership_commits_but_not_ordinary_events() 
             .is_err()
     );
     drop(snapshot);
-    store.append_agent_admission(event, &authority).unwrap();
+    store.admit_agent_fixture(event, &authority).unwrap();
 }
 
 #[test]
@@ -857,28 +879,26 @@ fn deletion_cross_session_child_claim_is_ambiguous_not_a_revision_change() {
             &id,
             &AgentId::new("agent"),
             &owned_child,
-            Some(&rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap()),
-            &crate::runtime::subagent::AgentActivationOrigin::CreationTool {
+            Some(&rustx_events::runtime::subagent::AgentTaskName::parse("explore_1").unwrap()),
+            &rustx_events::runtime::subagent::AgentActivationOrigin::CreationTool {
                 delivery: None,
-                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new("call"),
                 },
             },
-            &crate::runtime::subagent::SubagentName::parse("explore").unwrap(),
+            &rustx_events::runtime::subagent::SubagentName::parse("explore").unwrap(),
             serde_json::from_value::<String>(serde_json::json!("sha256:definition")).unwrap(),
             serde_json::from_value::<String>(serde_json::json!(format!(
                 "sha256:{}",
                 "a".repeat(64)
             )))
             .unwrap(),
-            crate::events::types::SubagentOwnershipKind::Normal,
+            rustx_events::types::SubagentOwnershipKind::Normal,
             &root.path().join("external"),
             Utc::now(),
         ),
     );
-    other_store
-        .append_agent_admission(event, &authority)
-        .unwrap();
+    other_store.admit_agent_fixture(event, &authority).unwrap();
     assert!(
         DeletionTargetSnapshot::inspect(root.path(), &target).is_err(),
         "a foreign ownership claim must fail closed, not merely yield a different token"

@@ -1,10 +1,12 @@
 use std::sync::Arc;
 
-use crate::runtime::cancellation::{ExecutionCancellation, ExecutionCancellationTrigger};
 use crate::runtime::subagent::NativeExecutionContext;
-use crate::tools::deadline::{ToolCancellationCause, ToolDeadlineKind};
 use crate::tools::invocation::{NativeInvocationScope, NativeInvocationServices};
-use rustx_types::runtime::workflow::{WorkflowDeadline, WorkflowDeadlineSource};
+use rustx_transcript::runtime::cancellation::{
+    ExecutionCancellation, ExecutionCancellationTrigger,
+};
+use rustx_transcript::runtime::workflow::{WorkflowDeadline, WorkflowDeadlineSource};
+use rustx_transcript::tools::deadline::{ToolCancellationCause, ToolDeadlineKind};
 
 #[derive(Clone)]
 pub(crate) struct WorkflowExecutionContext {
@@ -13,8 +15,9 @@ pub(crate) struct WorkflowExecutionContext {
     pub(super) content: super::content::ContentAccess,
     deadline: Option<Arc<RunTimer>>,
     pub(super) run_deadline: Option<WorkflowDeadline>,
-    pub(crate) invocation_origin: Option<super::WorkflowRunOrigin>,
-    pub(crate) admitted_run: Option<Arc<std::sync::OnceLock<super::WorkflowRunId>>>,
+    pub(crate) invocation_origin: Option<rustx_transcript::runtime::workflow::WorkflowRunOrigin>,
+    pub(crate) admitted_run:
+        Option<Arc<std::sync::OnceLock<rustx_transcript::runtime::workflow::WorkflowRunId>>>,
 }
 
 struct RunTimer {
@@ -148,7 +151,7 @@ impl WorkflowExecutionContext {
     #[cfg(test)]
     pub(super) fn with_test_policy(
         mut self,
-        policy: crate::runtime::subagent::InheritedExecutionPolicy,
+        policy: rustx_events::runtime::subagent::InheritedExecutionPolicy,
     ) -> Self {
         self.agent = self.agent.with_test_policy(policy);
         self

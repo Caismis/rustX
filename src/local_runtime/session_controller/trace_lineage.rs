@@ -1,12 +1,12 @@
 use super::{SessionController, SessionError, SessionId, SessionNodeId, SessionReadAccess};
-use crate::durable::observation::ObservationReadCut;
-use crate::durable::store::LineageRequest;
-use crate::durable::{ProjectionStore, RequestStore};
+use rustx_session::observation::ObservationReadCut;
+use rustx_session::request::LineageRequest;
+
 use crate::observation::cut::ViewSources;
 use crate::observation::trace::{TraceCursor, TracePage};
 use crate::runtime::identity::ConversationId;
-use crate::runtime_client::RuntimeClientError;
-use crate::runtime_client::trace::{TraceProjection, TraceToolLocator};
+use crate::session_view::ViewError;
+use crate::session_view::trace::{TraceProjection, TraceToolLocator};
 use std::sync::Arc;
 
 const LINKS_PER_PAGE: u64 = 256;
@@ -59,15 +59,10 @@ struct Segment {
     journal_through: u64,
 }
 
-fn open_store(
-    access: &SessionReadAccess,
-) -> Result<crate::durable::SqliteConversationStore, SessionError> {
-    Ok(crate::durable::SqliteConversationStore::open_existing(
-        access.conversation_id.clone(),
-        &access.database_path,
-    )
-    .map_err(SessionError::Store)?
-    .with_lifecycle(access.allocation.clone()))
+fn open_store(access: &SessionReadAccess) -> Result<rustx_session::SessionReader, SessionError> {
+    rustx_session::SessionReader::open(access.conversation_id.clone(), &access.database_path)
+        .map(|reader| reader.with_allocation(access.allocation.clone()))
+        .map_err(SessionError::Store)
 }
 
 async fn blocking<T: Send + 'static>(
@@ -383,7 +378,7 @@ impl SessionController {
                 .map_err(|_| invalid_cursor())?
                 .unwrap_or(0);
             page.next_cursor = Some(composed(selected.ordinal, next));
-            crate::runtime_client::trace::ensure_page_bound(&page).map_err(SessionError::Store)?;
+            crate::session_view::trace::ensure_page_bound(&page).map_err(SessionError::Store)?;
             return Ok((selected.conversation, page));
         }
         let mut earlier = if ordinal == 0 || selected_position {
@@ -449,7 +444,7 @@ impl SessionController {
                 record.id.clone_from(&record.position.0);
                 page.record_cuts.insert(record.id.clone(), owner.clone());
             }
-            crate::runtime_client::trace::ensure_page_bound(&page).map_err(SessionError::Store)?;
+            crate::session_view::trace::ensure_page_bound(&page).map_err(SessionError::Store)?;
             return Ok((selected.conversation, page));
         }
         Ok((selected.conversation, empty))
@@ -463,7 +458,7 @@ impl SessionController {
     ) -> Result<
         Option<(
             ConversationId,
-            Result<crate::runtime_client::checkpoint::CheckpointPage, RuntimeClientError>,
+            Result<crate::session_view::checkpoint::CheckpointPage, ViewError>,
         )>,
         SessionError,
     > {
@@ -498,7 +493,7 @@ impl SessionController {
             let native = store
                 .observation_fork_cut(segment.bound, segment.journal_through)
                 .map_err(SessionError::Store)?;
-            Ok(crate::runtime_client::trace_observation::history_detail(
+            Ok(crate::session_view::trace_observation::history_detail(
                 &store,
                 &ViewSources::history(native),
                 &format!("trace:{local}"),

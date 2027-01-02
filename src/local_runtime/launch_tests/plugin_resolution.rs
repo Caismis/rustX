@@ -9,12 +9,12 @@ use crate::local_runtime::{
         SessionAuthoredInputs, SessionConfigContent, SessionPluginOverride, SessionResources,
     },
 };
-use crate::plugins::{
-    PluginBindingKey, PluginDiagnosticCode, PluginRef, PluginRelease, PluginSourceScope,
-    force_local_plugin_refresh,
-};
 use serde_json::json;
 use std::{collections::BTreeMap, fs, path::Path};
+use {
+    crate::plugins::{PluginDiagnosticCode, force_local_plugin_refresh},
+    rustx_declarations::plugins::{PluginBindingKey, PluginRef, PluginRelease, PluginSourceScope},
+};
 
 fn key(name: &str) -> PluginBindingKey {
     PluginBindingKey::try_from(name.to_owned()).unwrap()
@@ -348,9 +348,9 @@ async fn plug641_p1_session_bounds_cas_and_schema_roundtrip() {
 
 #[test]
 fn plug641_p2_plugin_mcp_sources_are_admitted_in_offline_capture() {
-    use crate::capabilities::ToolSourceId;
     use crate::runtime::capability_inspection::SourceInspection;
     use crate::tools::mcp::plugin_registration;
+    use rustx_declarations::capabilities::source::ToolSourceId;
 
     let fixture = Fixture::new();
     let (manager, workspace) = fixture.request.session_input(&fixture.host).unwrap();
@@ -610,8 +610,9 @@ fn plugin_resources_follow_package_and_individual_switches() {
         kit.descriptor.diagnostics
     );
     assert_eq!(kit.descriptor.diagnostics.len(), 2);
-    let name = crate::runtime::subagent::SubagentName::parse("plugin_kit__reviewer").unwrap();
-    let id = crate::runtime::workflow::WorkflowId::parse("plugin_kit__release").unwrap();
+    let name =
+        rustx_events::runtime::subagent::SubagentName::parse("plugin_kit__reviewer").unwrap();
+    let id = rustx_transcript::runtime::workflow::WorkflowId::parse("plugin_kit__release").unwrap();
     assert!(live.config.agent.agents.contains(&name));
     assert!(live.workflows.executable(&id).is_ok());
     assert_eq!(live.config.hooks[0].id, "plugin_kit__check");
@@ -698,7 +699,8 @@ fn plugin_agent_never_replaces_a_standalone_identity() {
         json!({"kit":{"enabled":true,"disabled_resources":["agent:reviewer"]}}),
     );
     let live = manager.resolve_session(&workspace).unwrap();
-    let name = crate::runtime::subagent::SubagentName::parse("plugin_kit__reviewer").unwrap();
+    let name =
+        rustx_events::runtime::subagent::SubagentName::parse("plugin_kit__reviewer").unwrap();
     assert_eq!(live.subagents.get(&name).unwrap().description(), "Native");
 }
 

@@ -11,7 +11,7 @@
 //! [`ToolExecutor`], [`ToolRegistry`], and [`ToolExecutionResult`].
 //!
 //! [`ToolRegistry`]: crate::tools::executor::ToolRegistry
-//! [`ToolExecutionResult`]: crate::tools::types::ToolExecutionResult
+//! [`ToolExecutionResult`]: rustx_transcript::tools::types::ToolExecutionResult
 //!
 //! A native tool's canonical input schema is *generated* from its typed
 //! input contract instead of being handwritten JSON: the Rust input type is
@@ -37,21 +37,25 @@ use schemars::{JsonSchema, Schema};
 
 use crate::runtime::identity::ToolId;
 use crate::tools::executor::{BusinessArgumentNormalizer, ToolExecutor};
-use crate::tools::types::{ToolDefinition, ToolInvocationPolicy, ToolOrigin, ToolReplayPolicy};
+use rustx_transcript::tools::types::{
+    ToolDefinition, ToolInvocationPolicy, ToolOrigin, ToolReplayPolicy,
+};
 
 pub(crate) struct NativeToolRegistration {
-    pub(crate) foreground: crate::tools::deadline::ForegroundPolicy,
+    pub(crate) foreground: rustx_transcript::tools::deadline::ForegroundPolicy,
     pub(crate) definition: ToolDefinition,
     pub(crate) executor: Arc<dyn ToolExecutor>,
     pub(crate) normalizer: BusinessArgumentNormalizer,
-    pub(crate) resource_permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
+    pub(crate) resource_permissions:
+        Option<rustx_declarations::runtime::permission::resource::ResourcePermissionSet>,
     pub(crate) resource_permission_targets:
-        BTreeMap<String, crate::runtime::permission::ResourcePermissionSet>,
+        BTreeMap<String, rustx_declarations::runtime::permission::resource::ResourcePermissionSet>,
 }
 
 impl NativeToolRegistration {
-    pub(super) const fn ordinary_foreground() -> crate::tools::deadline::ForegroundPolicy {
-        crate::tools::deadline::ForegroundPolicy::Leaf
+    pub(super) const fn ordinary_foreground() -> rustx_transcript::tools::deadline::ForegroundPolicy
+    {
+        rustx_transcript::tools::deadline::ForegroundPolicy::Leaf
     }
 
     pub(super) fn new(definition: ToolDefinition, executor: Arc<dyn ToolExecutor>) -> Self {
@@ -68,7 +72,7 @@ impl NativeToolRegistration {
     #[must_use]
     pub(super) fn with_resource_permissions(
         mut self,
-        permissions: crate::runtime::permission::ResourcePermissionSet,
+        permissions: rustx_declarations::runtime::permission::resource::ResourcePermissionSet,
     ) -> Self {
         self.resource_permissions = Some(permissions);
         self.resource_permission_targets.clear();
@@ -78,7 +82,10 @@ impl NativeToolRegistration {
     #[must_use]
     pub(super) fn with_resource_permission_targets(
         mut self,
-        targets: BTreeMap<String, crate::runtime::permission::ResourcePermissionSet>,
+        targets: BTreeMap<
+            String,
+            rustx_declarations::runtime::permission::resource::ResourcePermissionSet,
+        >,
     ) -> Self {
         self.resource_permissions = None;
         self.resource_permission_targets = targets;
@@ -87,7 +94,7 @@ impl NativeToolRegistration {
 
     pub(super) fn with_foreground_policy(
         mut self,
-        policy: crate::tools::deadline::ForegroundPolicy,
+        policy: rustx_transcript::tools::deadline::ForegroundPolicy,
     ) -> Self {
         self.foreground = policy;
         self
@@ -137,7 +144,10 @@ pub(crate) fn native_definition<I: JsonSchema + 'static>(
         description: description.to_owned(),
         input_schema: input_schema::<I>(),
         execution_policy: policy.execution,
-        replay_policy: ToolReplayPolicy::Never,
+        replay_policy: match id {
+            "tool-read" | "tool-find" | "tool-grep" | "tool-ls" => ToolReplayPolicy::Idempotent,
+            _ => ToolReplayPolicy::Never,
+        },
         origin: ToolOrigin::Builtin,
     }
 }

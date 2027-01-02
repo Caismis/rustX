@@ -3,7 +3,6 @@ use crate::credentials::{CredentialSnapshot, SourceCredentials};
 use crate::local_runtime::session_runtime_manager::{
     LocalExecutionEndpoint, SessionExecutionScope, workspace_entry,
 };
-use crate::runtime::cancellation::CancellationSignal;
 use crate::runtime::process_output::{Delivery, OutputAccounting};
 use base64::Engine as _;
 use rustx_execution_protocol::process::{
@@ -11,7 +10,8 @@ use rustx_execution_protocol::process::{
     ProcessOperationKey, ProcessProgram, ProcessReply, ProcessRequest, ProcessSpec, ProcessStdin,
     SettledDisposition, SettledSnapshot,
 };
-use rustx_types::hooks::{HookOutcome, HookPhase};
+use rustx_transcript::hooks::{HookOutcome, HookPhase};
+use rustx_transcript::runtime::cancellation::CancellationSignal;
 use std::io;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -151,7 +151,7 @@ impl CommandOperation {
                 target: Box::new(target.clone()),
             },
             env: environment,
-            timeout_seconds: rustx_types::Seconds::from_millis(1),
+            timeout_seconds: rustx_execution_protocol::Seconds::from_millis(1),
             pty: None,
             stdin: ProcessStdin::Streamed,
             capture: true,
@@ -404,7 +404,7 @@ impl CommandOperation {
         }
         let [stdout, stderr] = self.output(snapshot, deadline).await?;
         let redact = |text: String| self.trace_credentials.redact(&text);
-        let capture = |bytes: &[u8], truncated: bool| rustx_types::hooks::HookStream {
+        let capture = |bytes: &[u8], truncated: bool| rustx_transcript::hooks::HookStream {
             text: std::str::from_utf8(bytes)
                 .ok()
                 .map(|s| redact(s.to_owned())),
@@ -428,13 +428,13 @@ impl CommandOperation {
         };
         if let HookOutcome::Returned {
             reply:
-                rustx_types::hooks::HookDecision::Deny { reason }
-                | rustx_types::hooks::HookDecision::ContinueOnce { reason },
+                rustx_transcript::hooks::HookDecision::Deny { reason }
+                | rustx_transcript::hooks::HookDecision::ContinueOnce { reason },
         } = &mut outcome
         {
             *reason = redact(std::mem::take(reason));
         }
-        let evidence = rustx_types::hooks::HookEvidence::Command {
+        let evidence = rustx_transcript::hooks::HookEvidence::Command {
             stdout: capture(&stdout, snapshot.stdout_truncated),
             stderr: capture(&stderr, snapshot.stderr_truncated),
             exit_code: snapshot.exit_code,
@@ -459,7 +459,7 @@ impl CommandOperation {
             return failure("hook input exceeds the process input limit").into();
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
-        self.spec.timeout_seconds = rustx_types::Seconds::from_millis(
+        self.spec.timeout_seconds = rustx_execution_protocol::Seconds::from_millis(
             u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX),
         );
         if self.spec.timeout_seconds.duration().is_zero() {
@@ -488,7 +488,7 @@ impl CommandOperation {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use rustx_types::hooks::HookDecision;
+    use rustx_transcript::hooks::HookDecision;
     use std::os::unix::fs::PermissionsExt as _;
 
     #[tokio::test(flavor = "multi_thread")]

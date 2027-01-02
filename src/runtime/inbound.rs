@@ -15,7 +15,7 @@
 //!
 //! The mailbox no longer owns [`InboundSequence`] allocation and no longer
 //! holds a process-local payload queue: the durable
-//! [`ConversationStore`] owns the accepted
+//! [`rustx_session::Session`] owns the accepted
 //! pending state and the one per-conversation sequence domain. The mailbox
 //! is the narrow acceptance/publisher seam that validates eligibility and
 //! lifecycle, durably accepts through the store, then publishes the
@@ -29,47 +29,25 @@
 //! provenance shares the same ordering domain, so Human, Runtime, Agent,
 //! Fleet, and `ExternalSystem` producers sequence through one store.
 
-use rustx_durable::inbound::MailboxState;
+use rustx_session::inbound::MailboxState;
 use std::sync::{Arc, Mutex};
 
-use crate::durable::{
-    AcceptedInbound, ConversationInboundCapability, ConversationStore, ConversationStoreError,
-    InboundDraft,
-};
-use crate::events::types::RuntimeEventEnvelope;
-use crate::message::types::{InboundKind, UserMessageBlock};
 use crate::runtime::identity::{AttemptId, ConversationId, MessageId};
-use crate::runtime::types::{ConversationLifecycle, LifecycleAdmission};
-pub use rustx_durable::inbound::{
-    AdoptedInbound, FreshInboundError, FreshInboundTurn, InboundBatch, InboundItem,
-    InboundObserver, InboundSequence, InitialTurnTrigger, MailboxError,
+use rustx_events::types::RuntimeEventEnvelope;
+pub use rustx_session::inbound::{
+    FreshInboundError, FreshInboundTurn, InboundItem, InboundObserver, InboundSequence,
+    InitialTurnTrigger, MailboxError,
 };
-fn inbound_batch(batch: crate::durable::PendingBatch) -> InboundBatch {
-    InboundBatch {
-        conversation_id: batch.conversation_id,
-        watermark: batch.watermark,
-        items: batch.items.into_iter().map(inbound_from_pending).collect(),
-    }
-}
-
-fn inbound_from_pending(item: crate::durable::PendingInboundItem) -> InboundItem {
-    InboundItem {
-        delivery: item.delivery,
-        revision: item.revision,
-        sequence: item.sequence,
-        message: item.message,
-        transcript_cursor: item.transcript_cursor,
-        input_id: crate::durable::observation::app_server_input_id(item.correlation.as_deref()),
-    }
-}
-
+use rustx_session::{AcceptedInbound, InboundDraft, StoreError};
+use rustx_transcript::message::types::{InboundKind, UserMessageBlock};
+use rustx_transcript::runtime::types::{ConversationLifecycle, LifecycleAdmission};
 #[derive(Clone)]
 pub struct ConversationInboundMailbox {
     pub(crate) steering: Arc<Mutex<SteeringState>>,
     conversation_id: ConversationId,
     state: Arc<Mutex<MailboxState>>,
     publication: Arc<Mutex<()>>,
-    inbound: Arc<dyn ConversationInboundCapability>,
+    inbound: Arc<rustx_session::Session>,
     /// The shared admission wake handle: every successful acceptance
     /// notifies it, so an idle conversation coordinator (Issue #61) wakes and
     /// admits the asynchronous inbound without any client request. The wake
@@ -123,7 +101,7 @@ pub(crate) struct SteeringState {
 #[must_use]
 pub fn private_authority(
     authority: Option<&crate::runtime::subagent::DurableAgentAuthority>,
-) -> Option<rustx_durable::PrivateAgentAuthority> {
+) -> Option<rustx_session::PrivateAgentAuthority> {
     authority.map(|authority| {
         let mut authority = authority.clone();
         let mut credentials = Vec::new();
@@ -138,7 +116,7 @@ pub fn private_authority(
                     .export_process_credentials(&mut credentials);
             }
         }
-        rustx_durable::PrivateAgentAuthority {
+        rustx_session::PrivateAgentAuthority {
             authority: serde_json::to_value(authority)
                 .expect("DurableAgentAuthority serializes as a plain record"),
             credentials,
@@ -159,49 +137,26 @@ impl ConversationInboundMailbox {
     pub(crate) fn lookup_inbound(
         &self,
         correlation: &str,
-    ) -> Result<Option<crate::durable::inbox::InboundAcceptance>, MailboxError> {
+    ) -> Result<Option<rustx_session::inbox::InboundAcceptance>, MailboxError> {
         self.inbound.lookup_inbound(correlation).map_err(Into::into)
     }
 
-    /// Creates a fresh inbound boundary over one conversation backed by an
-    /// in-memory durable inbox.
-    ///
-    /// This is the standalone/test convenience constructor: it uses the same
-    /// durable-store API as production, just over an in-memory `SQLite`
-    /// database, so acceptance, sequence allocation, and adoption semantics
-    /// are identical. Production wiring uses
-    /// [`ConversationInboundMailbox::over_store`] with a file-backed store.
+    /// Creates a standalone mailbox backed by an in-memory SQLite session.
     ///
     /// # Panics
-    ///
-    /// Panics only if the in-memory `SQLite` database cannot be opened,
-    /// which is unreachable for an in-memory database.
+    /// Panics if SQLite fails to open the in-memory database.
     #[must_use]
     pub fn new(conversation_id: ConversationId) -> Self {
         let store = Arc::new(
-            crate::durable::SqliteConversationStore::in_memory(conversation_id)
+            rustx_session::Session::in_memory(conversation_id)
                 .expect("an in-memory durable inbox always opens"),
         );
-        Self::over_store(store)
+        Self::for_session(store)
     }
 
-    /// Creates an inbound boundary over one durable `ConversationStore`
-    /// capability.
+    /// Use the session that owns the pending inputs and their receipts.
     #[must_use]
-    pub fn over_store<S>(store: Arc<S>) -> Self
-    where
-        S: ConversationStore,
-    {
-        let inbound: Arc<dyn ConversationInboundCapability> = store;
-        Self::over_inbound_capability(inbound)
-    }
-
-    /// Creates a mailbox over the deliberately narrow inbound capability.
-    ///
-    /// This constructor is used by composition code that has already erased
-    /// the full conversation store from the tool/background plane.
-    #[must_use]
-    pub fn over_inbound_capability(inbound: Arc<dyn ConversationInboundCapability>) -> Self {
+    pub fn for_session(inbound: Arc<rustx_session::Session>) -> Self {
         let conversation_id = inbound.conversation_id().clone();
         Self {
             steering: Arc::default(),
@@ -240,7 +195,7 @@ impl ConversationInboundMailbox {
             .inbound
             .load_pending()?
             .into_iter()
-            .map(inbound_from_pending)
+            .map(InboundItem::from)
             .collect();
         {
             let mut state = self.state.lock().expect("inbound mailbox lock poisoned");
@@ -412,7 +367,7 @@ impl ConversationInboundMailbox {
     ) -> Result<AcceptedInbound, MailboxError> {
         if matches!(draft.kind, InboundKind::GoalContinuation(_)) {
             return Err(MailboxError::Durable(
-                crate::durable::ConversationStoreError::InvalidReference(
+                rustx_session::StoreError::InvalidReference(
                     "Goal continuation requires atomic Goal round acceptance".to_owned(),
                 ),
             ));
@@ -423,7 +378,7 @@ impl ConversationInboundMailbox {
 
     pub(crate) fn accept_pending(
         &self,
-        commit: impl FnOnce() -> Result<AcceptedInbound, crate::durable::ConversationStoreError>,
+        commit: impl FnOnce() -> Result<AcceptedInbound, rustx_session::StoreError>,
     ) -> Result<AcceptedInbound, MailboxError> {
         let accepted = self.with_running_commit(|| {
             let _publication = self.publication.lock().expect("inbound publication lock");
@@ -445,10 +400,10 @@ impl ConversationInboundMailbox {
 
     pub(crate) fn schedule_operation(
         &self,
-        store: &crate::durable::SqliteConversationStore,
+        store: &rustx_session::Session,
         binding: &crate::scheduler::ScheduleBinding,
         operation: &crate::scheduler::ScheduleOperation,
-        clock: &dyn crate::runtime::types::RuntimeClock,
+        clock: &dyn rustx_transcript::runtime::types::RuntimeClock,
     ) -> Result<crate::scheduler::ScheduleOperationResult, MailboxError> {
         self.with_running_commit(|| {
             let _publication = self.publication.lock().expect("inbound publication lock");
@@ -483,9 +438,9 @@ impl ConversationInboundMailbox {
             let _publication = self.publication.lock().expect("inbound publication lock");
             let accepted = domain.reserve_and_accept(|reference| InboundDraft {
                 message_id: None,
-                source: crate::message::UserSource::Runtime,
+                source: rustx_transcript::message::types::UserSource::Runtime,
                 kind: InboundKind::GoalContinuation(reference),
-                content: vec![crate::message::types::UserContentBlock::Text(crate::message::content::TextBlock {
+                content: vec![rustx_transcript::message::types::UserContentBlock::Text(rustx_transcript::message::content::TextBlock {
                     text: "Continue pursuing the current Goal using its current revisioned state. Declare complete or blocked when appropriate.".to_owned(),
                 })],
                 timestamp,
@@ -518,7 +473,7 @@ impl ConversationInboundMailbox {
         &self,
         draft: InboundDraft,
         event: RuntimeEventEnvelope,
-        output: Option<rustx_types::tools::background::JobOutput>,
+        output: Option<rustx_transcript::tools::background::JobOutput>,
     ) -> Result<(Option<AcceptedInbound>, RuntimeEventEnvelope), MailboxError> {
         let _settlement = self.begin_settlement_admission()?;
         let _publication = self.publication.lock().expect("inbound publication lock");
@@ -549,14 +504,14 @@ impl ConversationInboundMailbox {
         &self,
         job: crate::runtime::identity::JobId,
         agent: &crate::runtime::identity::AgentId,
-    ) -> Result<Option<rustx_types::tools::background::JobOutput>, MailboxError> {
+    ) -> Result<Option<rustx_transcript::tools::background::JobOutput>, MailboxError> {
         Ok(self.inbound.published_job(job, agent)?)
     }
 
     pub(crate) fn agent_answer(
         &self,
         activation: &crate::runtime::identity::SubagentId,
-    ) -> Result<Option<rustx_durable::wait::AgentAnswer>, MailboxError> {
+    ) -> Result<Option<rustx_session::wait::AgentAnswer>, MailboxError> {
         Ok(self.inbound.agent_answer(activation)?)
     }
 
@@ -580,9 +535,9 @@ impl ConversationInboundMailbox {
 
     pub(crate) fn commit_background_ownership(
         &self,
-        ownership: rustx_durable::store::journal::BackgroundOwnership,
+        ownership: rustx_session::journal::BackgroundOwnership,
     ) -> Result<RuntimeEventEnvelope, MailboxError> {
-        Ok(self.inbound.commit_background_ownership(ownership)?)
+        Ok(self.inbound.append_background_ownership(ownership)?)
     }
 
     pub(crate) fn commit_agent_activation_admission(
@@ -639,24 +594,28 @@ impl ConversationInboundMailbox {
     /// # Errors
     ///
     /// Returns [`MailboxError::Durable`] on a durable read failure.
-    pub fn select_pending_batch(&self) -> Result<Option<InboundBatch>, MailboxError> {
-        Ok(self.inbound.select_pending_batch()?.map(inbound_batch))
+    pub fn select_pending_batch(
+        &self,
+    ) -> Result<Option<rustx_session::PendingBatch>, MailboxError> {
+        Ok(self.inbound.select_pending_batch()?)
     }
 
-    pub(crate) fn select_idle_batch(&self) -> Result<Option<InboundBatch>, MailboxError> {
+    pub(crate) fn select_idle_batch(
+        &self,
+    ) -> Result<Option<rustx_session::PendingBatch>, MailboxError> {
         Ok(self
             .inbound
             .select_pending_batch()?
-            .and_then(crate::durable::PendingBatch::for_idle)
-            .map(inbound_batch))
+            .and_then(rustx_session::PendingBatch::for_idle))
     }
 
-    pub(crate) fn select_steering_batch(&self) -> Result<Option<InboundBatch>, MailboxError> {
+    pub(crate) fn select_steering_batch(
+        &self,
+    ) -> Result<Option<rustx_session::PendingBatch>, MailboxError> {
         Ok(self
             .inbound
             .select_pending_batch()?
-            .and_then(crate::durable::PendingBatch::for_step)
-            .map(inbound_batch))
+            .and_then(rustx_session::PendingBatch::for_step))
     }
 
     #[cfg(test)]
@@ -680,13 +639,11 @@ impl ConversationInboundMailbox {
             )
             .is_ok()
         {
-            return Err(MailboxError::Durable(
-                crate::durable::ConversationStoreError::Storage(
-                    "injected pending-inbox probe failure".to_owned(),
-                ),
-            ));
+            return Err(MailboxError::Durable(rustx_session::StoreError::Storage(
+                "injected pending-inbox probe failure".to_owned(),
+            )));
         }
-        Ok(self.select_idle_batch()?.is_some())
+        Ok(self.inbound.has_runnable_input()?)
     }
 
     #[cfg(test)]
@@ -715,36 +672,39 @@ impl ConversationInboundMailbox {
             .inbound
             .load_pending()?
             .into_iter()
-            .map(inbound_from_pending)
+            .map(InboundItem::from)
             .collect();
         Ok(Some(read(items)))
     }
 
     pub(crate) fn edit_pending(
         &self,
-        expected: &crate::durable::PendingInboundRef,
+        expected: &rustx_session::PendingInboundRef,
         text: &str,
         submission_key: Option<&str>,
-    ) -> Result<crate::durable::PendingMutationOutcome, MailboxError> {
-        self.pending_mutation(|| self.inbound.edit_pending(expected, text, submission_key))
+    ) -> Result<rustx_session::PendingMutationOutcome, MailboxError> {
+        self.pending_mutation(|| {
+            self.inbound
+                .edit_pending_correlated(expected, text, submission_key)
+        })
     }
     pub(crate) fn remove_pending(
         &self,
-        expected: &crate::durable::PendingInboundRef,
-    ) -> Result<crate::durable::PendingMutationOutcome, MailboxError> {
+        expected: &rustx_session::PendingInboundRef,
+    ) -> Result<rustx_session::PendingMutationOutcome, MailboxError> {
         self.pending_mutation(|| self.inbound.remove_pending(expected))
     }
     pub(crate) fn steer_pending(
         &self,
-        scope: &crate::durable::PendingSteerScope,
-    ) -> Result<crate::durable::PendingMutationOutcome, MailboxError> {
+        scope: &rustx_session::PendingSteerScope,
+    ) -> Result<rustx_session::PendingMutationOutcome, MailboxError> {
         self.pending_mutation(|| self.inbound.steer_pending(scope))
     }
     pub(crate) fn settle_observation(
         &self,
         wait: &crate::runtime::wait::NativeWait,
-        result: &crate::tools::types::ToolExecutionResult,
-        claim: Option<crate::durable::wait::ObservationClaim>,
+        result: &rustx_transcript::tools::types::ToolExecutionResult,
+        claim: Option<rustx_session::wait::ObservationClaim>,
     ) -> Result<bool, MailboxError> {
         let publication = self.pending_publication();
         let Some(outcome) = wait.store.settle_observation(&wait.owner, result, claim)? else {
@@ -756,8 +716,8 @@ impl ConversationInboundMailbox {
 
     fn pending_mutation(
         &self,
-        commit: impl FnOnce() -> Result<crate::durable::PendingMutationOutcome, ConversationStoreError>,
-    ) -> Result<crate::durable::PendingMutationOutcome, MailboxError> {
+        commit: impl FnOnce() -> Result<rustx_session::PendingMutationOutcome, StoreError>,
+    ) -> Result<rustx_session::PendingMutationOutcome, MailboxError> {
         self.with_running_commit(|| {
             let publication = self.pending_publication();
             let outcome = commit()?;
@@ -783,19 +743,19 @@ impl ConversationInboundMailbox {
     /// Panics if a mailbox publication or state lock is poisoned.
     pub fn adopt_pending_batch(
         &self,
-        batch: &InboundBatch,
+        batch: &rustx_session::PendingBatch,
         attempt_id: Option<AttemptId>,
-    ) -> Result<AdoptedInbound, MailboxError> {
-        if batch.conversation_id() != &self.conversation_id {
+    ) -> Result<rustx_session::AdoptedBatch, MailboxError> {
+        if batch.conversation_id != self.conversation_id {
             return Err(MailboxError::ConversationMismatch {
                 expected: self.conversation_id.clone(),
-                actual: batch.conversation_id().clone(),
+                actual: batch.conversation_id.clone(),
             });
         }
         let publication = self.pending_publication();
         let adopted = self
             .inbound
-            .adopt_pending_batch(batch.watermark(), attempt_id)?;
+            .adopt_pending_batch(batch.watermark, attempt_id)?;
         Ok(publication.publish_adoption(adopted))
     }
 }
@@ -805,8 +765,8 @@ pub(crate) struct PendingPublication<'a> {
     _guard: std::sync::MutexGuard<'a, ()>,
 }
 impl PendingPublication<'_> {
-    pub(crate) fn publish_mutation(&self, outcome: &crate::durable::PendingMutationOutcome) {
-        let crate::durable::PendingMutationOutcome::Applied {
+    pub(crate) fn publish_mutation(&self, outcome: &rustx_session::PendingMutationOutcome) {
+        let rustx_session::PendingMutationOutcome::Applied {
             read_cut,
             pending_observation,
         } = outcome
@@ -837,28 +797,26 @@ impl PendingPublication<'_> {
             observer.on_pending(accepted.pending_observation.as_ref(), &accepted.read_cut);
         }
     }
-    pub(crate) fn publish_adoption(&self, adopted: crate::durable::AdoptedBatch) -> AdoptedInbound {
-        let adoption = adopted.adoption;
-        let items: Vec<_> = adopted
-            .items
-            .into_iter()
-            .map(inbound_from_pending)
-            .collect();
-        if !items.is_empty() {
+    pub(crate) fn publish_adoption(
+        &self,
+        adopted: rustx_session::AdoptedBatch,
+    ) -> rustx_session::AdoptedBatch {
+        self.mailbox.pending_changes.send_replace(());
+        if let Some(batch) = adopted
+            .canonical_receipts
+            .first()
+            .and_then(|receipt| receipt.observation.as_ref())
+        {
             let state = self
                 .mailbox
                 .state
                 .lock()
                 .expect("inbound mailbox lock poisoned");
             if let Some(observer) = &state.observer {
-                observer.on_pending(adopted.pending_observation.as_ref(), &adopted.read_cut);
+                observer.on_pending(adopted.pending_observation.as_ref(), &batch.read_cut.read);
             }
         }
-        AdoptedInbound {
-            items,
-            adoption,
-            canonical_receipts: adopted.canonical_receipts,
-        }
+        adopted
     }
 }
 
@@ -868,24 +826,24 @@ mod tests {
         ConversationInboundMailbox, FreshInboundError, FreshInboundTurn, InboundSequence,
         InitialTurnTrigger, MailboxError,
     };
-    use crate::durable::sqlite::SqliteConversationStore;
-    use crate::message::content::TextBlock;
-    use crate::message::types::{
-        InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
-    };
     use crate::runtime::identity::{ConversationId, MessageId};
     use chrono::{DateTime, TimeZone, Utc};
+    use rustx_session::Session;
+    use rustx_transcript::message::content::TextBlock;
+    use rustx_transcript::message::types::{
+        InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
+    };
     use std::sync::Arc;
 
     #[derive(Default)]
     struct PendingObserver {
-        receipts: std::sync::Mutex<Vec<Arc<crate::durable::PendingObservationReceipt>>>,
+        receipts: std::sync::Mutex<Vec<Arc<rustx_session::PendingObservationReceipt>>>,
     }
     impl super::InboundObserver for PendingObserver {
         fn on_pending(
             &self,
-            receipt: Option<&Arc<crate::durable::PendingObservationReceipt>>,
-            _cut: &crate::durable::reading::ConversationReadCut,
+            receipt: Option<&Arc<rustx_session::PendingObservationReceipt>>,
+            _cut: &rustx_session::reading::ConversationReadCut,
         ) {
             self.receipts
                 .lock()
@@ -898,17 +856,18 @@ mod tests {
     fn selected_payload_never_leaks_into_committed_observation() {
         let mailbox = mailbox();
         let observer = Arc::new(PendingObserver::default());
+        mailbox.inbound.observe_commits();
         mailbox.state.lock().unwrap().observer = Some(observer.clone());
         let sequence = mailbox.enqueue(human("edited", "old")).unwrap();
         let removed = mailbox.enqueue(human("removed", "gone")).unwrap();
         let selected = mailbox.select_pending_batch().unwrap().unwrap();
-        let expected = crate::durable::PendingInboundRef {
+        let expected = rustx_session::PendingInboundRef {
             sequence,
             revision: 0,
         };
         mailbox.edit_pending(&expected, "committed", None).unwrap();
         mailbox
-            .remove_pending(&crate::durable::PendingInboundRef {
+            .remove_pending(&rustx_session::PendingInboundRef {
                 sequence: removed,
                 revision: 0,
             })
@@ -923,10 +882,10 @@ mod tests {
         assert_eq!(native_receipt.adopted_count, Some(1));
         assert_eq!(
             native_receipt.adopted_through,
-            Some(selected.watermark().get())
+            Some(selected.watermark.get())
         );
         assert_eq!(
-            receipt.items[0].message().content,
+            receipt.items[0].message.content,
             human("unused", "committed").content
         );
         assert_eq!(receipt.items.len(), 1);
@@ -935,7 +894,7 @@ mod tests {
         assert!(mailbox.select_pending_batch().unwrap().is_none());
         assert_eq!(
             mailbox.edit_pending(&expected, "too late", None).unwrap(),
-            crate::durable::PendingMutationOutcome::NotPending
+            rustx_session::PendingMutationOutcome::NotPending
         );
         assert_eq!(observer.receipts.lock().unwrap().last().unwrap().total, 0);
     }
@@ -981,7 +940,7 @@ mod tests {
     #[test]
     fn acceptance_is_refused_while_the_owning_runtime_is_inactive() {
         let mailbox = mailbox();
-        let lifecycle = crate::runtime::types::ConversationLifecycle::new();
+        let lifecycle = rustx_transcript::runtime::types::ConversationLifecycle::new();
         mailbox.bind_inactive(&lifecycle);
         assert_eq!(
             mailbox.enqueue(human("m1", "early")),
@@ -1044,12 +1003,12 @@ mod tests {
 
     #[test]
     fn sequence_exhaustion_fails_explicitly() {
-        let store = SqliteConversationStore::in_memory(ConversationId::new(
+        let store = Session::in_memory(ConversationId::new(
             "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
         ))
         .expect("in-memory store");
         store.force_next_sequence_for_test(i64::MAX);
-        let mailbox = ConversationInboundMailbox::over_store(Arc::new(store));
+        let mailbox = ConversationInboundMailbox::for_session(Arc::new(store));
         assert!(matches!(
             mailbox.enqueue(human("m1", "late")),
             Err(MailboxError::Durable(_))
@@ -1070,8 +1029,8 @@ mod tests {
             .select_pending_batch()
             .expect("select")
             .expect("one batch");
-        assert_eq!(batch.items().len(), 1);
-        assert_eq!(batch.watermark(), InboundSequence::new(1));
+        assert_eq!(batch.items.len(), 1);
+        assert_eq!(batch.watermark, InboundSequence::new(1));
     }
 
     #[test]
@@ -1084,22 +1043,18 @@ mod tests {
             .select_pending_batch()
             .expect("select")
             .expect("one batch");
-        assert_eq!(batch.watermark(), InboundSequence::new(3));
-        let sequences: Vec<u64> = batch
-            .items()
-            .iter()
-            .map(|item| item.sequence().get())
-            .collect();
+        assert_eq!(batch.watermark, InboundSequence::new(3));
+        let sequences: Vec<u64> = batch.items.iter().map(|item| item.sequence.get()).collect();
         assert_eq!(sequences, vec![1, 2, 3]);
         assert_eq!(
-            batch.conversation_id(),
+            &batch.conversation_id,
             &ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18")
         );
         let again = mailbox
             .select_pending_batch()
             .expect("select")
             .expect("still there");
-        assert_eq!(again.watermark(), InboundSequence::new(3));
+        assert_eq!(again.watermark, InboundSequence::new(3));
         let adopted = mailbox.adopt_pending_batch(&batch, None).expect("adopt");
         assert_eq!(adopted.items.len(), 3);
         assert!(
@@ -1117,15 +1072,15 @@ mod tests {
             .select_pending_batch()
             .expect("select")
             .expect("first batch");
-        assert_eq!(first.watermark(), InboundSequence::new(2));
+        assert_eq!(first.watermark, InboundSequence::new(2));
         mailbox.enqueue(runtime("m3", "c")).expect("c");
         let second = mailbox
             .select_pending_batch()
             .expect("select")
             .expect("second batch");
-        assert_eq!(second.watermark(), InboundSequence::new(3));
+        assert_eq!(second.watermark, InboundSequence::new(3));
         assert_eq!(
-            second.items()[0].sequence().get(),
+            second.items[0].sequence.get(),
             1,
             "selection is non-destructive: prior items are still pending"
         );
@@ -1137,9 +1092,9 @@ mod tests {
             .select_pending_batch()
             .expect("select")
             .expect("remaining");
-        assert_eq!(remaining.watermark(), InboundSequence::new(3));
-        assert_eq!(remaining.items().len(), 1);
-        assert_eq!(remaining.items()[0].message().id, MessageId::new("m3"));
+        assert_eq!(remaining.watermark, InboundSequence::new(3));
+        assert_eq!(remaining.items.len(), 1);
+        assert_eq!(remaining.items[0].message.id, MessageId::new("m3"));
     }
 
     #[test]
@@ -1151,14 +1106,14 @@ mod tests {
             .select_pending_batch()
             .expect("select")
             .expect("batch");
-        let item = &batch.items()[0];
-        assert_eq!(item.sequence(), sequence);
-        assert_eq!(item.message().id, MessageId::new("msg-inbound-7"));
-        assert_eq!(item.message().source, UserSource::Human);
-        assert_eq!(item.message().kind, InboundKind::Message);
-        assert_eq!(item.message().timestamp, Some(fixed_time()));
-        assert_eq!(item.message().content, original.content);
-        assert_eq!(item.message().id, original.id);
+        let item = &batch.items[0];
+        assert_eq!(item.sequence, sequence);
+        assert_eq!(item.message.id, MessageId::new("msg-inbound-7"));
+        assert_eq!(item.message.source, UserSource::Human);
+        assert_eq!(item.message.kind, InboundKind::Message);
+        assert_eq!(item.message.timestamp, Some(fixed_time()));
+        assert_eq!(item.message.content, original.content);
+        assert_eq!(item.message.id, original.id);
     }
 
     #[test]
@@ -1192,11 +1147,25 @@ mod tests {
         assert_eq!(turn.last_message_id(), &MessageId::new("m2"));
     }
 
+    fn selection(
+        messages: &[MessageBlock],
+    ) -> rustx_session::working_set::selection::CanonicalSelection {
+        let mut active = rustx_session::working_set::selection::CanonicalSelection::default();
+        for message in messages {
+            active.append(std::sync::Arc::new(
+                rustx_model::input::ModelInputMessage::Canonical(message.clone()),
+            ));
+        }
+        active
+    }
+
     #[test]
     fn fresh_inbound_rejects_context_and_missing_timestamps() {
         let ordinary = MessageBlock::User(human("u1", "hi"));
         let summary = MessageBlock::User(UserMessageBlock {
-            kind: InboundKind::Context(crate::message::types::ContextKind::NativeEnvironment),
+            kind: InboundKind::Context(
+                rustx_transcript::message::types::ContextKind::NativeEnvironment,
+            ),
             ..human("u2", "derived history")
         });
         let no_time = MessageBlock::User(UserMessageBlock {
@@ -1207,33 +1176,33 @@ mod tests {
         let turn = FreshInboundTurn::new(vec![MessageId::new("u1"), MessageId::new("u2")])
             .expect("valid ids");
         assert_eq!(
-            turn.validate_against(&history),
+            turn.select(&selection(&history)),
             Err(FreshInboundError::NotInboundMessage(MessageId::new("u2")))
         );
         let turn = FreshInboundTurn::new(vec![MessageId::new("u1"), MessageId::new("u3")])
             .expect("valid ids");
         assert_eq!(
-            turn.validate_against(&history),
+            turn.select(&selection(&history)),
             Err(FreshInboundError::MissingTimestamp(MessageId::new("u3")))
         );
         let turn = FreshInboundTurn::new(vec![MessageId::new("u1"), MessageId::new("ghost")])
             .expect("valid ids");
         assert_eq!(
-            turn.validate_against(&history),
+            turn.select(&selection(&history)),
             Err(FreshInboundError::UnknownMessage(MessageId::new("ghost")))
         );
-        let tool = MessageBlock::Tool(crate::message::types::ToolMessageBlock {
-            occurrence: crate::message::types::ToolCallOccurrenceRef::new(
+        let tool = MessageBlock::Tool(rustx_transcript::message::types::ToolMessageBlock {
+            occurrence: rustx_transcript::message::types::ToolCallOccurrenceRef::new(
                 crate::runtime::identity::MessageId::new("assistant"),
-                crate::message::types::ContentBlockIndex::new(0),
+                rustx_transcript::message::types::ContentBlockIndex::new(0),
             ),
             id: MessageId::new("tool-1"),
             tool_call_id: crate::runtime::identity::ToolCallId::new("call-1"),
             tool_id: crate::runtime::identity::ToolId::new("tool-alpha"),
-            result: crate::tools::types::ToolExecutionResult {
+            result: rustx_transcript::tools::types::ToolExecutionResult {
                 todo_effects: Vec::new(),
                 deliveries: Vec::new(),
-                status: crate::tools::types::ToolExecutionStatus::Success,
+                status: rustx_transcript::tools::types::ToolExecutionStatus::Success,
                 content: Vec::new(),
                 duration_ms: 1,
                 exit_code: None,
@@ -1246,12 +1215,12 @@ mod tests {
         });
         let turn = FreshInboundTurn::new(vec![MessageId::new("tool-1")]).expect("valid ids");
         assert_eq!(
-            turn.validate_against(&[tool]),
+            turn.select(&selection(&[tool])),
             Err(FreshInboundError::NotUserRole(MessageId::new("tool-1")))
         );
         let turn = FreshInboundTurn::new(vec![MessageId::new("u1")]).expect("valid ids");
         assert!(
-            turn.validate_against(&[MessageBlock::User(human("u1", "ok"))])
+            turn.select(&selection(&[MessageBlock::User(human("u1", "ok"))]))
                 .is_ok()
         );
     }
@@ -1264,7 +1233,7 @@ mod tests {
         ];
         let turn = FreshInboundTurn::new(vec![MessageId::new("m-a"), MessageId::new("m-b")])
             .expect("valid ids");
-        assert!(turn.validate_against(&history).is_ok());
+        assert!(turn.select(&selection(&history)).is_ok());
     }
 
     #[test]
@@ -1276,7 +1245,7 @@ mod tests {
         let turn = FreshInboundTurn::new(vec![MessageId::new("m-b"), MessageId::new("m-a")])
             .expect("valid ids");
         assert_eq!(
-            turn.validate_against(&history),
+            turn.select(&selection(&history)),
             Err(FreshInboundError::OutOfCanonicalOrder {
                 previous: MessageId::new("m-b"),
                 next: MessageId::new("m-a"),
@@ -1286,14 +1255,14 @@ mod tests {
 
     #[test]
     fn drained_batch_order_remains_valid_in_mixed_history() {
-        use crate::message::types::{AssistantContentBlock, AssistantMessageBlock};
+        use rustx_transcript::message::types::{AssistantContentBlock, AssistantMessageBlock};
         let history = vec![
             MessageBlock::User(human("m-u0", "start")),
             MessageBlock::Assistant(AssistantMessageBlock {
                 aborted: false,
                 id: MessageId::new("m-agent-1"),
                 content: vec![AssistantContentBlock::Text(
-                    crate::message::content::TextBlock {
+                    rustx_transcript::message::content::TextBlock {
                         text: "done".to_owned(),
                     },
                 )],
@@ -1303,7 +1272,7 @@ mod tests {
         ];
         let turn = FreshInboundTurn::new(vec![MessageId::new("m-a"), MessageId::new("m-b")])
             .expect("valid ids");
-        assert!(turn.validate_against(&history).is_ok());
+        assert!(turn.select(&selection(&history)).is_ok());
     }
 
     #[test]
@@ -1319,7 +1288,7 @@ mod tests {
         let history = vec![MessageBlock::User(later), MessageBlock::User(earlier)];
         let turn = FreshInboundTurn::new(vec![MessageId::new("m-a"), MessageId::new("m-b")])
             .expect("valid ids");
-        assert!(turn.validate_against(&history).is_ok());
+        assert!(turn.select(&selection(&history)).is_ok());
         assert_eq!(turn.last_message_id(), &MessageId::new("m-b"));
     }
 

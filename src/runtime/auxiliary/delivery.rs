@@ -54,7 +54,7 @@ pub enum ConsumerFailure {
 pub struct AuxiliaryResult {
     pub call_id: AuxiliaryCallId,
     pub final_request_id: Option<RequestId>,
-    pub execution: Option<crate::model::AuxiliaryCallOutcome>,
+    pub execution: Option<rustx_model::auxiliary::AuxiliaryCallOutcome>,
     pub value: ConsumerResult,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -462,7 +462,7 @@ mod tests {
         AuxiliaryResult {
             call_id: call,
             final_request_id: None,
-            execution: Some(crate::model::AuxiliaryCallOutcome::Completed),
+            execution: Some(rustx_model::auxiliary::AuxiliaryCallOutcome::Completed),
             value: ConsumerResult::Btw {
                 text: "answer".into(),
             },

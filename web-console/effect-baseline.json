@@ -219,7 +219,7 @@
     "src/app/agent/Subagents.tsx": [
       {
         "owner": "SubagentScope",
-        "hash": "a17e9829340f"
+        "hash": "936a0fc3fdda"
       },
       {
         "owner": "WorkflowSubagentAside",

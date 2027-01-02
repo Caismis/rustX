@@ -1,18 +1,21 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use rustx_durable::history::RetiredTailStatus;
+use rustx_session::history::RetiredTailStatus;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::message::content::FileReference;
 use crate::runtime::identity::MessageId;
 use crate::tools::artifacts::ArtifactStore;
-use crate::tools::deadline::ToolProgressCapability;
-use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
-use crate::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES;
-use crate::tools::types::{
+use rustx_transcript::message::content::FileReference;
+use rustx_transcript::tools::deadline::ToolProgressCapability;
+use rustx_transcript::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES;
+use rustx_transcript::tools::types::{
     ToolDefinition, ToolExecutionResult, ToolInvocation, ToolInvocationPolicy,
+};
+use {
+    crate::tools::executor::{ToolExecutionContext, ToolExecutor},
+    rustx_host::tools::ToolExecutionHandle,
 };
 
 use super::conversation_history::{

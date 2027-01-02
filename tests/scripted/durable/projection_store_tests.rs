@@ -1,25 +1,27 @@
 //! Projection and compaction resource regressions of the SQLite store.
 
-use crate::durable::ConversationStore;
-use crate::durable::sqlite::test_support::*;
-use crate::durable::sqlite::*;
-use crate::durable::{CanonicalStore, JournalStore, ProjectionStore};
-use rustx_types::events::types::RuntimeEvent;
-use rustx_types::message::types::AssistantMessageBlock;
-use rustx_types::message::types::{AssistantContentBlock, MessageBlock};
-use rustx_types::model::finish::ModelFinishReason;
-use rustx_types::runtime::identity::{AttemptId, MessageId, ToolCallId, ToolId};
-use rustx_types::tools::types::{ToolCall, ToolExecutionStatus};
+use rustx_session::sqlite::test_support::*;
+use rustx_session::sqlite::*;
+
+use rustx_events::types::RuntimeEvent;
+use rustx_identity::{AttemptId, MessageId, ToolCallId, ToolId};
+use rustx_transcript::message::types::AssistantMessageBlock;
+use rustx_transcript::message::types::{AssistantContentBlock, MessageBlock};
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::tools::types::{ToolCall, ToolExecutionStatus};
 
 #[test]
 fn compaction_resource_paging_never_observes_future_lifecycle_or_ledger_growth() {
     use crate::context::resources::CompactionResources;
-    use crate::durable::context_resources::{JournalFrontier, LedgerFrontier, ResourceLimits};
+    use {
+        rustx_model::context::resources::{JournalFrontier, LedgerFrontier},
+        rustx_session::context_resources::ResourceLimits,
+    };
     let store = store();
     let conversation = store.conversation_id().clone();
     let attempt = AttemptId::new("resource-attempt");
     store
-        .append_event(envelope(
+        .append_fixture_event(envelope(
             &conversation,
             "resource-start",
             Some(attempt.clone()),
@@ -41,7 +43,7 @@ fn compaction_resource_paging_never_observes_future_lifecycle_or_ledger_growth()
     .unwrap();
     let frozen = resources.cut().clone();
     store
-        .append_event(envelope(
+        .append_fixture_event(envelope(
             &conversation,
             "resource-terminal",
             Some(attempt.clone()),
@@ -62,20 +64,23 @@ fn compaction_resource_paging_never_observes_future_lifecycle_or_ledger_growth()
     ));
     assert_eq!(
         resources.events(frozen.journal).unwrap().rows,
-        [] as [(u64, rustx_types::events::types::RuntimeEventEnvelope); 0]
+        [] as [(u64, rustx_events::types::RuntimeEventEnvelope); 0]
     );
     let originals = resources.messages(LedgerFrontier(0)).unwrap();
     assert_eq!(originals.rows[0].1.id(), &MessageId::new("before"));
     assert_eq!(
         resources.messages(frozen.ledger).unwrap().rows,
-        [] as [(u64, rustx_types::message::types::MessageBlock); 0]
+        [] as [(u64, rustx_transcript::message::types::MessageBlock); 0]
     );
     assert!(resources.originals(&[MessageId::new("after")]).is_err());
 }
 
 #[test]
 fn compaction_byte_pages_resume_without_decoding_the_next_record() {
-    use crate::context::resources::{CompactionResources, LedgerFrontier, ResourceLimits};
+    use {
+        crate::context::resources::{CompactionResources, ResourceLimits},
+        rustx_model::context::resources::LedgerFrontier,
+    };
     let store = store();
     let rows = (1..=3)
         .map(|i| user_message(&format!("M{i}"), &"x".repeat(128)))
@@ -107,13 +112,16 @@ fn compaction_byte_pages_resume_without_decoding_the_next_record() {
     }
     assert_eq!(
         resources.messages(after).unwrap().rows,
-        [] as [(u64, rustx_types::message::types::MessageBlock); 0]
+        [] as [(u64, rustx_transcript::message::types::MessageBlock); 0]
     );
 }
 
 #[test]
 fn compaction_tool_lifecycle_at_cut_never_reads_later_completion() {
-    use crate::context::resources::{CompactionResources, JournalFrontier, ResourceLimits};
+    use {
+        crate::context::resources::{CompactionResources, ResourceLimits},
+        rustx_model::context::resources::JournalFrontier,
+    };
     let store = store();
     let call_id = ToolCallId::new("cut-tool-call");
     let tool_id = ToolId::new("cut-tool");
@@ -131,7 +139,7 @@ fn compaction_tool_lifecycle_at_cut_never_reads_later_completion() {
         }))
         .unwrap();
     store
-        .append_event(envelope(
+        .append_fixture_event(envelope(
             store.conversation_id(),
             "cut-tool-started",
             None,
@@ -151,14 +159,14 @@ fn compaction_tool_lifecycle_at_cut_never_reads_later_completion() {
     .unwrap();
     let frozen = resources.cut().clone();
     store
-        .append_event(envelope(
+        .append_fixture_event(envelope(
             store.conversation_id(),
             "cut-tool-completed",
             None,
             RuntimeEvent::ToolExecutionCompleted {
                 tool_call_id: call_id,
                 tool_id,
-                result: rustx_types::tools::types::ToolExecutionResult {
+                result: rustx_transcript::tools::types::ToolExecutionResult {
                     workflow: None,
                     status: ToolExecutionStatus::Success,
                     content: Vec::new(),
@@ -181,7 +189,7 @@ fn compaction_tool_lifecycle_at_cut_never_reads_later_completion() {
     ));
     assert_eq!(
         resources.events(frozen.journal).unwrap().rows,
-        [] as [(u64, rustx_types::events::types::RuntimeEventEnvelope); 0]
+        [] as [(u64, rustx_events::types::RuntimeEventEnvelope); 0]
     );
     assert!(matches!(
         store.read_events(Some(frozen.journal.0), 1).unwrap().events[0].event,
@@ -191,7 +199,7 @@ fn compaction_tool_lifecycle_at_cut_never_reads_later_completion() {
 
 #[test]
 fn corrupted_checkpoint_content_manifest_fails_closed() {
-    use crate::durable::sqlite::test_support::{checkpoint_commit_fixture, checkpoint_fixture};
+    use rustx_session::sqlite::test_support::{checkpoint_commit_fixture, checkpoint_fixture};
     let store = store();
     store.initialize(&[user_message("a", "A")]).unwrap();
     store
@@ -204,7 +212,7 @@ fn corrupted_checkpoint_content_manifest_fails_closed() {
     store
         .lock()
         .unwrap()
-        .execute("UPDATE document_revisions SET content=json_set(content,'$.candidate',json('{}')) WHERE kind='checkpoint' AND seq=1", [])
+        .execute("UPDATE documents SET content=json_set(content,'$.candidate',json('{}')) WHERE kind='checkpoint' AND seq=1", [])
         .unwrap();
     assert!(store.projection_head().is_err());
     assert!(store.projected_history().is_err());

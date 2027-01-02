@@ -3,35 +3,32 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, Utc};
-use rustx_durable::history::ConversationHistoryScope;
-use rustx_durable::{CanonicalStore, ProjectionStore, SqliteConversationStore};
-use rustx_types::context::checkpoint::{CheckpointCandidate, CheckpointItem, CheckpointMessage};
-use rustx_types::message::content::TextBlock;
-use rustx_types::message::types::{
-    AssistantContentBlock, AssistantMessageBlock, ContentBlockIndex, InboundKind, MessageBlock,
-    ToolCallOccurrenceRef, ToolMessageBlock, UserContentBlock, UserMessageBlock, UserSource,
-};
-use rustx_types::model::projected::{
+use rustx_identity::{CheckpointId, ConversationId, MessageId, ToolCallId, ToolId};
+use rustx_model::context::checkpoint::{CheckpointCandidate, CheckpointItem, CheckpointMessage};
+use rustx_model::projected::{
     CanonicalMessageRef, DerivedModelMessage, ProjectedMessage, ProjectedUserKind,
     SemanticTransformation,
 };
-use rustx_types::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
-use rustx_types::runtime::identity::{CheckpointId, ConversationId, MessageId, ToolCallId, ToolId};
-use rustx_types::runtime::types::CancellationReason;
-use rustx_types::tools::types::{
+use rustx_session::Session;
+use rustx_session::history::ConversationHistoryScope;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
+    AssistantContentBlock, AssistantMessageBlock, ContentBlockIndex, InboundKind, MessageBlock,
+    ToolCallOccurrenceRef, ToolMessageBlock, UserContentBlock, UserMessageBlock, UserSource,
+};
+use rustx_transcript::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
+use rustx_transcript::runtime::types::CancellationReason;
+use rustx_transcript::tools::types::{
     ToolExecutionResult, ToolExecutionStatus, ToolInvocation, ToolInvocationId, ToolInvocationMode,
     ToolInvocationPolicy, ToolResultContent,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::capabilities::selection::SourceExposure;
-use crate::context::tokens::bytes_to_tokens;
 use crate::local_runtime::configuration::SessionConfigInput;
 use crate::local_runtime::search::{CatchUpBudget, CatchUpStatus, SessionSearchBackend};
 use crate::local_runtime::session::{SessionPersistentState, SessionSnapshot};
 use crate::local_runtime::session_controller::SessionController;
-use crate::runtime::CancellationSignal as RuntimeSignal;
 use crate::runtime::recall::{
     ConversationRecallExecutionContext, ConversationSearchBackend, ConversationSearchBackendError,
     DocumentPartKind, IndexRevision, PrecheckTermLookup, PrecheckTermsRequest, QueryPolicy,
@@ -41,16 +38,19 @@ use crate::runtime::recall::{
 };
 use crate::tools::artifacts::ArtifactStore;
 use crate::tools::environment::ToolEnvironment;
-use crate::tools::executor::{ProgressReporter, ToolExecutionContext};
 use crate::tools::managed_output::ManagedToolOutput;
 use crate::tools::workspace::Workspace;
+use rustx_declarations::capabilities::selection::SourceExposure;
+use rustx_session::context_resources::bytes_to_tokens;
+use rustx_transcript::runtime::cancellation::CancellationSignal as RuntimeSignal;
+use {crate::tools::executor::ToolExecutionContext, rustx_host::tools::ProgressReporter};
 
 use super::{SEARCH_OUTPUT_TOKEN_BUDGET, SEARCH_TOOL_ID, SEARCH_TOOL_NAME, registration};
 
 struct NoopProgress;
 
 impl ProgressReporter for NoopProgress {
-    fn report(&self, _: crate::tools::types::ToolProgress) {}
+    fn report(&self, _: rustx_transcript::tools::types::ToolProgress) {}
 }
 
 fn settings(path: &Path) -> SessionPersistentState {
@@ -74,7 +74,7 @@ fn assistant_msg_with_tool(id: &str, text: &str, tool_call_id: &str) -> MessageB
         id: MessageId::new(id),
         aborted: false,
         content: vec![
-            AssistantContentBlock::ToolCall(rustx_types::tools::types::ToolCall {
+            AssistantContentBlock::ToolCall(rustx_transcript::tools::types::ToolCall {
                 id: ToolCallId::new(tool_call_id),
                 tool_id: ToolId::new("tool-bash"),
                 name: "bash".to_owned(),
@@ -119,7 +119,7 @@ struct RealHarness {
     controller: SessionController,
     db_path: PathBuf,
     session: SessionSnapshot,
-    store: Arc<SqliteConversationStore>,
+    store: Arc<Session>,
     backend: Arc<dyn ConversationSearchBackend>,
     workspace: Workspace,
     artifacts: ArtifactStore,
@@ -138,8 +138,7 @@ impl RealHarness {
             .session;
         let db_path = controller.catalog.lock().await.database_path(&session.id);
         let store = Arc::new(
-            SqliteConversationStore::open(session.active_conversation_id.clone(), &db_path)
-                .expect("open store"),
+            Session::open(session.active_conversation_id.clone(), &db_path).expect("open store"),
         );
         let backend: Arc<dyn ConversationSearchBackend> = Arc::new(SessionSearchBackend::new(
             controller.search_index(),
@@ -172,10 +171,14 @@ impl RealHarness {
 
     fn prime_index(&self) {
         let scope = self.store.capture_history_scope().unwrap();
+        let setup = CatchUpBudget {
+            max_duration: std::time::Duration::from_secs(5),
+            ..CatchUpBudget::default()
+        };
         let outcome = self
             .controller
             .search_index()
-            .catch_up_lineage(&self.session.id, &scope, CatchUpBudget::default())
+            .catch_up_lineage(&self.session.id, &scope, setup)
             .unwrap();
         assert_eq!(outcome.status, CatchUpStatus::Complete, "{outcome:?}");
     }

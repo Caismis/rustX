@@ -335,7 +335,13 @@ jobs:
       - name: Run extracted workspace crate tests
         env:
           RUSTX_PREPARED_JSON_OUT: ${{ runner.temp }}/members.json
-        run: python3 test-support/record_cargo_tests.py -- cargo test --workspace --exclude rustx --exclude rustx-execution-client --exclude rustx-process-supervisor --lib --bins --examples --test frames --test ipc --all-features --locked
+          RUSTX_TEST_INVENTORY_OUT: ${{ runner.temp }}/members-tests.json
+        run: python3 test-support/record_cargo_tests.py -- cargo test --workspace --exclude rustx --exclude rustx-execution-client --exclude rustx-process-supervisor --all-targets --all-features --locked
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rust-members-inventory
+          path: ${{ runner.temp }}/members-tests.json
+          if-no-files-found: error
       - name: Stage the Process Supervisor harnesses
         env:
           RUSTX_PREPARED_JSON_OUT: ${{ runner.temp }}/supervisor.json
@@ -579,7 +585,7 @@ jobs:
 
   rust-boundaries-report:
     name: Boundary suites coverage
-    needs: [plan, rust-boundaries, rust-boundaries-shard, rust-contracts]
+    needs: [plan, rust-boundaries, rust-boundaries-shard, rust-contracts, rust-contracts-post]
     if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.run)['rust-boundaries-report'] }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -599,9 +605,14 @@ jobs:
         with:
           name: rust-contracts-inventory
           path: ${{ runner.temp }}/contracts
-      - name: Require every lifecycle witness in the verified shard inventories
+      - uses: actions/download-artifact@v8
+        with:
+          name: rust-members-inventory
+          path: ${{ runner.temp }}/members
+      - name: Require every lifecycle witness in the shard and member inventories
         run: |
           python3 test-support/verify_lifecycles.py --inventories \
+            "$RUNNER_TEMP/members/members-tests.json" \
             "$RUNNER_TEMP/contracts/contracts-inventory/inventory.json" \
             "$RUNNER_TEMP/inventory/boundaries-inventory/inventory.json"
       - name: All selected shards succeeded
@@ -876,7 +887,7 @@ jobs:
       # slots on the free tier, and a separate member job was measured to
       # delay this lane's start by ~40 minutes (run 45555289930).
       - name: Run extracted workspace crate tests
-        run: cargo test --workspace --exclude rustx --exclude rustx-execution-client --exclude rustx-process-supervisor --lib --bins --examples --test frames --test ipc --all-features --locked
+        run: cargo test --workspace --exclude rustx --exclude rustx-execution-client --exclude rustx-process-supervisor --all-targets --all-features --locked
 
       - name: Stage the Process Supervisor harnesses
         run: >-

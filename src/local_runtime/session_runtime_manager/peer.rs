@@ -1,30 +1,16 @@
 use super::{FleetManager, SessionRuntimeManager};
-use crate::{
-    durable::{InboxStore, SqliteConversationStore},
-    local_runtime::{
-        peer::{
-            self, Access, Intent, Kind, Outcome, Peer, PeerContact, PeerReceipt, PeerStatus,
-            Policies, UNAVAILABLE,
-        },
-        session::SessionCatalog,
-    },
-    message::types::UserSource,
-    runtime::{
-        identity::{ConversationId, SessionId},
-        local_storage::ProductRoot,
-    },
-    tools::types::ToolInvocationId,
+use crate::local_runtime::fleet;
+use crate::local_runtime::peer::{
+    self, Access, Grant, Intent, Kind, Outcome, Peer, PeerAuthority, PeerContact, PeerReceipt,
+    PeerStatus, Policies, UNAVAILABLE,
 };
-use serde::Serialize;
+use crate::local_runtime::session::SessionCatalog;
+use crate::runtime::identity::{ConversationId, SessionId};
+use rustx_session::Session;
+use rustx_transcript::message::types::UserSource;
+use rustx_transcript::tools::types::ToolInvocationId;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub(crate) struct PeerAuthority {
-    epoch: u64,
-    session: SessionId,
-    address: String,
-}
 
 #[derive(Debug)]
 pub(crate) enum PeerSendError {
@@ -166,36 +152,17 @@ fn access(p: &Peer) -> Access {
 }
 
 impl FleetManager {
-    pub(crate) fn peer_current(&self, root: &ProductRoot, caller: &PeerAuthority) -> bool {
-        if (self.registry)().is_none() {
-            return false;
-        }
-        peer::open(root).and_then(|db|db.query_row(
-          "SELECT coalesce((SELECT epoch FROM peer_policy WHERE session=?1),0)=?2 AND NOT EXISTS(SELECT 1 FROM memberships WHERE session=?1 AND departed=0)",
-          rusqlite::params![caller.session.as_str(),caller.epoch],|r|r.get(0)).map_err(|_|UNAVAILABLE.to_string())).unwrap_or(false)
-    }
-    pub(crate) fn peer_authority(
+    pub(crate) fn collaboration_grant(
         &self,
-        root: &ProductRoot,
         session: &SessionId,
         conversation: &ConversationId,
-    ) -> Result<Option<PeerAuthority>, String> {
+    ) -> Result<Option<Grant>, String> {
         if (self.registry)().is_none() {
             return Ok(None);
         }
-        let Some(catalog) = SessionCatalog::read_under_guard(root).map_err(|_| UNAVAILABLE)? else {
-            return Ok(None);
-        };
-        let db = peer::open(root)?;
-        Ok(catalog
-            .peer(session, &Policies::read(&db)?)
-            .filter(|p| p.conversation == *conversation)
-            .map(|p| PeerAuthority {
-                epoch: p.policy.epoch,
-                session: p.id,
-                address: p.address,
-            }))
+        self.authorities.grant(session, conversation)
     }
+
     fn labels(&self) -> Result<Labels, String> {
         Ok(self
             .driver()?
@@ -210,12 +177,20 @@ impl FleetManager {
         catalog: &SessionCatalog,
         id: &SessionId,
     ) -> Result<Option<Directory>, String> {
-        let db = peer::open(&catalog.product)?;
-        let policies = Policies::read(&db)?;
+        let db = fleet::existing(&catalog.product)?;
+        let policies = db
+            .as_ref()
+            .map(Policies::read)
+            .transpose()?
+            .unwrap_or_default();
         let Some(owner) = catalog.peer(id, &policies) else {
             return Ok(None);
         };
-        let replies = peer::grants(&db, &owner.address)?;
+        let replies = db
+            .as_ref()
+            .map(|db| peer::grants(db, &owner.address))
+            .transpose()?
+            .unwrap_or_default();
         let registry = (self.registry)().ok_or(UNAVAILABLE)?;
         let mut others: HashMap<_, _> = catalog
             .peers(&policies)
@@ -339,9 +314,9 @@ impl SessionRuntimeManager {
         &self,
         target: &Peer,
         entries: usize,
-    ) -> Result<(bool, Vec<rustx_durable::PeerAnswer>), String> {
+    ) -> Result<(bool, Vec<rustx_session::PeerAnswer>), String> {
         use super::status::ThreadRuntimeStatus;
-        const LIMIT: usize = crate::observation::content::CONTENT_READ_MAX_BYTES as usize;
+        const LIMIT: usize = rustx_observation::content::CONTENT_READ_MAX_BYTES as usize;
         for _ in 0..3 {
             let before = self
                 .thread_statuses(vec![target.conversation.clone()])
@@ -592,17 +567,16 @@ fn target_receipt(
     catalog: &SessionCatalog,
     target: &Peer,
     key: &str,
-) -> Result<Option<rustx_durable::PeerReceipt>, String> {
+) -> Result<Option<rustx_session::PeerReceipt>, String> {
     let access = catalog
         .acquire_read(&target.id, None)
         .map_err(|_| UNAVAILABLE)?;
     if access.conversation_id != target.conversation {
         return Err(UNAVAILABLE.into());
     }
-    let store =
-        SqliteConversationStore::open_existing(access.conversation_id, &access.database_path)
-            .map_err(|_| UNAVAILABLE)?
-            .with_lifecycle(access.allocation);
+    let store = Session::open_existing(access.conversation_id, &access.database_path)
+        .map_err(|_| UNAVAILABLE)?
+        .with_lifecycle(access.allocation);
     store.lookup_peer(key).map_err(|_| UNAVAILABLE.into())
 }
 
@@ -611,10 +585,9 @@ impl SessionRuntimeManager {
         let catalog = self.sessions.catalog.clone();
         let result = tokio::task::spawn_blocking(move || {
             let catalog = catalog.blocking_lock();
-            if !catalog.product.root().join("fleet.sqlite3").exists() {
+            let Some(db) = fleet::existing(&catalog.product)? else {
                 return Ok(());
-            }
-            let db = peer::open(&catalog.product)?;
+            };
             for row in peer::pending(&db)? {
                 if reconcile(&catalog, &db, &row.key).is_err() {
                     eprintln!("Session receipt remains uncertain");

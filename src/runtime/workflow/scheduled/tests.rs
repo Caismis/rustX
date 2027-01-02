@@ -1,7 +1,5 @@
 use super::*;
-use crate::capabilities::{AvailableToolCatalog, CapabilityAvailability, CapabilitySnapshot};
 use crate::local_runtime::configuration::generation::AuthoredConfiguration;
-use crate::model::catalog::{MapCredentialEnvironment, ModelCatalog, ModelRef};
 use crate::runtime::agent_profile::{
     AgentProfile, AgentProfileAuthority, AgentScope, resolve_agent_profile,
 };
@@ -10,17 +8,30 @@ use crate::runtime::identity::{
     CapabilityRevision, ConversationId, SessionId, SessionNodeId, ToolId,
 };
 use crate::runtime::resources::RuntimeConfiguration;
-use crate::runtime::subagent::{AgentCatalog, NamedAgentDefinition, SubagentName};
 use crate::runtime::workflow::{WorkflowCatalog, WorkflowDefinition};
 use crate::skills::SkillSnapshot;
 use crate::tools::environment::ToolEnvironment;
-use crate::tools::executor::{
-    ToolExecutionContext, ToolExecutionHandle, ToolExecutor, ToolRegistration, ToolRegistry,
-};
 use crate::tools::mcp::McpRuntimeLeaseAuthority;
-use crate::tools::types::*;
+use rustx_transcript::runtime::workflow::MAX_VALUE_BYTES as MAX_SCHEDULED_WORKFLOW_VALUE_BYTES;
+use rustx_transcript::tools::types::*;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use {
+    crate::capabilities::{AvailableToolCatalog, CapabilitySnapshot},
+    rustx_declarations::capabilities::availability::CapabilityAvailability,
+};
+use {
+    crate::model::catalog::{MapCredentialEnvironment, ModelCatalog},
+    rustx_declarations::model::catalog::ModelRef,
+};
+use {
+    crate::runtime::subagent::{AgentCatalog, NamedAgentDefinition},
+    rustx_events::runtime::subagent::SubagentName,
+};
+use {
+    crate::tools::executor::{ToolExecutionContext, ToolExecutor, ToolRegistration, ToolRegistry},
+    rustx_host::tools::ToolExecutionHandle,
+};
 
 const EMPTY: &str = r#"{"type":"object","properties":{},"additionalProperties":false}"#;
 
@@ -33,8 +44,8 @@ impl ToolExecutor for NeverStart {
     ) -> ToolExecutionHandle<'a> {
         panic!("scheduled preparation must never execute a Tool")
     }
-    fn progress_capability(&self) -> crate::tools::deadline::ToolProgressCapability {
-        crate::tools::deadline::ToolProgressCapability::None
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::None
     }
 }
 
@@ -50,7 +61,7 @@ enum NodeKind {
 
 struct Inputs<'a> {
     revision: u64,
-    timeout: Option<rustx_types::Seconds>,
+    timeout: Option<rustx_execution_protocol::Seconds>,
     description: &'a str,
     instructions: &'a str,
     endpoint: &'a str,
@@ -231,7 +242,7 @@ chat_reasoning_replay = "omit"
     model.auxiliary = crate::model::session::AuxiliaryModelPolicy::Explicit {
         model: ModelRef::parse("local/summary").unwrap(),
         profile: crate::model::AuxiliaryProfileSelection::ModelDefault,
-        request_params: crate::model::invocation::RequestParams::new(),
+        request_params: rustx_declarations::model::request_params::RequestParams::new(),
         max_output_tokens: None,
     };
     let reviewer = NamedAgentDefinition::new(
@@ -240,7 +251,7 @@ chat_reasoning_replay = "omit"
             description: "Reviewer".into(),
             instructions: input.instructions.into(),
             model: Some(model.clone()),
-            tools: crate::capabilities::selection::ToolSelectionDocument::default(),
+            tools: rustx_declarations::capabilities::selection::ToolSelectionDocument::default(),
             skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
             hooks: std::collections::BTreeMap::new(),
             inherit_project_instructions: false,
@@ -362,9 +373,8 @@ fn scheduled_workflow_preparation_and_matching_reconstruction_have_zero_executio
                 ..Inputs::default()
             },
         );
-        let (prepared, effects) = crate::local_runtime::static_effects::measure(|| {
-            current.prepare(&id(), &args()).unwrap()
-        });
+        let (prepared, effects) =
+            rustx_transcript::static_effects::measure(|| current.prepare(&id(), &args()).unwrap());
         assert_no_graph_effects(effects);
         assert_eq!(
             prepared.agents().len(),
@@ -383,7 +393,7 @@ fn scheduled_workflow_preparation_and_matching_reconstruction_have_zero_executio
             current.reconstruct(&changed, &args()),
             Err(Error::ContractChanged)
         ));
-        let (reconstructed, effects) = crate::local_runtime::static_effects::measure(|| {
+        let (reconstructed, effects) = rustx_transcript::static_effects::measure(|| {
             current.reconstruct(prepared.contract(), &args()).unwrap()
         });
         assert_no_graph_effects(effects);
@@ -406,7 +416,7 @@ fn scheduled_workflow_reconstruction_allows_unrelated_revision_and_same_provider
             ..Inputs::default()
         },
     );
-    let (reconstructed, effects) = crate::local_runtime::static_effects::measure(|| {
+    let (reconstructed, effects) = rustx_transcript::static_effects::measure(|| {
         current.reconstruct(saved.contract(), &args()).unwrap()
     });
     assert_no_graph_effects(effects);
@@ -451,9 +461,8 @@ fn argument_edits_use_the_persisted_schema_without_resolving_a_new_definition() 
         replacement.prepare(&id(), &edited).unwrap_err(),
         Error::InvalidArguments
     );
-    let (updated, effects) = crate::local_runtime::static_effects::measure(|| {
-        reprepare_arguments(&pin, &edited).unwrap()
-    });
+    let (updated, effects) =
+        rustx_transcript::static_effects::measure(|| reprepare_arguments(&pin, &edited).unwrap());
     assert_no_graph_effects(effects);
     assert_ne!(updated.arguments_digest, pin.arguments_digest);
     let target = fixture(directory.path(), &Inputs::default());
@@ -490,7 +499,7 @@ fn scheduled_workflow_revalidates_effective_timeout_and_role() {
     );
     for timeout in [0, 86_400_001] {
         let mut invalid = saved.contract().clone();
-        invalid.limits.timeout_seconds = rustx_types::Seconds::from_millis(timeout);
+        invalid.limits.timeout_seconds = rustx_execution_protocol::Seconds::from_millis(timeout);
         assert_eq!(
             first.reconstruct(&invalid, &args()).unwrap_err(),
             Error::InvalidPolicy
@@ -500,7 +509,7 @@ fn scheduled_workflow_revalidates_effective_timeout_and_role() {
         let current = fixture(
             directory.path(),
             &Inputs {
-                timeout: Some(rustx_types::Seconds::from_millis(timeout)),
+                timeout: Some(rustx_execution_protocol::Seconds::from_millis(timeout)),
                 ..Inputs::default()
             },
         );
@@ -516,7 +525,7 @@ fn scheduled_workflow_revalidates_effective_timeout_and_role() {
         let role_change = fixture(
             directory.path(),
             &Inputs {
-                timeout: Some(rustx_types::Seconds::from_millis(timeout)),
+                timeout: Some(rustx_execution_protocol::Seconds::from_millis(timeout)),
                 instructions: "A replacement role",
                 ..Inputs::default()
             },
@@ -550,7 +559,7 @@ fn scheduled_workflow_dependency_changes_refuse_reconstruction_without_effects()
         },
     ] {
         let current = fixture(directory.path(), &input);
-        let (result, effects) = crate::local_runtime::static_effects::measure(|| {
+        let (result, effects) = rustx_transcript::static_effects::measure(|| {
             current.reconstruct(saved.contract(), &args())
         });
         assert_no_graph_effects(effects);
@@ -679,7 +688,7 @@ fn scheduled_workflow_public_endpoint_identities_refuse_embedded_authentication(
 
 #[test]
 fn scheduled_workflow_source_identity_excludes_native_credential_values() {
-    use crate::plugins::{
+    use rustx_declarations::plugins::{
         PluginBindingKey, PluginProvenance, PluginRef, PluginRelease, PluginSourceId,
         PluginSourceScope,
     };
@@ -792,7 +801,7 @@ fn scheduled_workflow_model_semantics_are_pinned_without_request_effects() {
         },
     );
     let (saved, effects) =
-        crate::local_runtime::static_effects::measure(|| first.prepare(&id(), &args()).unwrap());
+        rustx_transcript::static_effects::measure(|| first.prepare(&id(), &args()).unwrap());
     assert_no_graph_effects(effects);
     assert_eq!(saved.models().len(), 1);
     assert_eq!(saved.contract().limits.model_calls, 1);
@@ -807,7 +816,7 @@ fn scheduled_workflow_model_semantics_are_pinned_without_request_effects() {
             ..Inputs::default()
         },
     );
-    let (prepared, effects) = crate::local_runtime::static_effects::measure(|| {
+    let (prepared, effects) = rustx_transcript::static_effects::measure(|| {
         rotated.reconstruct(saved.contract(), &args()).unwrap()
     });
     assert_no_graph_effects(effects);
@@ -824,7 +833,7 @@ fn scheduled_workflow_model_semantics_are_pinned_without_request_effects() {
             ..Inputs::default()
         },
     );
-    let (result, effects) = crate::local_runtime::static_effects::measure(|| {
+    let (result, effects) = rustx_transcript::static_effects::measure(|| {
         changed.reconstruct(saved.contract(), &args())
     });
     assert_no_graph_effects(effects);
@@ -849,9 +858,8 @@ fn scheduled_workflow_sibling_loops_keep_distinct_static_dependency_paths() {
                 ..Inputs::default()
             },
         );
-        let (saved, effects) = crate::local_runtime::static_effects::measure(|| {
-            current.prepare(&id(), &args()).unwrap()
-        });
+        let (saved, effects) =
+            rustx_transcript::static_effects::measure(|| current.prepare(&id(), &args()).unwrap());
         assert_no_graph_effects(effects);
         assert_eq!(saved.contract().dependencies.len(), 2);
         let paths = saved
@@ -870,7 +878,7 @@ fn scheduled_workflow_sibling_loops_keep_distinct_static_dependency_paths() {
         for path in paths {
             assert!(path.contains(&"repeat".to_owned()));
         }
-        let (_, effects) = crate::local_runtime::static_effects::measure(|| {
+        let (_, effects) = rustx_transcript::static_effects::measure(|| {
             current.reconstruct(saved.contract(), &args()).unwrap()
         });
         assert_no_graph_effects(effects);

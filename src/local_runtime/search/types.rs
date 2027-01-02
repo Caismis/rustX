@@ -3,10 +3,8 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use rustx_durable::history::ConversationHistoryScope;
-use rustx_types::runtime::identity::{
-    ConversationId, MessageId, SessionId, SessionNodeId, ToolCallId, ToolId,
-};
+use rustx_identity::{ConversationId, MessageId, SessionId, SessionNodeId, ToolCallId, ToolId};
+use rustx_session::history::ConversationHistoryScope;
 use serde::{Deserialize, Serialize};
 
 pub use crate::runtime::recall::{

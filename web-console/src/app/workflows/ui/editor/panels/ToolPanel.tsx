@@ -1,7 +1,7 @@
 import { fixedBash, selectedInputs, bashSeconds } from '../../../document/tool-inputs';
 import clsx from 'clsx';
 import { useId, useState } from 'react';
-import type { WorkflowToolChoice } from '../../../../../../../protocol/app-server/v108';
+import type { WorkflowToolChoice } from '../../../../../../../protocol/app-server/v109';
 import { useTranslation } from '../../../../../locale/react';
 import { IconChevronDownOutline14 } from '../../../../../presentation/primitives/icons';
 import { Switch } from '../../../../../presentation/primitives/Switch';

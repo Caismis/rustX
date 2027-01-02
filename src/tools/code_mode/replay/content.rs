@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Read};
 
-const CHUNK: usize = crate::observation::content::CONTENT_READ_MAX_BYTES as usize;
+const CHUNK: usize = rustx_observation::content::CONTENT_READ_MAX_BYTES as usize;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub(super) enum Receipt {

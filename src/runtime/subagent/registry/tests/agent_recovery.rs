@@ -1,7 +1,5 @@
 use super::*;
-use crate::durable::ConversationInboundCapability;
-use crate::durable::JournalStore;
-use crate::durable::ObservationStore;
+
 use crate::runtime::ToolCallId;
 
 #[tokio::test]
@@ -103,11 +101,7 @@ async fn recovered_physical_receipt_requires_owner_release_and_durable_proof() {
     // The scripted driver's native reap is complete. Reproduce the exact
     // child-owned receipt/lease boundary, parking its writer with an OS lock.
     let (incarnation, lease) = quiescent_child_incarnation(&plane, &admitted);
-    let evidence =
-        crate::runtime::recovery::RecoveryEvidence::reconstruct(plane.store.as_ref()).unwrap();
-    crate::runtime::recovery::RecoveryPlan::classify(&evidence)
-        .reconcile(plane.store.as_ref(), &SystemClock)
-        .unwrap();
+    rustx_session::recovery::attach(plane.store.as_ref(), &SystemClock, &[], false).unwrap();
     let recovered = SubagentRegistry::new(plane.registry.config.clone());
     recovered.restore_agents(plane.store.as_ref()).unwrap();
     assert_eq!(
@@ -145,7 +139,7 @@ async fn recovered_physical_receipt_requires_owner_release_and_durable_proof() {
         None,
         "native proof alone has not crossed the durable/in-memory settlement cut"
     );
-    assert_eq!(events(&plane).iter().filter(|event| matches!(event, crate::events::types::RuntimeEvent::SubagentPhysicalSettlementProven { subagent_id, .. } if *subagent_id == admitted.subagent_id)).count(), 0);
+    assert_eq!(events(&plane).iter().filter(|event| matches!(event, rustx_events::types::RuntimeEvent::SubagentPhysicalSettlementProven { subagent_id, .. } if *subagent_id == admitted.subagent_id)).count(), 0);
     release.send(()).unwrap();
     recovered.wait_recovery_reconciliation().await;
     assert_eq!(recovered.with_goal_idle(|| true), Some(true));
@@ -160,7 +154,7 @@ async fn recovered_physical_receipt_requires_owner_release_and_durable_proof() {
         incarnation.is_dir(),
         "inert physical evidence is retained until Session deletion"
     );
-    assert_eq!(events(&plane).iter().filter(|event| matches!(event, crate::events::types::RuntimeEvent::SubagentPhysicalSettlementProven { subagent_id, .. } if *subagent_id == admitted.subagent_id)).count(), 1);
+    assert_eq!(events(&plane).iter().filter(|event| matches!(event, rustx_events::types::RuntimeEvent::SubagentPhysicalSettlementProven { subagent_id, .. } if *subagent_id == admitted.subagent_id)).count(), 1);
     assert_admission_reopens(&plane, &admitted).await;
     assert_physical_receipt_retry_is_idempotent(&plane, &admitted);
     let reopened = SubagentRegistry::new(plane.registry.config.clone());
@@ -190,7 +184,7 @@ async fn assert_interrupted_wait(
     let observation =
         super::wait::observe(plane, recovered, Some(&admitted.child_agent_id), 1).await;
     assert!(
-        matches!(&observation.content[..],[crate::tools::types::ToolResultContent::Json{value}] if value["status"]=="interrupted" && value["activation_id"]==plane.registry.activation_ref(&admitted.subagent_id))
+        matches!(&observation.content[..],[rustx_transcript::tools::types::ToolResultContent::Json{value}] if value["status"]=="interrupted" && value["activation_id"]==plane.registry.activation_ref(&admitted.subagent_id))
     );
 
     assert!(
@@ -206,7 +200,7 @@ async fn assert_resume_blocked(recovered: &SubagentRegistry, admitted: &Subagent
                 "cannot overlap",
                 AgentActivationOrigin::ClientControl,
                 crate::runtime::subagent::ActivationPermissions::new(
-                    crate::runtime::types::ApprovalMode::FullAccess,
+                    rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                     &std::collections::BTreeMap::new()
                 ),
                 CancellationSignal::new()
@@ -266,9 +260,9 @@ async fn agent411_recovery_never_reopens_unproven_physical_containment() {
             .send_message(
                 &accepted.child_agent_id,
                 "must not restart",
-                crate::runtime::subagent::AgentActivationOrigin::ClientControl,
+                rustx_events::runtime::subagent::AgentActivationOrigin::ClientControl,
                 crate::runtime::subagent::ActivationPermissions::new(
-                    crate::runtime::types::ApprovalMode::FullAccess,
+                    rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                     &std::collections::BTreeMap::new(),
                 ),
                 CancellationSignal::new(),
@@ -306,9 +300,9 @@ async fn agent411_unreconciled_orphan_cannot_recover_resume_authority() {
         .send_message(
             &accepted.child_agent_id,
             "must not overlap",
-            crate::runtime::subagent::AgentActivationOrigin::ClientControl,
+            rustx_events::runtime::subagent::AgentActivationOrigin::ClientControl,
             crate::runtime::subagent::ActivationPermissions::new(
-                crate::runtime::types::ApprovalMode::FullAccess,
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                 &std::collections::BTreeMap::new(),
             ),
             CancellationSignal::new(),
@@ -353,11 +347,7 @@ async fn agent411_crash_reconciliation_cannot_invent_physical_resume_proof() {
             abandoned.settlement.publication,
             SubagentPublication::Abandoned
         );
-        let evidence =
-            crate::runtime::recovery::RecoveryEvidence::reconstruct(plane.store.as_ref()).unwrap();
-        crate::runtime::recovery::RecoveryPlan::classify(&evidence)
-            .reconcile(plane.store.as_ref(), &SystemClock)
-            .unwrap();
+        rustx_session::recovery::attach(plane.store.as_ref(), &SystemClock, &[], false).unwrap();
         let recovered = SubagentRegistry::new(plane.registry.config.clone());
         recovered.restore_agents(plane.store.as_ref()).unwrap();
         let restored = recovered
@@ -373,9 +363,9 @@ async fn agent411_crash_reconciliation_cannot_invent_physical_resume_proof() {
             .send_message(
                 &accepted.child_agent_id,
                 "no replacement process",
-                crate::runtime::subagent::AgentActivationOrigin::ClientControl,
+                rustx_events::runtime::subagent::AgentActivationOrigin::ClientControl,
                 crate::runtime::subagent::ActivationPermissions::new(
-                    crate::runtime::types::ApprovalMode::FullAccess,
+                    rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                     &std::collections::BTreeMap::new(),
                 ),
                 CancellationSignal::new(),
@@ -393,7 +383,7 @@ async fn agent411_crash_reconciliation_cannot_invent_physical_resume_proof() {
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn agent411_resume_reservation_recovery_requires_rollback_containment_proof() {
-    use crate::events::types::AgentActivationAdmissionPhase;
+    use rustx_events::types::AgentActivationAdmissionPhase;
     for proof in [None, Some(false), Some(true)] {
         let plane = plane_with_storage(4, true);
         let child = stage_exit0(&plane);
@@ -434,7 +424,7 @@ async fn agent411_resume_reservation_recovery_requires_rollback_containment_proo
             .unwrap();
         let wrong_origin = AgentActivationOrigin::MessageTool {
             delivery: None,
-            invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+            invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new("different-origin"),
             },
         };
@@ -479,14 +469,11 @@ async fn agent411_resume_reservation_recovery_requires_rollback_containment_proo
                 )
                 .unwrap();
         }
-        let evidence =
-            crate::runtime::recovery::RecoveryEvidence::reconstruct(plane.store.as_ref()).unwrap();
-        let report = crate::runtime::recovery::RecoveryPlan::classify(&evidence)
-            .reconcile(plane.store.as_ref(), &SystemClock)
-            .unwrap();
+        let report =
+            rustx_session::recovery::attach(plane.store.as_ref(), &SystemClock, &[], false)
+                .unwrap();
         assert_eq!(
-            report.highest_subagent_ordinal(),
-            2,
+            report.highest_subagent_ordinal, 2,
             "reserved IDs cannot be reused after restart"
         );
         let recovered = SubagentRegistry::new(plane.registry.config.clone());
@@ -579,7 +566,7 @@ async fn agent411_resume_reservation_recovery_requires_rollback_containment_proo
                 "the old activation is not the idle blocker"
             );
             assert!(!events(&plane).iter().any(|event| matches!(event,
-                crate::events::types::RuntimeEvent::AgentActivationAdmission {
+                rustx_events::types::RuntimeEvent::AgentActivationAdmission {
                     activation_id, phase: AgentActivationAdmissionPhase::RolledBack { physical_settlement_proven: true }, ..
                 } if activation_id == &reserved)), "child release and an external proof are not durable rollback");
             assert_eq!(recovered.with_goal_idle(|| true), None);
@@ -602,7 +589,7 @@ async fn agent411_resume_reservation_recovery_requires_rollback_containment_proo
                     .has_recovery_obligation_for(&admitted.child_agent_id)
             );
             assert_eq!(events(&plane).iter().filter(|event| matches!(event,
-                crate::events::types::RuntimeEvent::AgentActivationAdmission {
+                rustx_events::types::RuntimeEvent::AgentActivationAdmission {
                     activation_id, phase: AgentActivationAdmissionPhase::RolledBack { physical_settlement_proven: true }, ..
                 } if activation_id == &reserved)).count(), 1);
             assert_eq!(recovered.with_goal_idle(|| true), Some(true));
@@ -613,23 +600,23 @@ async fn agent411_resume_reservation_recovery_requires_rollback_containment_proo
                     .state,
                 AgentState::Inactive
             );
-            let rollback = events(&plane).into_iter().find(|event| matches!(event, crate::events::types::RuntimeEvent::AgentActivationAdmission { activation_id, phase: AgentActivationAdmissionPhase::RolledBack { physical_settlement_proven: true }, .. } if activation_id == &reserved)).expect("the recovery owner commits exact proven rollback");
+            let rollback = events(&plane).into_iter().find(|event| matches!(event, rustx_events::types::RuntimeEvent::AgentActivationAdmission { activation_id, phase: AgentActivationAdmissionPhase::RolledBack { physical_settlement_proven: true }, .. } if activation_id == &reserved)).expect("the recovery owner commits exact proven rollback");
             assert!(matches!(
                 rollback,
-                crate::events::types::RuntimeEvent::AgentActivationAdmission {
+                rustx_events::types::RuntimeEvent::AgentActivationAdmission {
                     origin: AgentActivationOrigin::ClientControl,
                     ..
                 }
             ));
             let reopened_store = Arc::new(
-                crate::durable::SqliteConversationStore::open(
+                rustx_session::Session::open(
                     plane.conversation_id.clone(),
                     &plane.dir.path().join("parent.sqlite"),
                 )
                 .unwrap(),
             );
             let mut config = plane.registry.config.clone();
-            config.mailbox = ConversationInboundMailbox::over_store(reopened_store.clone());
+            config.mailbox = ConversationInboundMailbox::for_session(reopened_store.clone());
             let reopened = SubagentRegistry::new(config);
             reopened.restore_agents(reopened_store.as_ref()).unwrap();
             assert_eq!(
@@ -646,14 +633,10 @@ async fn agent411_resume_reservation_recovery_requires_rollback_containment_proo
                 1,
                 "reserved activation is never reattached or replayed"
             );
-            let evidence =
-                crate::runtime::recovery::RecoveryEvidence::reconstruct(plane.store.as_ref())
-                    .unwrap();
             assert_eq!(
-                crate::runtime::recovery::RecoveryPlan::classify(&evidence)
-                    .reconcile(plane.store.as_ref(), &SystemClock)
+                rustx_session::recovery::attach(plane.store.as_ref(), &SystemClock, &[], false)
                     .unwrap()
-                    .highest_subagent_ordinal(),
+                    .highest_subagent_ordinal,
                 2
             );
         }
@@ -692,14 +675,14 @@ async fn interrupted_authority_publication_reopens_without_logical_facts() {
         );
         for _ in 0..2 {
             let store = Arc::new(
-                crate::durable::SqliteConversationStore::open(
+                rustx_session::Session::open(
                     plane.conversation_id.clone(),
                     &plane.dir.path().join("parent.sqlite"),
                 )
                 .unwrap(),
             );
             let mut config = plane.registry.config.clone();
-            config.mailbox = ConversationInboundMailbox::over_store(store.clone());
+            config.mailbox = ConversationInboundMailbox::for_session(store.clone());
             let recovered = SubagentRegistry::new(config);
             recovered.restore_agents(store.as_ref()).unwrap();
             recovered.wait_recovery_reconciliation().await;
@@ -723,20 +706,19 @@ async fn interrupted_authority_publication_reopens_without_logical_facts() {
             assert_eq!(recovered.with_goal_idle(|| true), Some(true));
             assert_eq!(
                 store.read_events(None, 128).unwrap().events,
-                [] as [crate::events::types::RuntimeEventEnvelope; 0]
+                [] as [rustx_events::types::RuntimeEventEnvelope; 0]
             );
             let version = *recovered.state_version.borrow();
             recovered.reconcile_recovered_settlements();
             assert_eq!(*recovered.state_version.borrow(), version);
-            let (runtime, _) =
-                crate::runtime::conversation_runtime::runtime_with_recovered_registry_for_test(
-                    &plane.dir,
-                    &plane.conversation_id,
-                    &plane.registry.config.agent_id,
-                    store,
-                    recovered,
-                )
-                .await;
+            let (runtime, _) = crate::runtime::driver::runtime_with_recovered_registry_for_test(
+                &plane.dir,
+                &plane.conversation_id,
+                &plane.registry.config.agent_id,
+                store,
+                recovered,
+            )
+            .await;
             runtime
                 .rollback_preparation_outcome()
                 .await
@@ -790,7 +772,7 @@ async fn persistent_child_result_belongs_to_concluding_terminal_attempt() {
                 "later task",
                 AgentActivationOrigin::ClientControl,
                 crate::runtime::subagent::ActivationPermissions::new(
-                    crate::runtime::types::ApprovalMode::FullAccess,
+                    rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                     &std::collections::BTreeMap::new()
                 ),
                 CancellationSignal::new()
@@ -856,12 +838,14 @@ async fn persistent_child_result_belongs_to_concluding_terminal_attempt() {
             .content
             .iter()
             .filter_map(|block| match block {
-                crate::message::types::UserContentBlock::Text(text) => Some(text.text.as_str()),
+                rustx_transcript::message::types::UserContentBlock::Text(text) => {
+                    Some(text.text.as_str())
+                }
                 _ => None,
             })
             .collect::<String>();
         assert!(text.contains(expected.unwrap_or("the attempt completed without a final answer")));
-        assert_eq!(events(&plane).iter().filter(|event| matches!(event, crate::events::types::RuntimeEvent::SubagentTerminalPublished { subagent_id, .. } if *subagent_id == resumed.activation_id)).count(), 1);
+        assert_eq!(events(&plane).iter().filter(|event| matches!(event, rustx_events::types::RuntimeEvent::SubagentTerminalPublished { subagent_id, .. } if *subagent_id == resumed.activation_id)).count(), 1);
     }
 }
 
@@ -907,10 +891,7 @@ async fn published_initialization_error_retains_live_registry_obligation_until_e
         plane.registry.unproven_settlements(),
         vec![activation.clone()]
     );
-    assert_eq!(
-        events(&plane),
-        [] as [crate::events::types::RuntimeEvent; 0]
-    );
+    assert_eq!(events(&plane), [] as [rustx_events::types::RuntimeEvent; 0]);
     let reopened = SubagentRegistry::new(plane.registry.config.clone());
     reopened.restore_agents(plane.store.as_ref()).unwrap();
     assert_eq!(reopened.unproven_settlements(), vec![activation]);
@@ -922,10 +903,7 @@ async fn published_initialization_error_retains_live_registry_obligation_until_e
     reopened.wait_recovery_reconciliation().await;
     assert_eq!(plane.registry.with_goal_idle(|| true), Some(true));
     assert_eq!(reopened.with_goal_idle(|| true), Some(true));
-    assert_eq!(
-        events(&plane),
-        [] as [crate::events::types::RuntimeEvent; 0]
-    );
+    assert_eq!(events(&plane), [] as [rustx_events::types::RuntimeEvent; 0]);
 }
 
 fn quiescent_child_incarnation(
@@ -961,11 +939,11 @@ fn assert_physical_receipt_retry_is_idempotent(plane: &TestPlane, admitted: &Sub
         &admitted.child_agent_id,
         Utc::now(),
     );
-    let first_receipt = plane.store.append_event(retry.clone()).unwrap();
+    let first_receipt = plane.store.append_fixture_event(retry.clone()).unwrap();
     let mut later = retry;
     later.timestamp += chrono::Duration::seconds(1);
     assert_eq!(
-        plane.store.append_event(later).unwrap(),
+        plane.store.append_fixture_event(later).unwrap(),
         first_receipt,
         "a lost durable acknowledgement retries the exact committed receipt"
     );
@@ -1046,7 +1024,7 @@ async fn pre_reserved_wait_settles_independently_of_another_agents_recovery() {
         "cancel before Reserved",
         AgentActivationOrigin::ClientControl,
         crate::runtime::subagent::ActivationPermissions::new(
-            crate::runtime::types::ApprovalMode::FullAccess,
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
             &std::collections::BTreeMap::new(),
         ),
         CancellationSignal::new(),
@@ -1138,7 +1116,7 @@ async fn pre_reserved_wait_settles_independently_of_another_agents_recovery() {
     );
     assert_eq!(registry.with_goal_idle(|| true), None);
     assert!(!events(&plane).iter().any(|event| matches!(event,
-        crate::events::types::RuntimeEvent::AgentActivationAdmission { activation_id, .. }
+        rustx_events::types::RuntimeEvent::AgentActivationAdmission { activation_id, .. }
         if activation_id == &y)));
     x_lock.unlock().unwrap();
     drop(x_lock);
@@ -1221,13 +1199,14 @@ async fn t15_t20_recovered_agent_installs_its_selected_source_before_any_publica
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn indexed_restoration_checks_selected_metadata_and_preserves_journal_order() {
-    use crate::durable::{CanonicalStore, ConversationStoreError, presentation::all_facts};
     use rusqlite::Connection;
+    use rustx_session::StoreError;
+    use rustx_session::presentation::all_facts;
 
     let plane = plane_with_storage(4, true);
     plane.store.initialize(&[]).unwrap();
     for index in 0..3 {
-        crate::durable::sqlite::append_completed_turns(&plane.store, index * 2, 1, false);
+        rustx_session::sqlite::append_completed_turns(&plane.store, index * 2, 1, false);
         let child = stage_exit0(&plane);
         let accepted = start(&plane, &spec(&format!("indexed child {index}"))).await;
         child
@@ -1238,7 +1217,7 @@ async fn indexed_restoration_checks_selected_metadata_and_preserves_journal_orde
             .wait_until_settled(&accepted.subagent_id)
             .await
             .unwrap();
-        crate::durable::sqlite::append_completed_turns(&plane.store, index * 2 + 1, 1, true);
+        rustx_session::sqlite::append_completed_turns(&plane.store, index * 2 + 1, 1, true);
     }
 
     let kinds = super::super::agents::SUBAGENT_LIFECYCLE_KINDS;
@@ -1269,7 +1248,7 @@ async fn indexed_restoration_checks_selected_metadata_and_preserves_journal_orde
         .find(|event| {
             matches!(
                 event.event,
-                crate::events::types::RuntimeEvent::SubagentOwnershipCommitted { .. }
+                rustx_events::types::RuntimeEvent::SubagentOwnershipCommitted { .. }
             )
         })
         .unwrap()
@@ -1297,11 +1276,11 @@ async fn indexed_restoration_checks_selected_metadata_and_preserves_journal_orde
         let restored = SubagentRegistry::new(plane.registry.config.clone());
         let new_error = restored.restore_agents(plane.store.as_ref()).unwrap_err();
         assert!(
-            matches!(old_error, ConversationStoreError::InvalidReference(_)),
+            matches!(old_error, StoreError::InvalidReference(_)),
             "{column}: {old_error:?}"
         );
         assert!(
-            matches!(new_error, ConversationStoreError::InvalidReference(_)),
+            matches!(new_error, StoreError::InvalidReference(_)),
             "{column}: {new_error:?}"
         );
         let changed_sequence = if column == "wire_sequence" {

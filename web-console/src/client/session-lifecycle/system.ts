@@ -1,6 +1,6 @@
 import { createActor } from 'xstate';
 import { observationCurrent, controlCurrent, sessionLifecycleMachine, type Command, type LifecycleActor, type LifecycleContext, type LifecycleEvent } from './machine';
-import type { AttachmentTarget, RuntimeClientSessionDeletionResult } from '../../../../protocol/app-server/v108';
+import type { AttachmentTarget, ViewSessionDeletionResult } from '../../../../protocol/app-server/v109';
 import { emptyFacts, type Observation, type SessionLifecyclePort } from './port';
 
 /** Registry and work bound only. All Session decisions belong to the machine. */
@@ -68,11 +68,11 @@ export class SessionLifecycles {
     return c.facts.target;
   }
   event(id: string, event: LifecycleEvent) { this.actors.get(id)?.send(event); }
-  command(id: string, command: Omit<Command, 'resolve' | 'reject'>, throwRejected = false, reconnect = false): Promise<RuntimeClientSessionDeletionResult | undefined> {
+  command(id: string, command: Omit<Command, 'resolve' | 'reject'>, throwRejected = false, reconnect = false): Promise<ViewSessionDeletionResult | undefined> {
     const actor = this.actor(id);
     let resolve!: Command['resolve'], reject!: Command['reject'];
     let rejection: unknown;
-    const work = new Promise<RuntimeClientSessionDeletionResult | undefined>((done, fail) => { resolve = done; reject = fail; });
+    const work = new Promise<ViewSessionDeletionResult | undefined>((done, fail) => { resolve = done; reject = fail; });
     const type = ({ open: 'OPEN', release: 'RELEASE', switch: 'SWITCH_NODE', delete: 'DELETE', recover: 'RECOVER', inspect: 'INSPECT_DELETION' } as const)[command.kind];
     actor.send({ type: reconnect ? 'RECONNECT' : type, command: { ...command, work, resolve, reject: error => { rejection = error; reject(error); } } });
     if (rejection && !actor.getSnapshot().context.active && actor.getSnapshot().context.facts === emptyFacts) { actor.stop(); this.actors.delete(id); }

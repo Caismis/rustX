@@ -1,5 +1,5 @@
 use super::super::{common, support};
-use rustx::durable::RequestStore;
+
 use support::model::{FixtureModel, ScriptedAdapterFactory, fixture_session_model};
 use support::user;
 
@@ -7,35 +7,42 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::DurableExecutionAudit as AgentExecutionResult;
-use rustx::agent::{AgentCancellation, AgentExecution, AgentExecutionRequest};
-use rustx::context::{
-    CompactionBudgets, ContextAssembly, ContextConfig, ContextEngine, ContextError,
-    ContextErrorKind, ContextProposal, ContextRuntime, TokenEstimator, UserMessageProposal,
-};
-use rustx::conversation::ConversationState;
-use rustx::events::types::{AttemptFailure, AttemptOutcome, RuntimeEvent};
-use rustx::message::content::TextBlock;
-use rustx::message::types::{
-    AssistantContentBlock, ContentBlockIndex, ContextKind, InboundKind, MessageBlock,
-    UserContentBlock, UserMessageBlock, UserSource,
-};
-use rustx::model::ModelInputMessage;
-use rustx::model::event::ModelEvent;
-use rustx::model::finish::ModelFinishReason;
-use rustx::model::types::{ModelRequest, ModelUsage};
-use rustx::runtime::continuation::{
-    AnthropicContinuation, OpenAiResponsesContinuation, ProviderContinuationState,
-};
 use rustx::runtime::identity::{
     AgentId, AttemptId, ConversationId, MessageId, RequestId, ToolCallId, ToolId,
 };
 use rustx::runtime::inbound::ConversationInboundMailbox;
-use rustx::runtime::types::CancellationReason;
 use rustx::tools::executor::ToolRegistry;
+use rustx_events::types::{AttemptFailure, AttemptOutcome, RuntimeEvent};
+use rustx_model::event::ModelEvent;
+use rustx_model::input::ModelInputMessage;
+use rustx_model::types::{ModelRequest, ModelUsage};
+use rustx_session::working_set::WorkingSet;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
+    AssistantContentBlock, ContentBlockIndex, ContextKind, InboundKind, MessageBlock,
+    UserContentBlock, UserMessageBlock, UserSource,
+};
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::runtime::continuation::{
+    AnthropicContinuation, OpenAiResponsesContinuation, ProviderContinuationState,
+};
+use rustx_transcript::runtime::types::CancellationReason;
 use support::context::{FakeContextSummarizer, FakeSummaryStep, ScriptedEstimator};
 use support::fake::{
     FakeModel, FakeStep, FakeTool, ScriptedCall, fake_model, model_release, success_result,
     tool_call_events,
+};
+use {
+    rustx::agent::{AgentExecution, AgentExecutionRequest},
+    rustx_host::cancellation::AgentCancellation,
+};
+use {
+    rustx::context::{
+        ContextAssembly, ContextEngine, ContextProposal, ContextRuntime, UserMessageProposal,
+    },
+    rustx_host::tokens::TokenEstimator,
+    rustx_model::context::engine::{CompactionBudgets, ContextConfig},
+    rustx_model::context::error::{ContextError, ContextErrorKind},
 };
 
 fn started() -> ModelEvent {
@@ -69,7 +76,7 @@ fn assert_complete_user_fragment(
         assert_eq!(range.projection_index as usize, index);
         assert_eq!(
             range.role,
-            rustx::model::auxiliary::AuxiliarySourceRole::User
+            rustx_model::auxiliary::AuxiliarySourceRole::User
         );
         assert_eq!(range.byte_start, 0);
         assert_eq!(range.byte_end as usize, rendered.len());
@@ -81,7 +88,7 @@ fn assert_complete_user_fragment(
 }
 
 fn assert_summary_original_sources(
-    store: &dyn rustx::durable::ConversationStore,
+    store: &rustx_session::Session,
     request: &ModelRequest,
     expected: &[MessageBlock],
 ) {
@@ -92,7 +99,7 @@ fn assert_summary_original_sources(
             ModelInputMessage::Derived(derived)
                 if derived
                     .transformations
-                    .contains(&rustx::model::projected::SemanticTransformation::Summary) =>
+                    .contains(&rustx_model::projected::SemanticTransformation::Summary) =>
             {
                 Some(derived)
             }
@@ -106,7 +113,7 @@ fn assert_summary_original_sources(
     assert_eq!(owner.conversation_id, conversation());
     let checkpoint = store.projection_checkpoint(&owner.checkpoint_id).unwrap();
     assert_eq!(checkpoint.fingerprint, owner.content_digest);
-    let rustx::context::checkpoint::CheckpointMessage::Derived(stored) =
+    let rustx_model::context::checkpoint::CheckpointMessage::Derived(stored) =
         &checkpoint.candidate.items.first().unwrap().message
     else {
         panic!("expected stored Summary")
@@ -129,8 +136,8 @@ pub(super) fn assert_reminder_activation_refresh(
     after: &rustx::model::snapshot::RequestSnapshot,
     request: &ModelRequest,
 ) {
-    use rustx::context::ContributorGeneration;
     use rustx::runtime::identity::{ContextContributorIdentity, NativeContextContributor};
+    use rustx_transcript::context::assembly::ContributorGeneration;
 
     let owner = ContextContributorIdentity::Native(NativeContextContributor::PermissionReminder);
     assert_eq!(before.context_generation.id, after.context_generation.id);
@@ -214,19 +221,22 @@ fn assert_started_permission_reminder(
     assert_eq!(reminder.presentation, None);
     assert_eq!(
         reminder.emissions,
-        [] as [rustx::message::types::ContributionEmission; 0]
+        [] as [rustx_transcript::message::types::ContributionEmission; 0]
     );
     let messages = request
         .messages
         .iter()
-        .filter_map(rustx::model::ModelInputMessage::as_canonical)
+        .filter_map(rustx_model::input::ModelInputMessage::as_canonical)
         .filter(|message| message.id() == &reminder.message_id)
         .collect::<Vec<_>>();
     assert_eq!(messages.len(), 1);
     let MessageBlock::User(user) = messages[0] else {
         panic!("the reminder is canonical User context");
     };
-    assert_eq!(user.source, rustx::message::types::UserSource::Runtime);
+    assert_eq!(
+        user.source,
+        rustx_transcript::message::types::UserSource::Runtime
+    );
     assert_eq!(
         user.kind,
         InboundKind::Context(ContextKind::NativeEnvironment)
@@ -238,7 +248,9 @@ fn assert_started_permission_reminder(
         reminder.text,
         format!(
             "<system-reminder>\n{}\n</system-reminder>",
-            rustx::runtime::permission::permission_reminder_text(after.permission_mode)
+            rustx_transcript::runtime::permission::reminder::permission_reminder_text(
+                after.permission_mode
+            )
         )
     );
     assert_eq!(
@@ -270,12 +282,12 @@ fn done_with_usage(reason: ModelFinishReason, input_tokens: u64) -> ModelEvent {
     }
 }
 
-fn fail(kind: rustx::model::ModelErrorKind, message: &str) -> ModelEvent {
+fn fail(kind: rustx_model::error::ModelErrorKind, message: &str) -> ModelEvent {
     ModelEvent::Failed {
-        error: rustx::model::ModelError {
+        error: rustx_model::error::ModelError {
             kind,
             message: message.to_owned(),
-            retry_disposition: rustx::model::error::ModelRetryDisposition::Never,
+            retry_disposition: rustx_model::error::ModelRetryDisposition::Never,
             retry_after_ms: None,
             provider_code: None,
             context_overflow: None,
@@ -288,16 +300,16 @@ fn fail(kind: rustx::model::ModelErrorKind, message: &str) -> ModelEvent {
 
 fn overflow_event() -> ModelEvent {
     fail(
-        rustx::model::ModelErrorKind::ContextWindowExceeded,
+        rustx_model::error::ModelErrorKind::ContextWindowExceeded,
         "context window exceeded",
     )
 }
 
-fn overflow_error() -> rustx::model::ModelError {
-    rustx::model::ModelError {
-        kind: rustx::model::ModelErrorKind::ContextWindowExceeded,
+fn overflow_error() -> rustx_model::error::ModelError {
+    rustx_model::error::ModelError {
+        kind: rustx_model::error::ModelErrorKind::ContextWindowExceeded,
         message: "context window exceeded".to_owned(),
-        retry_disposition: rustx::model::error::ModelRetryDisposition::Never,
+        retry_disposition: rustx_model::error::ModelRetryDisposition::Never,
         retry_after_ms: None,
         provider_code: None,
         context_overflow: None,
@@ -307,20 +319,7 @@ fn overflow_error() -> rustx::model::ModelError {
     }
 }
 
-fn coded_overflow_error() -> rustx::model::ModelError {
-    crate::model::adapter::openai::mapping::normalize_error(
-        async_openai::error::OpenAIError::ApiError(async_openai::error::ApiErrorResponse {
-            status_code: reqwest::StatusCode::BAD_REQUEST,
-            api_error: async_openai::error::ApiError {
-                message: "请求被拒绝".into(),
-                r#type: Some("invalid_request_error".into()),
-                code: Some("context_length_exceeded".into()),
-                param: None,
-            },
-        }),
-    )
-}
-
+use rustx_host::adapter::openai::coded_overflow_error;
 fn request(
     attempt: &str,
     initial_messages: Vec<MessageBlock>,
@@ -438,7 +437,7 @@ impl rustx::agent::PreStepPolicy for CountingPreStepPolicy {
 fn assert_no_compaction_committed(result: &AgentExecutionResult) {
     assert_eq!(
         result.projections,
-        [] as [crate::durable::projection::ProjectionCheckpoint; 0]
+        [] as [rustx_session::projection::ProjectionCheckpoint; 0]
     );
     assert!(
         !result
@@ -448,7 +447,7 @@ fn assert_no_compaction_committed(result: &AgentExecutionResult) {
     );
 }
 
-fn committed_summary(result: &AgentExecutionResult) -> &rustx::model::projected::ProjectedMessage {
+fn committed_summary(result: &AgentExecutionResult) -> &rustx_model::projected::ProjectedMessage {
     let checkpoint = result
         .projections
         .last()
@@ -458,10 +457,10 @@ fn committed_summary(result: &AgentExecutionResult) -> &rustx::model::projected:
         .items
         .first()
         .and_then(|item| match &item.message {
-            rustx::context::checkpoint::CheckpointMessage::Derived(message)
+            rustx_model::context::checkpoint::CheckpointMessage::Derived(message)
                 if message
                     .transformations
-                    .contains(&rustx::model::projected::SemanticTransformation::Summary) =>
+                    .contains(&rustx_model::projected::SemanticTransformation::Summary) =>
             {
                 Some(&message.message)
             }
@@ -470,7 +469,7 @@ fn committed_summary(result: &AgentExecutionResult) -> &rustx::model::projected:
         .expect("summary checkpoint contains a Derived Summary")
 }
 fn summary_content(result: &AgentExecutionResult) -> &[UserContentBlock] {
-    let rustx::model::projected::ProjectedMessage::User { content, .. } = committed_summary(result)
+    let rustx_model::projected::ProjectedMessage::User { content, .. } = committed_summary(result)
     else {
         panic!("summary has User semantics without canonical identity")
     };
@@ -550,11 +549,12 @@ fn native_request(
     state: &ProviderContinuationState,
 ) -> AgentExecutionRequest {
     let (protocol, stateless) = match state {
-        ProviderContinuationState::Anthropic(_) => {
-            (rustx::model::ModelProtocol::AnthropicMessages, false)
-        }
+        ProviderContinuationState::Anthropic(_) => (
+            rustx_declarations::model::protocol::ModelProtocol::AnthropicMessages,
+            false,
+        ),
         ProviderContinuationState::OpenAiResponses(state) => (
-            rustx::model::ModelProtocol::OpenAiResponses,
+            rustx_declarations::model::protocol::ModelProtocol::OpenAiResponses,
             matches!(state, OpenAiResponsesContinuation::Stateless { .. }),
         ),
     };
@@ -724,8 +724,8 @@ fn controller_enqueue_a_and_b(
     })
 }
 
-fn state(messages: Vec<MessageBlock>) -> ConversationState {
-    ConversationState::from_messages(messages).expect("bootstrap conversation")
+fn state(messages: Vec<MessageBlock>) -> WorkingSet {
+    WorkingSet::from_messages(messages).expect("bootstrap conversation")
 }
 
 fn conversation() -> ConversationId {
@@ -827,7 +827,7 @@ async fn proactive_compaction_accounts_for_frozen_extension_system_sections() {
 
     let summary_requests = summarizer.requests();
     assert_eq!(summary_requests.len(), 1);
-    let retired = rustx::model::input::canonical_input(&[
+    let retired = rustx_model::input::canonical_input(&[
         user("old", "old history"),
         user("middle", "middle history"),
     ]);
@@ -874,14 +874,14 @@ async fn proactive_compaction_accounts_for_frozen_extension_system_sections() {
     assert!(
         summary
             .transformations
-            .contains(&rustx::model::projected::SemanticTransformation::Summary)
+            .contains(&rustx_model::projected::SemanticTransformation::Summary)
     );
     assert_eq!(
         requests[0].messages[1].as_canonical(),
         Some(&user("recent", "recent history")),
         "nonzero recent-token retention preserves the original message verbatim"
     );
-    let history = rustx::runtime::RequestHistory::new(tool_runtime.durable_store());
+    let history = rustx::runtime::RequestHistory::new(&tool_runtime.durable_store());
     let frozen = common::request_snapshots(&history);
     assert_eq!(frozen.len(), 1);
     let reconstructed = history.reconstruct(&frozen[0].identity).unwrap();
@@ -939,8 +939,8 @@ async fn proactive_compaction_before_the_next_turn() {
         },
         RuntimeEvent::TurnStarted,
         RuntimeEvent::ModelRequestStarted {
-            owner: rustx::model::ModelRequestOwner::Agent {
-                identity: rustx::model::RequestIdentity {
+            owner: rustx_model::snapshot::ModelRequestOwner::Agent {
+                identity: rustx_model::snapshot::RequestIdentity {
                     attempt_id: AttemptId::new("attempt-1"),
                     turn: rustx::runtime::identity::TurnId::new("1"),
                     retry_number: 0,
@@ -950,8 +950,8 @@ async fn proactive_compaction_before_the_next_turn() {
             model: "fake-model".to_owned(),
         },
         RuntimeEvent::ModelRequestCompleted {
-            owner: rustx::model::ModelRequestOwner::Agent {
-                identity: rustx::model::RequestIdentity {
+            owner: rustx_model::snapshot::ModelRequestOwner::Agent {
+                identity: rustx_model::snapshot::RequestIdentity {
                     attempt_id: AttemptId::new("attempt-1"),
                     turn: rustx::runtime::identity::TurnId::new("1"),
                     retry_number: 0,
@@ -993,8 +993,8 @@ async fn proactive_compaction_before_the_next_turn() {
         compaction_event(&result, true),
         compaction_event(&result, false),
         RuntimeEvent::ModelRequestStarted {
-            owner: rustx::model::ModelRequestOwner::Agent {
-                identity: rustx::model::RequestIdentity {
+            owner: rustx_model::snapshot::ModelRequestOwner::Agent {
+                identity: rustx_model::snapshot::RequestIdentity {
                     attempt_id: AttemptId::new("attempt-1"),
                     turn: rustx::runtime::identity::TurnId::new("2"),
                     retry_number: 0,
@@ -1004,8 +1004,8 @@ async fn proactive_compaction_before_the_next_turn() {
             model: "fake-model".to_owned(),
         },
         RuntimeEvent::ModelRequestCompleted {
-            owner: rustx::model::ModelRequestOwner::Agent {
-                identity: rustx::model::RequestIdentity {
+            owner: rustx_model::snapshot::ModelRequestOwner::Agent {
+                identity: rustx_model::snapshot::RequestIdentity {
                     attempt_id: AttemptId::new("attempt-1"),
                     turn: rustx::runtime::identity::TurnId::new("2"),
                     retry_number: 0,
@@ -1049,7 +1049,7 @@ async fn proactive_compaction_before_the_next_turn() {
     let hard_limit = limits.admissible_input_limit(1).unwrap();
     let proactive_limit = limits.proactive_input_limit(1).unwrap();
     assert_eq!(hard_limit, 229);
-    let unchanged = rustx::model::input::canonical_input(&result.messages()[..3]);
+    let unchanged = rustx_model::input::canonical_input(&result.messages()[..3]);
     let unchanged_estimate = estimator.estimate_input(&unchanged, "", &requests[1].tools);
     assert_eq!(unchanged_estimate, 210);
     assert!(unchanged_estimate >= proactive_limit);
@@ -1095,16 +1095,16 @@ async fn proactive_compaction_before_the_next_turn() {
     };
     assert!(matches!(
         &summary.message,
-        rustx::model::projected::ProjectedMessage::User {
+        rustx_model::projected::ProjectedMessage::User {
             source: UserSource::Runtime,
-            kind: rustx::model::projected::ProjectedUserKind::CompactionContext,
+            kind: rustx_model::projected::ProjectedUserKind::CompactionContext,
             ..
         }
     ));
     assert!(
         summary
             .transformations
-            .contains(&rustx::model::projected::SemanticTransformation::Summary)
+            .contains(&rustx_model::projected::SemanticTransformation::Summary)
     );
     assert!(matches!(
         requests[1].messages[1].as_canonical(),
@@ -1145,7 +1145,7 @@ async fn proactive_compaction_before_the_next_turn() {
         ],
         "the summary replaced exactly the selected span at its position"
     );
-    assert_eq!(result.conversation.surface().compaction_generation(), 1);
+    assert_eq!(result.conversation.compaction_generation(), 1);
 }
 
 #[tokio::test]
@@ -1250,8 +1250,8 @@ async fn overflow_compact_and_retry_succeeds() {
         },
         RuntimeEvent::TurnStarted,
         RuntimeEvent::ModelRequestStarted {
-            owner: rustx::model::ModelRequestOwner::Agent {
-                identity: rustx::model::RequestIdentity {
+            owner: rustx_model::snapshot::ModelRequestOwner::Agent {
+                identity: rustx_model::snapshot::RequestIdentity {
                     attempt_id: AttemptId::new("attempt-1"),
                     turn: rustx::runtime::identity::TurnId::new("1"),
                     retry_number: 0,
@@ -1261,8 +1261,8 @@ async fn overflow_compact_and_retry_succeeds() {
             model: "fake-model".to_owned(),
         },
         RuntimeEvent::ModelRequestFailed {
-            owner: rustx::model::ModelRequestOwner::Agent {
-                identity: rustx::model::RequestIdentity {
+            owner: rustx_model::snapshot::ModelRequestOwner::Agent {
+                identity: rustx_model::snapshot::RequestIdentity {
                     attempt_id: AttemptId::new("attempt-1"),
                     turn: rustx::runtime::identity::TurnId::new("1"),
                     retry_number: 0,
@@ -1283,13 +1283,13 @@ async fn overflow_compact_and_retry_succeeds() {
             failed_request_id: RequestId::new("request:9:attempt-1:1:1:0"),
             retry_number: 1,
             retry_delay_ms: None,
-            recovery: rustx::events::types::ModelRetryRecovery::ContextOverflowCompact,
+            recovery: rustx_events::types::ModelRetryRecovery::ContextOverflowCompact,
             retry_index: 1,
             retry_max: 1,
         },
         RuntimeEvent::ModelRequestStarted {
-            owner: rustx::model::ModelRequestOwner::Agent {
-                identity: rustx::model::RequestIdentity {
+            owner: rustx_model::snapshot::ModelRequestOwner::Agent {
+                identity: rustx_model::snapshot::RequestIdentity {
                     attempt_id: AttemptId::new("attempt-1"),
                     turn: rustx::runtime::identity::TurnId::new("1"),
                     retry_number: 1,
@@ -1299,8 +1299,8 @@ async fn overflow_compact_and_retry_succeeds() {
             model: "fake-model".to_owned(),
         },
         RuntimeEvent::ModelRequestCompleted {
-            owner: rustx::model::ModelRequestOwner::Agent {
-                identity: rustx::model::RequestIdentity {
+            owner: rustx_model::snapshot::ModelRequestOwner::Agent {
+                identity: rustx_model::snapshot::RequestIdentity {
                     attempt_id: AttemptId::new("attempt-1"),
                     turn: rustx::runtime::identity::TurnId::new("1"),
                     retry_number: 1,
@@ -1339,7 +1339,7 @@ async fn overflow_compact_and_retry_succeeds() {
     assert_eq!(requests.len(), 2);
     assert!(matches!(
         requests[1].messages[0],
-        ModelInputMessage::Derived(ref message) if message.transformations.contains(&rustx::model::projected::SemanticTransformation::Summary)
+        ModelInputMessage::Derived(ref message) if message.transformations.contains(&rustx_model::projected::SemanticTransformation::Summary)
     ));
     assert_eq!(requests[1].messages.len(), 2);
     assert_reminder_activation_refresh(
@@ -1448,7 +1448,7 @@ async fn cancellation_before_overflow_retry_start_stops_the_retry() {
     assert!(
         matches!(
             summary.first(),
-            Some(rustx::message::types::UserContentBlock::Text(text)) if text.text == "summary-1"
+            Some(rustx_transcript::message::types::UserContentBlock::Text(text)) if text.text == "summary-1"
         ),
         "the summary remains canonical even though the retry never started"
     );
@@ -1558,7 +1558,7 @@ async fn cancellation_after_preparation_compaction_keeps_it_and_discards_staged_
     assert!(
         matches!(
             summary_content(&result).first(),
-            Some(rustx::message::types::UserContentBlock::Text(text)) if text.text == "summary-1"
+            Some(rustx_transcript::message::types::UserContentBlock::Text(text)) if text.text == "summary-1"
         ),
         "the committed compaction summary remains canonical"
     );
@@ -1697,7 +1697,7 @@ async fn overflow_retry_reuses_the_admitted_context_generation() {
             .durable_store()
             .load_unsettled_publication_streams()
             .expect("unsettled publication streams"),
-        [] as [crate::publication::frame::PublicationStreamRecord; 0]
+        [] as [rustx_session::stream::PublicationStreamStart; 0]
     );
 
     let requests = model.requests();
@@ -1712,7 +1712,7 @@ async fn overflow_retry_reuses_the_admitted_context_generation() {
                         message.as_canonical(),
                         Some(MessageBlock::User(user))
                             if user.kind == InboundKind::Context(
-                                rustx::message::types::ContextKind::ExtensionEnvironment
+                                rustx_transcript::message::types::ContextKind::ExtensionEnvironment
                             )
                     )
                 })
@@ -1730,7 +1730,7 @@ async fn overflow_retry_reuses_the_admitted_context_generation() {
                     message,
                     MessageBlock::User(user)
                         if user.kind == InboundKind::Context(
-                            rustx::message::types::ContextKind::ExtensionEnvironment
+                            rustx_transcript::message::types::ContextKind::ExtensionEnvironment
                         )
                 )
             })
@@ -1757,12 +1757,11 @@ async fn overflow_retry_preserves_pending_fresh_inbound_and_context_generation()
         user("accepted-context-2", "another accepted fact"),
     ]);
     let candidate_messages = candidate_history
-        .ledger()
-        .audit_records()
+        .active_messages()
         .iter()
         .cloned()
         .map(Into::into)
-        .collect::<rustx::model::SelectedModelInput>();
+        .collect::<rustx_model::selected_input::SelectedModelInput>();
     let unconstrained = rustx::context::planning::summary_prefix(
         &planner,
         &candidate_messages,
@@ -1770,7 +1769,7 @@ async fn overflow_retry_preserves_pending_fresh_inbound_and_context_generation()
         &[],
         CompactionBudgets::new(1, 1, 1_000_000),
         &rustx::context::CompactionConstraints::default(),
-        &rustx::runtime::CancellationSignal::new(),
+        &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
     )
     .await
     .expect("unrestricted historical prefix");
@@ -1791,7 +1790,7 @@ async fn overflow_retry_preserves_pending_fresh_inbound_and_context_generation()
             fresh_inbound: Some(&fresh),
             ..Default::default()
         },
-        &rustx::runtime::CancellationSignal::new(),
+        &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
     )
     .await
     .expect("fresh input leaves earlier retirement");
@@ -1916,7 +1915,7 @@ async fn overflow_retry_preserves_pending_fresh_inbound_and_context_generation()
                         if matches!(
                             &user.kind,
                             InboundKind::Context(
-                                rustx::message::types::ContextKind::AgentStatus(_)
+                                rustx_transcript::message::types::ContextKind::AgentStatus(_)
                             )
                         )
                 )
@@ -1934,7 +1933,7 @@ async fn overflow_retry_preserves_pending_fresh_inbound_and_context_generation()
                     message,
                     MessageBlock::User(user)
                         if user.kind == InboundKind::Context(
-                            rustx::message::types::ContextKind::ExtensionEnvironment
+                            rustx_transcript::message::types::ContextKind::ExtensionEnvironment
                         )
                 )
             })
@@ -2271,7 +2270,7 @@ async fn overflow_retry_budget_is_per_model_turn() {
         ],
         "compaction preserves canonical history without summary commits"
     );
-    assert_eq!(result.conversation.surface().compaction_generation(), 2);
+    assert_eq!(result.conversation.compaction_generation(), 2);
 }
 
 #[tokio::test]
@@ -2377,8 +2376,8 @@ async fn compaction_failure_after_overflow_preserves_the_overflow() {
 
     let expected_tail = vec![
         RuntimeEvent::ModelRequestFailed {
-            owner: rustx::model::ModelRequestOwner::Agent {
-                identity: rustx::model::RequestIdentity {
+            owner: rustx_model::snapshot::ModelRequestOwner::Agent {
+                identity: rustx_model::snapshot::RequestIdentity {
                     attempt_id: AttemptId::new("attempt-1"),
                     turn: rustx::runtime::identity::TurnId::new("1"),
                     retry_number: 0,
@@ -2423,7 +2422,7 @@ async fn compaction_failure_after_overflow_preserves_the_overflow() {
 
 #[tokio::test]
 async fn expired_proactive_compaction_budget_preserves_later_overflow() {
-    let clock = Arc::new(crate::runtime::monotonic::ManualMonotonicClock::new());
+    let clock = Arc::new(rustx_transcript::runtime::monotonic::ManualMonotonicClock::new());
     let (release, released) = model_release();
     let model = fake_model(vec![vec![
         FakeStep::Emit(started()),
@@ -2446,7 +2445,7 @@ async fn expired_proactive_compaction_budget_preserves_later_overflow() {
     let summarizer = FakeContextSummarizer::new(vec![FakeSummaryStep::Return("summary".into())]);
     let mut policy = crate::scripted_suites::support::default_execution_policy();
     policy.monotonic_clock = clock;
-    policy.model_timeout_policy = rustx::model::ModelTimeoutPolicy::new(
+    policy.model_timeout_policy = rustx_model::deadline::ModelTimeoutPolicy::new(
         std::time::Duration::from_secs(14_400),
         std::time::Duration::from_secs(14_400),
     );
@@ -2703,7 +2702,7 @@ async fn failing_status_module_is_quarantined_not_preparation_failure() {
     let tools = ToolRegistry::new();
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let seam = rustx::context::AgentStatusTestSeam::new();
-    seam.fail_evaluate_once(rustx::context::AgentStatusModuleId::Time);
+    seam.fail_evaluate_once(rustx_transcript::message::types::AgentStatusModuleId::Time);
     let status_engine = rustx::context::AgentStatusEngine::new(
         rustx::context::AgentStatusConfig::default(),
         Arc::new(FixedClock(fixed_time())),
@@ -2743,18 +2742,17 @@ async fn failing_status_module_is_quarantined_not_preparation_failure() {
     );
     assert!(matches!(result.outcome, AttemptOutcome::Completed { .. }));
     assert_eq!(
-        seam.capture_count(rustx::context::AgentStatusModuleId::Time),
+        seam.capture_count(rustx_transcript::message::types::AgentStatusModuleId::Time),
         1
     );
     assert_eq!(
-        seam.evaluate_count(rustx::context::AgentStatusModuleId::Time),
+        seam.evaluate_count(rustx_transcript::message::types::AgentStatusModuleId::Time),
         1
     );
     assert!(
         result
             .conversation
             .active_messages()
-            .expect("active messages")
             .iter()
             .all(|message| !matches!(
                 message,
@@ -2939,7 +2937,7 @@ async fn no_progress_compaction_fails_without_retry() {
 
 #[tokio::test]
 async fn cancellation_observed_by_compaction_budget_preserves_the_attempt_reason() {
-    use crate::runtime::monotonic::{ManualMonotonicClock, MonotonicClock};
+    use rustx_transcript::runtime::monotonic::{ManualMonotonicClock, MonotonicClock};
     #[derive(Debug)]
     struct CancelOnBudgetClock {
         cancellation: AgentCancellation,
@@ -3010,7 +3008,7 @@ async fn cancellation_observed_by_compaction_budget_preserves_the_attempt_reason
         )));
         assert_eq!(
             model.requests(),
-            [] as [crate::model::types::ModelRequest; 0]
+            [] as [rustx_model::types::ModelRequest; 0]
         );
         assert_eq!(
             summarizer.requests(),
@@ -3070,15 +3068,15 @@ async fn cancellation_winning_summary_admission_is_not_a_compaction_failure() {
                 policy.monotonic_clock.clone(),
             ));
             let tool_runtime = common::tool_runtime("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
-            let capacity = crate::runtime::auxiliary::capacity::ProcessCapacity::new();
-            let lifecycle = crate::runtime::types::ConversationLifecycle::new();
+            let capacity = rustx_transcript::runtime::auxiliary::capacity::ProcessCapacity::new();
+            let lifecycle = rustx_transcript::runtime::types::ConversationLifecycle::new();
             assert!(lifecycle.activate());
             let backend = crate::runtime::auxiliary::executor::AuxiliaryExecutor::new(
                 tool_runtime.durable_store().clone(),
-                Arc::new(crate::runtime::types::SystemClock),
+                Arc::new(rustx_transcript::runtime::types::SystemClock),
                 policy.monotonic_clock.clone(),
                 lifecycle.clone(),
-                Arc::new(crate::runtime::types::DurabilityGate::new()),
+                Arc::new(rustx_transcript::runtime::types::DurabilityGate::new()),
                 capacity.conversation(),
             )
             .unwrap();
@@ -3096,7 +3094,7 @@ async fn cancellation_winning_summary_admission_is_not_a_compaction_failure() {
                 rustx::agent::AttemptLifecycle::full_access(),
             )
             .unwrap();
-            let gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
+            let gate = Arc::new(crate::runtime::driver::Gate::default());
             let _release = gate.arm_scoped();
             execution.install_compaction_admission_gate(gate.clone());
             let cancel = cancellation.clone();
@@ -3179,7 +3177,7 @@ async fn cancellation_winning_summary_admission_is_not_a_compaction_failure() {
                     event.event,
                     RuntimeEvent::AuxiliaryCallStarted { .. }
                         | RuntimeEvent::ModelRequestStarted {
-                            owner: rustx::model::ModelRequestOwner::Auxiliary { .. },
+                            owner: rustx_model::snapshot::ModelRequestOwner::Auxiliary { .. },
                             ..
                         }
                 )),
@@ -3360,7 +3358,7 @@ async fn continuation_is_invalidated_by_compaction() {
         );
         assert!(requests[1].messages.iter().any(|message| matches!(
             message,
-            ModelInputMessage::Derived(derived) if derived.transformations.contains(&rustx::model::projected::SemanticTransformation::Summary)
+            ModelInputMessage::Derived(derived) if derived.transformations.contains(&rustx_model::projected::SemanticTransformation::Summary)
         )));
         assert!(
             !requests[1].messages.iter().any(|message| matches!(
@@ -3413,7 +3411,7 @@ async fn model_backed_summarizer_does_not_contaminate_the_execution() {
         weighted(100, 10, 0),
         None,
         &snapshot,
-        rustx::model::ModelTimeoutPolicy::default(),
+        rustx_model::deadline::ModelTimeoutPolicy::default(),
         support::default_monotonic_clock(),
     )
     .expect("runtime");
@@ -3441,13 +3439,13 @@ async fn model_backed_summarizer_does_not_contaminate_the_execution() {
     assert_eq!(requests.len(), 3);
     assert_eq!(
         requests[1].tools,
-        [] as [crate::tools::types::ModelToolDefinition; 0]
+        [] as [rustx_transcript::tools::types::ModelToolDefinition; 0]
     );
     assert_eq!(requests[1].continuation, None);
     assert_eq!(requests[2].continuation, None);
     assert!(matches!(
         requests[2].messages[0],
-        ModelInputMessage::Derived(ref message) if message.transformations.contains(&rustx::model::projected::SemanticTransformation::Summary)
+        ModelInputMessage::Derived(ref message) if message.transformations.contains(&rustx_model::projected::SemanticTransformation::Summary)
     ));
     assert_single_terminal(&result.event_history);
     assert_outcome(
@@ -3626,8 +3624,8 @@ async fn m4_compaction_after_drain_preserves_canonical_inbound() {
             Some(MessageBlock::User(user))
                 if matches!(
                     &user.kind,
-                    rustx::message::types::InboundKind::Context(
-                        rustx::message::types::ContextKind::AgentStatus(_)
+                    rustx_transcript::message::types::InboundKind::Context(
+                        rustx_transcript::message::types::ContextKind::AgentStatus(_)
                     )
                 ) =>
             {
@@ -3655,9 +3653,9 @@ async fn m4_compaction_after_drain_preserves_canonical_inbound() {
     assert!(
         matches!(
             committed_summary(&result),
-            rustx::model::projected::ProjectedMessage::User {
+            rustx_model::projected::ProjectedMessage::User {
                 source: UserSource::Runtime,
-                kind: rustx::model::projected::ProjectedUserKind::CompactionContext,
+                kind: rustx_model::projected::ProjectedUserKind::CompactionContext,
                 timestamp: None,
                 ..
             }
@@ -3763,7 +3761,7 @@ async fn m4_drain_retains_continuation_without_compaction() {
 /// Reconciliation must either install the current projection or stop before start.
 #[tokio::test]
 async fn committed_checkpoint_hot_reconciliation_never_starts_from_stale_input() {
-    use rustx::durable::sqlite::CompactionFaultOperation;
+    use rustx_session::sqlite::CompactionFaultOperation;
     for (stage, recovered) in [
         (CompactionFaultOperation::AfterCommitOneHotReadFailure, true),
         (
@@ -3785,9 +3783,8 @@ async fn committed_checkpoint_hot_reconciliation_never_starts_from_stale_input()
             None,
             CompactionBudgets::new(1, 1, 1_000_000),
         );
-        let sqlite =
-            Arc::new(rustx::durable::SqliteConversationStore::in_memory(conversation()).unwrap());
-        let store = sqlite.clone() as Arc<dyn rustx::durable::ConversationStore>;
+        let sqlite = Arc::new(rustx_session::Session::in_memory(conversation()).unwrap());
+        let store = sqlite.clone();
         let tool_runtime = common::tool_runtime_with_store(
             "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
             Some(sqlite.clone()),
@@ -3882,7 +3879,7 @@ async fn n1_incomplete_search_settles_once_as_runtime_failure_even_after_real_ov
                 if overflow { 100_000 } else { 100 },
                 0,
                 0,
-                Arc::new(rustx::context::ClosureTokenEstimator::new(
+                Arc::new(rustx_host::tokens::ClosureTokenEstimator::new(
                     |messages, _, _| {
                         if messages
                             .iter()
@@ -3927,7 +3924,10 @@ async fn n1_incomplete_search_settles_once_as_runtime_failure_even_after_real_ov
         let RuntimeEvent::AttemptFailed {
             error:
                 AttemptFailure::Runtime {
-                    error: rustx::runtime::types::RuntimeError::ContextCompactionFailed { message },
+                    error:
+                        rustx_transcript::runtime::types::RuntimeError::ContextCompactionFailed {
+                            message,
+                        },
                 },
             ..
         } = result.event_history.last().unwrap()
@@ -3978,8 +3978,9 @@ async fn n1_default_middle_candidate_commits_and_freezes_the_subsequent_primary_
             user(&format!("M{n}"), &text)
         })
         .collect();
-    let historical = rustx::model::input::canonical_input(&history);
-    let recent = rustx::context::DefaultTokenEstimator.estimate_input(&historical[2..], "", &[]);
+    let historical = rustx_model::input::canonical_input(&history);
+    let recent =
+        rustx_host::tokens::DefaultTokenEstimator.estimate_input(&historical[2..], "", &[]);
     let summarizer = Arc::new(FakeContextSummarizer::new(vec![FakeSummaryStep::Return(
         "Earlier work summarized.".into(),
     )]));
@@ -3988,7 +3989,7 @@ async fn n1_default_middle_candidate_commits_and_freezes_the_subsequent_primary_
             10_000,
             0,
             recent,
-            Arc::new(rustx::context::DefaultTokenEstimator),
+            Arc::new(rustx_host::tokens::DefaultTokenEstimator),
         ),
         summarizer.clone(),
         None,
@@ -4053,7 +4054,7 @@ async fn n1_cancellation_during_exact_query_settles_without_summary_commit_or_re
     let controller_cancellation = cancellation.clone();
     let queries = Arc::new(AtomicUsize::new(0));
     let counted = queries.clone();
-    let estimator = rustx::context::ClosureTokenEstimator::new(move |messages, _, _| {
+    let estimator = rustx_host::tokens::ClosureTokenEstimator::new(move |messages, _, _| {
         if matches!(messages, [ModelInputMessage::Derived(_)]) {
             counted.fetch_add(1, Ordering::SeqCst);
             controller_cancellation.cancel();
@@ -4100,7 +4101,7 @@ async fn n1_cancellation_during_exact_query_settles_without_summary_commit_or_re
     );
     assert_eq!(
         model.requests(),
-        [] as [crate::model::types::ModelRequest; 0]
+        [] as [rustx_model::types::ModelRequest; 0]
     );
     assert_eq!(result.messages(), history);
     assert!(!result.event_history.iter().any(|event| matches!(
@@ -4130,13 +4131,13 @@ async fn n1_cancellation_during_exact_query_settles_without_summary_commit_or_re
 #[derive(Debug)]
 struct ProductionUploadFixture {
     calls: Arc<AtomicUsize>,
-    owner: Arc<dyn rustx::model::uploads::UploadProjectionResolver>,
+    owner: Arc<dyn rustx_model::uploads::UploadProjectionResolver>,
 }
-impl rustx::model::uploads::UploadProjectionResolver for ProductionUploadFixture {
+impl rustx_model::uploads::UploadProjectionResolver for ProductionUploadFixture {
     fn resolve(
         &self,
         messages: &[ModelInputMessage],
-    ) -> Result<rustx::model::uploads::UploadProjection, String> {
+    ) -> Result<rustx_model::uploads::UploadProjection, String> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.owner.resolve(messages)
     }
@@ -4182,7 +4183,7 @@ async fn production_media_middle_candidate(image: bool, upload: bool) {
             unreachable!()
         };
         first.content.push(UserContentBlock::Image(
-            rustx::message::content::ImageReference {
+            rustx_transcript::message::content::ImageReference {
                 artifact_id: id,
                 alt: None,
             },
@@ -4233,7 +4234,7 @@ async fn production_media_middle_candidate(image: bool, upload: bool) {
             session_root.path(),
             session.id,
         ))
-            as Arc<dyn rustx::model::uploads::UploadProjectionResolver>)
+            as Arc<dyn rustx_model::uploads::UploadProjectionResolver>)
     } else {
         None
     };
@@ -4250,7 +4251,7 @@ async fn production_media_middle_candidate(image: bool, upload: bool) {
         unreachable!()
     };
     last.content.extend(media);
-    let historical = rustx::model::input::canonical_input(&history);
+    let historical = rustx_model::input::canonical_input(&history);
     let summarizer = Arc::new(FakeContextSummarizer::new(vec![FakeSummaryStep::Return(
         "Earlier work summarized.".into(),
     )]));
@@ -4259,7 +4260,7 @@ async fn production_media_middle_candidate(image: bool, upload: bool) {
             10_000,
             0,
             0,
-            Arc::new(rustx::context::DefaultTokenEstimator),
+            Arc::new(rustx_host::tokens::DefaultTokenEstimator),
         ),
         summarizer.clone(),
         None,
@@ -4278,16 +4279,16 @@ async fn production_media_middle_candidate(image: bool, upload: bool) {
     oracle.set_image_projection(
         tool_runtime.artifacts().clone(),
         if image {
-            rustx::model::images::ImageRequestBudget::default()
+            rustx_model::images::ImageRequestBudget::default()
         } else {
-            rustx::model::images::ImageRequestBudget::TEXT_ONLY
+            rustx_model::images::ImageRequestBudget::TEXT_ONLY
         },
     );
     oracle
         .prepare_media(
             &historical.clone().into(),
             &historical.clone().into(),
-            &rustx::runtime::CancellationSignal::new(),
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
         )
         .await
         .unwrap();
@@ -4307,7 +4308,7 @@ async fn production_media_middle_candidate(image: bool, upload: bool) {
         10_000,
         0,
         recent,
-        Arc::new(rustx::context::DefaultTokenEstimator),
+        Arc::new(rustx_host::tokens::DefaultTokenEstimator),
     );
     if let Some(owner) = upload_owner {
         context
@@ -4323,7 +4324,7 @@ async fn production_media_middle_candidate(image: bool, upload: bool) {
     if image {
         let mut fixture = FixtureModel::text(
             "fixture/media",
-            rustx::model::ModelProtocol::OpenAiChatCompletions,
+            rustx_declarations::model::protocol::ModelProtocol::OpenAiChatCompletions,
         );
         fixture.extra_input_modalities.push("image");
         execution_request.model = fixture_session_model(
@@ -4376,8 +4377,8 @@ async fn production_media_middle_candidate(image: bool, upload: bool) {
         assert_eq!(sent.images.len(), 1);
     }
     if upload {
-        assert!(sent.messages.iter().any(|m| matches!(m, ModelInputMessage::Derived(d) if d.sources.iter().any(|r| r.message_id.as_str() == "M129") && d.transformations.contains(&rustx::model::projected::SemanticTransformation::UploadRendering))));
-        assert!(!sent.messages.iter().any(|m| matches!(m.view(), rustx::model::projected::ModelMessageView::User(blocks) if blocks.iter().any(|b| matches!(b, UserContentBlock::UploadedFile(_))))));
+        assert!(sent.messages.iter().any(|m| matches!(m, ModelInputMessage::Derived(d) if d.sources.iter().any(|r| r.message_id.as_str() == "M129") && d.transformations.contains(&rustx_model::projected::SemanticTransformation::UploadRendering))));
+        assert!(!sent.messages.iter().any(|m| matches!(m.view(), rustx_model::projected::ModelMessageView::User(blocks) if blocks.iter().any(|b| matches!(b, UserContentBlock::UploadedFile(_))))));
     }
     let store = tool_runtime.durable_store();
     assert!(store.projection_head().unwrap().is_some());
@@ -4388,7 +4389,7 @@ async fn production_media_middle_candidate(image: bool, upload: bool) {
             .unwrap(),
         *sent
     );
-    let reopened = rustx::durable::SqliteConversationStore::open(
+    let reopened = rustx_session::Session::open(
         conversation(),
         &tool_runtime.storage_root().join("conversation.sqlite"),
     )
@@ -4418,28 +4419,28 @@ struct FailedMediaResolver {
     path: Option<String>,
     calls: Arc<AtomicUsize>,
 }
-impl rustx::model::uploads::UploadProjectionResolver for FailedMediaResolver {
+impl rustx_model::uploads::UploadProjectionResolver for FailedMediaResolver {
     fn resolve(
         &self,
         messages: &[ModelInputMessage],
-    ) -> Result<rustx::model::uploads::UploadProjection, String> {
+    ) -> Result<rustx_model::uploads::UploadProjection, String> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if let Some(cancel) = &self.cancellation {
             cancel.cancel();
         }
         let path = self.path.as_ref().ok_or("Session upload unavailable")?;
         let mut seen = std::collections::BTreeSet::new();
-        Ok(rustx::model::uploads::UploadProjection {
+        Ok(rustx_model::uploads::UploadProjection {
             files: messages
                 .iter()
                 .filter_map(|m| match m.view() {
-                    rustx::model::projected::ModelMessageView::User(c) => Some(c),
+                    rustx_model::projected::ModelMessageView::User(c) => Some(c),
                     _ => None,
                 })
                 .flat_map(|c| c.iter())
                 .filter_map(|b| match b {
                     UserContentBlock::UploadedFile(f) if seen.insert(f.clone()) => {
-                        Some(rustx::model::uploads::ResolvedUpload {
+                        Some(rustx_model::uploads::ResolvedUpload {
                             file: f.clone(),
                             path: path.clone(),
                         })
@@ -4462,7 +4463,12 @@ async fn production_media_failures_and_cancelled_resolution_start_no_request_or_
         let model = fake_model(vec![]);
         let summarizer = Arc::new(FakeContextSummarizer::new(vec![]));
         let mut context = ContextRuntime::with_scripted_summarizer(
-            engine(100, 0, 0, Arc::new(rustx::context::DefaultTokenEstimator)),
+            engine(
+                100,
+                0,
+                0,
+                Arc::new(rustx_host::tokens::DefaultTokenEstimator),
+            ),
             summarizer.clone(),
             None,
             CompactionBudgets::new(1, 10, 100_000),
@@ -4481,7 +4487,7 @@ async fn production_media_failures_and_cancelled_resolution_start_no_request_or_
                 rustx::runtime::ArtifactId::new("artifact_999")
             };
             first.content.push(UserContentBlock::Image(
-                rustx::message::content::ImageReference {
+                rustx_transcript::message::content::ImageReference {
                     artifact_id: id,
                     alt: None,
                 },
@@ -4489,7 +4495,7 @@ async fn production_media_failures_and_cancelled_resolution_start_no_request_or_
         }
         if case.contains("upload") || case == "cancel" {
             first.content.push(UserContentBlock::UploadedFile(
-                rustx::message::content::UploadedFileRef {
+                rustx_transcript::message::content::UploadedFileRef {
                     batch_id: "batch".into(),
                     name: "file.txt".into(),
                 },
@@ -4509,7 +4515,7 @@ async fn production_media_failures_and_cancelled_resolution_start_no_request_or_
         let mut execution_request = request("attempt-1", history.clone(), 1, &model);
         let mut fixture = FixtureModel::text(
             "fixture/media",
-            rustx::model::ModelProtocol::OpenAiChatCompletions,
+            rustx_declarations::model::protocol::ModelProtocol::OpenAiChatCompletions,
         );
         fixture.extra_input_modalities.push("image");
         execution_request.model = fixture_session_model(
@@ -4543,7 +4549,7 @@ async fn production_media_failures_and_cancelled_resolution_start_no_request_or_
         );
         assert_eq!(
             model.requests(),
-            [] as [crate::model::types::ModelRequest; 0]
+            [] as [rustx_model::types::ModelRequest; 0]
         );
         assert_eq!(result.messages(), history);
         assert!(!result.event_history.iter().any(|e| matches!(
@@ -4556,9 +4562,12 @@ async fn production_media_failures_and_cancelled_resolution_start_no_request_or_
         assert!(store.projection_head().unwrap().is_none());
         assert_eq!(
             store
-                .projection_timeline(rustx::context::checkpoint::ProjectionActivationId(0), 64)
+                .projection_timeline(
+                    rustx_model::context::checkpoint::ProjectionActivationId(0),
+                    64
+                )
                 .unwrap(),
-            [] as [crate::durable::projection::ProjectionRecord; 0]
+            [] as [rustx_session::projection::ProjectionRecord; 0]
         );
         if case == "cancel" {
             assert!(matches!(
@@ -4582,8 +4591,8 @@ async fn production_media_failures_and_cancelled_resolution_start_no_request_or_
 
 #[tokio::test]
 async fn mandatory_adapter_preflight_rejects_native_history_without_continuation_before_start() {
-    use rustx::message::types::{AssistantMessageBlock, ReasoningBlock};
-    use rustx::model::ModelProtocol;
+    use rustx_declarations::model::protocol::ModelProtocol;
+    use rustx_transcript::message::types::{AssistantMessageBlock, ReasoningBlock};
     let cases = [
         (
             ModelProtocol::AnthropicMessages,
@@ -4677,11 +4686,11 @@ async fn mandatory_adapter_preflight_rejects_native_history_without_continuation
 
 #[tokio::test]
 async fn mandatory_preflight_validates_once_for_frozen_transient_retries() {
-    let mut transient = fail(rustx::model::ModelErrorKind::Transport, "transient");
+    let mut transient = fail(rustx_model::error::ModelErrorKind::Transport, "transient");
     let ModelEvent::Failed { error } = &mut transient else {
         unreachable!()
     };
-    error.retry_disposition = rustx::model::error::ModelRetryDisposition::Transient;
+    error.retry_disposition = rustx_model::error::ModelRetryDisposition::Transient;
     let model = fake_model(vec![
         vec![FakeStep::Emit(transient)],
         vec![
@@ -4693,7 +4702,7 @@ async fn mandatory_preflight_validates_once_for_frozen_transient_retries() {
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let tools = common::tool_runtime("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
     let capability = common::capability_lease(ToolRegistry::new(), &tools).await;
-    rustx::model::adapter::validation::take_preflights();
+    let _ = rustx_host::adapter::validation::take_preflights();
     let result = common::durable_agent_result(
         AgentExecution::new(
             request("attempt-1", vec![user("M1", "request")], 128, &model),
@@ -4716,7 +4725,7 @@ async fn mandatory_preflight_validates_once_for_frozen_transient_retries() {
         tools.durable_store().as_ref(),
     );
     assert_single_terminal(&result.event_history);
-    assert_eq!(rustx::model::adapter::validation::take_preflights(), 1);
+    assert_eq!(rustx_host::adapter::validation::take_preflights(), 1);
     assert_eq!(model.requests().len(), 2);
     assert_eq!(model.requests()[0], model.requests()[1]);
     assert_eq!(result.snapshot_history().len(), 2);
@@ -4740,7 +4749,7 @@ async fn mandatory_preflight_validates_once_for_frozen_transient_retries() {
 
 #[tokio::test]
 async fn mandatory_preflight_rejects_retained_native_history_after_successful_compaction() {
-    use rustx::message::types::{AssistantMessageBlock, ReasoningBlock};
+    use rustx_transcript::message::types::{AssistantMessageBlock, ReasoningBlock};
     let model = fake_model(vec![]);
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let tools = common::tool_runtime("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
@@ -4748,7 +4757,7 @@ async fn mandatory_preflight_rejects_retained_native_history_after_successful_co
     let selected_model = fixture_session_model(
         &[FixtureModel::text(
             "fixture/native",
-            rustx::model::ModelProtocol::AnthropicMessages,
+            rustx_declarations::model::protocol::ModelProtocol::AnthropicMessages,
         )
         .with_max_output_tokens(1)],
         "fixture/native",
@@ -4805,7 +4814,7 @@ async fn mandatory_preflight_rejects_retained_native_history_after_successful_co
     assert_eq!(result.snapshot_history(), []);
     assert_eq!(
         model.requests(),
-        [] as [crate::model::types::ModelRequest; 0]
+        [] as [rustx_model::types::ModelRequest; 0]
     );
     assert_eq!(result.messages(), history);
     assert_eq!(

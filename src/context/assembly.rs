@@ -6,23 +6,25 @@
 //! and the exact system-section family.  It never owns canonical history,
 //! Surface mutation, admission, cancellation, or provider dispatch.
 
-use super::contribution::{ContributionOpportunities, ContributionPresentation, ContributionStart};
+use rustx_model::context::contribution::{
+    ContributionOpportunities, ContributionPresentation, ContributionStart,
+};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
-pub use rustx_types::context::assembly::{
+use rustx_transcript::context::assembly::{
     AcceptedSystemSection, ContextGeneration, ContributorGeneration, SystemSectionLane,
 };
-use rustx_types::context::code_mode::CodeModeDirectory;
+use rustx_transcript::context::code_mode::CodeModeDirectory;
 use serde::{Deserialize, Serialize};
 
-use crate::conversation::SurfaceRevision;
-use crate::message::types::{ContextKind, MessageBlock, UserContentBlock, UserSource};
 use crate::runtime::identity::{
     AttemptId, CapabilityRevision, CertifiedExtensionIdentity, ContextContributorIdentity,
     ConversationId, NativeContextContributor,
 };
+use rustx_session::working_set::SurfaceRevision;
+use rustx_transcript::message::types::{ContextKind, MessageBlock, UserContentBlock, UserSource};
 
 /// The ABI version of the native context contribution contract.
 pub const CONTEXT_COMPATIBILITY_ABI_VERSION: u32 = 7;
@@ -47,9 +49,9 @@ pub struct ContributorInputSnapshot {
     pub(crate) pending_direct: Vec<String>,
     pub(crate) code_mode: Option<(CodeModeDirectory, CodeModeDirectory)>,
     /// Finite canonical read facts, captured once before contributor evaluation.
-    pub surface: crate::conversation::ConversationSurfaceSnapshot,
+    pub surface: rustx_session::working_set::HistorySnapshot,
     pub opportunities: ContributionOpportunities,
-    pub post_tool_batch_anchor: Option<crate::durable::TranscriptCursor>,
+    pub post_tool_batch_anchor: Option<rustx_transcript::durable::canonical::TranscriptCursor>,
     /// The admitted attempt identity.
     pub attempt_id: AttemptId,
     /// The owning conversation identity.
@@ -70,10 +72,10 @@ pub struct ContributorInputSnapshot {
 /// Native values already sampled by rustX before assembly.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeContextInput {
-    pub tool_mode: rustx_types::capabilities::selection::CodeMode,
+    pub tool_mode: rustx_declarations::capabilities::selection::CodeMode,
     pub code_mode: Option<CodeModeDirectory>,
     /// Effective exposure for history-recall guidance in compaction retrieval cues.
-    pub history_guidance: rustx_types::capabilities::selection::SourceExposure,
+    pub history_guidance: rustx_declarations::capabilities::selection::SourceExposure,
     /// Workspace/project instructions, when the native workspace owner has
     /// one for this request.
     pub workspace_instructions: Option<String>,
@@ -91,9 +93,9 @@ pub struct NativeContextInput {
 impl Default for NativeContextInput {
     fn default() -> Self {
         Self {
-            tool_mode: rustx_types::capabilities::selection::CodeMode::default(),
+            tool_mode: rustx_declarations::capabilities::selection::CodeMode::default(),
             code_mode: None,
-            history_guidance: rustx_types::capabilities::selection::SourceExposure::Disabled,
+            history_guidance: rustx_declarations::capabilities::selection::SourceExposure::Disabled,
             workspace_instructions: None,
             skill_guidance: None,
             core_runtime_identity: None,
@@ -182,22 +184,22 @@ fn user_lane_of(
 ) -> (UserContextLane, UserSource, ContextKind) {
     match identity {
         ContextContributorIdentity::Native(NativeContextContributor::RuntimeToolObservation) => (
-            UserContextLane::RuntimeToolObservation,
+            rustx_transcript::context::assembly::UserContextLane::RuntimeToolObservation,
             UserSource::Runtime,
             ContextKind::RuntimeToolObservation,
         ),
         ContextContributorIdentity::Native(NativeContextContributor::HookContinuation) => (
-            UserContextLane::TaskData,
+            rustx_transcript::context::assembly::UserContextLane::TaskData,
             UserSource::Runtime,
             ContextKind::HookContinuation,
         ),
         ContextContributorIdentity::Native(_) => (
-            UserContextLane::TaskData,
+            rustx_transcript::context::assembly::UserContextLane::TaskData,
             UserSource::Runtime,
             ContextKind::NativeEnvironment,
         ),
         ContextContributorIdentity::CertifiedExtension(extension) => (
-            UserContextLane::ExtensionEnvironment,
+            rustx_transcript::context::assembly::UserContextLane::ExtensionEnvironment,
             UserSource::Extension {
                 contributor: extension.clone(),
             },
@@ -227,7 +229,7 @@ pub enum ContextProposal {
         /// Typed domain presentation validated against the registered owner.
         metadata: ContextKind,
         presentation: Option<ContributionPresentation>,
-        emissions: Vec<crate::message::types::ContributionEmission>,
+        emissions: Vec<rustx_transcript::message::types::ContributionEmission>,
     },
 }
 
@@ -318,7 +320,7 @@ pub struct AcceptedUserContext {
     pub producer: ContextContributorIdentity,
     pub message_id: Option<crate::runtime::identity::MessageId>,
     pub presentation: Option<ContributionPresentation>,
-    pub emissions: Vec<crate::message::types::ContributionEmission>,
+    pub emissions: Vec<rustx_transcript::message::types::ContributionEmission>,
     /// Trusted provenance assigned by rustX.
     pub source: UserSource,
     /// Trusted semantic family assigned by rustX.
@@ -331,10 +333,10 @@ pub struct AcceptedUserContext {
 /// until the Agent Loop crosses its admission boundary.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AcceptedContext {
-    pub(crate) tools: Vec<crate::tools::types::ModelToolDefinition>,
-    pub(crate) code_mode: Option<crate::durable::CodeModeState>,
+    pub(crate) tools: Vec<rustx_transcript::tools::types::ModelToolDefinition>,
+    pub(crate) code_mode: Option<rustx_session::CodeModeState>,
     pub opportunities: ContributionOpportunities,
-    pub post_tool_batch_anchor: Option<crate::durable::TranscriptCursor>,
+    pub post_tool_batch_anchor: Option<rustx_transcript::durable::canonical::TranscriptCursor>,
     /// Canonical User context facts awaiting core `MessageId` allocation.
     pub user_messages: Vec<AcceptedUserContext>,
     /// Acquisition failures in identity order, then budget exclusions in proposal order.
@@ -349,6 +351,26 @@ pub struct AcceptedContext {
 }
 
 impl AcceptedContext {
+    /// Start already installed the user contributions. A rebuild only stages
+    /// new ones, for example a status refreshed by overflow compaction.
+    pub(crate) fn from_request(snapshot: &rustx_session::model::snapshot::RequestSnapshot) -> Self {
+        let contribution = snapshot.contributions.first();
+        Self {
+            tools: snapshot.tool_definitions.clone(),
+            code_mode: snapshot.code_mode.clone(),
+            generation: snapshot.context_generation.clone(),
+            system_sections: snapshot.system_sections.clone(),
+            opportunities: contribution.map_or_else(ContributionOpportunities::default, |c| {
+                c.opportunities.clone()
+            }),
+            post_tool_batch_anchor: contribution.and_then(|c| c.post_tool_batch_anchor),
+            user_messages: Vec::new(),
+            omissions: Vec::new(),
+            omission_overflow: 0,
+            status_omitted: false,
+        }
+    }
+
     pub(crate) fn refresh_permission_reminder(
         &mut self,
         text: &str,
@@ -367,9 +389,11 @@ impl AcceptedContext {
         let entry = contribution_entry(
             &ContextContributorIdentity::Native(owner),
             ContextProposal::UserMessage(UserMessageProposal {
-                content: vec![UserContentBlock::Text(crate::message::content::TextBlock {
-                    text: reason.into(),
-                })],
+                content: vec![UserContentBlock::Text(
+                    rustx_transcript::message::content::TextBlock {
+                        text: reason.into(),
+                    },
+                )],
             }),
             ContributionPhase::RequestTime,
             0,
@@ -478,24 +502,26 @@ impl ContextCompatibilityManifest {
     pub fn native() -> Self {
         Self {
             abi_version: CONTEXT_COMPATIBILITY_ABI_VERSION,
-            user_context_lanes: UserContextLane::ALL.to_vec(),
-            system_section_lanes: SystemSectionLane::ALL.to_vec(),
+            user_context_lanes: rustx_transcript::context::assembly::UserContextLane::ALL.to_vec(),
+            system_section_lanes: rustx_transcript::context::assembly::SystemSectionLane::ALL
+                .to_vec(),
             reserved_native_slots: NativeContextContributor::ALL
                 .into_iter()
                 .map(|owner| owner.manifest_name().to_owned())
                 .collect(),
             multi_extension_slots: vec![
-                UserContextLane::ExtensionEnvironment
+                rustx_transcript::context::assembly::UserContextLane::ExtensionEnvironment
                     .manifest_name()
                     .to_owned(),
-                SystemSectionLane::CertifiedExtension
+                rustx_transcript::context::assembly::SystemSectionLane::CertifiedExtension
                     .manifest_name()
                     .to_owned(),
             ],
-            provenance_namespaces: crate::message::types::UserSource::PROVENANCE_NAMESPACES
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
+            provenance_namespaces:
+                rustx_transcript::message::types::UserSource::PROVENANCE_NAMESPACES
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
             allowed_proposal_kinds: ContextProposalKind::ALL.to_vec(),
         }
     }
@@ -699,24 +725,24 @@ impl ContextAssembly {
 
     pub(crate) fn status_expired(
         &self,
-        conversation: &crate::conversation::ConversationState,
+        conversation: &rustx_session::working_set::WorkingSet,
         staged: &[MessageBlock],
         accepted: Option<&AcceptedContext>,
     ) -> bool {
         if accepted.is_some_and(|context| context.status_omitted) {
             return false;
         }
-        self.status.as_ref().is_some_and(|status| {
-            status.status_expired(&conversation.freeze_active_surface(), staged)
-        })
+        self.status
+            .as_ref()
+            .is_some_and(|status| status.status_expired(&conversation.snapshot(), staged))
     }
 
     pub(crate) fn refresh_compacted_status(
         &self,
         context: &mut AcceptedContext,
-        conversation: &crate::conversation::ConversationState,
+        conversation: &rustx_session::working_set::WorkingSet,
     ) -> Result<(), ContextAssemblyError> {
-        let mut surface = conversation.freeze_active_surface();
+        let mut surface = conversation.snapshot();
         surface.compaction_generation =
             surface
                 .compaction_generation
@@ -730,7 +756,7 @@ impl ContextAssembly {
     pub(crate) fn restore_status(
         &self,
         context: &mut AcceptedContext,
-        surface: crate::conversation::ConversationSurfaceSnapshot,
+        surface: rustx_session::working_set::HistorySnapshot,
     ) -> Result<(), ContextAssemblyError> {
         let Some(status) = &self.status else {
             return Ok(());
@@ -833,7 +859,8 @@ impl ContextAssembly {
         for registered in &self.extensions {
             for content in &registered.system_sections {
                 sections.push(AcceptedSystemSection {
-                    lane: SystemSectionLane::CertifiedExtension,
+                    lane:
+                        rustx_transcript::context::assembly::SystemSectionLane::CertifiedExtension,
                     contributor: registered.generation.identity.clone(),
                     content: content.clone(),
                 });
@@ -1070,7 +1097,7 @@ impl ContextAssembly {
     }
 }
 
-pub use rustx_types::context::assembly::permission_reminder_content;
+use rustx_transcript::context::assembly::permission_reminder_content;
 
 fn permission_reminder_entry(text: &str) -> Result<ContributionEntry, ContextAssemblyError> {
     validate_text(text, "permission reminder")?;
@@ -1114,7 +1141,10 @@ fn contribution_entry(
                             "native metadata has a non-native producer".to_owned(),
                         ));
                     };
-                    (*owner, UserContextLane::TaskData)
+                    (
+                        *owner,
+                        rustx_transcript::context::assembly::UserContextLane::TaskData,
+                    )
                 }
                 None => {
                     return Err(ContextAssemblyError::InvalidProposal(
@@ -1149,13 +1179,13 @@ fn contribution_entry(
         opportunities: ContributionOpportunities::default(),
         post_tool_batch_anchor: None,
     };
-    crate::durable::contribution::validate_contribution_message(
+    rustx_session::contribution::validate_contribution_message(
         &check,
-        &MessageBlock::User(crate::message::UserMessageBlock {
+        &MessageBlock::User(rustx_transcript::message::types::UserMessageBlock {
             id: check_id,
             content: content.clone(),
             source: source.clone(),
-            kind: crate::message::InboundKind::Context(kind.clone()),
+            kind: rustx_transcript::message::types::InboundKind::Context(kind.clone()),
             timestamp: None,
         }),
     )
@@ -1177,7 +1207,7 @@ fn contribution_entry(
 #[derive(Debug)]
 struct ContributionEntry {
     presentation: Option<ContributionPresentation>,
-    emissions: Vec<crate::message::types::ContributionEmission>,
+    emissions: Vec<rustx_transcript::message::types::ContributionEmission>,
     lane: UserContextLane,
     identity: ContextContributorIdentity,
     source: UserSource,
@@ -1221,22 +1251,22 @@ pub(crate) fn native_system_sections(
     if let Some(text) = &native.workspace_instructions {
         validate_text(text, "workspace instructions")?;
         sections.push(native_section(
-            SystemSectionLane::WorkspaceInstructions,
+            rustx_transcript::context::assembly::SystemSectionLane::WorkspaceInstructions,
             NativeContextContributor::WorkspaceInstructions,
             text.clone(),
         ));
     }
     let history_recall_guidance = match native.history_guidance {
-        rustx_types::capabilities::selection::SourceExposure::Direct => Some(
+        rustx_declarations::capabilities::selection::SourceExposure::Direct => Some(
             "Earlier compacted conversation history can be searched with `conversation_search` \
              and read verbatim as quoted evidence with `conversation_read`.",
         ),
-        rustx_types::capabilities::selection::SourceExposure::CodeMode => Some(
+        rustx_declarations::capabilities::selection::SourceExposure::CodeMode => Some(
             "Earlier compacted conversation history can be searched and read in `codemode` via \
              `tools.conversation_search` and `tools.conversation_read` (discoverable via \
              `tool_search`).",
         ),
-        rustx_types::capabilities::selection::SourceExposure::Disabled => None,
+        rustx_declarations::capabilities::selection::SourceExposure::Disabled => None,
     };
     let guidance = native
         .skill_guidance
@@ -1260,7 +1290,7 @@ pub(crate) fn native_system_sections(
     if !text.is_empty() {
         validate_text(&text, "native Skill capability guidance")?;
         sections.push(native_section(
-            SystemSectionLane::NativeCapabilityGuidance,
+            rustx_transcript::context::assembly::SystemSectionLane::NativeCapabilityGuidance,
             NativeContextContributor::SkillGuidance,
             text,
         ));
@@ -1268,7 +1298,7 @@ pub(crate) fn native_system_sections(
     if let Some(text) = &native.core_runtime_identity {
         validate_text(text, "core runtime identity")?;
         sections.push(native_section(
-            SystemSectionLane::CoreRuntimeIdentity,
+            rustx_transcript::context::assembly::SystemSectionLane::CoreRuntimeIdentity,
             NativeContextContributor::CoreSystemIdentity,
             text.clone(),
         ));
@@ -1276,7 +1306,7 @@ pub(crate) fn native_system_sections(
     if let Some(text) = &native.agent_profile {
         validate_text(text, "agent profile")?;
         sections.push(native_section(
-            SystemSectionLane::AgentProfile,
+            rustx_transcript::context::assembly::SystemSectionLane::AgentProfile,
             NativeContextContributor::AgentProfile,
             text.clone(),
         ));
@@ -1353,13 +1383,13 @@ pub fn render_effective_system_prompt(sections: &[AcceptedSystemSection]) -> Str
         .join("\n\n")
 }
 
-pub use rustx_types::context::assembly::UserContextLane;
+use rustx_transcript::context::assembly::UserContextLane;
 
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::message::content::TextBlock;
-    use crate::message::types::AgentStatusGenerationMetadata;
+    use rustx_transcript::message::content::TextBlock;
+    use rustx_transcript::message::types::AgentStatusGenerationMetadata;
 
     pub(crate) fn input() -> ContributorInputSnapshot {
         ContributorInputSnapshot {
@@ -1370,10 +1400,10 @@ pub(super) mod tests {
             conversation_id: ConversationId::new("conv_413055e0-cb3a-7c6d-89b6-b446a98e0ad1"),
             turn: 1,
             surface_revision: SurfaceRevision::INITIAL,
-            surface: crate::conversation::ConversationSurfaceSnapshot {
+            surface: rustx_session::working_set::HistorySnapshot {
                 revision: SurfaceRevision::INITIAL,
                 compaction_generation: 0,
-                messages: crate::conversation::selection::CanonicalSelection::default(),
+                messages: rustx_session::working_set::selection::CanonicalSelection::default(),
             },
             opportunities: ContributionOpportunities::default(),
             post_tool_batch_anchor: None,
@@ -1395,7 +1425,7 @@ pub(super) mod tests {
             metadata: ContextKind::AgentStatus(
                 AgentStatusGenerationMetadata::new(
                     chrono::DateTime::from_timestamp(0, 0).expect("epoch"),
-                    vec![crate::message::types::AgentStatusModuleId::Time],
+                    vec![rustx_transcript::message::types::AgentStatusModuleId::Time],
                 )
                 .expect("valid metadata"),
             ),
@@ -1524,7 +1554,7 @@ pub(super) mod tests {
                 .assemble(&input(), &NativeContextInput::default(), &[])
                 .await
                 .unwrap();
-            let conversation = crate::conversation::ConversationState::new();
+            let conversation = rustx_session::working_set::WorkingSet::new();
             for _ in 0..2 {
                 assembly
                     .refresh_compacted_status(&mut accepted, &conversation)
@@ -1665,9 +1695,10 @@ pub(super) mod tests {
             let native = NativeContextInput {
                 workspace_instructions: Some("workspace".into()),
                 skill_guidance: Some("skills".into()),
-                tool_mode: rustx_types::capabilities::selection::CodeMode::default(),
+                tool_mode: rustx_declarations::capabilities::selection::CodeMode::default(),
                 code_mode: None,
-                history_guidance: rustx_types::capabilities::selection::SourceExposure::Disabled,
+                history_guidance:
+                    rustx_declarations::capabilities::selection::SourceExposure::Disabled,
                 core_runtime_identity: Some("core".into()),
                 agent_profile: Some("profile".into()),
                 permission_reminder: None,
@@ -1932,10 +1963,10 @@ pub(super) mod tests {
                     agent_profile: Some("agent profile".to_owned()),
                     workspace_instructions: Some("workspace".to_owned()),
                     skill_guidance: Some("skill catalog".to_owned()),
-                    tool_mode: rustx_types::capabilities::selection::CodeMode::default(),
+                    tool_mode: rustx_declarations::capabilities::selection::CodeMode::default(),
                     code_mode: None,
                     history_guidance:
-                        rustx_types::capabilities::selection::SourceExposure::Disabled,
+                        rustx_declarations::capabilities::selection::SourceExposure::Disabled,
                     permission_reminder: None,
                 },
                 &[],
@@ -1987,7 +2018,7 @@ pub(super) mod tests {
         );
         assert_eq!(
             accepted.system_sections,
-            [] as [crate::context::assembly::AcceptedSystemSection; 0]
+            [] as [rustx_transcript::context::assembly::AcceptedSystemSection; 0]
         );
         assert_eq!(
             render_effective_system_prompt(&accepted.system_sections),
@@ -1997,7 +2028,7 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn history_guidance_is_gated_by_source_exposure() {
-        use rustx_types::capabilities::selection::SourceExposure;
+        use rustx_declarations::capabilities::selection::SourceExposure;
         let assembly = ContextAssembly::new();
 
         let disabled = assembly
@@ -2028,7 +2059,7 @@ pub(super) mod tests {
         assert_eq!(direct.system_sections.len(), 1);
         assert_eq!(
             direct.system_sections[0].lane,
-            SystemSectionLane::NativeCapabilityGuidance
+            rustx_transcript::context::assembly::SystemSectionLane::NativeCapabilityGuidance
         );
         assert!(
             direct.system_sections[0]
@@ -2061,7 +2092,7 @@ pub(super) mod tests {
         assert_eq!(code_mode.system_sections.len(), 1);
         assert_eq!(
             code_mode.system_sections[0].lane,
-            SystemSectionLane::NativeCapabilityGuidance
+            rustx_transcript::context::assembly::SystemSectionLane::NativeCapabilityGuidance
         );
         assert!(code_mode.system_sections[0].content.contains("codemode"));
         assert!(
@@ -2490,7 +2521,7 @@ pub(super) mod tests {
                     ContextKind::AgentStatus(
                         AgentStatusGenerationMetadata::new(
                             chrono::DateTime::from_timestamp(0, 0).expect("timestamp"),
-                            vec![crate::message::types::AgentStatusModuleId::Time],
+                            vec![rustx_transcript::message::types::AgentStatusModuleId::Time],
                         )
                         .expect("valid Agent Status metadata"),
                     ),
@@ -2609,8 +2640,14 @@ pub(super) mod tests {
             CONTEXT_COMPATIBILITY_ABI_VERSION, 7,
             "permission reminders are canonical User context in v7"
         );
-        assert_eq!(manifest.user_context_lanes, UserContextLane::ALL);
-        assert_eq!(manifest.system_section_lanes, SystemSectionLane::ALL);
+        assert_eq!(
+            manifest.user_context_lanes,
+            rustx_transcript::context::assembly::UserContextLane::ALL
+        );
+        assert_eq!(
+            manifest.system_section_lanes,
+            rustx_transcript::context::assembly::SystemSectionLane::ALL
+        );
         assert_eq!(manifest.abi_version, CONTEXT_COMPATIBILITY_ABI_VERSION);
         assert_eq!(
             manifest.reserved_native_slots,
@@ -2622,7 +2659,7 @@ pub(super) mod tests {
         assert_eq!(manifest.allowed_proposal_kinds, ContextProposalKind::ALL);
         assert_eq!(
             manifest.provenance_namespaces,
-            crate::message::types::UserSource::PROVENANCE_NAMESPACES
+            rustx_transcript::message::types::UserSource::PROVENANCE_NAMESPACES
                 .into_iter()
                 .map(str::to_owned)
                 .collect::<Vec<_>>()

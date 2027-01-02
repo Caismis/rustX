@@ -1,26 +1,26 @@
-use crate::agent::cancellation::AgentCancellation;
 use crate::agent::execution::test_fixtures::*;
 use crate::agent::execution::test_sync::{ContinuationBoundaryPause, StartBoundaryPause};
 use crate::agent::execution::{AgentExecution, AgentExecutionResult};
-use crate::conversation::ConversationState;
-use crate::durable::CanonicalStore;
-use crate::events::types::{AttemptOutcome, RuntimeEvent};
-use crate::message::types::{
-    ContentBlockIndex, ContextKind, InboundKind, MessageBlock, UserSource,
-};
-use crate::model::error::ModelErrorKind;
-use crate::model::event::ModelEvent;
-use crate::model::finish::ModelFinishReason;
+use rustx_host::cancellation::AgentCancellation;
+use rustx_session::working_set::WorkingSet;
+
 use crate::runtime::identity::{
     AttemptId, ConversationId, MessageId, RequestId, ToolCallId, ToolId,
 };
 use crate::runtime::inbound::InitialTurnTrigger;
-use crate::runtime::types::CancellationReason;
 use crate::scripted_suites::common::{capability_lease, tool_runtime, tool_runtime_with_store};
 use crate::scripted_suites::support::audit::runtime_feedback;
 use crate::scripted_suites::support::fake::inbound_message;
 use crate::tools::executor::{ToolExecutor, ToolRegistry};
-use crate::tools::types::{
+use rustx_events::types::{AttemptOutcome, RuntimeEvent};
+use rustx_model::error::ModelErrorKind;
+use rustx_model::event::ModelEvent;
+use rustx_transcript::message::types::{
+    ContentBlockIndex, ContextKind, InboundKind, MessageBlock, UserSource,
+};
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::runtime::types::CancellationReason;
+use rustx_transcript::tools::types::{
     ToolCall, ToolDefinition, ToolExecutionPolicy, ToolExecutionResult, ToolExecutionStatus,
     ToolInvocation, ToolReplayPolicy,
 };
@@ -54,20 +54,45 @@ async fn run_workflow_output_script(
 ) -> (
     AgentExecutionResult,
     Arc<crate::runtime::workflow::WorkflowOutputLatch>,
-    Arc<crate::durable::SqliteConversationStore>,
+    Arc<rustx_session::Session>,
     Arc<ScriptedAdapter>,
 ) {
-    let adapter = Arc::new(ScriptedAdapter::new(scripts));
     let store = Arc::new(
-        crate::durable::SqliteConversationStore::in_memory(ConversationId::new(
+        rustx_session::Session::in_memory(ConversationId::new(
             "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
         ))
         .expect("store"),
     );
-    let tool_runtime = tool_runtime_with_store(
-        "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
-        Some(store.clone()),
-    );
+    let adapter = Arc::new(ScriptedAdapter::new(scripts));
+    let (result, latch) = run_workflow_in(&store, &adapter, tools).await;
+    (result, latch, store, adapter)
+}
+
+pub(crate) async fn workflow_tool_turn(store: Arc<rustx_session::Session>) {
+    let mut tools = ToolRegistry::new();
+    tools
+        .register(
+            InstantTool::definition("runtime-check", "check"),
+            Arc::new(InstantTool),
+        )
+        .unwrap();
+    let calls = ["left", "right"].map(|id| workflow_call(id, "check", serde_json::json!({})));
+    let adapter = Arc::new(ScriptedAdapter::new(vec![workflow_output_turn(
+        &calls, None,
+    )]));
+    run_workflow_in(&store, &adapter, tools).await;
+}
+
+async fn run_workflow_in(
+    store: &Arc<rustx_session::Session>,
+    adapter: &Arc<ScriptedAdapter>,
+    tools: ToolRegistry,
+) -> (
+    AgentExecutionResult,
+    Arc<crate::runtime::workflow::WorkflowOutputLatch>,
+) {
+    let tool_runtime =
+        tool_runtime_with_store(store.conversation_id().as_str(), Some(store.clone()));
     let lease = capability_lease(tools, &tool_runtime).await.into_lease();
     let latch = Arc::new(
         crate::runtime::workflow::WorkflowOutputLatch::new(workflow_output_schema())
@@ -75,21 +100,25 @@ async fn run_workflow_output_script(
     );
     let mut policy = crate::scripted_suites::support::default_execution_policy();
     let terminal: Arc<dyn crate::runtime::workflow::WorkflowOutputTerminal> = latch.clone();
-    policy.workflow_output = Some(terminal);
+    policy.role = crate::runtime::ConversationRole::WorkflowAgentRun {
+        output: Some(terminal),
+    };
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
+    let mut input = request(adapter);
+    input.conversation_id = store.conversation_id().clone();
     let result = AgentExecution::new(
-        request(&adapter),
+        input,
         lease,
         &cancellation,
         policy,
-        runtime(&adapter),
+        runtime(adapter),
         &tool_runtime,
         crate::agent::AttemptLifecycle::full_access(),
     )
     .expect("workflow execution construction")
     .run()
     .await;
-    (result, latch, store, adapter)
+    (result, latch)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -102,7 +131,7 @@ async fn empty_tool_calls_finish_is_a_terminal_contract_failure() {
         },
     ]]));
     let store = Arc::new(
-        crate::durable::SqliteConversationStore::in_memory(ConversationId::new(
+        rustx_session::Session::in_memory(ConversationId::new(
             "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
         ))
         .expect("store"),
@@ -133,15 +162,11 @@ async fn empty_tool_calls_finish_is_a_terminal_contract_failure() {
     assert!(matches!(
         &result.outcome,
         AttemptOutcome::Failed {
-            error: crate::events::types::AttemptFailure::Runtime {
-                error: crate::runtime::types::RuntimeError::ContractViolation { message }
+            error: rustx_events::types::AttemptFailure::Runtime {
+                error: rustx_transcript::runtime::types::RuntimeError::ContractViolation { message }
             }
         } if message.contains("ToolCalls")
             && message.contains("no complete canonical tool call")
-    ));
-    assert!(matches!(
-        result.terminal_state,
-        crate::agent::state::ExecutionState::Failed
     ));
     assert_eq!(
         adapter.request_count(),
@@ -158,8 +183,8 @@ async fn empty_tool_calls_finish_is_a_terminal_contract_failure() {
     assert!(matches!(
         events.last(),
         Some(RuntimeEvent::AttemptFailed {
-            error: crate::events::types::AttemptFailure::Runtime {
-                error: crate::runtime::types::RuntimeError::ContractViolation { message }
+            error: rustx_events::types::AttemptFailure::Runtime {
+                error: rustx_transcript::runtime::types::RuntimeError::ContractViolation { message }
             },
             ..
         }) if message.contains("no complete canonical tool call")
@@ -248,7 +273,8 @@ async fn workflow_output_requires_the_reserved_terminal_protocol() {
             request
                 .tools
                 .iter()
-                .filter(|tool| tool.name == crate::runtime::workflow::WORKFLOW_OUTPUT_TOOL_NAME)
+                .filter(|tool| tool.name
+                    == rustx_transcript::runtime::workflow::WORKFLOW_OUTPUT_TOOL_NAME)
                 .count(),
             1,
             "a Workflow Agent request exposes exactly one reserved protocol definition"
@@ -275,24 +301,28 @@ async fn workflow_output_requires_the_reserved_terminal_protocol() {
     );
 }
 
+fn transient_failure() -> Vec<ModelEvent> {
+    vec![ModelEvent::Failed {
+        error: rustx_model::error::ModelError {
+            kind: ModelErrorKind::Transport,
+            message: "transient".into(),
+            retry_disposition: rustx_model::error::ModelRetryDisposition::Transient,
+            retry_after_ms: None,
+            provider_code: None,
+            context_overflow: None,
+            malformed_tool_proposal: None,
+            timeout_phase: None,
+            generation: None,
+        },
+    }]
+}
+
 #[tokio::test]
 async fn workflow_output_retry_does_not_replenish_the_correction() {
     let (result, _, _, adapter) = run_workflow_output_script(
         vec![
             workflow_output_turn(&[], Some("first")),
-            vec![ModelEvent::Failed {
-                error: crate::model::error::ModelError {
-                    kind: ModelErrorKind::Transport,
-                    message: "transient".into(),
-                    retry_disposition: crate::model::error::ModelRetryDisposition::Transient,
-                    retry_after_ms: None,
-                    provider_code: None,
-                    context_overflow: None,
-                    malformed_tool_proposal: None,
-                    timeout_phase: None,
-                    generation: None,
-                },
-            }],
+            transient_failure(),
             workflow_output_turn(&[], Some("still no submission")),
         ],
         ToolRegistry::new(),
@@ -301,8 +331,8 @@ async fn workflow_output_retry_does_not_replenish_the_correction() {
     assert!(matches!(
         result.outcome,
         AttemptOutcome::Failed {
-            error: crate::events::types::AttemptFailure::Runtime {
-                error: crate::runtime::types::RuntimeError::MissingWorkflowOutput
+            error: rustx_events::types::AttemptFailure::Runtime {
+                error: rustx_transcript::runtime::types::RuntimeError::MissingWorkflowOutput
             }
         }
     ));
@@ -327,17 +357,14 @@ async fn workflow_output_second_plain_final_is_terminal() {
     assert!(matches!(
         result.outcome,
         AttemptOutcome::Failed {
-            error: crate::events::types::AttemptFailure::Runtime {
-                error: crate::runtime::types::RuntimeError::MissingWorkflowOutput
+            error: rustx_events::types::AttemptFailure::Runtime {
+                error: rustx_transcript::runtime::types::RuntimeError::MissingWorkflowOutput
             }
         }
     ));
     assert_eq!(adapter.request_count(), 2);
     assert_eq!(latch.committed_value(), None);
-    assert!(
-        !crate::durable::store::request::RequestStore::consume_workflow_correction(store.as_ref())
-            .unwrap()
-    );
+    assert_eq!(store.workflow_correction_turn().unwrap(), Some(1));
 }
 
 #[tokio::test]
@@ -449,8 +476,8 @@ async fn length_truncated_mixed_workflow_turns_count_toward_the_limit() {
         matches!(
             result.outcome,
             AttemptOutcome::Failed {
-                error: crate::events::types::AttemptFailure::Runtime {
-                    error: crate::runtime::types::RuntimeError::MalformedToolCallLimit {
+                error: rustx_events::types::AttemptFailure::Runtime {
+                    error: rustx_transcript::runtime::types::RuntimeError::MalformedToolCallLimit {
                         batches: 3
                     }
                 }
@@ -477,7 +504,7 @@ async fn mixed_workflow_turns_with_only_unrunnable_calls_count_toward_the_limit(
             "no_such_tool",
             serde_json::json!({}),
         );
-        undeclared.tool_id = ToolId::new(crate::tools::types::UNDECLARED_TOOL_ID);
+        undeclared.tool_id = ToolId::new(rustx_transcript::tools::types::UNDECLARED_TOOL_ID);
         workflow_output_turn(&[output, undeclared], None)
     };
     let (result, latch, store, adapter) = run_workflow_output_script(
@@ -490,8 +517,8 @@ async fn mixed_workflow_turns_with_only_unrunnable_calls_count_toward_the_limit(
         matches!(
             result.outcome,
             AttemptOutcome::Failed {
-                error: crate::events::types::AttemptFailure::Runtime {
-                    error: crate::runtime::types::RuntimeError::MalformedToolCallLimit {
+                error: rustx_events::types::AttemptFailure::Runtime {
+                    error: rustx_transcript::runtime::types::RuntimeError::MalformedToolCallLimit {
                         batches: 3
                     }
                 }
@@ -546,7 +573,7 @@ async fn a_mixed_workflow_turn_with_a_declared_call_resets_the_malformed_streak(
             Arc::new(super::super::test_fixtures::InstantTool),
         )
         .expect("register the declared tool");
-    let (result, latch, _store, adapter) = run_workflow_output_script(
+    let (result, latch, store, adapter) = run_workflow_output_script(
         vec![
             malformed_output(0),
             malformed_output(1),
@@ -566,6 +593,10 @@ async fn a_mixed_workflow_turn_with_a_declared_call_resets_the_malformed_streak(
     );
     assert_eq!(adapter.request_count(), 6);
     assert!(latch.committed_value().is_some());
+    assert!(event_history(&store).iter().all(|event| !matches!(
+        event,
+        RuntimeEvent::ToolCallRequested { .. } | RuntimeEvent::ToolExecutionStarted { .. }
+    )));
 }
 
 #[tokio::test]
@@ -648,8 +679,8 @@ async fn malformed_workflow_output_turns_are_bounded() {
         matches!(
             result.outcome,
             AttemptOutcome::Failed {
-                error: crate::events::types::AttemptFailure::Runtime {
-                    error: crate::runtime::types::RuntimeError::MalformedToolCallLimit {
+                error: rustx_events::types::AttemptFailure::Runtime {
+                    error: rustx_transcript::runtime::types::RuntimeError::MalformedToolCallLimit {
                         batches: 3
                     }
                 }
@@ -692,16 +723,16 @@ async fn malformed_workflow_output_turns_are_bounded() {
     )));
 }
 
-fn expected_trace(adopted: Option<&str>) -> Vec<crate::events::types::RuntimeEvent> {
-    use crate::events::types::RuntimeEvent;
+fn expected_trace(adopted: Option<&str>) -> Vec<rustx_events::types::RuntimeEvent> {
+    use rustx_events::types::RuntimeEvent;
     let mut events = vec![
         RuntimeEvent::AttemptStarted {
             attempt_id: AttemptId::new("attempt-1"),
         },
         RuntimeEvent::TurnStarted,
         RuntimeEvent::ModelRequestStarted {
-            owner: crate::model::ModelRequestOwner::Agent {
-                identity: crate::model::RequestIdentity {
+            owner: rustx_model::snapshot::ModelRequestOwner::Agent {
+                identity: rustx_model::snapshot::RequestIdentity {
                     attempt_id: AttemptId::new("attempt-1"),
                     turn: crate::runtime::identity::TurnId::new("1"),
                     retry_number: 0,
@@ -711,8 +742,8 @@ fn expected_trace(adopted: Option<&str>) -> Vec<crate::events::types::RuntimeEve
             model: "scripted".to_owned(),
         },
         RuntimeEvent::ModelRequestCompleted {
-            owner: crate::model::ModelRequestOwner::Agent {
-                identity: crate::model::RequestIdentity {
+            owner: rustx_model::snapshot::ModelRequestOwner::Agent {
+                identity: rustx_model::snapshot::RequestIdentity {
                     attempt_id: AttemptId::new("attempt-1"),
                     turn: crate::runtime::identity::TurnId::new("1"),
                     retry_number: 0,
@@ -860,7 +891,7 @@ async fn cancellation_before_continuation_start_stops_the_tool_turn() {
     assert!(
         matches!(
             result.outcome,
-            crate::events::types::AttemptOutcome::Cancelled {
+            rustx_events::types::AttemptOutcome::Cancelled {
                 reason: CancellationReason::UserRequested
             }
         ),
@@ -880,10 +911,10 @@ async fn cancellation_before_continuation_start_stops_the_tool_turn() {
 #[tokio::test]
 async fn post_start_provider_failure_preserves_historical_facts() {
     let adapter = Arc::new(ScriptedAdapter::new(vec![vec![ModelEvent::Failed {
-        error: crate::model::error::ModelError {
+        error: rustx_model::error::ModelError {
             kind: ModelErrorKind::ProviderError,
             message: "provider failed after start".to_owned(),
-            retry_disposition: crate::model::error::ModelRetryDisposition::Never,
+            retry_disposition: rustx_model::error::ModelRetryDisposition::Never,
             retry_after_ms: None,
             provider_code: None,
             context_overflow: None,
@@ -896,7 +927,7 @@ async fn post_start_provider_failure_preserves_historical_facts() {
     let inbound = inbound_message("fresh-1", "fresh input", UserSource::Human);
     let fresh = crate::runtime::inbound::FreshInboundTurn::new(vec![MessageId::new("fresh-1")])
         .expect("fresh trigger");
-    request.conversation = ConversationState::from_messages(vec![MessageBlock::User(inbound)])
+    request.conversation = WorkingSet::from_messages(vec![MessageBlock::User(inbound)])
         .expect("canonical inbound history");
     request.initial_turn_trigger = InitialTurnTrigger::FreshInbound(fresh);
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
@@ -920,7 +951,7 @@ async fn post_start_provider_failure_preserves_historical_facts() {
 
     assert!(matches!(
         result.outcome,
-        crate::events::types::AttemptOutcome::Failed { .. }
+        rustx_events::types::AttemptOutcome::Failed { .. }
     ));
     assert_eq!(adapter.request_count(), 1);
     assert_eq!(snapshots.len(), 1);
@@ -993,7 +1024,7 @@ async fn cancellation_at_turn_boundary_stops_next_model_request_without_mailbox(
     assert_eq!(
         events
             .iter()
-            .filter(|event| matches!(event, crate::events::types::RuntimeEvent::TurnStarted))
+            .filter(|event| matches!(event, rustx_events::types::RuntimeEvent::TurnStarted))
             .count(),
         2,
         "tool settlement durably handed over to the next turn"
@@ -1004,7 +1035,7 @@ async fn cancellation_at_turn_boundary_stops_next_model_request_without_mailbox(
             .filter(|event| {
                 matches!(
                     event,
-                    crate::events::types::RuntimeEvent::ModelRequestStarted { .. }
+                    rustx_events::types::RuntimeEvent::ModelRequestStarted { .. }
                 )
             })
             .count(),
@@ -1018,7 +1049,7 @@ async fn cancellation_at_turn_boundary_stops_next_model_request_without_mailbox(
     );
     assert_eq!(
         result.outcome,
-        crate::events::types::AttemptOutcome::Cancelled {
+        rustx_events::types::AttemptOutcome::Cancelled {
             reason: CancellationReason::UserRequested,
         }
     );
@@ -1057,7 +1088,7 @@ async fn cancellation_after_drain_append_stops_before_the_next_turn() {
         )
         .expect("register tool");
     let store = Arc::new(
-        crate::durable::SqliteConversationStore::in_memory(ConversationId::new(
+        rustx_session::Session::in_memory(ConversationId::new(
             "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
         ))
         .expect("in-memory store"),
@@ -1107,7 +1138,7 @@ async fn cancellation_after_drain_append_stops_before_the_next_turn() {
     );
     assert_eq!(
         result.outcome,
-        crate::events::types::AttemptOutcome::Cancelled {
+        rustx_events::types::AttemptOutcome::Cancelled {
             reason: CancellationReason::UserRequested,
         }
     );
@@ -1169,10 +1200,10 @@ impl ToolExecutor for ParkingBackgroundTool {
         &'a self,
         _invocation: ToolInvocation,
         context: crate::tools::executor::ToolExecutionContext<'a>,
-    ) -> crate::tools::executor::ToolExecutionHandle<'a> {
+    ) -> rustx_host::tools::ToolExecutionHandle<'a> {
         let started = self.started.clone();
         let mut release = self.release.subscribe();
-        crate::tools::executor::ToolExecutionHandle::settled_by_operation(
+        rustx_host::tools::ToolExecutionHandle::settled_by_operation(
             Box::pin(async move {
                 started.send_replace(true);
                 release
@@ -1196,8 +1227,8 @@ impl ToolExecutor for ParkingBackgroundTool {
         )
     }
 
-    fn progress_capability(&self) -> crate::tools::deadline::ToolProgressCapability {
-        crate::tools::deadline::ToolProgressCapability::None
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::None
     }
 }
 
@@ -1233,7 +1264,7 @@ const LIVENESS_GUARD: std::time::Duration = std::time::Duration::from_mins(2);
 #[allow(clippy::too_many_lines)]
 async fn terminal_inbound_after_snapshot_can_never_join_the_first_batch() {
     let store = Arc::new(
-        crate::durable::SqliteConversationStore::in_memory(ConversationId::new(
+        rustx_session::Session::in_memory(ConversationId::new(
             "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
         ))
         .expect("in-memory store"),
@@ -1378,13 +1409,13 @@ async fn terminal_inbound_after_snapshot_can_never_join_the_first_batch() {
     let second_request = &requests[1];
     assert!(
         second_request.messages.iter().any(|message| {
-            matches!(message, crate::model::ModelInputMessage::Canonical(MessageBlock::User(user)) if user.id == MessageId::new("msg-human"))
+            matches!(message, rustx_model::input::ModelInputMessage::Canonical(MessageBlock::User(user)) if user.id == MessageId::new("msg-human"))
         }),
         "the human message joins the second request"
     );
     assert!(
         !second_request.messages.iter().any(|message| {
-            matches!(message, crate::model::ModelInputMessage::Canonical(MessageBlock::User(user)) if user.id.as_str() == terminal_id)
+            matches!(message, rustx_model::input::ModelInputMessage::Canonical(MessageBlock::User(user)) if user.id.as_str() == terminal_id)
         }),
         "the terminal can never appear in the first drained batch"
     );
@@ -1392,14 +1423,14 @@ async fn terminal_inbound_after_snapshot_can_never_join_the_first_batch() {
         requests[2]
             .messages
             .iter()
-            .any(|message| matches!(message, crate::model::ModelInputMessage::Canonical(MessageBlock::User(user)) if user.id.as_str() == terminal_id)),
+            .any(|message| matches!(message, rustx_model::input::ModelInputMessage::Canonical(MessageBlock::User(user)) if user.id.as_str() == terminal_id)),
         "the terminal inbound waits for the next drained batch"
     );
     let terminal_occurrences = requests
         .iter()
         .flat_map(|request| &request.messages)
         .filter(|message| {
-            matches!(message, crate::model::ModelInputMessage::Canonical(MessageBlock::User(user)) if user.id.as_str() == terminal_id)
+            matches!(message, rustx_model::input::ModelInputMessage::Canonical(MessageBlock::User(user)) if user.id.as_str() == terminal_id)
         })
         .count();
     assert_eq!(
@@ -1413,13 +1444,11 @@ async fn terminal_inbound_after_snapshot_can_never_join_the_first_batch() {
 }
 
 fn seed_activation_budget(path: &std::path::Path) -> (ConversationId, ToolRegistry) {
-    use crate::durable::{ConversationStore, RequestStore, SqliteConversationStore};
     use crate::runtime::identity::{AgentId, SubagentId};
-    use rustx_durable::sqlite::test_support::{
-        child_conversation_id, freeze_test_input, own_normal_subagent, progress_request_snapshot,
-    };
+    use rustx_session::Session;
+    use rustx_session::sqlite::test_support::{child_conversation_id, own_normal_subagent};
 
-    let parent = SqliteConversationStore::open(
+    let parent = Session::open(
         ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
         path,
     )
@@ -1434,29 +1463,20 @@ fn seed_activation_budget(path: &std::path::Path) -> (ConversationId, ToolRegist
             Arc::new(InstantTool),
         )
         .unwrap();
-    let store = SqliteConversationStore::open(child.clone(), path).unwrap();
+    let store = Session::open(child.clone(), path).unwrap();
     store.initialize(&[]).unwrap();
-    for ordinal in 1..=98 {
-        let mut snapshot = progress_request_snapshot(
-            "previous",
-            &ordinal.to_string(),
-            0,
-            store.load_head().unwrap().revision,
-            vec![],
-        );
-        snapshot.tool_definitions = tools.model_definitions();
-        freeze_test_input(&store, &mut snapshot, &[]);
-        store
-            .commit_model_turn_start(&[], &snapshot, chrono::Utc::now())
-            .unwrap();
-    }
+    crate::scripted_suites::durable::seed_completed_requests(
+        &store,
+        98,
+        &tools.model_definitions(),
+    );
     drop(store);
     (child, tools)
 }
 
 #[tokio::test]
 async fn activation_budget_charges_parallel_work_once_and_reserves_the_final_report() {
-    use crate::durable::{RequestStore, SqliteConversationStore};
+    use rustx_session::Session;
 
     let value = serde_json::json!({"passed": true, "summary": "done"});
     let check = |id| workflow_call(id, "check", serde_json::json!({}));
@@ -1464,7 +1484,7 @@ async fn activation_budget_charges_parallel_work_once_and_reserves_the_final_rep
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session.sqlite");
         let (child, tools) = seed_activation_budget(&path);
-        let store = Arc::new(SqliteConversationStore::open(child.clone(), &path).unwrap());
+        let store = Arc::new(Session::open(child.clone(), &path).unwrap());
         let final_turn = match (workflow, valid) {
             (true, true) => {
                 tool_call_script(&workflow_call("report", "workflow_output", value.clone()))
@@ -1474,19 +1494,7 @@ async fn activation_budget_charges_parallel_work_once_and_reserves_the_final_rep
         };
         let adapter = Arc::new(ScriptedAdapter::new(vec![
             workflow_output_turn(&[check("left"), check("right")], None),
-            vec![ModelEvent::Failed {
-                error: crate::model::error::ModelError {
-                    kind: ModelErrorKind::Transport,
-                    message: "transient".into(),
-                    retry_disposition: crate::model::error::ModelRetryDisposition::Transient,
-                    retry_after_ms: None,
-                    provider_code: None,
-                    context_overflow: None,
-                    malformed_tool_proposal: None,
-                    timeout_phase: None,
-                    generation: None,
-                },
-            }],
+            transient_failure(),
             final_turn,
         ]));
         let tool_runtime = tool_runtime_with_store(child.as_str(), Some(store.clone()));
@@ -1496,9 +1504,13 @@ async fn activation_budget_charges_parallel_work_once_and_reserves_the_final_rep
         let latch = Arc::new(
             crate::runtime::workflow::WorkflowOutputLatch::new(workflow_output_schema()).unwrap(),
         );
-        if workflow {
-            policy.workflow_output = Some(latch.clone());
-        }
+        policy.role = if workflow {
+            crate::runtime::ConversationRole::WorkflowAgentRun {
+                output: Some(latch.clone()),
+            }
+        } else {
+            crate::runtime::ConversationRole::SubagentChild
+        };
         let mut input = request(&adapter);
         input.conversation_id = child;
         let result = AgentExecution::new(
@@ -1542,12 +1554,18 @@ async fn activation_budget_charges_parallel_work_once_and_reserves_the_final_rep
         assert_eq!(store.activation_budget().unwrap().unwrap().calls, 100);
         if workflow && !valid {
             assert!(
-                store.consume_workflow_correction().unwrap(),
+                store.workflow_correction_turn().unwrap().is_none(),
                 "an exhausted activation cannot request a correction"
             );
         }
+        let events = event_history(&store);
+        let requested = events.iter().filter_map(|event| match event {
+            RuntimeEvent::ToolCallRequested { tool_call_id, .. } => Some(tool_call_id.as_str()),
+            _ => None,
+        });
+        assert!(requested.eq(["left", "right"]));
         assert_eq!(
-            event_history(store.as_ref())
+            events
                 .iter()
                 .filter(|e| matches!(e, RuntimeEvent::ToolExecutionStarted { .. }))
                 .count(),

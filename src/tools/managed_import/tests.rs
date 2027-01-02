@@ -1,10 +1,8 @@
 use super::*;
-use crate::{
-    session_execution_support::ExecutionFixture,
-    tools::{
-        environment::ToolEnvironment, executor::ProgressReporter,
-        managed_output::ManagedToolOutput, types::ToolProgress, workspace::Workspace,
-    },
+use {
+    crate::session_execution_support::ExecutionFixture, crate::tools::environment::ToolEnvironment,
+    crate::tools::managed_output::ManagedToolOutput, crate::tools::workspace::Workspace,
+    rustx_host::tools::ProgressReporter, rustx_transcript::tools::types::ToolProgress,
 };
 
 struct NoProgress;

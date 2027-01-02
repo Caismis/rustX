@@ -19,10 +19,10 @@ use super::preparation::SubagentAccepted;
 use super::preparation::SubagentStartError;
 use super::preparation::SubagentStartOutcome;
 use super::settlement::abort_deadline_task;
-use crate::events::types::SubagentOwnershipKind;
-use crate::runtime::cancellation::CancellationSignal;
 use crate::runtime::identity::SubagentId;
-use crate::runtime::types::CancellationReason;
+use rustx_events::types::SubagentOwnershipKind;
+use rustx_transcript::runtime::cancellation::CancellationSignal;
+use rustx_transcript::runtime::types::CancellationReason;
 use std::sync::Arc;
 use std::sync::PoisonError;
 
@@ -182,7 +182,7 @@ impl SubagentRegistry {
         attempt_cancellation: &CancellationSignal,
         wait_for_capacity: bool,
         admission: Result<
-            Option<crate::runtime::types::LifecycleAdmission>,
+            Option<rustx_transcript::runtime::types::LifecycleAdmission>,
             crate::runtime::inbound::MailboxError,
         >,
     ) -> Result<SubagentStartOutcome, SubagentStartError> {
@@ -353,7 +353,7 @@ impl SubagentRegistry {
                                     return Decision::RolledBack;
                                 }
                                 let now = config.monotonic_clock.now_millis();
-                                let lifetime = rustx_durable::subagent_facts::ACTIVATION_LIFETIME;
+                                let lifetime = rustx_session::subagent_facts::ACTIVATION_LIFETIME;
                                 let native_deadline = now.saturating_add(lifetime.num_milliseconds().unsigned_abs());
                                 let deadline_at_millis = ancestor_deadline_millis.map_or(native_deadline, |due| due.min(native_deadline));
                                 if deadline_at_millis <= now {
@@ -370,7 +370,7 @@ impl SubagentRegistry {
                                         SubagentTerminalMode::WorkflowOutput { .. } => SubagentOwnershipKind::Workflow,
                                     }, &workspace, started_at,
                                 );
-                                if let crate::events::types::RuntimeEvent::SubagentOwnershipCommitted { admitted_authority, expires_at, .. } = &mut ownership.event {
+                                if let rustx_events::types::RuntimeEvent::SubagentOwnershipCommitted { admitted_authority, expires_at, .. } = &mut ownership.event {
                                     *admitted_authority = first_admission.then(|| child_agent_id.clone());
                                     *expires_at = started_at + chrono::TimeDelta::milliseconds(i64::try_from(deadline_at_millis - now).expect("bounded activation lifetime"));
                                 }
@@ -384,6 +384,9 @@ impl SubagentRegistry {
                                 }
                             }).unwrap_or(Decision::Failed(SubagentStartError::ConversationInactive))
                         };
+                        if matches!(decision,Decision::Accepted{..}) && (first_admission || task_name.is_none()) {
+                            super::super::physical_recovery::install_owned(&config.spawn,&child_conversation_id,&subagent_id);
+                        }
                         let mut state = registry.state.lock().unwrap_or_else(PoisonError::into_inner);
                         let (_, committed_cancellation) = state
                             .ownership_committing
@@ -428,6 +431,9 @@ impl SubagentRegistry {
                                         latest_activation: subagent_id.clone(),
                                         resuming: None,
                                     });
+                                if state.agents[&child_agent_id].resuming.is_none() {
+                                    state.resuming_agents.remove(&child_agent_id);
+                                }
                             }
                             let cancelled = committed_cancellation.or_else(|| {
                                 attempt_cancellation
@@ -488,7 +494,7 @@ impl SubagentRegistry {
                     }).await.unwrap_or_else(|error| {
                         failed_registry.state.lock().unwrap_or_else(PoisonError::into_inner).ownership_committing.remove(&failed_subagent);
                         if let Some(gate) = durability_gate {
-                            gate.commit_failure(crate::runtime::types::DurableOperation::EventJournal, format!("Subagent ownership worker failed: {error}"));
+                            gate.commit_failure(rustx_transcript::runtime::types::DurableOperation::EventJournal, format!("Subagent ownership worker failed: {error}"));
                         }
                         Decision::Failed(SubagentStartError::Durability { detail: error.to_string() })
                     })

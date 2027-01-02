@@ -1,27 +1,25 @@
-use crate::durable::ConversationStoreError;
+use rustx_session::StoreError;
 
-use crate::durable::ConversationStore;
-use crate::durable::ProjectionStore;
-use crate::durable::model::snapshot::RequestSnapshot;
-use crate::durable::sqlite::test_support::*;
-use crate::durable::sqlite::*;
-use crate::durable::{CanonicalStore, JournalStore, ObservationStore, RequestStore};
+use rustx_session::model::snapshot::RequestSnapshot;
+use rustx_session::sqlite::test_support::*;
+use rustx_session::sqlite::*;
+
 use chrono::Utc;
-use rustx_types::events::types::RuntimeEvent;
-use rustx_types::events::types::RuntimeEventEnvelope;
-use rustx_types::model::finish::ModelFinishReason;
+use rustx_events::types::RuntimeEvent;
+use rustx_events::types::RuntimeEventEnvelope;
+use rustx_transcript::model::finish::ModelFinishReason;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 #[allow(clippy::too_many_lines)]
 #[test]
 fn mixed_auxiliary_terminal_never_replaces_primary_occupancy_statistics_or_trace() {
-    use crate::durable::model::snapshot::ModelRequestOwner;
-    use crate::durable::observation::{TraceFactKind, TraceFactQuery, TraceFactScope};
-    use rustx_types::model::auxiliary::{
+    use rustx_identity::{AuxiliaryCallId, RequestId};
+    use rustx_model::auxiliary::{
         AuxiliaryAttribution, AuxiliaryCallStart, AuxiliaryFingerprint, AuxiliaryRequestStart,
     };
-    use rustx_types::runtime::identity::{AuxiliaryCallId, RequestId};
+    use rustx_model::snapshot::ModelRequestOwner;
+    use rustx_session::observation::{TraceFactKind, TraceFactQuery, TraceFactScope};
 
     let store = store();
     store.initialize(&[]).unwrap();
@@ -33,10 +31,11 @@ fn mixed_auxiliary_terminal_never_replaces_primary_occupancy_statistics_or_trace
         Vec::new(),
     );
     freeze_test_input(&store, &mut snapshot, &[]);
+    store.open_request_turn(&snapshot).unwrap();
     store
         .commit_model_turn_start(&[], &snapshot, Utc::now())
         .unwrap();
-    let primary_usage = rustx_types::model::types::ModelUsage {
+    let primary_usage = rustx_model::types::ModelUsage {
         input_tokens: Some(321),
         output_tokens: Some(12),
         total_tokens: Some(333),
@@ -57,7 +56,7 @@ fn mixed_auxiliary_terminal_never_replaces_primary_occupancy_statistics_or_trace
         },
     );
     primary.turn_id = Some(snapshot.identity.turn.clone());
-    let primary = store.append_event(primary).unwrap();
+    let primary = store.append_fixture_event(primary).unwrap();
     let expected_occupancy = store
         .observation_occupancy(primary.sequence)
         .unwrap()
@@ -90,9 +89,8 @@ fn mixed_auxiliary_terminal_never_replaces_primary_occupancy_statistics_or_trace
                 trigger: AuxiliaryAttribution::new("automatic").unwrap(),
                 semantic_input_fingerprint: fingerprint.clone(),
                 invocation_fingerprint: fingerprint,
-                business_source:
-                    rustx_types::model::auxiliary::AuxiliaryBusinessSource::Independent,
-                input: rustx_types::model::auxiliary::AuxiliaryInputEvidence::Temporary,
+                business_source: rustx_model::auxiliary::AuxiliaryBusinessSource::Independent,
+                input: rustx_model::auxiliary::AuxiliaryInputEvidence::Temporary,
                 selected_message_ids: Vec::new(),
             },
             Utc::now(),
@@ -102,7 +100,7 @@ fn mixed_auxiliary_terminal_never_replaces_primary_occupancy_statistics_or_trace
     let auxiliary_start = store
         .commit_auxiliary_request_start(
             &AuxiliaryRequestStart {
-                invocation: crate::model::auxiliary::fixture_invocation_identity(),
+                invocation: rustx_model::auxiliary::fixture_invocation_identity(),
                 call_id: call_id.clone(),
                 ordinal: 0,
                 request_id: request_id.clone(),
@@ -116,7 +114,7 @@ fn mixed_auxiliary_terminal_never_replaces_primary_occupancy_statistics_or_trace
             auxiliary_start.request.started_sequence,
             auxiliary_start.event.sequence
         ),
-        Err(ConversationStoreError::InvalidReference(_))
+        Err(StoreError::InvalidReference(_))
     ));
     let auxiliary_terminal = envelope(
         store.conversation_id(),
@@ -129,7 +127,7 @@ fn mixed_auxiliary_terminal_never_replaces_primary_occupancy_statistics_or_trace
             },
             request_id,
             finish_reason: ModelFinishReason::Stop,
-            usage: Some(rustx_types::model::types::ModelUsage {
+            usage: Some(rustx_model::types::ModelUsage {
                 input_tokens: Some(9_999_999),
                 output_tokens: Some(9_999),
                 total_tokens: Some(10_009_998),
@@ -147,15 +145,15 @@ fn mixed_auxiliary_terminal_never_replaces_primary_occupancy_statistics_or_trace
     else {
         unreachable!()
     };
-    let evidence = rustx_types::model::auxiliary::AuxiliaryRequestEvidence {
+    let evidence = rustx_model::auxiliary::AuxiliaryRequestEvidence {
         request_id: request_id.clone(),
         observed_provider_terminal: Some(
-            rustx_types::model::auxiliary::AuxiliaryObservedProviderTerminal::Completed {
+            rustx_model::auxiliary::AuxiliaryObservedProviderTerminal::Completed {
                 finish_reason: finish_reason.into(),
             },
         ),
         usage: usage.clone(),
-        usage_completeness: rustx_types::model::auxiliary::AuxiliaryUsageCompleteness::Complete,
+        usage_completeness: rustx_model::auxiliary::AuxiliaryUsageCompleteness::Complete,
         remote_execution_uncertainty: false,
     };
     let auxiliary_terminal = store
@@ -168,7 +166,7 @@ fn mixed_auxiliary_terminal_never_replaces_primary_occupancy_statistics_or_trace
                 RuntimeEvent::AuxiliaryCallSettled {
                     call_id,
                     request_evidence: Some(evidence),
-                    outcome: rustx_types::model::auxiliary::AuxiliaryCallOutcome::Completed,
+                    outcome: rustx_model::auxiliary::AuxiliaryCallOutcome::Completed,
                 },
             ),
         )
@@ -211,7 +209,7 @@ fn mixed_auxiliary_terminal_never_replaces_primary_occupancy_statistics_or_trace
         .unwrap();
     assert!(matches!(
         witness.owner,
-        Some(crate::durable::observation::RequestOwnerKind::Auxiliary)
+        Some(rustx_session::observation::RequestOwnerKind::Auxiliary)
     ));
     assert!(witness.auxiliary_call_id.is_some());
     let owner_bytes = store
@@ -230,14 +228,14 @@ fn mixed_auxiliary_terminal_never_replaces_primary_occupancy_statistics_or_trace
 }
 
 fn commit_primary_occupancy_terminal(
-    store: &SqliteConversationStore,
+    store: &Session,
     attempt_id: &str,
     input_tokens: u64,
 ) -> (RequestSnapshot, RuntimeEventEnvelope) {
     commit_primary_usage_terminal(
         store,
         attempt_id,
-        Some(rustx_types::model::types::ModelUsage {
+        Some(rustx_model::types::ModelUsage {
             input_tokens: Some(input_tokens),
             output_tokens: Some(1),
             total_tokens: Some(input_tokens + 1),
@@ -248,9 +246,9 @@ fn commit_primary_occupancy_terminal(
 }
 
 fn commit_primary_usage_terminal(
-    store: &SqliteConversationStore,
+    store: &Session,
     attempt_id: &str,
-    usage: Option<rustx_types::model::types::ModelUsage>,
+    usage: Option<rustx_model::types::ModelUsage>,
     failed: bool,
 ) -> (RequestSnapshot, RuntimeEventEnvelope) {
     let mut snapshot = progress_request_snapshot(
@@ -261,10 +259,11 @@ fn commit_primary_usage_terminal(
         Vec::new(),
     );
     freeze_test_input(store, &mut snapshot, &[]);
+    store.open_request_turn(&snapshot).unwrap();
     store
         .commit_model_turn_start(&[], &snapshot, Utc::now())
         .unwrap();
-    let owner = crate::durable::model::snapshot::ModelRequestOwner::Agent {
+    let owner = rustx_model::snapshot::ModelRequestOwner::Agent {
         identity: snapshot.identity.clone(),
     };
     let event = if failed {
@@ -272,8 +271,8 @@ fn commit_primary_usage_terminal(
             owner,
             request_id: snapshot.request_id.clone(),
             usage,
-            error: rustx_types::model::error::ModelError::timeout(
-                rustx_types::model::deadline::ModelTimeoutPhase::ResponseStart,
+            error: rustx_model::error::ModelError::timeout(
+                rustx_model::deadline::ModelTimeoutPhase::ResponseStart,
             ),
             generation: None,
         }
@@ -293,16 +292,17 @@ fn commit_primary_usage_terminal(
         event,
     );
     terminal.turn_id = Some(snapshot.identity.turn.clone());
-    let terminal = store.append_event(terminal).unwrap();
+    let terminal = store.append_fixture_event(terminal).unwrap();
+    super::super::finish_attempt(store, &snapshot);
     (snapshot, terminal)
 }
 
-fn store_with_occupancy_origin(origin: &str) -> (SqliteConversationStore, u64) {
-    use crate::durable::sqlite::test_support::{occupancy_origin_compact, occupancy_origin_native};
+fn store_with_occupancy_origin(origin: &str) -> (Session, u64) {
+    use rustx_session::sqlite::test_support::{occupancy_origin_compact, occupancy_origin_native};
     let store = store();
     let cut = if origin == "inherited" {
         store
-            .initialize_lineage(&crate::durable::sqlite::test_support::inherited_seed(
+            .initialize_lineage(&rustx_session::sqlite::test_support::inherited_seed(
                 1, true,
             ))
             .unwrap();
@@ -345,7 +345,7 @@ fn output_only_terminals_preserve_primary_inherited_and_compacted_occupancy() {
                 .into_iter()
                 .enumerate()
         {
-            let usage = reported.then_some(rustx_types::model::types::ModelUsage {
+            let usage = reported.then_some(rustx_model::types::ModelUsage {
                 input_tokens: None,
                 output_tokens: Some(7),
                 total_tokens: None,
@@ -371,7 +371,7 @@ fn output_only_terminals_preserve_primary_inherited_and_compacted_occupancy() {
             let (_, zero) = commit_primary_usage_terminal(
                 &store,
                 &format!("zero-{failed}"),
-                Some(rustx_types::model::types::ModelUsage {
+                Some(rustx_model::types::ModelUsage {
                     input_tokens: Some(0),
                     output_tokens: Some(7),
                     total_tokens: Some(7),
@@ -395,7 +395,7 @@ fn output_only_terminals_preserve_primary_inherited_and_compacted_occupancy() {
                 0
             );
         }
-        let candidate = crate::durable::sqlite::test_support::checkpoint_fixture(
+        let candidate = rustx_session::sqlite::test_support::checkpoint_fixture(
             &store,
             "clear-occupancy",
             store.projected_history().unwrap().messages.len(),
@@ -403,7 +403,7 @@ fn output_only_terminals_preserve_primary_inherited_and_compacted_occupancy() {
         );
         let clear = store
             .commit_projection(
-                crate::durable::sqlite::test_support::checkpoint_commit_fixture(
+                rustx_session::sqlite::test_support::checkpoint_commit_fixture(
                     &store, candidate, None,
                 ),
             )
@@ -411,7 +411,7 @@ fn output_only_terminals_preserve_primary_inherited_and_compacted_occupancy() {
         let (_, unmeasured) = commit_primary_usage_terminal(
             &store,
             "after-clear",
-            Some(rustx_types::model::types::ModelUsage {
+            Some(rustx_model::types::ModelUsage {
                 input_tokens: None,
                 output_tokens: Some(7),
                 total_tokens: None,
@@ -443,7 +443,7 @@ fn occupancy_lookup_skips_output_only_history_before_the_bounded_limit() {
         let (_, terminal) = commit_primary_usage_terminal(
             &store,
             &format!("partial-{index}"),
-            Some(rustx_types::model::types::ModelUsage {
+            Some(rustx_model::types::ModelUsage {
                 input_tokens: None,
                 output_tokens: Some(7),
                 total_tokens: None,
@@ -468,9 +468,9 @@ fn occupancy_lookup_skips_output_only_history_before_the_bounded_limit() {
 #[test]
 fn latest_primary_occupancy_requires_an_exact_mandatory_owner_row() {
     for corruption in [
-        "DELETE FROM document_revisions WHERE kind='request' AND key=?1",
-        "UPDATE documents SET key_value='foreign-request' WHERE kind='request' AND scope_kind='conversation' AND owner_id=rustx_conversation_row() AND key_value=?1",
-        "UPDATE document_revisions SET position=position+1000 WHERE kind='request' AND key=?1",
+        "DELETE FROM documents WHERE kind='request' AND key=?1",
+        "UPDATE documents SET key='foreign-request' WHERE kind='request' AND scope=rustx_conversation_row() AND key=?1",
+        "UPDATE documents SET position=position+1000 WHERE kind='request' AND key=?1",
     ] {
         let store = store();
         store.initialize(&[]).unwrap();
@@ -478,7 +478,7 @@ fn latest_primary_occupancy_requires_an_exact_mandatory_owner_row() {
         let (latest_snapshot, latest) =
             commit_primary_occupancy_terminal(&store, "occupancy-latest", 20);
         store
-            .conn
+            .connection_owner()
             .lock()
             .unwrap()
             .execute(corruption, [latest_snapshot.request_id.as_str()])
@@ -490,7 +490,7 @@ fn latest_primary_occupancy_requires_an_exact_mandatory_owner_row() {
     }
 }
 
-fn occupancy_sql_steps<T>(store: &SqliteConversationStore, read: impl FnOnce() -> T) -> (T, usize) {
+fn occupancy_sql_steps<T>(store: &Session, read: impl FnOnce() -> T) -> (T, usize) {
     let steps = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counted = steps.clone();
     store
@@ -515,11 +515,11 @@ fn occupancy_sql_steps<T>(store: &SqliteConversationStore, read: impl FnOnce() -
 
 #[test]
 fn occupancy_compaction_lookup_work_is_bounded_across_history_growth() {
-    use rustx_types::context::checkpoint::{
+    use rustx_model::context::checkpoint::{
         CheckpointCandidate, CheckpointItem, CheckpointMessage,
     };
-    use rustx_types::context::occupancy::{ContextBreakdown, ContextOccupancy};
-    use rustx_types::model::projected::CanonicalMessageRef;
+    use rustx_model::projected::CanonicalMessageRef;
+    use rustx_transcript::context::occupancy::{ContextBreakdown, ContextOccupancy};
     let store = store();
     let message = user_message("occupancy-history", "history");
     store.initialize(std::slice::from_ref(&message)).unwrap();
@@ -529,9 +529,7 @@ fn occupancy_compaction_lookup_work_is_bounded_across_history_growth() {
         let cut = store.compaction_resource_cut().unwrap();
         let candidate = CheckpointCandidate {
             prefix_coverage: None,
-            checkpoint_id: rustx_types::runtime::identity::CheckpointId::new(format!(
-                "occupancy-{index}"
-            )),
+            checkpoint_id: rustx_identity::CheckpointId::new(format!("occupancy-{index}")),
             expected_head: store
                 .projection_head()
                 .unwrap()
@@ -551,9 +549,8 @@ fn occupancy_compaction_lookup_work_is_bounded_across_history_growth() {
             summary_metadata: None,
             summary_generation: None,
         };
-        let mut input = crate::durable::sqlite::test_support::checkpoint_commit_fixture(
-            &store, candidate, None,
-        );
+        let mut input =
+            rustx_session::sqlite::test_support::checkpoint_commit_fixture(&store, candidate, None);
         input.estimated_tokens_after = index;
         input.occupancy = Some(ContextOccupancy {
             estimated: true,
@@ -619,18 +616,19 @@ fn partial_usage_without_input_retains_report_but_cannot_manufacture_occupancy()
         store.load_head().unwrap().revision,
         Vec::new(),
     );
-    let usage = rustx_types::model::types::ModelUsage {
+    let usage = rustx_model::types::ModelUsage {
         input_tokens: None,
         output_tokens: Some(7),
         total_tokens: None,
         details: None,
     };
     assert!(
-        crate::durable::context_resources::measure(&usage, &snapshot)
+        rustx_session::context_resources::measure(&usage, &snapshot)
             .unwrap()
             .is_none()
     );
     freeze_test_input(&store, &mut snapshot, &[]);
+    store.open_request_turn(&snapshot).unwrap();
     store
         .commit_model_turn_start(&[], &snapshot, Utc::now())
         .unwrap();
@@ -639,7 +637,7 @@ fn partial_usage_without_input_retains_report_but_cannot_manufacture_occupancy()
         "partial-terminal",
         Some(snapshot.identity.attempt_id.clone()),
         RuntimeEvent::ModelRequestCompleted {
-            owner: crate::durable::model::snapshot::ModelRequestOwner::Agent {
+            owner: rustx_model::snapshot::ModelRequestOwner::Agent {
                 identity: snapshot.identity.clone(),
             },
             request_id: snapshot.request_id.clone(),
@@ -649,7 +647,7 @@ fn partial_usage_without_input_retains_report_but_cannot_manufacture_occupancy()
         },
     );
     terminal.turn_id = Some(snapshot.identity.turn.clone());
-    let terminal = store.append_event(terminal).unwrap();
+    let terminal = store.append_fixture_event(terminal).unwrap();
     assert!(
         store
             .observation_occupancy(terminal.sequence)

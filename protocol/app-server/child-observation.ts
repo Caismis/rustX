@@ -1,11 +1,11 @@
-import type { AgentObservation, AgentObservationCursor, RuntimeClientCheckpoint, RuntimeClientSnapshot } from './v108.ts';
+import type { AgentObservation, AgentObservationCursor, ViewCheckpoint, ViewSnapshot } from './v109.ts';
 import { checkpointCursor, validateObservationCut } from './observation.ts';
 import { checkpointSnapshot, contentBindings } from './projection.ts';
 
 export class ChildObservation {
   phase: 'checkpointLoading' | 'liveFollowing' | 'durableOnly' | 'resyncRequired' | 'unavailable' = 'checkpointLoading';
-  checkpoint?: RuntimeClientCheckpoint;
-  snapshot?: RuntimeClientSnapshot;
+  checkpoint?: ViewCheckpoint;
+  snapshot?: ViewSnapshot;
   cursor?: AgentObservationCursor;
   appliedCursor?: AgentObservationCursor;
   get content() { return this.snapshot ? contentBindings(this.snapshot) : []; }

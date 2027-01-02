@@ -17,11 +17,13 @@ use crate::local_runtime::{
     },
     session_inputs::{SessionPluginEdit, SessionPluginOverride},
 };
-use crate::plugins::{
-    PLUGIN_REFRESH_STATE, PluginDiagnostic, PluginRef, PluginRefreshState, PluginRelease,
-    PluginSourceScope, force_local_plugin_refresh,
-};
 use crate::runtime::identity::SessionId;
+use {
+    crate::plugins::{
+        PLUGIN_REFRESH_STATE, PluginDiagnostic, PluginRefreshState, force_local_plugin_refresh,
+    },
+    rustx_declarations::plugins::{PluginRef, PluginRelease, PluginSourceScope},
+};
 
 impl SessionRuntimeManager {
     fn scoped_plugin_inventory(

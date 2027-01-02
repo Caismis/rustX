@@ -1,8 +1,8 @@
-import type { RuntimeClientAgent, RuntimeClientSnapshot } from '../../protocol/app-server/v108';
+import type { ViewAgent, ViewSnapshot } from '../../protocol/app-server/v109';
 import { workflowRun } from './workflow-data';
 import { Server, snapshot } from './fixture';
 
-export function workflowCatalogSnapshot(): RuntimeClientSnapshot {
+export function workflowCatalogSnapshot(): ViewSnapshot {
   const value = snapshot(), run = workflowRun();
   run.workflow_id = 'code_quality_gate'; run.state = { type: 'settled', outcome: 'completed' };
   run.instances = ['explore', 'review', 'test'].map((node, index) => ({ ...run.instances[1],
@@ -12,7 +12,7 @@ export function workflowCatalogSnapshot(): RuntimeClientSnapshot {
   return value;
 }
 
-export function workflowChildHeader(index: number): RuntimeClientAgent {
+export function workflowChildHeader(index: number): ViewAgent {
   return { title: 'Native child title', agent_id: `workflow-agent-${index}`, agent: 'reviewer', parent_agent_id: 'root',
     child_conversation_id: `child-conversation-${index}`, activation_id: `workflow-activation-${index}`,
     state: 'inactive', activation_state: 'succeeded', definition_digest: 'definition', profile_digest: 'profile',

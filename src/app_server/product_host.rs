@@ -6,8 +6,8 @@ use super::{
     },
     rpc_error::{client_error, domain, host_error, manager_error},
 };
-use crate::tools::session_files::SessionFileReadFailure as FileFailure;
-use crate::tools::session_files::preview::{PreviewRead, ReadOptions};
+use rustx_transcript::tools::session_files::SessionFileReadFailure as FileFailure;
+use rustx_transcript::tools::session_files::preview::{PreviewRead, ReadOptions};
 use serde::{Deserialize, Serialize};
 use std::{io, path::PathBuf, time::Duration};
 use tokio_util::sync::CancellationToken;
@@ -26,8 +26,8 @@ pub(crate) struct ReadProbe {
     /// Delivery operation registered, before native admission.
     pub before_admission: Pause,
     /// Admitted and holding a permit, before the descriptor walk opens anything.
-    pub before_open: std::sync::Arc<crate::runtime::conversation_runtime::Gate>,
-    pub before_bytes: std::sync::Arc<crate::runtime::conversation_runtime::Gate>,
+    pub before_open: std::sync::Arc<crate::runtime::driver::Gate>,
+    pub before_bytes: std::sync::Arc<crate::runtime::driver::Gate>,
     pub completed: tokio::sync::watch::Sender<Option<bool>>,
     pub retirement_waiting: tokio::sync::watch::Sender<bool>,
     /// A `delivery/cancel` found its request's publication in progress and waited.
@@ -35,7 +35,7 @@ pub(crate) struct ReadProbe {
     /// A credential rotation found its slot held by an authentication and waited.
     pub credential_waited: tokio::sync::watch::Sender<bool>,
     /// Inside an authentication, holding its credential slot.
-    pub authenticating: std::sync::Arc<crate::runtime::conversation_runtime::Gate>,
+    pub authenticating: std::sync::Arc<crate::runtime::driver::Gate>,
     pub authority: std::sync::Mutex<Option<CancellationToken>>,
 }
 #[cfg(test)]
@@ -164,8 +164,8 @@ where
     let child = agent_id.is_some();
     let target = request.target.clone();
     request.read = ReadOptions::Bytes {
-        max_bytes: crate::tools::session_files::preview::FILE_BYTES,
-        range: Some(crate::tools::session_files::preview::ByteRange {
+        max_bytes: rustx_transcript::tools::session_files::preview::FILE_BYTES,
+        range: Some(rustx_transcript::tools::session_files::preview::ByteRange {
             offset: 0,
             length: 1,
         }),
@@ -399,7 +399,7 @@ struct FileResult {
     #[serde(rename = "type")]
     kind: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    file: Option<crate::tools::session_files::SessionFileReference>,
+    file: Option<rustx_transcript::tools::session_files::SessionFileReference>,
     #[serde(flatten)]
     content: PreviewRead,
 }
@@ -409,7 +409,7 @@ pub(crate) enum ReadSource {
     SessionFile {
         #[serde(skip_serializing_if = "Option::is_none")]
         agent_id: Option<crate::runtime::identity::AgentId>,
-        locator: crate::observation::content::CanonicalContentLocator,
+        locator: rustx_observation::content::CanonicalContentLocator,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
         delivery_index: usize,
     },
@@ -520,11 +520,11 @@ async fn artifact(
                         .map_err(client_error)?;
                         let version = file.version();
                         let bytes = file.len;
-                        let capacity =
-                            max_bytes.min(crate::tools::session_files::preview::OFFICE_BYTES);
+                        let capacity = max_bytes
+                            .min(rustx_transcript::tools::session_files::preview::OFFICE_BYTES);
                         let (offset, data) = if let Some(range) = range {
-                            use crate::tools::session_files::preview::PAGE_BYTES;
-                            use rustx_durable::artifacts::seal::CHUNK;
+                            use rustx_session::artifacts::seal::CHUNK;
+                            use rustx_transcript::tools::session_files::preview::PAGE_BYTES;
                             if !(1..=capacity.min(PAGE_BYTES)).contains(&range.length)
                                 || range.offset > bytes
                             {
@@ -608,7 +608,7 @@ enum PreviewCommand {
     Read {
         identity: String,
         id: u32,
-        range: crate::tools::session_files::preview::ByteRange,
+        range: rustx_transcript::tools::session_files::preview::ByteRange,
     },
     Close {
         identity: String,
@@ -647,8 +647,8 @@ where
         ));
     }
     request.read = ReadOptions::Bytes {
-        max_bytes: crate::tools::session_files::preview::FILE_BYTES,
-        range: Some(crate::tools::session_files::preview::ByteRange {
+        max_bytes: rustx_transcript::tools::session_files::preview::FILE_BYTES,
+        range: Some(rustx_transcript::tools::session_files::preview::ByteRange {
             offset: 0,
             length: 1,
         }),
@@ -658,7 +658,7 @@ where
     tokio::pin!(deadline);
     let identity = uuid::Uuid::new_v4().to_string();
     let mut bound: Option<(
-        Option<crate::tools::session_files::SessionFileReference>,
+        Option<rustx_transcript::tools::session_files::SessionFileReference>,
         String,
         u64,
     )> = None;
@@ -693,7 +693,7 @@ where
                                 return Err(io::Error::other("invalid preview request"));
                             }
                             let mut page = request.clone();
-                            page.read = ReadOptions::Bytes { max_bytes: crate::tools::session_files::preview::FILE_BYTES, range: Some(range) };
+                            page.read = ReadOptions::Bytes { max_bytes: rustx_transcript::tools::session_files::preview::FILE_BYTES, range: Some(range) };
                             spawn(&mut tasks, id, page);
                         }
                         PreviewCommand::Close { identity: selected } => {

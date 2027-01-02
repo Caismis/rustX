@@ -44,25 +44,31 @@
 
 use std::sync::Arc;
 
-use crate::durable::TranscriptCursor;
-use crate::events::RuntimeEventEnvelope;
-use crate::events::interaction::{
+use crate::runtime::identity::{AttemptId, ConversationId, InteractionId, ToolCallId};
+use crate::tools::mcp::{McpInvalidationState, McpServerRuntime};
+use crate::tools::workspace::Workspace;
+use rustx_events::interaction::{
     AnswerSpecification, OptionAnswer, QuestionnaireAnswer, QuestionnaireAnswerEntry,
     QuestionnaireResponse, QuestionnaireSubmission, TextAnswer, TextAnswerSpecification,
 };
-use crate::runtime::identity::{AttemptId, ConversationId, InteractionId, ToolCallId};
-use crate::runtime::interaction::{
-    InteractionCoordinator, InteractionObserver, InteractionRequest, InteractionResponse,
-    QuestionnaireRequester, RecordingInteractionAudit,
-};
-use crate::runtime::types::ConversationLifecycle;
-use crate::tools::executor::{ProgressReporter, ToolExecutionContext, ToolExecutor};
-use crate::tools::mcp::{McpInvalidationState, McpServerRuntime};
-use crate::tools::types::{
+use rustx_events::types::RuntimeEventEnvelope;
+use rustx_transcript::durable::canonical::TranscriptCursor;
+use rustx_transcript::runtime::types::ConversationLifecycle;
+use rustx_transcript::tools::types::{
     ToolExecutionStatus, ToolInvocation, ToolInvocationId, ToolInvocationMode,
     ToolInvocationPolicy, ToolResultContent,
 };
-use crate::tools::workspace::Workspace;
+use {
+    crate::runtime::interaction::{
+        InteractionCoordinator, InteractionObserver, QuestionnaireRequester,
+        RecordingInteractionAudit,
+    },
+    rustx_events::runtime::interaction::{InteractionRequest, InteractionResponse},
+};
+use {
+    crate::tools::executor::{ToolExecutionContext, ToolExecutor},
+    rustx_host::tools::ProgressReporter,
+};
 
 const GUARD_SERVER: &str = r#"from pathlib import Path
 
@@ -117,7 +123,7 @@ def confirm_release(component: str, ctx: Context) -> str:
 struct NoProgress;
 
 impl ProgressReporter for NoProgress {
-    fn report(&self, _progress: crate::tools::types::ToolProgress) {}
+    fn report(&self, _progress: rustx_transcript::tools::types::ToolProgress) {}
 }
 
 struct PendingSink {
@@ -138,7 +144,7 @@ impl InteractionObserver for PendingSink {
     fn on_settled(
         &self,
         _id: &InteractionId,
-        _outcome: &crate::runtime::interaction::InteractionOutcome,
+        _outcome: &rustx_events::runtime::interaction::InteractionOutcome,
         _audit: Option<&(RuntimeEventEnvelope, TranscriptCursor)>,
         _proof: &crate::runtime::interaction::PendingHeadProof,
     ) {
@@ -167,12 +173,13 @@ async fn a_real_managed_fastmcp_tool_completes_through_one_runtime_interaction()
         execution.scope.clone(),
     )
     .expect("Session Workspace");
-    let source = crate::capabilities::ToolSourceId::ManagedPython("mrtr-tool".into());
+    let source =
+        rustx_declarations::capabilities::source::ToolSourceId::ManagedPython("mrtr-tool".into());
     let demand = execution.managed_demand([source.to_string()]).await;
     let binding = demand.managed_python.packages()[&source]
         .as_ref()
         .expect("Client captured package")
-        .prepare_on_client(&crate::runtime::CancellationSignal::new())
+        .prepare_on_client(&rustx_transcript::runtime::cancellation::CancellationSignal::new())
         .await
         .expect("exact Client source")
         .expect("Client prepares the managed environment");
@@ -226,8 +233,8 @@ async fn a_real_managed_fastmcp_tool_completes_through_one_runtime_interaction()
     coordinator.set_provider_available(true);
     let (sender, mut pending) = tokio::sync::mpsc::unbounded_channel();
     coordinator.install_observer(Arc::new(PendingSink { sender }));
-    let owner = crate::agent::cancellation::AgentCancellation::new(
-        crate::runtime::types::CancellationReason::UserRequested,
+    let owner = rustx_host::cancellation::AgentCancellation::new(
+        rustx_transcript::runtime::types::CancellationReason::UserRequested,
     );
     let requester = QuestionnaireRequester::new(
         Arc::clone(&coordinator),
@@ -270,7 +277,7 @@ async fn a_real_managed_fastmcp_tool_completes_through_one_runtime_interaction()
         lifecycle.idle_epoch().is_none(),
         "MCP interaction callback authority prevents an idle claim without a root attempt"
     );
-    let crate::runtime::interaction::InteractionKind::Questionnaire {
+    let rustx_events::runtime::interaction::InteractionKind::Questionnaire {
         requester,
         questionnaire,
         ..
@@ -281,7 +288,7 @@ async fn a_real_managed_fastmcp_tool_completes_through_one_runtime_interaction()
     assert_eq!(requester.tool_name, "confirm_release");
     assert_eq!(
         requester.origin,
-        crate::tools::types::ToolOrigin::Mcp {
+        rustx_transcript::tools::types::ToolOrigin::Mcp {
             server_id: server_id.clone(),
             source: None,
             annotations: None,

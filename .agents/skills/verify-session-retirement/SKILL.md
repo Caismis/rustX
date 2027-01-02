@@ -12,7 +12,7 @@ Run `python3 test-support/verify_lifecycles.py SessionRetirement` from the repos
 | Transition | Implementation |
 | --- | --- |
 | Load, Fence | `delete_session` in `src/local_runtime/session_runtime_manager/sessions.rs` fences the registry before closing existing admission. Check `deletion_fence_before_load_prevents_allocation_acquisition`. |
-| Admit, CloseRuntime, Cancel | `begin_drain_internal` in `src/runtime/conversation_runtime/drain.rs` closes running admission, initiates cancellation and captures owners. A loaded writer can admit work before that cut. Child jobs can outlive the workflow child. |
+| Admit, CloseRuntime, Cancel | `begin_drain_internal` in `src/runtime/driver/drain.rs` closes running admission, initiates cancellation and captures owners. A loaded writer can admit work before that cut. Child jobs can outlive the workflow child. |
 | Settle, ReleaseWriter | `drain_to_quiescence` waits for foreground, auxiliary, child and background settlement and rechecks admissions. Check `runtime_shutdown_waits_for_workflow_child_native_quiescence` and `deletion_retirement_failure_retains_writer_slot_and_session_fence`. |
 | CommitDeletion | `commit_delete` in `src/local_runtime/session/deletion.rs` publishes catalog visibility. Run RecoveryComposition for durability and restart. |
 

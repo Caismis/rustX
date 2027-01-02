@@ -1,28 +1,32 @@
 use std::sync::Arc;
 
-use rustx::capabilities::selection::SourceExposure;
-use rustx::context::checkpoint::{
+use rustx::context::compaction::{CompactionAttribution, execute_compaction};
+use rustx::runtime::identity::{CheckpointId, CompactionOperationId, ConversationId, MessageId};
+use rustx_declarations::capabilities::selection::SourceExposure;
+use rustx_model::context::checkpoint::{
     CheckpointCandidate, CheckpointItem, CheckpointItems, CheckpointMessage,
 };
-use rustx::context::compaction::{CompactionAttribution, execute_compaction};
-use rustx::context::{
-    CompactionBudgets, CompactionConstraints, ContextConfig, ContextEngine, ContextRuntime,
-    ContextSummarizer, DefaultTokenEstimator, ModelBackedSummarizer,
-};
-use rustx::conversation::ConversationState;
-use rustx::durable::{CanonicalStore, JournalStore, ProjectionStore, SqliteConversationStore};
-use rustx::message::content::TextBlock;
-use rustx::message::types::{
-    ContentBlockIndex, InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
-};
-use rustx::model::event::ModelEvent;
-use rustx::model::finish::ModelFinishReason;
-use rustx::model::projected::{
+use rustx_model::event::ModelEvent;
+use rustx_model::projected::{
     CanonicalMessageRef, DerivedModelMessage, ProjectedMessage, ProjectedUserKind,
     SemanticTransformation,
 };
-use rustx::runtime::CancellationSignal;
-use rustx::runtime::identity::{CheckpointId, CompactionOperationId, ConversationId, MessageId};
+use rustx_session::Session;
+use rustx_session::working_set::WorkingSet;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
+    ContentBlockIndex, InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
+};
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::runtime::cancellation::CancellationSignal;
+use {
+    rustx::context::{
+        CompactionConstraints, ContextEngine, ContextRuntime, ContextSummarizer,
+        ModelBackedSummarizer,
+    },
+    rustx_host::tokens::DefaultTokenEstimator,
+    rustx_model::context::engine::{CompactionBudgets, ContextConfig},
+};
 
 use super::super::support;
 use support::fake::{FakeStep, fake_model};
@@ -74,21 +78,21 @@ fn summary_json(goal: &str, cues: &serde_json::Value) -> serde_json::Value {
 }
 
 fn runtime_with_summary_model(
-    store: &Arc<SqliteConversationStore>,
+    store: &Arc<Session>,
     scripts: Vec<Vec<FakeStep>>,
     engine: ContextEngine,
     budgets: CompactionBudgets,
     history_guidance: SourceExposure,
 ) -> (ContextRuntime, Arc<support::fake::FakeModel>) {
     let model = fake_model(scripts);
-    let clock = Arc::new(rustx::runtime::SystemMonotonicClock::new());
+    let clock = Arc::new(rustx_transcript::runtime::monotonic::SystemMonotonicClock::new());
     let invocation =
         support::attempt_model_with_window(model.clone(), "fake-summary", 10_000_000, 1024)
             .summary_invocation()
             .clone();
     let summarizer = Arc::new(ModelBackedSummarizer::new(
         invocation,
-        rustx::model::ModelTimeoutPolicy::default(),
+        rustx_model::deadline::ModelTimeoutPolicy::default(),
         clock.clone(),
     ));
     let executor = crate::runtime::auxiliary::executor::AuxiliaryExecutor::for_test(
@@ -103,10 +107,10 @@ fn runtime_with_summary_model(
     (context, model)
 }
 
-fn request_prompt_text(request: &rustx::model::ModelRequest) -> String {
+fn request_prompt_text(request: &rustx_model::types::ModelRequest) -> String {
     let mut out = String::new();
     for message in &request.messages {
-        if let rustx::model::projected::ModelMessageView::User(content) = message.view() {
+        if let rustx_model::projected::ModelMessageView::User(content) = message.view() {
             for block in content {
                 if let UserContentBlock::Text(text) = block {
                     out.push_str(&text.text);
@@ -117,9 +121,9 @@ fn request_prompt_text(request: &rustx::model::ModelRequest) -> String {
     out
 }
 
-fn head_summary_text(store: &SqliteConversationStore) -> String {
+fn head_summary_text(store: &Session) -> String {
     let projected = store.projected_history().expect("projected history");
-    let rustx::model::ModelInputMessage::Derived(summary) = &projected.messages[0] else {
+    let rustx_model::input::ModelInputMessage::Derived(summary) = &projected.messages[0] else {
         panic!("expected derived summary at head");
     };
     let ProjectedMessage::User { content, .. } = &summary.message else {
@@ -131,11 +135,11 @@ fn head_summary_text(store: &SqliteConversationStore) -> String {
     text.text.clone()
 }
 
-fn state_from_store(store: &SqliteConversationStore) -> ConversationState {
+fn state_from_store(store: &Session) -> WorkingSet {
     let current = store.projected_history().expect("projected history");
-    ConversationState::from_projected_head(
+    WorkingSet::from_projected_head(
         current.messages,
-        rustx::conversation::SurfaceRevision::new(current.cut.ledger.0),
+        rustx_session::working_set::SurfaceRevision::new(current.cut.ledger.0),
         current.cut.activation.0,
     )
     .expect("hot state from store")
@@ -143,7 +147,7 @@ fn state_from_store(store: &SqliteConversationStore) -> ConversationState {
 
 #[tokio::test]
 async fn multi_chunk_compaction_carries_validated_refs_and_seals_coverage() {
-    let store = Arc::new(SqliteConversationStore::in_memory(conversation()).unwrap());
+    let store = Arc::new(Session::in_memory(conversation()).unwrap());
     let history = vec![
         user_message("canon-alpha", &"alpha detail ".repeat(80)),
         user_message("canon-beta", &"beta detail ".repeat(80)),
@@ -188,12 +192,12 @@ async fn multi_chunk_compaction_carries_validated_refs_and_seals_coverage() {
             reserve_tokens: 0,
             keep_recent_tokens: 1,
         },
-        Arc::new(rustx::context::ClosureTokenEstimator::new(
+        Arc::new(rustx_host::tokens::ClosureTokenEstimator::new(
             |messages, _, _| {
                 let text: String = messages
                     .iter()
                     .filter_map(|message| match message.view() {
-                        rustx::model::projected::ModelMessageView::User(content) => Some(content),
+                        rustx_model::projected::ModelMessageView::User(content) => Some(content),
                         _ => None,
                     })
                     .flatten()
@@ -271,12 +275,12 @@ async fn multi_chunk_compaction_carries_validated_refs_and_seals_coverage() {
 
 #[tokio::test]
 async fn two_compactions_verify_prior_refs_against_canonical_lineage() {
-    let foreign_store = SqliteConversationStore::in_memory(foreign_conversation()).unwrap();
+    let foreign_store = Session::in_memory(foreign_conversation()).unwrap();
     foreign_store
         .initialize(&[user_message("foreign-msg-77", "secret foreign data")])
         .unwrap();
 
-    let store = Arc::new(SqliteConversationStore::in_memory(conversation()).unwrap());
+    let store = Arc::new(Session::in_memory(conversation()).unwrap());
     let initial = vec![
         user_message("orig-1", &"first fact ".repeat(40)),
         user_message("orig-2", &"second fact ".repeat(40)),
@@ -404,7 +408,7 @@ async fn two_compactions_verify_prior_refs_against_canonical_lineage() {
 
 #[tokio::test]
 async fn poisoned_prior_summary_refs_are_filtered_and_zero_ref_compaction_succeeds() {
-    let store = Arc::new(SqliteConversationStore::in_memory(conversation()).unwrap());
+    let store = Arc::new(Session::in_memory(conversation()).unwrap());
     let orig_1 = user_message("orig-1", &"canonical fact ".repeat(40));
     let recent_1 = user_message("recent-1", &"later fact ".repeat(40));
     store.initialize(&[orig_1.clone(), recent_1]).unwrap();
@@ -434,7 +438,7 @@ async fn poisoned_prior_summary_refs_are_filtered_and_zero_ref_compaction_succee
         checkpoint_id: CheckpointId::new("cp-poisoned"),
         expected_head: None,
         read_cut: cut.clone(),
-        base_frontier: rustx::context::resources::LedgerFrontier(1),
+        base_frontier: rustx_model::context::resources::LedgerFrontier(1),
         prefix_coverage: None,
         items,
         summary_metadata: None,
@@ -446,20 +450,20 @@ async fn poisoned_prior_summary_refs_are_filtered_and_zero_ref_compaction_succee
         .authorize_compaction_commit(CompactionOperationId::new("seed-poisoned"))
         .unwrap();
     store
-        .commit_projection(rustx::durable::projection::ProjectionCommitInput {
+        .commit_projection(rustx_session::projection::ProjectionCommitInput {
             code_mode: None,
             grant,
             operation_id: CompactionOperationId::new("seed-poisoned"),
             candidate,
             owner,
             prefix_proof: None,
-            tokens_before: rustx::runtime::types::TokenMeasurement {
+            tokens_before: rustx_transcript::runtime::types::TokenMeasurement {
                 input_tokens: 100,
-                source: rustx::runtime::types::TokenMeasurementSource::Estimated,
+                source: rustx_transcript::runtime::types::TokenMeasurementSource::Estimated,
             },
             estimated_tokens_after: 50,
             occupancy: None,
-            direct: rustx::durable::DirectDeclarations::default(),
+            direct: rustx_session::DirectDeclarations::default(),
             turn_id: None,
             timestamp: chrono::Utc::now(),
         })
@@ -493,7 +497,7 @@ async fn poisoned_prior_summary_refs_are_filtered_and_zero_ref_compaction_succee
     );
     let attribution = CompactionAttribution::default();
     store
-        .append_event(rustx::events::types::RuntimeEventEnvelope {
+        .append_fixture_event(rustx_events::types::RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
             event_id: rustx::runtime::identity::EventId::new(""),
@@ -502,9 +506,9 @@ async fn poisoned_prior_summary_refs_are_filtered_and_zero_ref_compaction_succee
             attempt_id: None,
             turn_id: None,
             timestamp: chrono::Utc::now(),
-            event: rustx::events::types::RuntimeEvent::CompactionStarted {
+            event: rustx_events::types::RuntimeEvent::CompactionStarted {
                 operation_id: attribution.operation_id.clone(),
-                mode: rustx::context::operation::CompactionMode::Blocking,
+                mode: rustx_events::context::operation::CompactionMode::Blocking,
             },
         })
         .expect("record compaction start");
@@ -559,7 +563,7 @@ async fn poisoned_prior_summary_refs_are_filtered_and_zero_ref_compaction_succee
     assert!(!text.contains("derived-summary-id"));
     assert!(!text.contains("future-msg"));
 
-    let zero_store = Arc::new(SqliteConversationStore::in_memory(conversation()).unwrap());
+    let zero_store = Arc::new(Session::in_memory(conversation()).unwrap());
     zero_store
         .initialize(&[
             user_message("z1", &"zero ref detail ".repeat(40)),

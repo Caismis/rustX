@@ -1,4 +1,4 @@
-use super::mode::ExecutionPermissionMode;
+use rustx_declarations::runtime::permission::mode::ExecutionPermissionMode;
 
 /// Built-in mode-default action before resource overrides.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,13 +104,15 @@ pub const fn builtin_action_for(
 }
 
 pub(crate) fn annotated_permission(
-    origin: &crate::tools::types::ToolOrigin,
+    origin: &rustx_transcript::tools::types::ToolOrigin,
     mode: ExecutionPermissionMode,
-    resource: super::ResourcePermissionValue,
-) -> super::ResourcePermissionValue {
-    use super::ResourcePermissionValue::{Allow, Ask, Default};
-    use crate::tools::types::ToolOrigin;
+    resource: rustx_declarations::runtime::permission::resource::ResourcePermissionValue,
+) -> rustx_declarations::runtime::permission::resource::ResourcePermissionValue {
     use ExecutionPermissionMode::{Automatic, FullAccess, Plan};
+    use rustx_declarations::runtime::permission::resource::ResourcePermissionValue::{
+        Allow, Ask, Default,
+    };
+    use rustx_transcript::tools::types::ToolOrigin;
 
     let ToolOrigin::Mcp {
         annotations: Some(hints),
@@ -201,13 +203,14 @@ mod tests {
 
     #[test]
     fn mcp_annotations_change_only_mode_defaults() {
-        use crate::runtime::permission::{
-            PermissionDecisionKind::{Allow, Ask, Deny},
-            PermissionFacts, ResourcePermissionValue as Rule, evaluate_permission,
-        };
-        use crate::tools::types::ToolOrigin;
         use ExecutionPermissionMode::{Automatic, FullAccess, Plan};
+        use rustx_transcript::tools::types::ToolOrigin;
         use serde_json::json;
+        use {
+            crate::runtime::permission::PermissionDecisionKind::{Allow, Ask, Deny},
+            crate::runtime::permission::{PermissionFacts, evaluate_permission},
+            rustx_declarations::runtime::permission::resource::ResourcePermissionValue as Rule,
+        };
 
         let ordinary = [Deny, Allow, Allow];
         for (annotations, expected) in [

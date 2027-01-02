@@ -68,7 +68,7 @@ async fn finish(plane: &TestPlane, child: ScriptedChild, id: &SubagentId) {
 fn assert_unowned(plane: &TestPlane, id: &SubagentId) {
     assert!(plane.registry.snapshot(id).is_none());
     assert!(!events(plane).iter().any(|event| matches!(event,
-        crate::events::types::RuntimeEvent::SubagentOwnershipCommitted { subagent_id, .. }
+        rustx_events::types::RuntimeEvent::SubagentOwnershipCommitted { subagent_id, .. }
             if subagent_id == id)));
 }
 

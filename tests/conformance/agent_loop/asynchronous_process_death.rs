@@ -1,10 +1,10 @@
 use super::*;
 use crate::common::provider_emulator::ProviderEmulator;
-use rustx::context::operation::{CompactionOperationPhase, CompactionOperationStatus};
-use rustx::model::auxiliary::{
+use rustx::runtime::identity::{CompactionOperationId, ConversationId};
+use rustx_events::context::operation::{CompactionOperationPhase, CompactionOperationStatus};
+use rustx_model::auxiliary::{
     AuxiliaryBusinessSource, AuxiliaryCallAudit, AuxiliaryCallOutcome, AuxiliaryRequestAudit,
 };
-use rustx::runtime::identity::{CompactionOperationId, ConversationId};
 use serde::Deserialize;
 use std::collections::VecDeque;
 use std::future::Future;
@@ -116,7 +116,7 @@ async fn crash_child() {
             snapshot
                 .attempt
                 .as_ref()
-                .is_some_and(|attempt| attempt.phase == RuntimeClientAttemptPhase::Running),
+                .is_some_and(|attempt| attempt.phase == ViewAttemptPhase::Running),
             "the primary Attempt must still be running at the Ready barrier"
         );
         println!("{READY_MARKER}{}", serde_json::to_string(&ready).unwrap());
@@ -127,10 +127,8 @@ async fn crash_child() {
 }
 
 fn crash_timeline(info: &ChildInfo) -> Vec<String> {
-    use rustx::events::types::RuntimeEvent as E;
-    let Ok(store) =
-        SqliteConversationStore::open_existing(info.conversation_id.clone(), &info.database)
-    else {
+    use rustx_events::types::RuntimeEvent as E;
+    let Ok(store) = Session::open_existing(info.conversation_id.clone(), &info.database) else {
         return vec!["native journal unavailable".into()];
     };
     let mut cursor = None;
@@ -146,12 +144,12 @@ fn crash_timeline(info: &ChildInfo) -> Vec<String> {
         for envelope in page.events {
             let detail = match envelope.event {
                 E::ModelRequestStarted {
-                    owner: rustx::model::ModelRequestOwner::Agent { .. },
+                    owner: rustx_model::snapshot::ModelRequestOwner::Agent { .. },
                     request_id,
                     ..
                 } => Some(format!("primary started {request_id}")),
                 E::ModelRequestFailed {
-                    owner: rustx::model::ModelRequestOwner::Agent { .. },
+                    owner: rustx_model::snapshot::ModelRequestOwner::Agent { .. },
                     request_id,
                     error,
                     ..
@@ -291,7 +289,7 @@ async fn observation(emulator: &ProviderEmulator, kind: &str, index: u64) -> ser
 }
 
 fn auxiliary_state(
-    store: &SqliteConversationStore,
+    store: &Session,
     operation: &CompactionOperationId,
 ) -> Vec<(AuxiliaryCallAudit, Vec<AuxiliaryRequestAudit>)> {
     let mut cursor = None;
@@ -303,7 +301,7 @@ fn auxiliary_state(
         }
         cursor = page.next_sequence;
         for envelope in page.events {
-            if let rustx::events::types::RuntimeEvent::AuxiliaryCallStarted {
+            if let rustx_events::types::RuntimeEvent::AuxiliaryCallStarted {
                 call_id,
                 business_source: AuxiliaryBusinessSource::Compaction { operation_id, .. },
                 ..
@@ -542,9 +540,7 @@ async fn proactive_generation_and_ready_reconcile_after_real_process_death() {
             .await;
         }
 
-        let store =
-            SqliteConversationStore::open_existing(info.conversation_id.clone(), &info.database)
-                .unwrap();
+        let store = Session::open_existing(info.conversation_id.clone(), &info.database).unwrap();
         let cut = store.compaction_resource_cut().unwrap();
         let before = store
             .latest_compaction_operations(cut.journal.0)
@@ -572,8 +568,8 @@ async fn proactive_generation_and_ready_reconcile_after_real_process_death() {
         assert_ne!(
             actual,
             [] as [(
-                rustx::model::AuxiliaryCallAudit,
-                Vec<rustx::model::AuxiliaryRequestAudit>
+                rustx_model::auxiliary::AuxiliaryCallAudit,
+                Vec<rustx_model::auxiliary::AuxiliaryRequestAudit>
             ); 0]
         );
         if case == "ready" {
@@ -646,8 +642,7 @@ async fn proactive_generation_and_ready_reconcile_after_real_process_death() {
                 .is_some_and(|message| message.contains("not resumed"))
         );
         let reopened =
-            SqliteConversationStore::open_existing(info.conversation_id.clone(), &info.database)
-                .unwrap();
+            Session::open_existing(info.conversation_id.clone(), &info.database).unwrap();
         assert!(reopened.projection_head().unwrap().is_none());
         assert!(
             !reopened

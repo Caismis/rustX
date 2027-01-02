@@ -1,5 +1,5 @@
 use super::super::session::SessionId;
-use super::{ConversationRuntime, SessionRuntimeManager};
+use super::{SessionDriver, SessionRuntimeManager};
 
 impl SessionRuntimeManager {
     #[cfg(test)]
@@ -39,7 +39,7 @@ impl SessionRuntimeManager {
         session: &SessionId,
         input: ModelSelectionInput,
     ) -> Result<(crate::model::session::SessionModelView, u64), ModelSelectionError> {
-        use crate::runtime::conversation_runtime::ModelUpdateError;
+        use crate::runtime::driver::ModelUpdateError;
         let owner = self.clone();
         let session = session.clone();
         tokio::task::spawn_blocking(move || owner.set_model_update_blocking(&session, input))
@@ -56,7 +56,7 @@ impl SessionRuntimeManager {
         session: &SessionId,
         input: ModelSelectionInput,
     ) -> Result<(crate::model::session::SessionModelView, u64), ModelSelectionError> {
-        use crate::runtime::conversation_runtime::ModelUpdateError;
+        use crate::runtime::driver::ModelUpdateError;
         let owner = self;
         let (runtime, candidate, adopted, expected_settings, source_identity) = {
             let application = owner.applications.lock();
@@ -87,7 +87,7 @@ impl SessionRuntimeManager {
         if recover {
             candidate.recover_auxiliary_models(&mut selection);
         }
-        let candidate = ConversationRuntime::resolve_model_selection(candidate, selection.clone())?;
+        let candidate = SessionDriver::resolve_model_selection(candidate, selection.clone())?;
         #[cfg(test)]
         owner
             .configuration
@@ -166,12 +166,12 @@ impl SessionRuntimeManager {
 
 #[derive(Debug)]
 pub(crate) enum ModelSelectionError {
-    Model(crate::runtime::conversation_runtime::ModelUpdateError),
+    Model(crate::runtime::driver::ModelUpdateError),
     Persistence(super::super::session::SessionError),
 }
 
-impl From<crate::runtime::conversation_runtime::ModelUpdateError> for ModelSelectionError {
-    fn from(error: crate::runtime::conversation_runtime::ModelUpdateError) -> Self {
+impl From<crate::runtime::driver::ModelUpdateError> for ModelSelectionError {
+    fn from(error: crate::runtime::driver::ModelUpdateError) -> Self {
         Self::Model(error)
     }
 }

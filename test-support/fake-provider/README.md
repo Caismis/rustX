@@ -173,7 +173,7 @@ here never sleep.
 --scenario <name> --port 0`, parses the readiness record, exposes the base
 URL and the control API, and asserts both the scenario report and the child
 exit status on `finish()`.
-`tests/issue47_conformance.rs` composes the real `LocalConversationRuntime`
+`tests/issue47_conformance.rs` composes the real `LocalSessionDriver`
 with a catalog pointing at that URL.
 
 **TypeScript** — `tui/test/support/provider-emulator.ts` is the same

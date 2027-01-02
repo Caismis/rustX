@@ -2,8 +2,6 @@
 //! declarations. Remote cursors never leave this owner or become UI cursors.
 use super::{CanonicalMcpTool, McpError, McpServerRuntime, protocol_violation_error};
 use crate::credentials::SourceCredentials;
-use crate::runtime::ExecutionCancellation;
-use crate::tools::deadline::{DEFAULT_TOOL_HARD_DEADLINE, ToolCancellationCause, ToolDeadlineKind};
 use crate::tools::mcp::{catalog_store::ManagementCatalog, tool_index::ToolIndex};
 use crate::tools::mcp::{
     dispatch,
@@ -13,6 +11,10 @@ use crate::tools::mcp::{
 };
 use rmcp::model::{
     ClientRequest, ListToolsRequest, ListToolsResult, PaginatedRequestParams, ServerResult,
+};
+use rustx_transcript::runtime::cancellation::ExecutionCancellation;
+use rustx_transcript::tools::deadline::{
+    DEFAULT_TOOL_HARD_DEADLINE, ToolCancellationCause, ToolDeadlineKind,
 };
 use sha2::{Digest, Sha256};
 use std::sync::atomic::Ordering;
@@ -127,7 +129,9 @@ impl CatalogPages {
                 &mut canonical.icons,
                 credentials,
             );
-            if crate::tools::schema::validate_canonical_schema(&canonical.input_schema).is_err() {
+            if rustx_tool_schema::schema::validate_canonical_schema(&canonical.input_schema)
+                .is_err()
+            {
                 return Err(McpError::Discovery(
                     "invalid or duplicate MCP catalog declarations".into(),
                 ));

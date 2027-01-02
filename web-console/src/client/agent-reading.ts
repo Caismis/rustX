@@ -1,4 +1,4 @@
-import type { AttachmentTarget, ObservedTurn, ObservedTurnPage, ConversationWindowAt, RuntimeClientSnapshot } from '../../../protocol/app-server/v108';
+import type { AttachmentTarget, ObservedTurn, ObservedTurnPage, ConversationWindowAt, ViewSnapshot } from '../../../protocol/app-server/v109';
 import type { AppServerClient } from './app-server';
 import { readTranscriptPages, transcriptHydrated, HISTORY_PAGE_SIZE, TURN_PAGE_SIZE, installTranscriptWindow, refreshTranscript, replaceTranscript, transcriptCoverageTarget, transcriptRepairs, repairTranscript, sameReadCut, turnKey, turnPageCount, type TranscriptCache, type TurnSelection } from './transcript';
 
@@ -19,7 +19,7 @@ export class AgentReading {
   private closed = false;
   private intent = 0;
   private outlineIntent = 0;
-  private live?: RuntimeClientSnapshot;
+  private live?: ViewSnapshot;
   private liveRevision?: string;
   private outlineOffset?: number;
   private outlineWork?: Promise<ObservedTurnPage | undefined>;
@@ -40,7 +40,7 @@ export class AgentReading {
     this.listeners.forEach(listener=>listener());
   }
   invalidate = () => { this.intent++; this.publish({ pending: undefined, history: this.state.history && { ...this.state.history, loading: false, initialLoading: false } }); };
-  observe(snapshot: RuntimeClientSnapshot) {
+  observe(snapshot: ViewSnapshot) {
     if (!this.current() || snapshot.conversation_id !== this.conversationId) return;
     this.live = snapshot;
     this.publish({ history: refreshTranscript(this.state.history, snapshot.transcript) });

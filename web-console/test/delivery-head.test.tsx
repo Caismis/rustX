@@ -4,7 +4,7 @@ import {TurnDeliveries} from '../src/app/agent/TurnDeliveries';
 import {JournalSourceProvider} from '../src/app/agent/ObservationSource';
 import {PreviewContext} from '../src/app/components/ArtifactPreview';
 import {checkpoint,readCut,Server,snapshot} from './fixture';
-import type {CheckpointPage,MethodResult,RuntimeClientDeliveryHead,RuntimeClientDeliveryItem,SessionFileReference} from '../../protocol/app-server/v108';
+import type {CheckpointPage,MethodResult,ViewDeliveryHead,ViewDeliveryItem,SessionFileReference} from '../../protocol/app-server/v109';
 import {deliveryHead,deliveryPage,readDeliveryMetadata} from '../../protocol/app-server/delivery-observation';
 import {validDeliveryLocator} from '../host/file-read';
 import {latestTurnDeliveries} from '../src/bindings/present';
@@ -13,9 +13,9 @@ let server:Server;
 afterEach(()=>{cleanup();server?.client.disconnect();});
 const file:SessionFileReference={scope:{conversation_id:'original-inherited-owner',device:'1',inode:'2'},path:'out/report.md',name:'report.md',mime_type:'text/markdown',description:'native selected metadata'};
 const locator={type:'by_ledger_position' as const,position:2};
-const item=(index:number):RuntimeClientDeliveryItem=>({index,locator,file:null,metadata_deferred:true,encoded_bytes:String(new TextEncoder().encode(JSON.stringify(file)).length),metadata_domain:`messages.ledger:2.deliveries.${index}.metadata`});
-const head:RuntimeClientDeliveryHead={domain:'messages.ledger:2.deliveries',total:'9',items:Array.from({length:8},(_,index)=>({...item(index),file:{...file,path:`out/report-${index}.md`},metadata_deferred:false})) as RuntimeClientDeliveryHead['items'],next_offset:8};
-const workflowItem=(sequence:number,index:number):RuntimeClientDeliveryItem=>({...item(index),locator:{type:'by_workflow_delivery',sequence},metadata_domain:`workflow.journal:${sequence}.deliveries.${index}.metadata`});
+const item=(index:number):ViewDeliveryItem=>({index,locator,file:null,metadata_deferred:true,encoded_bytes:String(new TextEncoder().encode(JSON.stringify(file)).length),metadata_domain:`messages.ledger:2.deliveries.${index}.metadata`});
+const head:ViewDeliveryHead={domain:'messages.ledger:2.deliveries',total:'9',items:Array.from({length:8},(_,index)=>({...item(index),file:{...file,path:`out/report-${index}.md`},metadata_deferred:false})) as ViewDeliveryHead['items'],next_offset:8};
+const workflowItem=(sequence:number,index:number):ViewDeliveryItem=>({...item(index),locator:{type:'by_workflow_delivery',sequence},metadata_domain:`workflow.journal:${sequence}.deliveries.${index}.metadata`});
 it('binds workflow metadata, host access and same-path previews to the exact call',()=>{
  const batches=[7,8].map(sequence=>({head:{items:[{...workflowItem(sequence,0),file,metadata_deferred:false}]}}));
  const deliveries=latestTurnDeliveries(batches);
@@ -29,7 +29,7 @@ it('binds workflow metadata, host access and same-path previews to the exact cal
  for(const invalid of [workflowItem(8,0),item(0),{...selected,metadata_domain:workflowItem(7,1).metadata_domain}]){
   expect(()=>deliveryHead({domain,total:'1',items:[invalid]})).toThrow();
  }
- const cut=checkpoint(snapshot()).read_cut,owner:RuntimeClientDeliveryHead={domain,total:'1',items:[],next_offset:0};
+ const cut=checkpoint(snapshot()).read_cut,owner:ViewDeliveryHead={domain,total:'1',items:[],next_offset:0};
  const page:CheckpointPage={read_cut:cut,domain,total:'1',items:[{offset:'0',identity:'delivery',value:workflowItem(8,0),content:[],deferred:false}],collections:[]};
  const source_cut={read:{...readCut(cut.conversation_id),journal:'6'},ledger_through:'0',transcript_total:'0',surface_revision:'0',inherited_through:'0'};
  expect(()=>deliveryHead(owner,{...cut,source_cut})).toThrow(/journal cut/);
@@ -39,7 +39,7 @@ it('binds workflow metadata, host access and same-path previews to the exact cal
 });
 it.each([null,'tool-result','workflow'])('successful C ninth-item discovery preserves native read ownership and preview identity %s',async(mode)=>{
  const workflow=mode==='workflow',messageIdentity=workflow?null:mode;
- const batchHead:RuntimeClientDeliveryHead=workflow?{...head,domain:'workflow.journal:7.deliveries',items:head.items.map(row=>({...workflowItem(7,row.index),file:row.file,metadata_deferred:false})) as RuntimeClientDeliveryHead['items']}:head;
+ const batchHead:ViewDeliveryHead=workflow?{...head,domain:'workflow.journal:7.deliveries',items:head.items.map(row=>({...workflowItem(7,row.index),file:row.file,metadata_deferred:false})) as ViewDeliveryHead['items']}:head;
  server=new Server();await server.attached('A');const cut=checkpoint(snapshot()).read_cut,target=server.target('A'),openPreview=vi.fn(),download=vi.fn();
  const selected=workflow?workflowItem(7,8):item(8),original=new TextEncoder().encode(JSON.stringify(file));
  const previewLocator=messageIdentity==null?selected.locator:{type:'by_message_id',message_id:messageIdentity};

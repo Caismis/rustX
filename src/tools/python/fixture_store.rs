@@ -10,11 +10,14 @@ use sha2::Digest;
 
 use crate::tools::environment::ToolEnvironment;
 use crate::tools::mcp::{McpServerBinding, McpTransportConfig};
-use crate::tools::types::ToolInvocationPolicy;
+use rustx_transcript::tools::types::ToolInvocationPolicy;
 
-use super::{
-    MANAGED_FASTMCP_VERSION, PythonToolError, PythonToolPackage, SERVER_FILE, collect_files,
-    hex_digest, io_error, python_server_id, source_digest,
+use {
+    super::{
+        MANAGED_FASTMCP_VERSION, PythonToolPackage, SERVER_FILE, collect_files, hex_digest,
+        io_error, python_server_id, source_digest,
+    },
+    rustx_declarations::tools::python::PythonToolError,
 };
 
 #[cfg(test)]
@@ -253,8 +256,8 @@ impl PythonToolStore {
     /// be created.
     pub fn new(root: PathBuf) -> Result<Self, PythonToolError> {
         #[cfg(test)]
-        crate::local_runtime::static_effects::observe(
-            crate::local_runtime::static_effects::Effect::Preparation,
+        rustx_transcript::static_effects::observe(
+            rustx_transcript::static_effects::Effect::Preparation,
         );
         Self::establish(&root)?;
         let root = std::fs::canonicalize(root).map_err(io_error)?;
@@ -390,7 +393,7 @@ impl PythonToolStore {
     pub async fn ensure_prepared(
         &self,
         package: &PythonToolPackage,
-        cancellation: &crate::runtime::CancellationSignal,
+        cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
     ) -> Result<PreparedPythonPackage, PythonToolError> {
         self.settle_pending_cleanup().await?;
         let (python_identity, uv_identity) =
@@ -469,7 +472,7 @@ impl PythonToolStore {
             }));
         }
         let result = state.wait().await;
-        crate::package_io::check_cancelled(cancellation).map_err(io_error)?;
+        rustx_packages::package_io::check_cancelled(cancellation).map_err(io_error)?;
         Ok(with_package_permissions(result?, package))
     }
 }
@@ -493,10 +496,12 @@ pub struct PreparedPythonPackage {
     pub state_dir: PathBuf,
     /// Source-default MCP permission object propagated into the synthesized
     /// binding. Captured from the package resource, not from the env cache.
-    pub permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
+    pub permissions:
+        Option<rustx_declarations::runtime::permission::resource::ResourcePermissionSet>,
     /// Exact-tool permission exceptions propagated into the synthesized
     /// binding. Captured from the package resource, not from the env cache.
-    pub tool_permissions: BTreeMap<String, crate::runtime::permission::ResourcePermissionSet>,
+    pub tool_permissions:
+        BTreeMap<String, rustx_declarations::runtime::permission::resource::ResourcePermissionSet>,
 }
 
 impl PreparedPythonPackage {
@@ -578,13 +583,13 @@ fn read_prepared_state(
     fingerprint: &str,
     python_identity: &str,
     uv_identity: &str,
-    cancellation: &crate::runtime::CancellationSignal,
+    cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
 ) -> Result<Option<PreparedPythonPackage>, PythonToolError> {
     if !state_dir.exists() {
         return Ok(None);
     }
     let manifest_path = state_dir.join(MANIFEST_FILE);
-    crate::package_io::check_cancelled(cancellation).map_err(io_error)?;
+    rustx_packages::package_io::check_cancelled(cancellation).map_err(io_error)?;
     let bytes =
         rustx_bounded_file::read_bounded(&manifest_path).map_err(PythonToolError::Storage)?;
     let manifest: PreparedManifest = serde_json::from_slice(&bytes).map_err(|error| {
@@ -643,7 +648,7 @@ fn read_prepared_state(
 
 async fn probe_runtime_identity(
     inner: &PythonToolStoreInner,
-    cancellation: &crate::runtime::CancellationSignal,
+    cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
 ) -> Result<(String, String), PythonToolError> {
     let environment = ToolEnvironment::new();
     let child_environment = environment.child_environment(&inner.root);
@@ -765,13 +770,14 @@ async fn materialize_package(
     fingerprint: &str,
     python_identity: &str,
     uv_identity: &str,
-    cancellation: &crate::runtime::CancellationSignal,
+    cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
 ) -> Result<PreparedPythonPackage, PythonToolError> {
     use std::os::unix::fs::PermissionsExt as _;
     let package_root = state_dir
         .parent()
         .ok_or_else(|| PythonToolError::Storage("prepared state has no parent".into()))?;
-    let directory = crate::package_io::PackageDirectory::open(package_root).map_err(io_error)?;
+    let directory =
+        rustx_packages::package_io::PackageDirectory::open(package_root).map_err(io_error)?;
     let staging = tempfile::Builder::new()
         .prefix(".build-")
         .permissions(std::fs::Permissions::from_mode(0o700))
@@ -800,7 +806,7 @@ async fn materialize_package(
     let (result, residue) = tokio::task::spawn_blocking(move || {
         let publication = (|| {
             let manifest = result?;
-            crate::package_io::check_cancelled(&cancellation).map_err(io_error)?;
+            rustx_packages::package_io::check_cancelled(&cancellation).map_err(io_error)?;
             std::fs::write(staging.join(MANIFEST_FILE), serde_json::to_vec(&manifest).map_err(io_error)?).map_err(io_error)?;
             read_prepared_state(&staging, &package, &fingerprint, &python_identity, &uv_identity, &cancellation)?
                 .ok_or_else(|| PythonToolError::Storage("Python staging did not materialize".into()))?;
@@ -851,7 +857,7 @@ async fn materialize_package(
 async fn stage_source(
     package: &PythonToolPackage,
     source_root: &Path,
-    cancellation: &crate::runtime::CancellationSignal,
+    cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
 ) -> Result<(), PythonToolError> {
     let snapshot = package.clone();
     let copy_root = source_root.to_path_buf();
@@ -885,7 +891,7 @@ async fn stage_and_build(
     fingerprint: &str,
     python_identity: &str,
     uv_identity: &str,
-    cancellation: &crate::runtime::CancellationSignal,
+    cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
 ) -> Result<PreparedManifest, PythonToolError> {
     let source_root = staging.join(SOURCE_DIRECTORY);
     stage_source(package, &source_root, cancellation).await?;
@@ -981,8 +987,8 @@ async fn stage_and_build(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::CancellationSignal;
     use rustx_process_supervisor::process_runner::CapturedProcessResult;
+    use rustx_transcript::runtime::cancellation::CancellationSignal;
     use std::{io::Write as _, str::FromStr as _};
 
     fn discover_python_packages(
@@ -1038,14 +1044,18 @@ mod tests {
             package
                 .source
                 .local()
-                .copy_to(relative, &to, &crate::runtime::CancellationSignal::new())
+                .copy_to(
+                    relative,
+                    &to,
+                    &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+                )
                 .unwrap();
         }
         std::fs::write(directory.path().join(path), bytes).unwrap();
         *package = discover_package(
             &directory.path().canonicalize().unwrap(),
             &package.name,
-            &crate::runtime::CancellationSignal::new(),
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
         )
         .unwrap();
     }
@@ -1109,7 +1119,7 @@ mod tests {
             let result = discover_package(
                 &workspace.root().join(".agents/tools").join(name),
                 name,
-                &crate::runtime::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             );
             assert!(
                 matches!(result, Err(PythonToolError::InvalidPackage(message))
@@ -1306,8 +1316,12 @@ mod tests {
             ],
         )]);
         let package = workspace.root().join(".agents/tools/demo");
-        let error = discover_package(&package, "demo", &crate::runtime::CancellationSignal::new())
-            .expect_err("invalid name");
+        let error = discover_package(
+            &package,
+            "demo",
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+        )
+        .expect_err("invalid name");
         let PythonToolError::InvalidPackage(message) = error else {
             panic!("PEP 508 parse errors remain package validation errors");
         };
@@ -1623,8 +1637,11 @@ mod tests {
         assert!(binding.tool_permissions.is_empty());
     }
 
-    fn deny_ask_permissions() -> crate::runtime::permission::ResourcePermissionSet {
-        use crate::runtime::permission::{ResourcePermissionSet, ResourcePermissionValue};
+    fn deny_ask_permissions()
+    -> rustx_declarations::runtime::permission::resource::ResourcePermissionSet {
+        use rustx_declarations::runtime::permission::resource::{
+            ResourcePermissionSet, ResourcePermissionValue,
+        };
         ResourcePermissionSet {
             plan: ResourcePermissionValue::Deny,
             automatic: ResourcePermissionValue::Ask,
@@ -1632,8 +1649,11 @@ mod tests {
         }
     }
 
-    fn deny_all_permissions() -> crate::runtime::permission::ResourcePermissionSet {
-        use crate::runtime::permission::{ResourcePermissionSet, ResourcePermissionValue};
+    fn deny_all_permissions()
+    -> rustx_declarations::runtime::permission::resource::ResourcePermissionSet {
+        use rustx_declarations::runtime::permission::resource::{
+            ResourcePermissionSet, ResourcePermissionValue,
+        };
         ResourcePermissionSet {
             plan: ResourcePermissionValue::Deny,
             automatic: ResourcePermissionValue::Deny,
@@ -1665,7 +1685,7 @@ permissions = { plan = "deny", automatic = "deny", full_access = "deny" }
         let package = discover_package(
             &root.canonicalize().unwrap(),
             "demo",
-            &crate::runtime::CancellationSignal::new(),
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
         )
         .expect("valid package with permissions");
         assert_eq!(package.permissions(), Some(deny_ask_permissions()));
@@ -1706,7 +1726,7 @@ permissions = { plan = "deny", automatic = "deny", full_access = "deny" }
         let package = discover_package(
             &root.canonicalize().unwrap(),
             "demo",
-            &crate::runtime::CancellationSignal::new(),
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
         )
         .unwrap();
         let prepared = with_package_permissions(
@@ -1737,7 +1757,7 @@ permissions = { plan = "deny", automatic = "deny", full_access = "deny" }
         let without = discover_package(
             &root.canonicalize().unwrap(),
             "demo",
-            &crate::runtime::CancellationSignal::new(),
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
         )
         .unwrap();
         std::fs::write(
@@ -1753,7 +1773,7 @@ full_access = "ask"
         let with = discover_package(
             &root.canonicalize().unwrap(),
             "demo",
-            &crate::runtime::CancellationSignal::new(),
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
         )
         .unwrap();
         assert_ne!(without.permissions(), with.permissions());
@@ -1782,7 +1802,7 @@ full_access = "ask"
             &package_fingerprint(&package, "py", "uv"),
             "py",
             "uv",
-            &crate::runtime::CancellationSignal::new(),
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
         )
         .unwrap()
         .expect("cached env");
@@ -1809,7 +1829,7 @@ full_access = "ask"
         let error = discover_package(
             &root.canonicalize().unwrap(),
             "demo",
-            &crate::runtime::CancellationSignal::new(),
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
         )
         .expect_err("malformed permissions reject the package");
         let PythonToolError::InvalidPackage(message) = error else {
@@ -1844,7 +1864,7 @@ full_access = "ask"
                 .copy_to(
                     relative,
                     &source_root.join(relative),
-                    &crate::runtime::CancellationSignal::new(),
+                    &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
                 )
                 .expect("frozen source");
         }
@@ -1884,7 +1904,7 @@ full_access = "ask"
             &fingerprint,
             "py",
             "uv",
-            &crate::runtime::CancellationSignal::new(),
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
         )
         .expect("valid state")
         .expect("state exists");
@@ -1901,7 +1921,7 @@ full_access = "ask"
                 "sha256:other",
                 "py",
                 "uv",
-                &crate::runtime::CancellationSignal::new()
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new()
             )
             .expect("absent state"),
             None
@@ -1931,7 +1951,7 @@ full_access = "ask"
             &fingerprint,
             "py",
             "uv",
-            &crate::runtime::CancellationSignal::new(),
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
         )
         .expect_err("a tampered manifest fails closed");
         assert!(
@@ -1951,7 +1971,7 @@ full_access = "ask"
             &fingerprint,
             "py",
             "uv",
-            &crate::runtime::CancellationSignal::new(),
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
         )
         .expect_err("a tampered source fails closed");
         assert!(
@@ -1993,7 +2013,7 @@ full_access = "ask"
                 &fingerprint,
                 "py",
                 "uv",
-                &crate::runtime::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
             .expect_err(label);
             assert!(
@@ -2036,7 +2056,7 @@ full_access = "ask"
             &fingerprint,
             "py",
             "uv",
-            &crate::runtime::CancellationSignal::new(),
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
         )
         .expect_err("a missing venv interpreter fails closed");
         assert!(
@@ -2441,7 +2461,7 @@ full_access = "ask"
                 .set_len(size_mib * 1024 * 1024)
                 .unwrap();
             let started = std::time::Instant::now();
-            let cancellation = crate::runtime::CancellationSignal::new();
+            let cancellation = rustx_transcript::runtime::cancellation::CancellationSignal::new();
             let package = discover_package(&source, "demo", &cancellation).unwrap();
             assert_eq!(
                 package.source.local().file.metadata().unwrap().nlink(),
@@ -2486,7 +2506,7 @@ full_access = "ask"
                 "issue527 Python {size_mib} MiB: {:?}; anonymous capture disk={captured_bytes} bytes; package files={}; I/O buffer={} bytes",
                 started.elapsed(),
                 package.files.len(),
-                crate::package_io::CHUNK_BYTES
+                rustx_packages::package_io::CHUNK_BYTES
             );
         }
     }
@@ -2516,7 +2536,7 @@ full_access = "ask"
             Arc::new(CancelBeforePublication::default()),
         )
         .unwrap();
-        let cancellation = crate::runtime::CancellationSignal::new();
+        let cancellation = rustx_transcript::runtime::cancellation::CancellationSignal::new();
         let package = package("demo");
         assert!(
             store

@@ -2,16 +2,16 @@ import { attemptOwnerKey } from '../../../protocol/app-server/attempt-identity.t
 import { messageDescriptors } from './message-descriptors.ts';
 import { contentRefKey } from '../../../protocol/app-server/content-identity.ts';
 import { displayInteraction } from './interaction-display.ts';
-import type { ContentBinding } from '../../../protocol/app-server/v108.ts';
+import type { ContentBinding } from '../../../protocol/app-server/v109.ts';
 import { contentBindings, observationCheckpoint, statusIdentity } from '../../../protocol/app-server/projection.ts';
 
 import type {
   AgentStatusView,
-  RuntimeClientCursor,
+  ViewCursor,
 
-  RuntimeClientSnapshot,
-  RuntimeClientTranscriptEntry,
-  RuntimeClientTranscriptPage,
+  ViewSnapshot,
+  ViewTranscriptEntry,
+  ViewTranscriptPage,
   SessionModelView,
 } from "../protocol/app-server.ts";
 import { EXACT_ZERO, compareExact } from "../protocol/app-server.ts";
@@ -21,6 +21,7 @@ import type {
   PresentationState,
   StreamingBlock,
   StreamingMessage,
+  TranscriptCommitted,
   TranscriptEntry,
 } from "./state.ts";
 
@@ -74,8 +75,8 @@ function emptyResources(): PresentationState["resources"] {
 
 
 const historyBindings = new WeakMap<PresentationState,ContentBinding[]>();
-const nativeSnapshots = new WeakMap<PresentationState, RuntimeClientSnapshot>();
-export function replaceFromSnapshot(snapshot: RuntimeClientSnapshot, cursor: RuntimeClientCursor, previous?: PresentationState): PresentationState {
+const nativeSnapshots = new WeakMap<PresentationState, ViewSnapshot>();
+export function replaceFromSnapshot(snapshot: ViewSnapshot, cursor: ViewCursor, previous?: PresentationState): PresentationState {
   let state = presentSnapshot(snapshot, cursor);
   if (previous?.conversationId === snapshot.conversation_id) {
     state = {...state, ...mergeNativeTranscript(previous, state)};
@@ -165,20 +166,16 @@ function reconcileCompactionNotices(previous: PresentationState | undefined, nex
 type TranscriptView = Pick<PresentationState, 'transcript' | 'transcriptNextCursor' | 'statistics' | 'deferredTranscriptEntries'>;
 
 
-function snapshotTranscript(snapshot: RuntimeClientSnapshot): TranscriptView {
+function snapshotTranscript(snapshot: ViewSnapshot): TranscriptView {
   const history = (snapshot.transcript.entries ?? []).map(transcriptEntryFromWire);
   const through = snapshot.transcript.source_cut?.read.transcript;
   if (through != null) {
     for (const descriptor of snapshot.message_descriptors ?? []) {
       const cursor = descriptor.transcript_cursor;
-      if (descriptor.role !== 'assistant' || cursor == null || compareExact(cursor, through) <= 0) continue;
+      if (cursor == null || compareExact(cursor, through) <= 0) continue;
       const message = snapshot.messages.find(item => item.id === descriptor.identity);
-      if (message) history.push(transcriptEntryFromWire({
-        cursor,
-        item: { type: 'message', message },
-        response_pending: true,
-        tool_calls: descriptor.tool_calls,
-      }));
+      // A later transcript page supplies the remaining turn and delivery facts.
+      if (message) history.push(committedMessage(cursor, message, descriptor, true));
     }
   }
   return {
@@ -191,13 +188,13 @@ function snapshotTranscript(snapshot: RuntimeClientSnapshot): TranscriptView {
 
 
 function presentSnapshot(
-  snapshot: RuntimeClientSnapshot,
-  cursor: RuntimeClientCursor,
+  snapshot: ViewSnapshot,
+  cursor: ViewCursor,
 ): PresentationState {
   return { ...snapshotTranscript(snapshot), ...nativeFields(snapshot), cursor };
 }
 
-function streamingRows(snapshot: RuntimeClientSnapshot): StreamingMessage[] {
+function streamingRows(snapshot: ViewSnapshot): StreamingMessage[] {
   const attempt = snapshot.attempt ?? undefined;
   const inFlight = attempt?.in_flight ?? undefined;
   if (attempt === undefined || inFlight === undefined) return [];
@@ -227,7 +224,7 @@ function streamingRows(snapshot: RuntimeClientSnapshot): StreamingMessage[] {
   }];
 }
 
-function nativeFields(snapshot: RuntimeClientSnapshot): Omit<PresentationState, keyof TranscriptView | 'cursor'> {
+function nativeFields(snapshot: ViewSnapshot): Omit<PresentationState, keyof TranscriptView | 'cursor'> {
   const attempt = snapshot.attempt ?? undefined;
   return {
     conversationId: snapshot.conversation_id,
@@ -306,8 +303,8 @@ function mergeNativeTranscript(state: TranscriptView, fresh: TranscriptView): Tr
   };
 }
 
-function boundedDeferred(rows: import('../../../protocol/app-server/v108.ts').CheckpointPageItem[]) {
- const unique=new Map(rows.map(row=>[row.offset,row])),kept:import('../../../protocol/app-server/v108.ts').CheckpointPageItem[]=[];let bytes=0;
+function boundedDeferred(rows: import('../../../protocol/app-server/v109.ts').CheckpointPageItem[]) {
+ const unique=new Map(rows.map(row=>[row.offset,row])),kept:import('../../../protocol/app-server/v109.ts').CheckpointPageItem[]=[];let bytes=0;
  for(const row of [...unique.values()].reverse()){const size=new TextEncoder().encode(JSON.stringify(row)).length;if(kept.length===512||bytes+size>4*1024*1024)break;bytes+=size;kept.push(row);}
  return kept.reverse();
 }
@@ -358,7 +355,7 @@ function preserveHistoryBindings(previous:PresentationState,next:PresentationSta
 }
 export function mergeTranscriptPage(
   state: PresentationState,
-  page: RuntimeClientTranscriptPage,
+  page: ViewTranscriptPage,
 ): PresentationState {
   const older = (page.entries ?? []).map(transcriptEntryFromWire);
   const merged = deduplicateTranscript([...state.transcript, ...older]);
@@ -371,28 +368,35 @@ export function mergeTranscriptPage(
   return next;
 }
 
+function committedMessage(
+  cursor: ViewTranscriptEntry["cursor"],
+  message: TranscriptCommitted["message"],
+  facts: Pick<ViewTranscriptEntry, "tool_calls" | "completed_response" | "turn_process">,
+  pending: boolean,
+): TranscriptCommitted {
+  return {
+    kind: "committed",
+    key: `committed:${message.id}`,
+    messageId: message.id,
+    cursor,
+    message,
+    ...(facts.tool_calls == null ? {} : { toolCalls: [...facts.tool_calls] }),
+    nativeFactsPending: pending || (facts.tool_calls ?? []).some(call => call.state.type !== "settled"),
+    ...(facts.completed_response == null ? {} : { completedResponse: facts.completed_response }),
+    ...(facts.turn_process == null ? {} : { turnProcess: facts.turn_process }),
+  };
+}
+
 function transcriptEntryFromWire(
-  entry: RuntimeClientTranscriptEntry,
+  entry: ViewTranscriptEntry,
 ): TranscriptEntry {
   switch (entry.item.type) {
     case "workflow_delivery":
       return { kind: "workflow_delivery", key: `workflow-delivery:${entry.item.sequence}`, cursor: entry.cursor, item: entry.item };
     case "attempt_terminal":
       return { kind: "attempt_terminal", key: `attempt:${attemptOwnerKey(entry.item.turn)}`, cursor: entry.cursor, turn: entry.item.turn };
-    case "message": {
-      const messageId = messageIdOf(entry.item.message);
-      return {
-        kind: "committed",
-        key: `committed:${messageId}`,
-        messageId,
-        cursor: entry.cursor,
-        message: entry.item.message,
-        ...(entry.tool_calls==null?{}:{toolCalls:[...entry.tool_calls]}),
-        nativeFactsPending: entry.response_pending === true || (entry.tool_calls ?? []).some(call => call.state.type !== "settled"),
-        ...(entry.completed_response == null ? {} : { completedResponse: entry.completed_response }),
-        ...(entry.turn_process == null ? {} : { turnProcess: entry.turn_process }),
-      };
-    }
+    case "message":
+      return committedMessage(entry.cursor, entry.item.message, entry, entry.response_pending === true);
     case "interaction_requested":
       return {
         kind: "interaction_requested",
@@ -479,15 +483,7 @@ function dedupeStatuses(statuses: AgentStatusView[]): AgentStatusView[] {
   return kept;
 }
 
-function messageIdOf(message: {
-  id?: string;
-  role?: string;
-}): string {
-  return message.id ?? "";
-}
-
-
 /** Durable read-only history while runtime preparation is pending. */
-export function historyPresentation(conversationId: string, page: import('../protocol/app-server.ts').RuntimeClientTranscriptPage): PresentationState {
+export function historyPresentation(conversationId: string, page: import('../protocol/app-server.ts').ViewTranscriptPage): PresentationState {
   return { ...emptyPresentationState(null), conversationId, transcript: (page.entries ?? []).map(transcriptEntryFromWire), statistics: page.statistics, transcriptNextCursor: page.next_cursor ?? undefined, deferredTranscriptEntries:boundedDeferred(page.deferred_entries??[]) };
 }

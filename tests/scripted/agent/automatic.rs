@@ -1,14 +1,22 @@
 use super::*;
 use crate::runtime::permission::review::{PermissionReviewPort, PermissionReviewVerdict};
-use crate::runtime::permission::{ResourcePermissionSet, ResourcePermissionValue};
-use crate::runtime::{ApprovalMode, CancellationSignal, ManualMonotonicClock};
 use crate::tools::executor::ToolRegistration;
-use crate::tools::invocation::{
-    FixedLeafArguments, NativeChildScope, NativeInvocationScope, NativeInvocationServices,
-    invoke_fixed_leaf,
+use rustx_declarations::runtime::permission::resource::{
+    ResourcePermissionSet, ResourcePermissionValue,
 };
-use crate::tools::types::ToolInvocationId;
+use rustx_transcript::tools::types::ToolInvocationId;
 use serde_json::{Value, json};
+use {
+    crate::tools::invocation::{
+        FixedLeafArguments, NativeInvocationScope, NativeInvocationServices, invoke_fixed_leaf,
+    },
+    rustx_host::tools::NativeChildScope,
+};
+use {
+    rustx_declarations::runtime::permission::mode::ExecutionPermissionMode as ApprovalMode,
+    rustx_transcript::runtime::cancellation::CancellationSignal,
+    rustx_transcript::runtime::monotonic::ManualMonotonicClock,
+};
 
 #[derive(Default)]
 struct Reviews(Mutex<Vec<Value>>);
@@ -117,8 +125,8 @@ fn services(
         .with_test_interaction_rendezvous(prompts),
         runtime: runtime.clone(),
         clock: Arc::new(ManualMonotonicClock::new()),
-        leaf_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
-        execution: crate::runtime::interaction::InteractionExecution::Attempt {
+        leaf_policy: rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy::default(),
+        execution: rustx_events::runtime::interaction::InteractionExecution::Attempt {
             attempt_id: AttemptId::new("batch"),
             turn: 1,
         },

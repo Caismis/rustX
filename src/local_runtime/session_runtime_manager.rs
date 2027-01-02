@@ -10,15 +10,15 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use crate::runtime::monotonic::{MonotonicClock, SystemMonotonicClock};
+use rustx_transcript::runtime::monotonic::{MonotonicClock, SystemMonotonicClock};
 use tokio::sync::watch;
 
-use super::composition::{LocalConversationRuntime, LocalRuntimeDependencies};
+use super::composition::{LocalRuntimeDependencies, LocalSessionDriver};
 use super::configuration::UserConfigManager;
 use super::session::{SessionId, SessionNodeId};
 use super::session_controller::SessionController;
 use crate::credentials::CredentialSnapshot;
-use crate::runtime::conversation_runtime::ConversationRuntime;
+use crate::runtime::driver::SessionDriver;
 use crate::runtime::identity::ConversationId;
 
 mod bindings;
@@ -29,7 +29,8 @@ mod execution;
 pub(crate) use bindings::FleetManager;
 mod fleet_delivery;
 mod peer;
-pub(crate) use peer::{PeerAuthority, PeerSendError};
+pub(crate) use super::peer::PeerAuthority;
+pub(crate) use peer::PeerSendError;
 mod fleet_spawn;
 pub mod resources;
 pub(crate) use execution::standing_plugin_authority;
@@ -55,11 +56,12 @@ pub use execution::{
 pub use schedule_catalog::{ScheduleCatalogCursor, ScheduleCatalogPage};
 mod session_inputs;
 mod sessions;
+pub(crate) mod submission;
 pub(crate) use session_inputs::SessionInputError;
 mod source_watch;
 
 pub(crate) use client::ConfigurationObservationSource;
-pub use client::ManagedRuntimeClient;
+pub use client::ManagedView;
 pub use configuration::SourceSettingsError;
 pub(crate) use configuration::plugins::{PluginRefreshError, client_import, is_plugin_config};
 pub(crate) use model_selection::ModelSelectionError;
@@ -81,13 +83,6 @@ impl SourceCatalogExecution {
         }
     }
 }
-
-pub(super) type NativeOperationReply = Result<
-    crate::runtime_client::types::RuntimeClientResult,
-    crate::runtime_client::types::RuntimeClientError,
->;
-pub(super) type NativeOperationTail =
-    futures_util::future::BoxFuture<'static, NativeOperationReply>;
 
 /// Process-local live composition identity. Never a durable or transport identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -111,8 +106,8 @@ pub enum ResidencyState {
 /// A terminal operation error shared verbatim by every waiter in its flight.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RuntimeManagerError {
-    ScheduleStore(crate::durable::ConversationStoreError),
-    Client(crate::runtime_client::types::RuntimeClientError),
+    ScheduleStore(rustx_session::StoreError),
+    Client(crate::session_view::types::ViewError),
     SessionAlreadyResident {
         session_id: SessionId,
         resident_conversation: ConversationId,
@@ -176,13 +171,13 @@ type CompositionOutcome = Result<Option<Arc<ResidentRuntime>>, RuntimeManagerErr
 
 #[derive(Debug, Default)]
 pub(crate) struct Initialization {
-    cancellation: crate::runtime::cancellation::CancellationSignal,
+    cancellation: rustx_transcript::runtime::cancellation::CancellationSignal,
     control: Mutex<InitializationControl>,
 }
 #[derive(Debug, Default)]
 struct InitializationControl {
     retirement_requested: bool,
-    prepared_runtime: Option<ConversationRuntime>,
+    prepared_runtime: Option<SessionDriver>,
 }
 impl Initialization {
     fn request_retirement(&self) {
@@ -214,7 +209,7 @@ impl Initialization {
             .expect("initialization control")
             .retirement_requested
     }
-    fn install_prepared(&self, runtime: ConversationRuntime) -> bool {
+    fn install_prepared(&self, runtime: SessionDriver) -> bool {
         let mut control = self.control.lock().expect("initialization control");
         assert!(control.prepared_runtime.replace(runtime).is_none());
         !control.retirement_requested
@@ -226,7 +221,7 @@ impl Initialization {
             .prepared_runtime = None;
     }
     #[cfg(test)]
-    fn prepared_runtime(&self) -> Option<ConversationRuntime> {
+    fn prepared_runtime(&self) -> Option<SessionDriver> {
         self.control
             .lock()
             .expect("initialization control")
@@ -393,14 +388,14 @@ impl ManagedRuntime {
     }
     /// Create a non-owning native client handle for this incarnation.
     #[must_use]
-    pub fn client(self: &Arc<Self>) -> ManagedRuntimeClient {
-        ManagedRuntimeClient {
+    pub fn client(self: &Arc<Self>) -> ManagedView {
+        ManagedView {
             runtime: Arc::downgrade(self),
         }
     }
 
     #[cfg(test)]
-    fn inspect_runtime(&self) -> Option<ConversationRuntime> {
+    fn inspect_runtime(&self) -> Option<SessionDriver> {
         self.resident.upgrade()?.shutdown_runtime()
     }
 }
@@ -412,7 +407,7 @@ struct ResidentRuntime {
     node: SessionNodeId,
     initialization: Arc<Initialization>,
     identity: Arc<ManagedRuntime>,
-    composition: Mutex<Option<LocalConversationRuntime>>,
+    composition: Mutex<Option<LocalSessionDriver>>,
     scheduled_wake: Arc<tokio::sync::Notify>,
     operations: watch::Sender<usize>,
     external: std::sync::atomic::AtomicUsize,
@@ -497,14 +492,14 @@ impl ResidentRuntime {
         self.composition.lock().expect("composition mutex").take();
     }
 
-    fn try_observation_runtime(&self) -> Option<ConversationRuntime> {
+    fn try_observation_runtime(&self) -> Option<SessionDriver> {
         self.composition
             .try_lock()
             .ok()?
             .as_ref()
             .map(|c| c.runtime().clone())
     }
-    fn shutdown_runtime(&self) -> Option<ConversationRuntime> {
+    fn shutdown_runtime(&self) -> Option<SessionDriver> {
         self.composition
             .lock()
             .expect("composition mutex")
@@ -528,7 +523,6 @@ enum Entry {
 struct RegistryState {
     entries: status::ResidencyEntries,
     failed_submissions: HashMap<ConversationId, Arc<Flight>>,
-    pending_creations: usize,
     draining: bool,
     policy: RuntimeResidencyPolicy,
     refusals: std::collections::BTreeMap<String, u64>,
@@ -557,7 +551,7 @@ struct RegistryState {
     #[cfg(test)]
     source_watch_settled: tokio::sync::watch::Sender<u64>,
     #[cfg(test)]
-    catalog_rebase_cut: Option<Arc<crate::runtime::conversation_runtime::Gate>>,
+    catalog_rebase_cut: Option<Arc<crate::runtime::driver::Gate>>,
     #[cfg(test)]
     configuration_settlement: Arc<tests::AsyncGate>,
     #[cfg(test)]
@@ -614,7 +608,7 @@ impl RegistryState {
     }
     fn reserve(&mut self) -> Result<(), RuntimeManagerError> {
         if let Some(limit) = self.policy.max_resident_runtimes
-            && self.by_session.len() + self.pending_creations >= limit
+            && self.by_session.len() >= limit
         {
             self.refuse("residency_capacity");
             return Err(RuntimeManagerError::ResidencyCapacity);
@@ -669,7 +663,7 @@ struct RuntimeRegistry(Mutex<RegistryState>);
 pub struct SessionRuntimeManager {
     pub(crate) environment: Arc<super::environment::Environment>,
     interaction_lifecycle:
-        Arc<std::sync::OnceLock<Arc<dyn crate::runtime_client::host::InteractionLifecycleSink>>>,
+        Arc<std::sync::OnceLock<Arc<dyn crate::session_view::host::InteractionLifecycleSink>>>,
     pub(super) sessions: SessionController,
     search_worker: Arc<std::sync::OnceLock<super::search::BackgroundSearchWorkerHandle>>,
     registry: Arc<RuntimeRegistry>,
@@ -681,7 +675,7 @@ pub struct SessionRuntimeManager {
     pub(crate) mcp_probes: Arc<super::mcp_probe::McpProbeRegistry>,
     dependencies: Arc<LocalRuntimeDependencies>,
     clock: Arc<dyn MonotonicClock>,
-    schedule_clock: Arc<dyn crate::runtime::types::RuntimeClock>,
+    schedule_clock: Arc<dyn rustx_transcript::runtime::types::RuntimeClock>,
     fleet_delivery: Arc<fleet_delivery::Delivery>,
     schedule_changed: Arc<tokio::sync::Notify>,
     schedule_catalog_changed: tokio::sync::watch::Sender<()>,
@@ -700,7 +694,7 @@ impl std::fmt::Debug for SessionRuntimeManager {
 impl SessionRuntimeManager {
     pub(crate) fn bind_interaction_lifecycle(
         &self,
-        sink: Arc<dyn crate::runtime_client::host::InteractionLifecycleSink>,
+        sink: Arc<dyn crate::session_view::host::InteractionLifecycleSink>,
     ) {
         assert!(
             self.interaction_lifecycle.set(sink).is_ok(),
@@ -882,7 +876,6 @@ impl SessionRuntimeManager {
                 schedule_drivers: watch::channel(0).0,
                 schedule_commits: watch::channel(0).0,
                 failed_submissions: HashMap::new(),
-                pending_creations: 0,
                 draining: false,
                 by_session: HashMap::new(),
                 submission_receipts: Vec::new(),
@@ -927,7 +920,7 @@ impl SessionRuntimeManager {
             dependencies: Arc::new(dependencies),
             interaction_lifecycle: Arc::default(),
             clock: Arc::new(SystemMonotonicClock::new()),
-            schedule_clock: Arc::new(crate::runtime::types::SystemClock),
+            schedule_clock: Arc::new(rustx_transcript::runtime::types::SystemClock),
             fleet_delivery: Arc::default(),
             schedule_changed: Arc::default(),
             schedule_catalog_changed: scheduler.catalog_changed(),
@@ -949,8 +942,9 @@ impl SessionRuntimeManager {
     pub(crate) fn published_history(
         &self,
         conversation: &ConversationId,
+        demand: crate::session_view::history_observation::HistoryDemand,
     ) -> Result<
-        Option<crate::runtime_client::history_observation::PublishedHistory>,
+        Option<crate::session_view::history_observation::PublishedHistory>,
         RuntimeManagerError,
     > {
         let resident = {
@@ -971,7 +965,7 @@ impl SessionRuntimeManager {
             .host()
             .clone();
         let cut = host
-            .published_history()
+            .published_history(demand)
             .map_err(RuntimeManagerError::Client)?;
         drop(lease);
         Ok(Some(cut))
@@ -999,7 +993,7 @@ impl SessionRuntimeManager {
         &self,
         id: &ConversationId,
         incarnation: RuntimeIncarnationId,
-    ) -> Option<crate::runtime::types::ConversationLifecycle> {
+    ) -> Option<rustx_transcript::runtime::types::ConversationLifecycle> {
         let resident = {
             let registry = self.registry.0.lock().expect("registry mutex");
             let Entry::Loaded(resident) = registry.entries.get(id)? else {
@@ -1040,15 +1034,3 @@ impl SessionRuntimeManager {
 #[cfg(test)]
 #[path = "../../tests/scripted/app_server/mod.rs"]
 pub(crate) mod tests;
-
-fn release_allocator_pages() {
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    {
-        #[allow(unsafe_code)]
-        // SAFETY: glibc documents malloc_trim as MT-Safe. It takes no pointers
-        // and releases only unused allocator pages, never live Rust/SQLite data.
-        unsafe {
-            libc::malloc_trim(0);
-        }
-    }
-}

@@ -9,7 +9,7 @@ A Trace entry belongs to the primary request that committed its start. Its compl
 
 ## Tool ownership at a primary start
 
-Checked against `c27c9a36cebcd4c2607b11afef56de5bdda073f1`. The previous verification revision was `9b57644a5`. Under `crates/rustx-durable/src/sqlite/`, `request.rs::advance_logical_step_tx` points to the frozen request only at retry zero. A successful installation in `projection.rs` stores an inline replacement. `request/configuration.rs::presentation` resolves either representation.
+Checked against `c27c9a36cebcd4c2607b11afef56de5bdda073f1`. The previous verification revision was `9b57644a5`. Under `crates/rustx-session/src/sqlite/`, `request.rs::advance_logical_step_tx` points to the frozen request only at retry zero. A successful installation in `projection.rs` stores an inline replacement. `request/configuration.rs::presentation` resolves either representation.
 
 `PresentationOwner` reconstructs the latest eligible start after installation from the committed history. With no such start the checkpoint owns the tools, or the initial state has no owner if nothing was installed. `PrepareRetry` preserves the entire frozen input. `PrepareOverflow` keeps the attempt and adopts the newly installed checkpoint. Both leave the tool owner unchanged. See `overflow_retry_preserves_checkpoint_tool_presentation` and `code_mode_tracks_committed_starts_and_replacements_in_one_conversation` in the durable test command below.
 
@@ -46,7 +46,7 @@ Run the implementation regressions serially from the repository root. The `confo
 ```sh
 export CARGO_BUILD_JOBS=1
 export CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
-cargo test -p rustx-durable --lib --all-features --locked -- \
+cargo test -p rustx-session --lib --all-features --locked -- \
   request::document::tests:: observation_request::input_tests:: --test-threads=1 --nocapture
 cargo test -p rustx --lib --all-features --locked -- \
   automatic_compaction_reminder_survives_cancellation_before_start \
@@ -70,12 +70,12 @@ RUSTX_REQUIRE_PROVIDER_EMULATOR=1 cargo test -p rustx --test conformance --all-f
 Run these tests from the repository root with the Cargo settings above.
 
 ```sh
-cargo test -p rustx-types --lib --all-features --locked tools::types::
+cargo test -p rustx-transcript --lib --all-features --locked tools::types::
 python3 .agents/skills/verify-request-input/fragments.py
 cargo test -p rustx --lib --all-features --locked -- summary_capture_reprices \
-  context:: conversation_runtime::asynchronous_compaction:: conversation_runtime::compaction:: \
+  context:: driver::asynchronous_compaction:: driver::compaction:: \
   --test-threads=1 --nocapture
-cargo test -p rustx-durable --all-features --locked projection::coverage::
+cargo test -p rustx-session --all-features --locked projection::coverage::
 ```
 
 | Claim | Code and witness |
@@ -113,12 +113,12 @@ The terminal saves screens, request reads and before/after counts under `artifac
 
 | Property | Implementation | Implementation witness |
 | --- | --- | --- |
-| Preparation and cancellation before start create no adoption entry. Only the first committed primary using the installed checkpoint has one. | `src/agent/execution/start.rs` start arbitration, `crates/rustx-durable/src/sqlite/request.rs` start commit, `request/document.rs` `compaction_adoption` | `automatic_compaction_reminder_survives_cancellation_before_start` covers cancellation. `compaction_adoption_survives_a_cold_open_and_requires_a_committed_request` covers a rejected start missing the installed summary, a rolled-back start and adoption after reopen. |
-| A ready result can wait across a step or attempt. Its adopter owns the input entry. | `ConversationRuntime` background coordination, `request/document.rs` primary predecessor lookup, `src/runtime_client/trace/record.rs` request summary | `tests/support/audit.rs` compares every Trace request against the persisted request key, Attempt, Step, retry and immediately preceding primary. See the scenarios below. |
-| Reuse and Append imply exact header equality and ordered prefix equality, including prior media bindings. Missing predecessor evidence gives an independent view. | `request/document.rs` `input_relation` and `CommittedInput::publish`, `rustx-types` `shares_frozen_prefix` and `preserves_frozen_bindings` | `sqlite/request/input_relation_tests.rs` covers cold open, rollback, idempotence, JSON signed zero, media replacement, repeated occurrences and header identities. The full-agent append and transient retry tests exercise the real start path. |
+| Preparation and cancellation before start create no adoption entry. Only the first committed primary using the installed checkpoint has one. | `src/agent/execution/start.rs` start arbitration, `crates/rustx-session/src/sqlite/request.rs` start commit, `request/document.rs` `compaction_adoption` | `automatic_compaction_reminder_survives_cancellation_before_start` covers cancellation. `compaction_adoption_survives_a_cold_open_and_requires_a_committed_request` covers a rejected start missing the installed summary, a rolled-back start and adoption after reopen. |
+| A ready result can wait across a step or attempt. Its adopter owns the input entry. | `SessionDriver` background coordination, `request/document.rs` primary predecessor lookup, `src/session_view/trace/record.rs` request summary | `tests/support/audit.rs` compares every Trace request against the persisted request key, Attempt, Step, retry and immediately preceding primary. See the scenarios below. |
+| Reuse and Append imply exact header equality and ordered prefix equality, including prior media bindings. Missing predecessor evidence gives an independent view. | `request/document.rs` `input_relation` and `CommittedInput::publish`, `rustx-model` `shares_frozen_prefix` and `preserves_frozen_bindings` | `sqlite/request/input_relation_tests.rs` covers cold open, rollback, idempotence, JSON signed zero, media replacement, repeated occurrences and header identities. The full-agent append and transient retry tests exercise the real start path. |
 | Complete replay preserves each occurrence. Partial access retains the current request's readable scope. | `sqlite/observation_request/frozen_read.rs` `RequestRead::build` resolves the requested fields or message window. Complete inspection reconstructs the bound request. `observation/trace/content.rs` shapes model-visible tool output. Each client reads missing ranges from that request. | `sqlite/observation_request/input_tests.rs` checks original, derived and request-only content, frozen media and ordered descriptors. `web-console/test/request-input.test.tsx` reads a deferred occurrence beside valid and corrupt rows. `tui/test/request-input.test.ts` covers partial reads and fixed request selection. |
 | Reading old input cannot replace the start cache or make a stale layout authoritative. | One committed predecessor in the store connection slot, released at the statement-cache idle threshold. The inspector retains a complete detail, one window and other fields by start sequence. SQLite `data_version` or `total_changes` invalidates them together with the prefix proof. | `long_idle_releases_predecessor_evidence_until_the_next_start`, `relation_work_does_not_read_old_bodies_or_rehash_them`, `frozen_occurrences_read_the_model_projection_across_pages_and_ranges`, `cached_input_expires_when_an_external_connection_removes_its_frozen_catalog`, `trace_reader_shares_full_ranges_until_a_writer_changes_the_store` |
-| History reads remain bound to their conversation, journal cut and request owner. | `runtime_client/trace/mod.rs` `TraceProjection::at_cut`, `sqlite/observation_request.rs` `validate_start` and the native request owner reader | `trace_reads_requests_with_and_without_frozen_relation_evidence_in_one_page` reads both frozen sources when one summary lacks comparison evidence. `deferred_trace_headers_are_readable_by_exact_journal_sequence` rejects a foreign conversation and an early cut. `request_owner_missing_conflicting_or_mismatched_facts_fail_closed` corrupts the owner facts and asserts rejection. |
+| History reads remain bound to their conversation, journal cut and request owner. | `session_view/trace/mod.rs` `TraceProjection::at_cut`, `sqlite/observation_request.rs` `validate_start` and the native request owner reader | `trace_reads_requests_with_and_without_frozen_relation_evidence_in_one_page` reads both frozen sources when one summary lacks comparison evidence. `deferred_trace_headers_are_readable_by_exact_journal_sequence` rejects a foreign conversation and an early cut. `request_owner_missing_conflicting_or_mismatched_facts_fail_closed` corrupts the owner facts and asserts rejection. |
 
 The 1,024-occurrence fixture measured one immutable node for Reuse, two for Append and zero for cold comparison. Each visited zero value leaves and hashed zero bytes. The full-agent small-append tests at 100, 300 and 1,000 historical items require zero flattened items and zero request-input reconstructions before their reference check.
 

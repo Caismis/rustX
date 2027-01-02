@@ -135,7 +135,7 @@ strategies validate locally. Invalid JSON, refusal, tool proposals, missing
 final text, truncation and output overflow fail the node without a local value
 or successor execution. There is no repair request or strategy change.
 
-Workflow owns graph progression and value commits; ConversationRuntime's one
+Workflow owns graph progression and value commits; SessionDriver's one
 Auxiliary Executor owns admission, durable Call/Request starts, streams,
 retries, cancellation, physical joins and confirmed settlement. Every visit,
 including each Loop iteration and concurrent sibling, gets its own CallId. The
@@ -1042,7 +1042,7 @@ outer siblings remain sequential, and no replay/resume is introduced.
 
 The Event Journal records bounded block/node start and terminal facts with concrete
 instance associations. It remains evidence, never replay authority. The earlier
-version record for resource and human facts used child IPC 19 and Runtime Client
+version record for resource and human facts used child IPC 19 and session view
 22; neither the configuration document nor an event envelope carried a version
 field.
 The native Workflow read model supplies bounded coherent live state independently
@@ -1277,7 +1277,7 @@ concrete run/block/node/visit identity. Review carries that same concrete node
 instance. The original conversation owns every InteractionRef and waiter. Child
 Questionnaire/Approval retains its child coordinator and existing reliable root
 route; no parent-owned copy, model request or canonical transcript relay is created.
-The root Runtime Client remains the only answer surface. Queue order and focus
+The root session view remains the only answer surface. Queue order and focus
 never determine settlement ownership.
 
 Human waiting consumes the outer wall-clock deadline. Cancellation observable
@@ -1295,16 +1295,16 @@ Questionnaire response controls submit the declared actions; a validated respons
 or the configured timeout settles the wait.
 
 WF-04 introduced Review and required Questionnaire invocation correlation in
-Runtime Client 21 and child IPC 19. TUI carries those interactions through
+session view 21 and child IPC 19. TUI carries those interactions through
 App Server. The store retains the WF-04 audit payloads and adds Loop facts. No
 durable Workflow or pending-interaction tables are added. Issue #462 removed
 Candidate subjects, Candidate-bound context and the `review_invalidated`
-settlement in Runtime Client 68, App Server 46 and child IPC 32; older peers are
+settlement in session view 68, App Server 46 and child IPC 32; older peers are
 refused at their negotiation boundary.
 
 ## Foreground native details (WF-06)
 
-Runtime Client projects live native run cuts (introduced in protocol 22);
+session view projects live native run cuts (introduced in protocol 22);
 App Server carries them into the foreground Workflow Tool details. See
 [run projection](workflow-run-projection.md) for ownership, revision domains, cursor/resync synchronization, finite retention,
 cancellation draining, and reconnect/process death.

@@ -5,22 +5,22 @@
 //! of one conversation:
 //!
 //! ```text
-//! ConversationRuntime semantic facts
+//! SessionDriver semantic facts
 //!         |
 //!         v
 //! ConversationObservation (this module, runtime-owned shapes only)
 //!         |
 //!         v
-//! Runtime Client adapter translates
+//! session view adapter translates
 //!         |
 //!         v
-//! RuntimeClientProjection (snapshot / cursor / replay / subscribers)
+//! LiveProjection (snapshot / cursor / replay / subscribers)
 //! ```
 //!
 //! Native pending/settled interactions are live process-owned observations;
 //! canonical messages, publication frames and journal facts retain their existing
 //! native authorities. This vocabulary carries finite source receipts and cheap
-//! immutable source handles to the Runtime Client adapter.
+//! immutable source handles to the session view adapter.
 //!
 //! # Publication and worker ownership
 //!
@@ -50,22 +50,22 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::durable::TranscriptCursor;
-use crate::events::types::RuntimeEvent;
-use crate::events::types::RuntimeEventEnvelope;
-#[cfg(test)]
-use crate::message::types::MessageBlock;
-use crate::publication::{PublicationFrame, PublicationStreamStart};
 use crate::runtime::identity::AttemptId;
 use crate::runtime::identity::SubagentId;
 use crate::runtime::identity::{ToolCallId, ToolId};
 #[cfg(test)]
-use crate::runtime::inbound::{InboundBatch, InboundItem};
-use crate::runtime::interaction::InteractionRef;
+use crate::runtime::inbound::InboundItem;
 use crate::runtime::subagent::SubagentSnapshot;
-use crate::runtime::types::ApprovalMode;
-use crate::tools::background::BackgroundExecutionSnapshot;
-use crate::tools::types::ToolProgress;
+use rustx_declarations::runtime::permission::mode::ExecutionPermissionMode as ApprovalMode;
+use rustx_events::runtime::interaction::InteractionRef;
+use rustx_events::types::RuntimeEvent;
+use rustx_events::types::RuntimeEventEnvelope;
+use rustx_session::stream::{PublicationFrame, PublicationStreamStart};
+use rustx_transcript::durable::canonical::TranscriptCursor;
+#[cfg(test)]
+use rustx_transcript::message::types::MessageBlock;
+use rustx_transcript::tools::background::BackgroundExecutionSnapshot;
+use rustx_transcript::tools::types::ToolProgress;
 
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)]
@@ -77,9 +77,8 @@ pub(crate) enum ConversationObservation {
         ordinal: Option<u64>,
         observation: Box<ConversationObservation>,
     },
-    NativeToolResultCommit(Box<crate::durable::observation::NativeToolResultCommit>),
     ToolOccurrenceProof {
-        occurrence: crate::events::types::ToolObservationOccurrence,
+        occurrence: rustx_events::types::ToolObservationOccurrence,
         observation: Box<ConversationObservation>,
     },
     JournalBatch {
@@ -91,8 +90,8 @@ pub(crate) enum ConversationObservation {
         observation: Box<ConversationObservation>,
     },
     Workflow(Vec<crate::observation::workflow_source::WorkflowReadSource>),
-    GoalChanged(crate::observation::goal::RuntimeClientGoalView),
-    JournalFact(crate::durable::observation::ObservationEventWitness),
+    GoalChanged(rustx_observation::goal::ViewGoal),
+    JournalFact(rustx_session::observation::ObservationEventWitness),
     JournalSourceReady,
     #[cfg(test)]
     Event {
@@ -106,7 +105,7 @@ pub(crate) enum ConversationObservation {
     },
     CanonicalCommitted {
         attempt_id: Option<AttemptId>,
-        receipt: crate::durable::TranscriptCommitReceipt,
+        batch: Arc<rustx_session::CanonicalObservationBatch>,
     },
     PublicationDiscarded {
         start: PublicationStreamStart,
@@ -122,15 +121,16 @@ pub(crate) enum ConversationObservation {
         attempt_id: AttemptId,
         start: PublicationStreamStart,
     },
+    #[cfg(test)]
     Publication {
         attempt_id: AttemptId,
         frame: PublicationFrame,
     },
-    PendingReceipt(Arc<crate::durable::PendingObservationReceipt>),
+    PendingReceipt(Arc<rustx_session::PendingObservationReceipt>),
     #[cfg(test)]
     InboundEnqueued(InboundItem),
     #[cfg(test)]
-    InboundDrained(InboundBatch),
+    InboundDrained(rustx_session::PendingBatch),
     #[cfg(test)]
     PendingInboundChanged(Vec<InboundItem>),
     Background(BackgroundExecutionSnapshot),
@@ -152,7 +152,7 @@ pub(crate) enum ConversationObservation {
     },
     Resources {
         model: crate::model::session::SessionModelReadSource,
-        approval_mode: crate::runtime::ApprovalMode,
+        approval_mode: rustx_declarations::runtime::permission::mode::ExecutionPermissionMode,
         snapshot: Arc<crate::runtime::resources::RuntimeResourceSnapshot>,
         capability: crate::observation::capability_source::CapabilityReadSource,
         display: crate::observation::resource_source::ResourceReadSource,
@@ -171,10 +171,10 @@ pub(crate) enum ConversationObservation {
     PendingHead {
         owner: &'static str,
         cut: crate::runtime::identity::ObservationCollectionCut,
-        head: Vec<crate::observation::interaction::RuntimeClientInteractionHeader>,
+        head: Vec<crate::observation::interaction::ViewInteractionHeader>,
     },
     InteractionPending {
-        interaction: crate::observation::interaction::RuntimeClientInteractionHeader,
+        interaction: crate::observation::interaction::ViewInteractionHeader,
         audit: Option<(RuntimeEventEnvelope, TranscriptCursor)>,
     },
     InteractionSettled {
@@ -203,10 +203,7 @@ impl ConversationObservation {
             Self::Published {
                 journal_sequence, ..
             } => Some(*journal_sequence),
-            Self::CanonicalCommitted { receipt, .. } => {
-                Some(receipt.observation.read_cut.read.journal)
-            }
-
+            Self::CanonicalCommitted { batch, .. } => Some(batch.read_cut.read.journal),
             Self::CollectionProof { observation, .. }
             | Self::ToolOccurrenceProof { observation, .. } => observation.source_sequence(),
             _ => None,
@@ -256,7 +253,7 @@ struct FixtureJournal {
 }
 
 /// The tiny synchronization boundary between the conversation runtime and
-/// its observation consumers (the Runtime Client projection).
+/// its observation consumers (the session view projection).
 ///
 /// This type is the leaf of the lock graph: it owns one mutex over a small
 /// state struct plus a `Notify` and calls nothing.
@@ -280,7 +277,7 @@ pub(crate) struct PendingObservations {
     source_signaled: AtomicBool,
     #[cfg(test)]
     diagnostic: Mutex<QueueDiagnostic>,
-    journal: std::sync::OnceLock<std::sync::Weak<dyn crate::durable::ConversationStore>>,
+    journal: std::sync::OnceLock<std::sync::Weak<rustx_session::Session>>,
     #[cfg(test)]
     fixture_journal: std::sync::OnceLock<FixtureJournal>,
     closed: AtomicBool,
@@ -321,32 +318,32 @@ pub(crate) trait PublicationProjectionCommit: Send + Sync {
     fn native_owner(
         &self,
         observation: &ConversationObservation,
-        batch: Option<&crate::durable::observation::NativeObservationBatch>,
+        batch: Option<&rustx_session::observation::NativeObservationBatch>,
     ) -> NativeReceiptInstallation;
     fn native_batch(
         &self,
-        batch: &crate::durable::observation::NativeObservationBatch,
+        batch: &rustx_session::observation::NativeObservationBatch,
     ) -> NativeReceiptInstallation;
     fn native_manual_compaction(
         &self,
         request: Option<&crate::runtime::identity::ManualCompactionRequestId>,
-        batch: Option<&crate::durable::observation::NativeObservationBatch>,
+        batch: Option<&rustx_session::observation::NativeObservationBatch>,
     ) -> NativeReceiptInstallation;
     fn native_goal(
         &self,
-        receipt: &crate::durable::GoalObservationReceipt,
+        receipt: &rustx_session::GoalObservationReceipt,
     ) -> NativeReceiptInstallation;
     fn native_pending(
         &self,
-        receipt: Option<&crate::durable::PendingObservationReceipt>,
-        cut: &crate::durable::reading::ConversationReadCut,
+        receipt: Option<&rustx_session::PendingObservationReceipt>,
+        cut: &rustx_session::reading::ConversationReadCut,
     );
     fn opened(&self, attempt: &AttemptId, start: &PublicationStreamStart);
     fn frame(
         &self,
         attempt: &AttemptId,
         frame: &PublicationFrame,
-        receipt: &crate::publication::PublicationFrameReceipt,
+        output: &rustx_session::stream::ReleasedOutput,
     );
 }
 
@@ -363,16 +360,14 @@ pub(crate) struct SessionObservationMetadata {
     pub(crate) human_activity_at: Option<chrono::DateTime<chrono::Utc>>,
     pub(crate) opening_preview: OpeningUserPreview,
     pub(crate) first_human_position: Option<u64>,
-    pub(crate) last_canonical_position: u64,
     pub(crate) model_generation: u64,
     pub(crate) closed: bool,
 }
 impl SessionObservationMetadata {
-    fn fold_canonical(&mut self, batch: &crate::durable::CanonicalObservationBatch) {
+    fn fold_canonical(&mut self, batch: &rustx_session::CanonicalObservationBatch) {
         if self.first_human_position.is_none() {
             self.first_human_position = batch.first_human_position;
         }
-        self.last_canonical_position = self.last_canonical_position.max(batch.last_position);
         self.fold(
             batch.human_activity_at,
             batch.has_opening_user,
@@ -401,7 +396,7 @@ impl SessionObservationMetadata {
 
 pub(crate) struct ObservationFanout {
     activity: tokio::sync::watch::Sender<()>,
-    pub(crate) trace_live: crate::runtime_client::trace::live_inspection::LiveInspection,
+    pub(crate) trace_live: crate::session_view::trace::live_inspection::LiveInspection,
     primary: Arc<PendingObservations>,
     /// Serializes publication and close so every consumer sees the same
     /// observation order and no subscriber is closed halfway through a
@@ -421,7 +416,7 @@ impl ObservationFanout {
         Self {
             primary,
             activity: tokio::sync::watch::channel(()).0,
-            trace_live: crate::runtime_client::trace::live_inspection::LiveInspection::default(),
+            trace_live: crate::session_view::trace::live_inspection::LiveInspection::default(),
             dispatch: Mutex::new(()),
             session_metadata: tokio::sync::watch::channel(SessionObservationMetadata::default()).0,
 
@@ -453,7 +448,7 @@ impl ObservationFanout {
         self.session_metadata.subscribe()
     }
 
-    fn canonical_metadata(&self, batch: &crate::durable::CanonicalObservationBatch) {
+    fn canonical_metadata(&self, batch: &rustx_session::CanonicalObservationBatch) {
         self.session_metadata.send_if_modified(|metadata| {
             let previous = metadata.clone();
             metadata.fold_canonical(batch);
@@ -531,10 +526,8 @@ impl ObservationFanout {
                     metadata.model_generation = metadata.model_generation.saturating_add(1);
                 });
             }
-            if let ConversationObservation::CanonicalCommitted { receipt, .. } = fact
-                && receipt.ordinal.checked_add(1) == Some(receipt.observation.count)
-            {
-                self.canonical_metadata(&receipt.observation);
+            if let ConversationObservation::CanonicalCommitted { batch, .. } = fact {
+                self.canonical_metadata(batch);
             }
         }
         self.fold_child_activity(observation);
@@ -554,7 +547,7 @@ impl ObservationFanout {
     pub(crate) fn observe_tool_execution(
         &self,
         event: &RuntimeEvent,
-        occurrence: Option<&crate::events::types::ToolObservationOccurrence>,
+        occurrence: Option<&rustx_events::types::ToolObservationOccurrence>,
     ) {
         {
             let mut activity = self.child_activity.lock().expect("native activity slot");
@@ -580,14 +573,14 @@ impl ObservationFanout {
     }
 
     pub(crate) fn source_failed(&self) {
-        use crate::durable::presentation::JournalObserver;
-        self.primary.committed(None);
+        use rustx_session::presentation::JournalObserver;
+        self.primary.committed(None, Vec::new());
     }
 
     pub(crate) fn native_pending(
         &self,
-        receipt: Option<&Arc<crate::durable::PendingObservationReceipt>>,
-        cut: &crate::durable::reading::ConversationReadCut,
+        receipt: Option<&Arc<rustx_session::PendingObservationReceipt>>,
+        cut: &rustx_session::reading::ConversationReadCut,
     ) {
         if let Some(projection) = self.publication_projection.get() {
             projection.native_pending(receipt.map(Arc::as_ref), cut);
@@ -603,7 +596,7 @@ impl ObservationFanout {
 
     pub(crate) fn native_goal(
         &self,
-        receipt: &crate::durable::GoalObservationReceipt,
+        receipt: &rustx_session::GoalObservationReceipt,
     ) -> NativeReceiptInstallation {
         if let Some(projection) = self.publication_projection.get() {
             projection.native_goal(receipt)
@@ -615,7 +608,7 @@ impl ObservationFanout {
     pub(crate) fn native_owner(
         &self,
         observation: &ConversationObservation,
-        batch: Option<&crate::durable::observation::NativeObservationBatch>,
+        batch: Option<&rustx_session::observation::NativeObservationBatch>,
     ) -> NativeReceiptInstallation {
         let _dispatch = self.dispatch.lock().expect("native owner dispatch");
         self.fold_child_activity(observation);
@@ -635,7 +628,7 @@ impl ObservationFanout {
     pub(crate) fn native_manual_compaction(
         &self,
         request: Option<&crate::runtime::identity::ManualCompactionRequestId>,
-        batch: Option<&crate::durable::observation::NativeObservationBatch>,
+        batch: Option<&rustx_session::observation::NativeObservationBatch>,
     ) -> NativeReceiptInstallation {
         let _dispatch = self.dispatch.lock().expect("manual compaction publication");
         if let Some(canonical) = batch.and_then(|batch| batch.canonical.as_deref()) {
@@ -650,7 +643,7 @@ impl ObservationFanout {
 
     pub(crate) fn native_batch(
         &self,
-        batch: &crate::durable::observation::NativeObservationBatch,
+        batch: &rustx_session::observation::NativeObservationBatch,
     ) -> NativeReceiptInstallation {
         if let Some(canonical) = &batch.canonical {
             self.canonical_metadata(canonical);
@@ -673,10 +666,10 @@ impl ObservationFanout {
         &self,
         attempt: &AttemptId,
         frame: &PublicationFrame,
-        receipt: &crate::publication::PublicationFrameReceipt,
+        output: &rustx_session::stream::ReleasedOutput,
     ) {
         if let Some(projection) = self.publication_projection.get() {
-            projection.frame(attempt, frame, receipt);
+            projection.frame(attempt, frame, output);
         }
     }
 
@@ -694,14 +687,15 @@ impl ObservationFanout {
 struct PendingState {
     committed_through: Option<u64>,
     journal_read: u64,
+    headers: VecDeque<rustx_session::observation::ObservationEventWitness>,
     journal_failed: bool,
     reliable: VecDeque<ConversationObservation>,
-    pending_head: Option<Arc<crate::durable::PendingObservationReceipt>>,
+    pending_head: Option<Arc<rustx_session::PendingObservationReceipt>>,
     latest_activity: BTreeMap<SubagentId, ConversationObservation>,
     latest_offhead_activity: Option<ConversationObservation>,
     activity_cut: Option<crate::runtime::identity::ObservationCollectionCut>,
     latest_progress: BTreeMap<(u64, u32), ConversationObservation>,
-    progress_owners: BTreeMap<usize, (ToolCallId, crate::events::types::ToolObservationOccurrence)>,
+    progress_owners: BTreeMap<usize, (ToolCallId, rustx_events::types::ToolObservationOccurrence)>,
     #[cfg(test)]
     fixture_progress: BTreeMap<ToolCallId, ConversationObservation>,
     #[cfg(test)]
@@ -715,6 +709,7 @@ impl PendingObservations {
             state: Mutex::new(PendingState {
                 committed_through: None,
                 journal_read: 0,
+                headers: VecDeque::new(),
                 journal_failed: false,
                 reliable: VecDeque::new(),
                 pending_head: None,
@@ -743,11 +738,7 @@ impl PendingObservations {
         }
     }
 
-    pub(crate) fn bind_journal(
-        &self,
-        store: &Arc<dyn crate::durable::ConversationStore>,
-        through: u64,
-    ) {
+    pub(crate) fn bind_journal(&self, store: &Arc<rustx_session::Session>, through: u64) {
         if self.journal.set(Arc::downgrade(store)).is_ok() {
             self.state
                 .lock()
@@ -1014,7 +1005,7 @@ impl PendingObservations {
     fn tool_started(
         &self,
         call_id: &ToolCallId,
-        occurrence: &crate::events::types::ToolObservationOccurrence,
+        occurrence: &rustx_events::types::ToolObservationOccurrence,
     ) {
         if occurrence.tool_ordinal >= 32 {
             return;
@@ -1030,7 +1021,7 @@ impl PendingObservations {
     fn tool_retired(
         &self,
         call_id: &ToolCallId,
-        occurrence: Option<&crate::events::types::ToolObservationOccurrence>,
+        occurrence: Option<&rustx_events::types::ToolObservationOccurrence>,
     ) {
         let mut state = self.state.lock().expect("native tool progress source");
         if state
@@ -1109,26 +1100,44 @@ impl PendingObservations {
     }
 
     fn journal_witness_page(
-        store: &dyn crate::durable::ConversationStore,
+        &self,
+        store: &rustx_session::Session,
         after: u64,
         through: u64,
-    ) -> Option<Vec<crate::durable::observation::ObservationEventWitness>> {
-        let end = through.min(after.saturating_add(32));
-        (after.saturating_add(1)..=end)
-            .map(|sequence| {
-                store
-                    .observation_event_witness(sequence, through)
-                    .ok()
-                    .flatten()
-            })
-            .collect()
+    ) -> Option<Vec<rustx_session::observation::ObservationEventWitness>> {
+        let end =
+            through.min(after.saturating_add(rustx_session::presentation::JOURNAL_WINDOW as u64));
+        let mut page = Vec::with_capacity(usize::try_from(end - after).ok()?);
+        let mut cursor = after;
+        while cursor < end {
+            let mut state = self.state.lock().expect("journal headers");
+            while state
+                .headers
+                .front()
+                .is_some_and(|header| header.sequence <= cursor)
+            {
+                state.headers.pop_front();
+            }
+            while cursor < end
+                && state
+                    .headers
+                    .front()
+                    .is_some_and(|header| header.sequence == cursor + 1)
+            {
+                page.push(state.headers.pop_front().expect("next committed event"));
+                cursor += 1;
+            }
+            drop(state);
+            if cursor < end {
+                cursor += 1;
+                page.push(store.observation_event_witness(cursor, through).ok()??);
+            }
+        }
+        Some(page)
     }
 
     #[allow(clippy::too_many_lines)]
-    fn drain_journal(
-        &self,
-        store: &dyn crate::durable::ConversationStore,
-    ) -> Vec<ConversationObservation> {
+    fn drain_journal(&self, store: &rustx_session::Session) -> Vec<ConversationObservation> {
         #[cfg(test)]
         self.drain_stage("window");
         let signaled = self.source_signaled.swap(false, Ordering::AcqRel);
@@ -1152,7 +1161,7 @@ impl PendingObservations {
         }
         #[cfg(test)]
         self.drain_stage("witness");
-        let Some(facts) = Self::journal_witness_page(store, after, through) else {
+        let Some(facts) = self.journal_witness_page(store, after, through) else {
             self.source_read_failed();
             return Vec::new();
         };
@@ -1173,7 +1182,8 @@ impl PendingObservations {
             .saturating_add(current_sources)
             .min(32);
         let mut transitions = Vec::with_capacity(capacity);
-        for witness in facts {
+        let mut facts = facts.into_iter();
+        while let Some(witness) = facts.next() {
             let sequence = witness.sequence;
             while transitions.len() < 32
                 && state
@@ -1189,6 +1199,10 @@ impl PendingObservations {
                 );
             }
             if transitions.len() == 32 {
+                let space = rustx_session::presentation::JOURNAL_WINDOW - state.headers.len();
+                for remaining in std::iter::once(witness).chain(facts).rev().take(space) {
+                    state.headers.push_front(remaining);
+                }
                 break;
             }
             let proofs = state
@@ -1331,6 +1345,7 @@ impl PendingObservations {
             .lock()
             .expect("pending observation queue lock poisoned");
         state.reliable.clear();
+        state.headers.clear();
         state.committed_through = None;
         state.journal_failed = false;
         state.pending_head = None;
@@ -1460,8 +1475,12 @@ impl PendingObservations {
     }
 }
 
-impl crate::durable::presentation::JournalObserver for PendingObservations {
-    fn committed(&self, through: Option<u64>) {
+impl rustx_session::presentation::JournalObserver for PendingObservations {
+    fn committed(
+        &self,
+        through: Option<u64>,
+        events: Vec<rustx_session::observation::ObservationEventWitness>,
+    ) {
         if self.closed.load(Ordering::Acquire) {
             return;
         }
@@ -1470,6 +1489,14 @@ impl crate::durable::presentation::JournalObserver for PendingObservations {
             .lock()
             .expect("pending observation queue lock poisoned");
         if let Some(through) = through {
+            for event in events {
+                if event.sequence > state.journal_read {
+                    if state.headers.len() == rustx_session::presentation::JOURNAL_WINDOW {
+                        state.headers.pop_front();
+                    }
+                    state.headers.push_back(event);
+                }
+            }
             state.journal_failed = false;
             state.committed_through = Some(
                 state
@@ -1647,43 +1674,43 @@ impl PendingObservations {
     }
 
     pub(crate) fn committed_fixture(&self, events: Option<Vec<RuntimeEventEnvelope>>) {
-        use crate::durable::presentation::JournalObserver;
+        use rustx_session::presentation::JournalObserver;
         let Some(events) = events else {
-            self.committed(None);
+            self.committed(None, Vec::new());
             return;
         };
         for event in events {
             if trace_fact_requires_publication(&event.event) {
-                self.committed(Some(event.sequence));
+                self.committed(Some(event.sequence), Vec::new());
             }
         }
     }
 }
 
 #[cfg(test)]
-pub(crate) use crate::durable::trace::trace_fact_requires_publication;
+pub(crate) use rustx_session::trace::trace_fact_requires_publication;
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn first_timestamp_less_human_wakes_after_runtime_preview_has_settled() {
-        use crate::durable::CanonicalStore;
-        use crate::message::{MessageBlock, UserSource};
-        let store = crate::durable::SqliteConversationStore::in_memory(ConversationId::new(
+        use rustx_transcript::message::types::{MessageBlock, UserSource};
+        let store = rustx_session::Session::in_memory(ConversationId::new(
             "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
         ))
         .unwrap();
         store.initialize(&[]).unwrap();
+        store.observe_commits();
         let fanout = ObservationFanout::new(Arc::new(PendingObservations::new()));
         let mut watch = fanout.session_metadata();
         let message = |id: &str, source: UserSource| {
-            MessageBlock::User(crate::message::UserMessageBlock {
+            MessageBlock::User(rustx_transcript::message::types::UserMessageBlock {
                 id: crate::runtime::identity::MessageId::new(id),
-                content: vec![crate::message::UserContentBlock::Text(
-                    crate::message::TextBlock { text: id.into() },
+                content: vec![rustx_transcript::message::types::UserContentBlock::Text(
+                    rustx_transcript::message::content::TextBlock { text: id.into() },
                 )],
                 source,
-                kind: crate::message::InboundKind::Message,
+                kind: rustx_transcript::message::types::InboundKind::Message,
                 timestamp: None,
             })
         };
@@ -1692,7 +1719,7 @@ mod tests {
             .unwrap();
         fanout.push(&ConversationObservation::CanonicalCommitted {
             attempt_id: None,
-            receipt: runtime,
+            batch: runtime.observation.unwrap(),
         });
         let previous = watch.borrow_and_update().clone();
         assert!(previous.first_human_position.is_none());
@@ -1701,7 +1728,7 @@ mod tests {
             .unwrap();
         fanout.push(&ConversationObservation::CanonicalCommitted {
             attempt_id: None,
-            receipt: human,
+            batch: human.observation.unwrap(),
         });
         assert!(watch.has_changed().unwrap());
         let changed = watch.borrow_and_update().clone();
@@ -1754,66 +1781,85 @@ mod tests {
     use crate::runtime::subagent::{SubagentObservation, SubagentState};
 
     #[test]
-    fn t20_native_journal_workset_retains_scalar_highwater_and_bounded_pages() {
-        use crate::durable::{ConversationStore, SqliteConversationStore};
+    fn t20_journal_recovers_evicted_headers_in_order_with_one_bounded_live_page() {
         use crate::runtime::identity::EventId;
+        use rustx_session::Session;
         let conversation = ConversationId::new("conv_c8899c61-9925-71a2-b69d-b36bbca550c5");
-        let store: Arc<dyn ConversationStore> =
-            Arc::new(SqliteConversationStore::in_memory(conversation.clone()).unwrap());
+        let store: Arc<rustx_session::Session> =
+            Arc::new(Session::in_memory(conversation.clone()).unwrap());
         let queue = Arc::new(PendingObservations::new());
         queue.bind_journal(&store, 0);
         assert_eq!(store.observe_journal(queue.clone()).unwrap(), 0);
         queue.park();
         for ordinal in 0..73 {
+            let envelope = |name: &str, event| RuntimeEventEnvelope {
+                tool_occurrence: None,
+                observation: None,
+                event_id: EventId::new(format!("{name}-{ordinal}")),
+                sequence: 0,
+                conversation_id: conversation.clone(),
+                attempt_id: Some(AttemptId::new(format!("attempt-{ordinal}"))),
+                turn_id: None,
+                timestamp: chrono::DateTime::UNIX_EPOCH,
+                event,
+            };
+            let attempt_id = AttemptId::new(format!("attempt-{ordinal}"));
             store
-                .append_event(RuntimeEventEnvelope {
-                    tool_occurrence: None,
-                    observation: None,
-                    event_id: EventId::new(format!("started-{ordinal}")),
-                    sequence: 0,
-                    conversation_id: conversation.clone(),
-                    attempt_id: Some(AttemptId::new(format!("attempt-{ordinal}"))),
-                    turn_id: None,
-                    timestamp: chrono::DateTime::UNIX_EPOCH,
-                    event: RuntimeEvent::AttemptStarted {
-                        attempt_id: AttemptId::new(format!("attempt-{ordinal}")),
+                .append_fixture_event(envelope(
+                    "started",
+                    RuntimeEvent::AttemptStarted {
+                        attempt_id: attempt_id.clone(),
                     },
-                })
+                ))
                 .unwrap();
             let event = store
-                .append_event(RuntimeEventEnvelope {
-                    tool_occurrence: None,
-                    observation: None,
-                    event_id: EventId::new(format!("source-{ordinal}")),
-                    sequence: 0,
-                    conversation_id: conversation.clone(),
-                    attempt_id: Some(AttemptId::new(format!("attempt-{ordinal}"))),
-                    turn_id: None,
-                    timestamp: chrono::DateTime::UNIX_EPOCH,
-                    event: RuntimeEvent::AttemptFailed {
-                        attempt_id: AttemptId::new(format!("attempt-{ordinal}")),
-                        error: crate::events::types::AttemptFailure::Runtime {
-                            error: crate::runtime::types::RuntimeError::Internal {
+                .append_fixture_event(envelope(
+                    "source",
+                    RuntimeEvent::AttemptFailed {
+                        attempt_id,
+                        error: rustx_events::types::AttemptFailure::Runtime {
+                            error: rustx_transcript::runtime::types::RuntimeError::Internal {
                                 message: "native diagnostic ".repeat(4096),
                             },
                         },
                     },
-                })
+                ))
                 .unwrap();
             queue.push(ConversationObservation::Published {
                 journal_sequence: event.sequence,
                 observation: Box::new(ConversationObservation::JournalSourceReady),
             });
-            assert_eq!(queue.queued(), 0, "committed body stays at native J source");
+            assert_eq!(queue.queued(), 0, "no event bodies in the delivery queue");
+            assert!(
+                queue.state.lock().unwrap().headers.len()
+                    <= rustx_session::presentation::JOURNAL_WINDOW
+            );
         }
         assert!(
             queue.drain().is_empty(),
             "manual source reader owns this schedule"
         );
         queue.unpark();
+        assert_evicted_journal_pages(&store, &queue);
+    }
+
+    fn assert_evicted_journal_pages(store: &rustx_session::Session, queue: &PendingObservations) {
         let mut sequences = Vec::new();
         for expected in [32, 32, 32, 32, 18] {
+            store.begin_query_work();
             let transitions = queue.drain();
+            let reads = store.finish_query_work();
+            if expected == 18 {
+                assert!(
+                    reads.is_empty(),
+                    "the final live suffix is already in memory"
+                );
+            } else {
+                assert!(
+                    !reads.is_empty(),
+                    "older pages must come from committed history"
+                );
+            }
             assert_eq!(transitions.len(), expected);
             assert!(
                 transitions.capacity() <= expected,
@@ -1833,7 +1879,7 @@ mod tests {
                     panic!("finite source witness");
                 };
                 assert_eq!(witness.sequence, sequence);
-                assert!(rustx_types::observation::bounded::bounded_bytes(witness, 16384).is_some());
+                assert!(rustx_observation::bounded::bounded_bytes(witness, 16384).is_some());
                 sequences.push(sequence);
             }
         }
@@ -1844,31 +1890,35 @@ mod tests {
         assert_eq!(empty.capacity(), 0);
     }
 
-    /// A drain with nothing signaled since the previous drain has no new
-    /// committed source, so it reads nothing.
     #[test]
-    fn unsignaled_journal_drain_reads_no_source() {
-        use crate::durable::{ConversationStore, SqliteConversationStore};
+    fn current_journal_drain_reads_no_sql_with_or_without_new_commits() {
         use crate::runtime::identity::EventId;
+        use rustx_session::Session;
         let conversation = ConversationId::new("conv_0f0e81d1-5a52-7c1e-9d38-0c9f3a7b2e44");
-        let sqlite = Arc::new(SqliteConversationStore::in_memory(conversation.clone()).unwrap());
-        let store: Arc<dyn ConversationStore> = sqlite.clone();
+        let sqlite = Arc::new(Session::in_memory(conversation.clone()).unwrap());
+        let store: Arc<rustx_session::Session> = sqlite.clone();
         let queue = Arc::new(PendingObservations::new());
         queue.bind_journal(&store, 0);
         assert_eq!(store.observe_journal(queue.clone()).unwrap(), 0);
         let commit = |ordinal: usize| {
             store
-                .append_event(RuntimeEventEnvelope {
+                .append_fixture_event(RuntimeEventEnvelope {
                     tool_occurrence: None,
                     observation: None,
                     event_id: EventId::new(format!("signal-{ordinal}")),
                     sequence: 0,
                     conversation_id: conversation.clone(),
-                    attempt_id: Some(AttemptId::new(format!("attempt-{ordinal}"))),
+                    attempt_id: Some(AttemptId::new("attempt-a")),
                     turn_id: None,
                     timestamp: chrono::DateTime::UNIX_EPOCH,
-                    event: RuntimeEvent::AttemptStarted {
-                        attempt_id: AttemptId::new(format!("attempt-{ordinal}")),
+                    event: if ordinal == 0 {
+                        RuntimeEvent::AttemptStarted {
+                            attempt_id: AttemptId::new("attempt-a"),
+                        }
+                    } else {
+                        RuntimeEvent::AttemptTimedOut {
+                            attempt_id: AttemptId::new("attempt-a"),
+                        }
                     },
                 })
                 .unwrap()
@@ -1876,26 +1926,30 @@ mod tests {
         let signals = queue.source_signal_count();
         commit(0);
         assert_eq!(queue.source_signal_count(), signals + 1);
+        sqlite.begin_query_work();
         assert_eq!(queue.drain().len(), 1);
+        assert!(sqlite.finish_query_work().is_empty());
         sqlite.begin_query_work();
         assert!(queue.drain().is_empty());
         assert!(sqlite.finish_query_work().is_empty());
         commit(1);
+        sqlite.begin_query_work();
         assert_eq!(queue.drain().len(), 1);
+        assert!(sqlite.finish_query_work().is_empty());
     }
 
     fn subagent_snapshot(subagent_id: &str, revision: u64) -> SubagentSnapshot {
         SubagentSnapshot {
-            ownership: crate::events::types::SubagentOwnershipKind::Normal,
+            ownership: rustx_events::types::SubagentOwnershipKind::Normal,
             parent_agent_id: crate::runtime::identity::AgentId::new("agent-parent"),
             subagent_id: SubagentId::new(subagent_id),
             child_agent_id: AgentId::new("agent-child"),
             child_conversation_id: crate::scripted_suites::common::identity::child_conversation_id(
                 subagent_id,
             ),
-            origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
+            origin: rustx_events::runtime::subagent::AgentActivationOrigin::CreationTool {
                 delivery: None,
-                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new("call-1"),
                 },
             },
@@ -1930,12 +1984,14 @@ mod tests {
 
     #[test]
     fn t19_t20_native_progress_uses_retained_original_source_without_scanning_provider_id() {
-        use crate::durable::{ConversationStore, SqliteConversationStore};
-        use crate::message::types::{AssistantContentBlock, AssistantMessageBlock, MessageBlock};
         use crate::runtime::identity::EventId;
+        use rustx_session::Session;
+        use rustx_transcript::message::types::{
+            AssistantContentBlock, AssistantMessageBlock, MessageBlock,
+        };
         let conversation = ConversationId::new("conv_c8899c61-9925-71a2-b69d-b36bbca550c5");
-        let store: Arc<dyn ConversationStore> =
-            Arc::new(SqliteConversationStore::in_memory(conversation.clone()).unwrap());
+        let store: Arc<rustx_session::Session> =
+            Arc::new(Session::in_memory(conversation.clone()).unwrap());
         let attempt = AttemptId::new("attempt-original-source");
         let envelope = |event| RuntimeEventEnvelope {
             tool_occurrence: None,
@@ -1949,7 +2005,7 @@ mod tests {
             event,
         };
         store
-            .append_event(envelope(RuntimeEvent::AttemptStarted {
+            .append_fixture_event(envelope(RuntimeEvent::AttemptStarted {
                 attempt_id: attempt.clone(),
             }))
             .unwrap();
@@ -1961,7 +2017,7 @@ mod tests {
                     aborted: false,
                     id: message.clone(),
                     content: vec![AssistantContentBlock::ToolCall(
-                        crate::tools::types::ToolCall {
+                        rustx_transcript::tools::types::ToolCall {
                             id: call.clone(),
                             tool_id: ToolId::new("tool-echo"),
                             name: "echo".into(),
@@ -1977,7 +2033,7 @@ mod tests {
             )
             .unwrap();
         let started = store
-            .append_event(envelope(RuntimeEvent::ToolExecutionStarted {
+            .append_fixture_event(envelope(RuntimeEvent::ToolExecutionStarted {
                 tool_call_id: call.clone(),
                 tool_id: ToolId::new("tool-echo"),
             }))
@@ -2092,10 +2148,10 @@ mod tests {
 
     #[test]
     fn t20_native_activity_head_and_offhead_metadata_have_finite_workset() {
-        use crate::durable::{ConversationStore, SqliteConversationStore};
+        use rustx_session::Session;
         let queue = PendingObservations::new();
-        let store: Arc<dyn ConversationStore> = Arc::new(
-            SqliteConversationStore::in_memory(ConversationId::new(
+        let store: Arc<rustx_session::Session> = Arc::new(
+            Session::in_memory(ConversationId::new(
                 "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b",
             ))
             .unwrap(),
@@ -2311,10 +2367,10 @@ mod tests {
             event: RuntimeEvent::ToolExecutionCompleted {
                 tool_call_id: ToolCallId::new("call-1"),
                 tool_id: ToolId::new("tool-bash"),
-                result: crate::tools::types::ToolExecutionResult {
+                result: rustx_transcript::tools::types::ToolExecutionResult {
                     todo_effects: Vec::new(),
                     deliveries: Vec::new(),
-                    status: crate::tools::types::ToolExecutionStatus::Success,
+                    status: rustx_transcript::tools::types::ToolExecutionStatus::Success,
                     content: Vec::new(),
                     duration_ms: 1,
                     exit_code: None,

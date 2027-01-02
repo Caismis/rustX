@@ -115,15 +115,19 @@ describe("Rust-produced App Server fixtures", () => {
     assert.equal(compareExact("42", "42"), 0);
   });
 
-  it("preserves an attachment target's four distinct identity domains", () => {
+  it("separates a durable input target from the runtime attachment", () => {
     const target = fixtures
       .map((message) => message as { params?: { target?: Record<string, string> } })
       .map((message) => message.params?.target)
-      .find((candidate) => candidate !== undefined);
+      .find((candidate) => candidate && "attachment_id" in candidate);
+    const send = fixtures.find(message => "method" in message && message.method === "turn/start");
+    assert.ok(send && "method" in send && send.method === "turn/start");
+    assert.deepEqual(Object.keys(send.params.target).sort(), ["conversation_id","node_id","session_id"]);
     assert.ok(target, "the fixture set addresses an attachment");
     assert.deepEqual(Object.keys(target).sort(), [
       "attachment_id",
       "conversation_id",
+      "node_id",
       "runtime_incarnation",
       "session_id",
     ]);

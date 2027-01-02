@@ -1,6 +1,6 @@
 import { transcriptWindowReady } from './history-policy';
 import { attemptOwnerKey } from '../../../protocol/app-server/attempt-identity';
-import type { ContentBinding, ConversationReadCut, ConversationWindow, ConversationWindowAt, ObservedTurn, ObservedTurnPage, RuntimeClientTranscriptEntry, RuntimeClientTranscriptPage } from '../../../protocol/app-server/v108';
+import type { ContentBinding, ObservationReadCut, ViewSources, ConversationReadCut, ConversationWindow, ConversationWindowAt, ObservedTurn, ObservedTurnPage, ViewTranscriptEntry, ViewTranscriptPage } from '../../../protocol/app-server/v109';
 import { messageDescriptor } from '../../../protocol/app-server/message-descriptor';
 import { contentRefKey } from '../../../protocol/app-server/content-identity';
 
@@ -17,14 +17,14 @@ export function turnPageCount(page: ObservedTurnPage): number {
 }
 export const HISTORY_PAGE_MAX_BYTES = 8 * 1024 * 1024;
 const HISTORY_MAX_ENTRIES = 512;
-const entryCount = (page: RuntimeClientTranscriptPage) => (page.entries?.length ?? 0) + (page.deferred_entries?.length ?? 0);
+const entryCount = (page: ViewTranscriptPage) => (page.entries?.length ?? 0) + (page.deferred_entries?.length ?? 0);
 const historyEncoder = new TextEncoder();
-function exceedsHistoryBudget(page: RuntimeClientTranscriptPage) {
+function exceedsHistoryBudget(page: ViewTranscriptPage) {
   return entryCount(page) > HISTORY_MAX_ENTRIES
     || historyEncoder.encode(JSON.stringify(page)).byteLength > HISTORY_PAGE_MAX_BYTES;
 }
 export interface TranscriptCache {
-  page: RuntimeClientTranscriptPage;
+  page: ViewTranscriptPage;
   epoch: number;
   /** Disjoint head transitions (replace or a forward slide past held rows):
    * hydration should re-check coverage of the new head. Ordinary overlap
@@ -39,27 +39,27 @@ export interface TranscriptCache {
   initialLoading?: boolean;
   error?: string;
 }
-export function entryIdentity(entry: RuntimeClientTranscriptEntry): string {
+export function entryIdentity(entry: ViewTranscriptEntry): string {
   const item = entry.item;
   return item.type === 'message' ? `message:${item.message.id}`
     : item.type === 'attempt_terminal' ? `attempt:${attemptOwnerKey(item.turn)}`
     : item.type === 'workflow_delivery' ? `workflow-delivery:${item.sequence}`
     : `interaction:${item.event_id}`;
 }
-function merge(older: RuntimeClientTranscriptEntry[], newer: RuntimeClientTranscriptEntry[]) {
+function merge(older: ViewTranscriptEntry[], newer: ViewTranscriptEntry[]) {
   const freshMessages = new Set(newer.flatMap(entry => entry.item.type === 'message' ? [entry.item.message.id] : []));
   const entries = new Map(older.filter(entry => entry.item.type !== 'message' || !freshMessages.has(entry.item.message.id)).map(entry => [entry.cursor, entry]));
   for (const entry of newer) entries.set(entry.cursor, entry);
   return [...entries.values()].sort((a, b) => BigInt(a.cursor) < BigInt(b.cursor) ? -1 : 1);
 }
-function pageRows(page: RuntimeClientTranscriptPage) {
+function pageRows(page: ViewTranscriptPage) {
   return new Map([
     ...(page.deferred_entries ?? []).map(item => [item.offset, messageDescriptor(item.value)?.identity != null
       ? `message:${messageDescriptor(item.value)!.identity}` : item.identity] as const),
     ...(page.entries ?? []).map(entry => [entry.cursor, entryIdentity(entry)] as const),
   ]);
 }
-function mergePages(older: RuntimeClientTranscriptPage, newer: RuntimeClientTranscriptPage): RuntimeClientTranscriptPage {
+function mergePages(older: ViewTranscriptPage, newer: ViewTranscriptPage): ViewTranscriptPage {
   const fresh = pageRows(newer);
   const freshIdentities = new Set(fresh.values());
   const entries = merge((older.entries ?? []).filter(entry => !fresh.has(entry.cursor) && !freshIdentities.has(entryIdentity(entry))), newer.entries ?? []);
@@ -78,7 +78,7 @@ function mergePages(older: RuntimeClientTranscriptPage, newer: RuntimeClientTran
     ...(drafts.size || chains.size ? { model_recovery: { drafts: [...drafts.values()], chains: [...chains.values()] } } : {}),
     collections: [...collections.values()], content: pageBindings(entries, [older, newer]) };
 }
-function pageBindings(entries: RuntimeClientTranscriptEntry[], pages: RuntimeClientTranscriptPage[]): ContentBinding[] {
+function pageBindings(entries: ViewTranscriptEntry[], pages: ViewTranscriptPage[]): ContentBinding[] {
   const bindings = new Map<string,ContentBinding>();
   for (const page of pages) for (const binding of page.content ?? []) {
     const path=[...binding.path],position=path.indexOf('entries');
@@ -102,14 +102,14 @@ export function transcriptContent(history: TranscriptCache|undefined, current: C
   for(const binding of current)bindings.set(contentRefKey(binding.content_ref),binding);
   const result=[...bindings.values()];byHistory.set(historical,result);return result;
 }
-export function replaceTranscript(page: RuntimeClientTranscriptPage, previous?: TranscriptCache): TranscriptCache {
+export function replaceTranscript(page: ViewTranscriptPage, previous?: TranscriptCache): TranscriptCache {
   return { page, epoch: (previous?.epoch ?? 0) + 1, generation: (previous?.generation ?? 0) + 1 };
 }
-export function refreshTranscript(previous: TranscriptCache | undefined, page: RuntimeClientTranscriptPage): TranscriptCache {
+export function refreshTranscript(previous: TranscriptCache | undefined, page: ViewTranscriptPage): TranscriptCache {
   const next = mergeLiveTranscript(previous, page);
   return next.window || !exceedsHistoryBudget(next.page) ? next : replaceTranscript(page, previous);
 }
-function mergeLiveTranscript(previous: TranscriptCache | undefined, page: RuntimeClientTranscriptPage): TranscriptCache {
+function mergeLiveTranscript(previous: TranscriptCache | undefined, page: ViewTranscriptPage): TranscriptCache {
   if (!previous) return replaceTranscript(page);
   if (previous.window) return previous;
   const fresh = pageRows(page);
@@ -136,14 +136,14 @@ function mergeLiveTranscript(previous: TranscriptCache | undefined, page: Runtim
     : previous.gaps;
   return { ...previous, gaps, page: { ...mergePages(previous.page, page), next_cursor: olderCursor(previous) ?? gapCursor(gaps) } };
 }
-export function transcriptRepairs(cache: TranscriptCache | undefined, live: RuntimeClientTranscriptPage) {
+export function transcriptRepairs(cache: TranscriptCache | undefined, live: ViewTranscriptPage) {
   if (!cache || cache.window) return [];
   const fresh = new Set((live.entries ?? []).map(entryIdentity));
   return (cache.page.entries ?? []).filter(entry => entry.item.type === 'message' && !fresh.has(entryIdentity(entry))
     && (entry.response_pending || entry.tool_calls?.some(tool => tool.state.type !== 'settled')));
 }
 /** Replace only the requested row, retaining native source bindings and viewport identity. */
-export function repairTranscript(cache: TranscriptCache, window: ConversationWindow, original: RuntimeClientTranscriptEntry): TranscriptCache {
+export function repairTranscript(cache: TranscriptCache, window: ConversationWindow, original: ViewTranscriptEntry): TranscriptCache {
   installTranscriptWindow(window);
   const entry = window.page.entries?.find(entry => entry.cursor === original.cursor && entryIdentity(entry) === entryIdentity(original));
   if (!entry || window.target_cursor !== original.cursor) throw new Error('Native transcript refresh returned a different message.');
@@ -154,7 +154,7 @@ export function repairTranscript(cache: TranscriptCache, window: ConversationWin
 export const turnKey = attemptOwnerKey;
 export const turnAnchor = (id: Parameters<typeof attemptOwnerKey>[0]) => `turn:${turnKey(id)}`;
 interface TranscriptGap { after: bigint; before: bigint }
-export interface OlderTranscriptPage { before: string; page: RuntimeClientTranscriptPage; window?: ConversationWindow }
+export interface OlderTranscriptPage { before: string; page: ViewTranscriptPage; window?: ConversationWindow }
 const olderCursor = (cache: TranscriptCache): string | null => cache.older === undefined ? cache.page.next_cursor ?? null : cache.older;
 const gapCursor = (gaps: TranscriptGap[] | undefined): string | null => gaps?.length ? String(gaps[0].before) : null;
 
@@ -173,7 +173,7 @@ export function transcriptHydrated(cache: TranscriptCache) {
 }
 export const transcriptCoverageTarget = (cache: TranscriptCache): string | null => gapCursor(cache.gaps) ?? olderCursor(cache);
 
-export function prependTranscript(cache: TranscriptCache, page: RuntimeClientTranscriptPage): TranscriptCache {
+export function prependTranscript(cache: TranscriptCache, page: ViewTranscriptPage): TranscriptCache {
   validateTranscriptPage(page);
   const merged = { ...mergePages(page, cache.page), next_cursor: page.next_cursor };
   if (exceedsHistoryBudget(merged)) return cache;
@@ -210,7 +210,7 @@ export async function readTranscriptPages(
   fetchWindow: (at: ConversationWindowAt) => Promise<ConversationWindow>,
   latest: () => TranscriptCache,
 ) {
-  const added: RuntimeClientTranscriptEntry[] = [];
+  const added: ViewTranscriptEntry[] = [];
   const fetched: OlderTranscriptPage[] = [];
   let next = history;
   for (let remaining = HISTORY_MAX_ENTRIES / HISTORY_PAGE_SIZE; remaining && current(); remaining--) {
@@ -239,7 +239,7 @@ export async function readTranscriptPages(
   if (current()) return fetched.length ? acceptOlderTranscriptPage(latest(), fetched) : next;
 }
 
-export function validateTranscriptPage(page: RuntimeClientTranscriptPage) {
+export function validateTranscriptPage(page: ViewTranscriptPage) {
   if (entryCount(page) > HISTORY_PAGE_SIZE || exceedsHistoryBudget(page)) throw new Error('Native history page exceeds the browser reading bound.');
 }
 
@@ -261,9 +261,14 @@ export function extendTranscriptWindow(window: ConversationWindow, previous: Tra
 
 /** Combine finite historical presentation and the independently current native tail.
  * Overlap is replaced by current native entries, never duplicated. */
-export function transcriptPresentation(history: TranscriptCache | undefined, live: RuntimeClientTranscriptPage) {
+export function transcriptPresentation(history: TranscriptCache | undefined, live: ViewTranscriptPage) {
   if (!history) return live.entries ?? [];
   return history.window ? merge(history.page.entries ?? [], live.entries ?? []) : history.page.entries ?? [];
+}
+
+export function historySources(entry: ObservationReadCut, activation_id: ViewSources['activation_id'] = null): ViewSources {
+  return { conversation_id: entry.read.conversation_id, activation_id, through: entry.read.journal,
+    source_cut: entry, domain_revisions: {}, collection_cuts: {} };
 }
 
 export function sameReadCut(a: ConversationReadCut, b: ConversationReadCut) {

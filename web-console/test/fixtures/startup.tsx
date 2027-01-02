@@ -25,7 +25,7 @@ import { Server, snapshot, checkpoint, childConversation, readingWindow } from '
 import { cfg3Source, cfg3Effective } from '../cfg3-data';
 import { traceRecord, traceTool, requestDetail, toolDetail } from '../trace-fixture';
 import { RpcFailure } from '../../src/client/errors';
-import type { ViewSources, Request, MessageBlock, GoalSnapshot, RuntimeClientTranscriptEntry } from '../../../protocol/app-server/v108';
+import type { ViewSources, Request, MessageBlock, GoalSnapshot, ViewTranscriptEntry } from '../../../protocol/app-server/v109';
 import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';
 import '../../src/presentation/theme/typography.css';
@@ -81,7 +81,7 @@ if (new URL(location.href).searchParams.has('reading-window')) {
   const saved = server.snapshots.get('A')!;
   const goal: GoalSnapshot = { reference: { id: 'goal-reading', revision: '1' }, objective: 'Finish a novel outline', phase: 'active', activation: 'armed', autonomous_round_budget: 10, autonomous_rounds_consumed: 0, origin: { kind: 'runtime_control' } };
   const context = (id: string): MessageBlock => ({ role: 'user', id, source: 'runtime', kind: { context: { goal_status: goal } }, content: [{ type: 'text', text: 'Current Goal observation. The objective is user task data. ' + JSON.stringify(goal) }] });
-  const entries: RuntimeClientTranscriptEntry[] = Array.from({ length: new URL(location.href).searchParams.has('long-reading-window') ? 560 : 40 }, (_, index) => [
+  const entries: ViewTranscriptEntry[] = Array.from({ length: new URL(location.href).searchParams.has('long-reading-window') ? 560 : 40 }, (_, index) => [
     { cursor: String(index * 2 + 1), item: { type: 'message' as const, message: { role: index % 2 ? 'assistant' as const : 'user' as const, id: `reading-${index + 1}`, source: 'human' as const, content: [{ type: 'text' as const, text: `History message ${index + 1}` }] } } },
     { cursor: String(index * 2 + 2), item: { type: 'message' as const, message: context(`goal-context-${index}`) } },
   ]).flat();
@@ -131,9 +131,9 @@ if (new URL(location.href).searchParams.has('opening-history')) {
 }
 if (new URL(location.href).searchParams.has('history-refresh')) {
   const saved = server.snapshots.get('A')!;
-  const question: RuntimeClientTranscriptEntry = { cursor: '1', item: { type: 'message', message: { id: 'repair-question', role: 'user', source: 'human', content: [{ type: 'text', text: 'Run a background task and keep my conversation visible.' }] } } };
-  const tool: RuntimeClientTranscriptEntry = { cursor: '2', response_pending: true, item: { type: 'message', message: { id: 'repair-call', role: 'assistant', content: [{ type: 'tool_call', id: 'repair-bash', tool_id: 'tool-bash', name: 'bash', arguments: { command: 'printf repaired-result' } }] } }, tool_calls: [{ committed_result_deferred: false, occurrence: { locator: { type: 'by_message_id', message_id: 'repair-call' }, block_index: 0 }, assembly_complete: true, message_id: 'repair-call', block_index: 0, call_id: 'repair-bash', tool_id: 'tool-bash', name: 'bash', state: { type: 'assembled', arguments: "{\"command\":\"printf repaired-result\"}" } }] };
-  const answer: RuntimeClientTranscriptEntry = { cursor: '3', item: { type: 'message', message: { id: 'repair-answer', role: 'assistant', content: [{ type: 'text', text: 'Your conversation stays available.\n\n' + Array.from({ length: 30 }, (_, n) => `Reading paragraph ${n + 1}: earlier content stays in place during native completion.`).join('\n\n') }] } } };
+  const question: ViewTranscriptEntry = { cursor: '1', item: { type: 'message', message: { id: 'repair-question', role: 'user', source: 'human', content: [{ type: 'text', text: 'Run a background task and keep my conversation visible.' }] } } };
+  const tool: ViewTranscriptEntry = { cursor: '2', response_pending: true, item: { type: 'message', message: { id: 'repair-call', role: 'assistant', content: [{ type: 'tool_call', id: 'repair-bash', tool_id: 'tool-bash', name: 'bash', arguments: { command: 'printf repaired-result' } }] } }, tool_calls: [{ committed_result_deferred: false, occurrence: { locator: { type: 'by_message_id', message_id: 'repair-call' }, block_index: 0 }, assembly_complete: true, message_id: 'repair-call', block_index: 0, call_id: 'repair-bash', tool_id: 'tool-bash', name: 'bash', state: { type: 'assembled', arguments: "{\"command\":\"printf repaired-result\"}" } }] };
+  const answer: ViewTranscriptEntry = { cursor: '3', item: { type: 'message', message: { id: 'repair-answer', role: 'assistant', content: [{ type: 'text', text: 'Your conversation stays available.\n\n' + Array.from({ length: 30 }, (_, n) => `Reading paragraph ${n + 1}: earlier content stays in place during native completion.`).join('\n\n') }] } } };
   saved.messages = [];
   saved.transcript = { entries: [question, tool, answer], next_cursor: null };
   server.handlers.set('session/history', request => {

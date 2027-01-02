@@ -1,20 +1,19 @@
-use crate::durable::model::snapshot::RequestSnapshot;
-use crate::durable::sqlite::test_support::*;
-use crate::durable::sqlite::*;
-use crate::durable::{
-    CanonicalStore, JournalStore, ObservationStore, ProjectionStore, RequestStore,
-};
-use crate::durable::{ConversationStore, ConversationStoreError};
+use crate::scripted_suites::durable::prepare_numbered_turn;
+use rustx_session::model::snapshot::RequestSnapshot;
+use rustx_session::sqlite::test_support::*;
+use rustx_session::sqlite::*;
+
 use crate::scripted_suites::durable::request_tests::fragment::shape::assert_shape_oracle;
 use crate::scripted_suites::durable::request_tests::fragment::shape::shape_oracle;
 use chrono::Utc;
 use rusqlite::params;
-use rustx_durable::store::observation::RequestFieldSource;
-use rustx_types::message::types::{MessageBlock, UserContentBlock};
-use rustx_types::model::types::ModelRequest;
-use rustx_types::runtime::identity::{ConversationId, ToolId};
+use rustx_identity::{ConversationId, ToolId};
+use rustx_model::types::ModelRequest;
+use rustx_session::StoreError;
+use rustx_session::observation::RequestFieldSource;
+use rustx_transcript::message::types::{MessageBlock, UserContentBlock};
 
-pub(super) fn fragment_fixture() -> SqliteConversationStore {
+pub(super) fn fragment_fixture() -> Session {
     let store = store();
     let mut messages = (0..12)
         .map(|index| {
@@ -29,8 +28,8 @@ pub(super) fn fragment_fixture() -> SqliteConversationStore {
         unreachable!()
     };
     user.content.push(UserContentBlock::Image(
-        rustx_types::message::content::ImageReference {
-            artifact_id: rustx_types::runtime::identity::ArtifactId::new("fragment-image"),
+        rustx_transcript::message::content::ImageReference {
+            artifact_id: rustx_identity::ArtifactId::new("fragment-image"),
             alt: Some("original exact image alt".into()),
         },
     ));
@@ -40,15 +39,15 @@ pub(super) fn fragment_fixture() -> SqliteConversationStore {
 }
 fn fragment_images(
     snapshot: &mut RequestSnapshot,
-    messages: &[rustx_types::model::input::ModelInputMessage],
-) -> rustx_types::model::images::ResolvedImages {
-    let mut images = rustx_types::model::images::ResolvedImages::new();
-    for id in messages.iter().flat_map(crate::model::images::image_ids) {
+    messages: &[rustx_model::input::ModelInputMessage],
+) -> rustx_model::images::ResolvedImages {
+    let mut images = rustx_model::images::ResolvedImages::new();
+    for id in messages.iter().flat_map(rustx_model::images::image_ids) {
         snapshot
             .invocation
             .capabilities
             .input_modalities
-            .insert(crate::model::Modality::Image);
+            .insert(rustx_model::capabilities::Modality::Image);
         let mut bytes = Vec::new();
         png::Encoder::new(&mut bytes, 1, 1)
             .write_header()
@@ -57,17 +56,13 @@ fn fragment_images(
             .unwrap();
         images.insert(
             id.clone(),
-            crate::model::images::FrozenImage::new(bytes).unwrap(),
+            rustx_model::images::FrozenImage::new(bytes).unwrap(),
         );
     }
     images
 }
 
-pub(super) fn fragment_snapshot(
-    store: &SqliteConversationStore,
-    turn: u32,
-    retry: u32,
-) -> RequestSnapshot {
+pub(super) fn fragment_snapshot(store: &Session, turn: u32, retry: u32) -> RequestSnapshot {
     let mut snapshot = progress_request_snapshot(
         "fragment-owner",
         &turn.to_string(),
@@ -79,7 +74,7 @@ pub(super) fn fragment_snapshot(
     let history = store.projected_history().unwrap();
     snapshot.history_cut = history.cut;
     let request = ModelRequest {
-        prompt_fallback_authorization: crate::model::types::PromptFallbackAuthorization::default(),
+        prompt_fallback_authorization: rustx_model::types::PromptFallbackAuthorization::default(),
         response_schema: None,
         response_byte_limit: None,
         images: fragment_images(&mut snapshot, &history.messages.to_vec()),
@@ -96,7 +91,7 @@ pub(super) fn fragment_snapshot(
     snapshot
 }
 pub(super) fn fragment_root_bytes(
-    store: &SqliteConversationStore,
+    store: &Session,
     snapshot: &RequestSnapshot,
     sequence: u64,
 ) -> Vec<u8> {
@@ -116,11 +111,7 @@ pub(super) fn fragment_root_bytes(
         }
     }
 }
-pub(super) fn assert_fragment_oracle(
-    store: &SqliteConversationStore,
-    snapshot: &RequestSnapshot,
-    sequence: u64,
-) {
+pub(super) fn assert_fragment_oracle(store: &Session, snapshot: &RequestSnapshot, sequence: u64) {
     let input = store
         .reconstruct_model_request(&snapshot.request_id)
         .unwrap();
@@ -218,25 +209,30 @@ fn t08_t12_t14_t19_t20_canonical_fragments_match_full_source_every_field_and_ori
     let store = fragment_fixture();
     let canonical = store.load_canonical().unwrap();
     let first = fragment_snapshot(&store, 1, 0);
+    store.open_request_turn(&first).unwrap();
     let started = store
         .commit_model_turn_start(&[], &first, Utc::now())
         .unwrap()
         .started;
     assert_fragment_oracle(&store, &first, started.sequence);
     let second = fragment_snapshot(&store, 2, 0);
+    prepare_numbered_turn(&store, &second);
     let next = store
         .commit_model_turn_start(&[], &second, Utc::now())
         .unwrap()
         .started;
     assert_fragment_oracle(&store, &second, next.sequence);
     assert_ne!(first.request_id, second.request_id);
-    let replay = store
-        .commit_model_turn_start(&[], &second, Utc::now())
-        .unwrap();
-    assert_eq!(replay.started, next);
+    assert!(
+        store
+            .commit_model_turn_start(&[], &second, Utc::now())
+            .is_err()
+    );
+
     assert_eq!(store.load_canonical().unwrap(), canonical);
     assert_eq!(store.presentation_frontier().unwrap(), next.sequence);
     let third = fragment_snapshot(&store, 3, 0);
+    prepare_numbered_turn(&store, &third);
     let last = store
         .commit_model_turn_start(&[], &third, Utc::now())
         .unwrap()
@@ -248,30 +244,31 @@ fn t08_t12_t14_t19_t20_canonical_fragments_match_full_source_every_field_and_ori
 fn frozen_inspection_enforces_native_identity_and_current_header_integrity() {
     let store = fragment_fixture();
     let first = fragment_snapshot(&store, 1, 0);
+    store.open_request_turn(&first).unwrap();
     store
         .commit_model_turn_start(&[], &first, Utc::now())
         .unwrap();
     let canonical = store.load_canonical().unwrap();
     let before = store.presentation_frontier().unwrap();
     let mut foreign = fragment_snapshot(&store, 2, 0);
-    let rustx_types::model::projected::FrozenModelInput::Original(original) = &mut foreign.input[0]
-    else {
+    let rustx_model::projected::FrozenModelInput::Original(original) = &mut foreign.input[0] else {
         unreachable!()
     };
     original.conversation_id = ConversationId::new("conv_19156353-274c-78d1-9d13-38cecfaf8340");
     assert!(matches!(
         store.commit_model_turn_start(&[], &foreign, Utc::now()),
-        Err(ConversationStoreError::InvalidReference(_))
+        Err(StoreError::InvalidReference(_))
     ));
     assert_eq!(store.presentation_frontier().unwrap(), before);
     let second = fragment_snapshot(&store, 3, 0);
     store.lock().unwrap().execute_batch(
-        "CREATE TEMP TRIGGER corrupt_fragment_original AFTER INSERT ON document_revisions WHEN NEW.kind='request' BEGIN UPDATE entries SET record=json_set(record,'$.message',json(json_set(message_json,'$.content[0].text','changed original C'))) WHERE message_ordinal=1; END;"
+        "CREATE TEMP TRIGGER corrupt_fragment_original AFTER INSERT ON documents WHEN NEW.kind='request' BEGIN UPDATE entries SET record=json_set(record,'$.message',json(json_set(message_json,'$.content[0].text','changed original C'))) WHERE message_ordinal=1; SELECT RAISE(ABORT,'interrupted after native context change'); END;"
     ).unwrap();
-    assert!(matches!(
-        store.commit_model_turn_start(&[], &second, Utc::now()),
-        Err(ConversationStoreError::InvalidReference(_))
-    ));
+    assert!(
+        store
+            .commit_model_turn_start(&[], &second, Utc::now())
+            .is_err()
+    );
     store
         .lock()
         .unwrap()
@@ -280,10 +277,7 @@ fn frozen_inspection_enforces_native_identity_and_current_header_integrity() {
     assert_eq!(store.load_canonical().unwrap(), canonical);
     assert_uncaptured_fragment_header_failure(&store, &first);
 }
-pub(super) fn assert_uncaptured_fragment_header_failure(
-    store: &SqliteConversationStore,
-    first: &RequestSnapshot,
-) {
+pub(super) fn assert_uncaptured_fragment_header_failure(store: &Session, first: &RequestSnapshot) {
     let first_sequence = store.presentation_frontier().unwrap();
     let oracle = shape_oracle(store, first, first_sequence);
     store
@@ -308,6 +302,7 @@ pub(super) fn assert_uncaptured_fragment_header_failure(
             [position],
         )
         .unwrap();
+    prepare_numbered_turn(store, &third);
     let before_j = store.presentation_frontier().unwrap();
     let committed = store
         .commit_model_turn_start(&[], &third, Utc::now())
@@ -333,6 +328,7 @@ pub(super) fn assert_uncaptured_fragment_header_failure(
         )
         .unwrap();
     let fourth = fragment_snapshot(store, 5, 0);
+    prepare_numbered_turn(store, &fourth);
     let completed = store
         .commit_model_turn_start(&[], &fourth, Utc::now())
         .unwrap();
@@ -341,9 +337,10 @@ pub(super) fn assert_uncaptured_fragment_header_failure(
 }
 #[test]
 fn t12_t19_canonical_fragments_preserve_reordered_repeated_and_compacted_native_occurrences() {
-    use crate::durable::sqlite::test_support::{checkpoint_commit_fixture, checkpoint_fixture};
+    use rustx_session::sqlite::test_support::{checkpoint_commit_fixture, checkpoint_fixture};
     let store = fragment_fixture();
     let initial = fragment_snapshot(&store, 1, 0);
+    store.open_request_turn(&initial).unwrap();
     store
         .commit_model_turn_start(&[], &initial, Utc::now())
         .unwrap();
@@ -353,7 +350,7 @@ fn t12_t19_canonical_fragments_preserve_reordered_repeated_and_compacted_native_
     messages.reverse();
     messages.push(messages[0].clone());
     let request = ModelRequest {
-        prompt_fallback_authorization: crate::model::types::PromptFallbackAuthorization::default(),
+        prompt_fallback_authorization: rustx_model::types::PromptFallbackAuthorization::default(),
         response_schema: None,
         response_byte_limit: None,
         images: fragment_images(&mut reordered, &messages),
@@ -372,7 +369,7 @@ fn t12_t19_canonical_fragments_preserve_reordered_repeated_and_compacted_native_
     assert!(
         matches!(
             store.commit_model_turn_start(&[], &reordered, Utc::now()),
-            Err(ConversationStoreError::InvalidReference(_))
+            Err(StoreError::InvalidReference(_))
         ),
         "native selection order/occurrence admission stays authoritative"
     );
@@ -385,18 +382,26 @@ fn t12_t19_canonical_fragments_preserve_reordered_repeated_and_compacted_native_
         "actual Derived model input",
     );
     store
-        .commit_projection(checkpoint_commit_fixture(&store, checkpoint, None))
+        .commit_projection(checkpoint_commit_fixture(
+            &store,
+            checkpoint,
+            Some(initial.identity.attempt_id.clone()),
+        ))
         .unwrap();
     let compacted = fragment_snapshot(&store, 3, 0);
-    assert!(compacted.input.iter().any(|input| matches!(
-        input,
-        rustx_types::model::projected::FrozenModelInput::Derived(_)
-    )));
+    assert!(
+        compacted
+            .input
+            .iter()
+            .any(|input| matches!(input, rustx_model::projected::FrozenModelInput::Derived(_)))
+    );
+    prepare_numbered_turn(&store, &compacted);
     let next = store
         .commit_model_turn_start(&[], &compacted, Utc::now())
         .unwrap();
     assert_fragment_oracle(&store, &compacted, next.started.sequence);
     let retry = fragment_snapshot(&store, 3, 1);
+    store.fail_request_for_retry(&compacted).unwrap();
     let retried = store
         .commit_model_turn_start(&[], &retry, Utc::now())
         .unwrap();
@@ -404,7 +409,7 @@ fn t12_t19_canonical_fragments_preserve_reordered_repeated_and_compacted_native_
     assert_fragment_oracle(&store, &retry, retried.started.sequence);
 }
 
-pub(super) fn reading_fragment_fixture() -> SqliteConversationStore {
+pub(super) fn reading_fragment_fixture() -> Session {
     let store = store();
     let mut messages = Vec::with_capacity(600);
     for index in 0..300 {
@@ -421,7 +426,7 @@ pub(super) fn reading_fragment_fixture() -> SqliteConversationStore {
     store
 }
 pub(super) fn assert_reading_fragment_source(
-    store: &SqliteConversationStore,
+    store: &Session,
     snapshot: &RequestSnapshot,
     sequence: u64,
 ) {
@@ -492,6 +497,7 @@ mod scale {
         let store = reading_fragment_fixture();
         let canonical = store.load_canonical().unwrap();
         let first = fragment_snapshot(&store, 1, 0);
+        store.open_request_turn(&first).unwrap();
         let original = store
             .commit_model_turn_start(&[], &first, Utc::now())
             .unwrap()
@@ -499,6 +505,7 @@ mod scale {
         assert_reading_fragment_source(&store, &first, original.sequence);
         for turn in 2..=4 {
             let snapshot = fragment_snapshot(&store, turn, 0);
+            prepare_numbered_turn(&store, &snapshot);
             let started = store
                 .commit_model_turn_start(&[], &snapshot, Utc::now())
                 .unwrap()

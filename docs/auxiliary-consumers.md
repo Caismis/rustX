@@ -56,7 +56,7 @@ acceptance and to the in-process return, including bounded error substitution.
 6. App Server replies keep counted result copies through final disposition.
    Registration and DeliveryAccess are revalidated at physical Writer acceptance;
    the same mechanism covers direct, Stdio and WebSocket carriers. Auxiliary
-   notifications neither advance nor manufacture a Runtime Client cursor.
+   notifications neither advance nor manufacture a session view cursor.
 
 Lookup returns Known from original local durable facts, Pending from a matching
 live original scope, ConfirmedNotAdmitted only after original closure/physical
@@ -329,7 +329,7 @@ Expose a named authorized boundary only when the product needs that consumer.
 ## ExternalAuxiliary ownership and atomic admission (Issue #606)
 
 `ExternalAuxiliary` is the runtime-side owner of external auxiliary work —
-classification, BTW delivery and title invocation. `ConversationRuntime` no
+classification, BTW delivery and title invocation. `SessionDriver` no
 longer contains this business logic; hosts reach it through
 `runtime.external_auxiliary()`, which performs the subscriptions and
 submissions described above without exposing coordinator internals.

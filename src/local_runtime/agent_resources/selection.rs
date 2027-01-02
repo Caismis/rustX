@@ -1,13 +1,15 @@
 use super::super::config::{AgentProfileDocument, CurrentRuntimeConfig};
-use crate::capabilities::ToolSourceId;
-use crate::capabilities::selection::{SourceExposure, ToolOwner, ToolSelectionDocument};
 use crate::runtime::agent_profile::{AgentProfile, AgentSkillSelection};
-use crate::skills::{SkillSnapshot, SkillSource};
 use crate::tools::mcp::McpServerBindings;
-use rustx_types::hooks::HookPhase;
-use rustx_types::plugins::PluginSourceScope;
+use rustx_declarations::capabilities::selection::{
+    SourceExposure, ToolOwner, ToolSelectionDocument,
+};
+use rustx_declarations::capabilities::source::ToolSourceId;
+use rustx_declarations::plugins::PluginSourceScope;
+use rustx_transcript::hooks::HookPhase;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use {crate::skills::SkillSnapshot, rustx_packages::skills::source::SkillSource};
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
@@ -247,9 +249,10 @@ pub(in crate::local_runtime) fn resolve_root_sources(
         ));
     for (id, package) in managed_python.packages() {
         if package.is_ok() {
-            let mut policy = crate::capabilities::selection::SourcePolicyDocument::direct(
-                crate::capabilities::selection::SourceToolSelection::All,
-            );
+            let mut policy =
+                rustx_declarations::capabilities::selection::SourcePolicyDocument::direct(
+                    rustx_declarations::capabilities::selection::SourceToolSelection::All,
+                );
             policy.restrict_to_code();
             config.agent.tools.sources.insert(id.clone(), policy);
         }

@@ -2,7 +2,7 @@
 //!
 //! A child is a real runtime process: it composes the same
 //! [`LocalConversationCore`] the `rustx` binary composes — the real
-//! `ConversationRuntime`, the real durable `SQLite` authority, the real Tool
+//! `SessionDriver`, the real durable `SQLite` authority, the real Tool
 //! Plane, the real capability/resource loader over the parent's on-disk lab —
 //! and drives it with a scripted provider adapter so every model turn is a
 //! fixed sequence of canonical events.
@@ -14,6 +14,7 @@
 //!
 //! [`process_death`]: crate::runtime::process_death
 
+pub(super) mod deferred;
 mod event_recorder;
 
 use crate::launch_fixture::LaunchFixture;
@@ -24,35 +25,39 @@ use super::super::super::support::fake::{
     FakeModel, FakeStep, ScriptedCall, model_release, tool_call_events,
 };
 use super::super::super::support::model::{FixtureModel, ScriptedAdapterFactory, fixture_registry};
-use crate::conversation::SurfaceRevision;
-use crate::events::types::RuntimeEvent;
 use crate::local_runtime::session_display_projection::publication_test_support;
-use crate::message::content::TextBlock;
-use crate::message::types::{ContentBlockIndex, UserContentBlock};
-use crate::model::error::{ModelError, ModelErrorKind, ModelRetryDisposition};
-use crate::model::event::ModelEvent;
-use crate::model::finish::ModelFinishReason;
-use crate::model::types::ModelProtocol;
-use crate::runtime::ApprovalDecision;
-use crate::runtime::conversation_runtime::ConversationRuntime;
+use crate::runtime::driver::SessionDriver;
 use crate::runtime::identity::{
     AgentId, ConversationId, MessageId, SessionId, SubagentId, ToolCallId, ToolId,
 };
-use crate::runtime::interaction::InteractionResponse;
 use crate::runtime::observation::PendingObservations;
 use crate::runtime::process_death;
 use crate::session_execution_support::ExecutionFixture;
-use crate::tools::types::{ToolCallStart, ToolInvocationId};
 use rustx::local_runtime::composition::{
-    HeadlessConversationRuntime, LocalConversationCore, LocalRuntimeDependencies,
+    HeadlessSessionDriver, LocalConversationCore, LocalRuntimeDependencies,
 };
 use rustx::local_runtime::config::CurrentRuntimeConfig;
 use rustx::local_runtime::session::{SessionCatalog, SessionPersistentState};
 use rustx::local_runtime::session_controller::SessionController;
+use rustx_declarations::model::protocol::ModelProtocol;
+use rustx_events::runtime::interaction::ApprovalDecision;
+use rustx_events::runtime::interaction::InteractionResponse;
+use rustx_events::types::RuntimeEvent;
+use rustx_model::error::{ModelError, ModelErrorKind, ModelRetryDisposition};
+use rustx_model::event::ModelEvent;
+use rustx_session::working_set::SurfaceRevision;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{ContentBlockIndex, UserContentBlock};
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::tools::types::{ToolCallStart, ToolInvocationId};
 
 use super::ROOT_ENV;
 use super::harness::{CONVERSATION, MODEL};
 
+pub(crate) const ORDINARY_START: &str = "ordinary_start";
+pub(crate) const CORRECTIVE_START: &str = "corrective_start";
+pub(crate) const CORRECTIVE_REPEAT: &str = "corrective_repeat";
+pub(crate) const ORDINARY_REOPEN: &str = "ordinary_reopen";
 pub(crate) const TEXT_TURN: &str = "text_turn";
 pub(crate) const HELD_TEXT: &str = "held_text";
 pub(crate) const REJECTED_TOOL_TURN: &str = "rejected_tool_turn";
@@ -64,12 +69,17 @@ pub(crate) const HUMAN_RECOVER_INTERRUPT: &str = "human_recover_interrupt";
 pub(crate) const TEXT_TURN_NO_CLIENT: &str = "text_turn_no_client";
 pub(crate) const TERMINAL_ONLY_TURN: &str = "terminal_only_turn";
 pub(crate) const STRUCTURAL_FAILURE: &str = "structural_failure";
+pub(crate) const WORKFLOW_TOOL_TURN: &str = "workflow_tool_turn";
 pub(crate) const TOOL_TURN: &str = "tool_turn";
 pub(crate) const TOOL_EFFECT: &str = "tool_effect";
 pub(crate) const HOOK_MIXED_BATCH: &str = "hook_mixed_batch";
+pub(crate) const QUESTION_WITH_READ: &str = "question_with_read";
 pub(crate) const QUESTION_START: &str = "question_start";
 pub(crate) const QUESTION_RESUME: &str = "question_resume";
 pub(crate) const TOOL_APPROVAL: &str = "tool_approval";
+pub(crate) const TOOL_APPROVAL_REJOIN: &str = "tool_approval_rejoin";
+pub(crate) const TOOL_APPROVAL_CLOSED: &str = "tool_approval_closed";
+pub(crate) const TOOL_MIXED_APPROVAL: &str = "tool_mixed_approval";
 pub(crate) const TOOL_APPROVAL_PENDING: &str = "tool_approval_pending";
 pub(crate) const TOOL_CONTINUATION_INBOUND: &str = "tool_continuation_inbound";
 pub(crate) const BACKGROUND_TOOL: &str = "background_tool";
@@ -82,6 +92,10 @@ pub(crate) const REAL_SUBAGENT_RESUME: &str = "real_subagent_resume";
 pub(crate) const REOPEN_SUBAGENT_SETTLEMENT: &str = "reopen_subagent_settlement";
 pub(crate) const REOPEN_SUBAGENT_RESUME: &str = "reopen_subagent_resume";
 
+pub(crate) const OVERFLOW_RETRY: &str = "overflow_retry";
+pub(crate) const REBUILD_COMBINED: &str = "rebuild_combined";
+pub(crate) const REBUILD_OVERFLOW: &str = "rebuild_overflow";
+pub(crate) const REBUILD_SUMMARY: &str = "rebuild_summary";
 pub(crate) const COMPACTION: &str = "compaction";
 pub(crate) const AUXILIARY_REOPEN: &str = "auxiliary_reopen";
 pub(crate) const SESSION_TITLE: &str = "session_title";
@@ -104,14 +118,23 @@ pub(crate) const INBOUND_ONLY: &str = "inbound_only";
 pub(crate) const INBOUND_CORRELATION: &str = "app-server:lost-reply";
 pub(crate) const SECOND_TURN: &str = "second_turn";
 pub(crate) const STREAMING_INBOUND: &str = "streaming_inbound";
+pub(crate) const FORK_ID: uuid::Uuid = uuid::uuid!("85963ba6-2482-48c9-a383-a472b1fc0e6c");
 pub(crate) const SESSION_FORK: &str = "session_fork";
 pub(crate) const SESSION_BRANCH: &str = "session_branch";
 pub(crate) const SESSION_RESUME: &str = "session_resume";
 pub(crate) const SESSION_PROJECTION: &str = "session_projection";
 pub(crate) const BACKGROUND_STATUS: &str = "background_status";
+pub(crate) const RETIRE_ORPHANS: &str = "retire_orphans";
+pub(crate) const STAGED_TEXT: &str = "staged_text";
+pub(crate) const RESET_BATCHES: &str = "reset_batches";
+pub(crate) const RESUME_RESET_BATCHES: &str = "resume_reset_batches";
+pub(crate) const MALFORMED_BATCHES: &str = "malformed_batches";
+pub(crate) const STEER_AFTER_TOOLS: &str = "steer_after_tools";
 pub(crate) const TODO_STATUS_TURN: &str = "todo_status_turn";
 pub(crate) const RESUME_IDLE: &str = "resume_idle";
 pub(crate) const RESUME_STOP_SETTLED: &str = "resume_stop_settled";
+pub(crate) const PROMPT_EDIT: &str = "prompt_edit";
+pub(crate) const PROMPT_STEER: &str = "prompt_steer";
 pub(crate) const HOOK_PROMPT: &str = "hook_prompt";
 pub(crate) const RESUME_HOOK_PROMPT: &str = "resume_hook_prompt";
 pub(crate) const PROMPT_ID: &str = "0199c989-03a0-7000-8000-000000000632";
@@ -166,7 +189,7 @@ enum Seen {
 struct Log {
     seen: Mutex<Vec<Seen>>,
     notify: tokio::sync::Notify,
-    runtime: Mutex<Option<ConversationRuntime>>,
+    runtime: Mutex<Option<SessionDriver>>,
 }
 
 impl Log {
@@ -230,7 +253,7 @@ fn terminal_count(seen: &[Seen]) -> usize {
 
 async fn accepted_creation(
     log: &Log,
-    runtime: &ConversationRuntime,
+    runtime: &SessionDriver,
     call: &ToolCallId,
 ) -> (AgentId, SubagentId, ToolInvocationId) {
     let finished = |seen: &[Seen]| {
@@ -289,7 +312,7 @@ async fn accepted_creation(
         );
     };
     assert!(
-        result.status == crate::tools::types::ToolExecutionStatus::Success,
+        result.status == rustx_transcript::tools::types::ToolExecutionStatus::Success,
         "creation call {} was not accepted: {:?} {:?}; facts: {:#?}",
         call.as_str(),
         result.status,
@@ -300,7 +323,7 @@ async fn accepted_creation(
         .content
         .iter()
         .find_map(|content| match content {
-            crate::tools::types::ToolResultContent::Json { value } => Some(value),
+            rustx_transcript::tools::types::ToolResultContent::Json { value } => Some(value),
             _ => None,
         })
         .expect("an accepted creation result is structured");
@@ -364,11 +387,11 @@ fn lab_paths(root: &Path) -> LaunchFixture {
     }
 }
 
-type BeforeActivation = Box<dyn FnOnce(&ConversationRuntime) + Send>;
+type BeforeActivation = Box<dyn FnOnce(&SessionDriver) + Send>;
 
 struct Child {
     _observer: Option<event_recorder::ObserverTask>,
-    headless: HeadlessConversationRuntime,
+    headless: HeadlessSessionDriver,
     model: Arc<FakeModel>,
     log: Arc<Log>,
     _execution: ExecutionFixture,
@@ -384,7 +407,7 @@ struct RuntimeLineage {
 }
 
 impl Child {
-    fn runtime(&self) -> &ConversationRuntime {
+    fn runtime(&self) -> &SessionDriver {
         self.headless.runtime()
     }
 
@@ -409,8 +432,16 @@ impl Child {
         let launch = paths.try_resolve()?;
         let runtime_config = launch.config().clone();
         let model = Arc::new(FakeModel::new(scripts));
-        let adapter: Arc<dyn crate::model::ModelAdapter> = model.clone();
         let scenario = std::env::var(super::SCENARIO_ENV).unwrap_or_default();
+        let adapter: Arc<dyn rustx_host::adapter::ModelAdapter> =
+            if scenario.starts_with("deferred_") {
+                Arc::new(deferred::Provider {
+                    path: root.to_owned(),
+                    scenario: scenario.clone(),
+                })
+            } else {
+                model.clone()
+            };
         let real_child = matches!(
             scenario.as_str(),
             REAL_SUBAGENT_SETTLED
@@ -460,7 +491,13 @@ impl Child {
         let state = SessionPersistentState {
             session_config: None,
             session_resources: None,
-            model: Some(runtime_config.initial_model().clone().clone()),
+            model: Some(if scenario == deferred::GONE {
+                crate::model::session::SessionModelConfig::of(
+                    rustx_declarations::model::catalog::ModelRef::parse("fixture/removed").unwrap(),
+                )
+            } else {
+                runtime_config.initial_model().clone()
+            }),
             ..SessionPersistentState::from_input(&crate::local_runtime::SessionConfigInput::new(
                 std::path::PathBuf::from("/"),
             ))
@@ -504,7 +541,7 @@ impl Child {
         let core = LocalConversationCore::compose_with_access(
             &launch,
             &dependencies,
-            Arc::new(crate::runtime::types::SystemClock),
+            Arc::new(rustx_transcript::runtime::types::SystemClock),
             registry,
             runtime_config,
             state,
@@ -513,7 +550,7 @@ impl Child {
             &database_path,
             access,
             crate::local_runtime::composition::McpInitialSubmission::default(),
-            &crate::runtime::cancellation::CancellationSignal::new(),
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             &[],
             Some(execution.scope.clone()),
             None,
@@ -652,15 +689,15 @@ async fn compose_session_child(
     let before_activation = if title_scenario {
         let catalog = controller.downgrade_catalog();
         let title_session = session_id.clone();
-        Some(Box::new(move |runtime: &ConversationRuntime| {
+        Some(Box::new(move |runtime: &SessionDriver| {
             if matches!(
                 scenario.as_str(),
                 SESSION_TITLE | SESSION_TITLE_AFTER_RUNTIME
             ) {
                 let source = if scenario == SESSION_TITLE_AFTER_RUNTIME {
-                    crate::message::types::UserSource::Runtime
+                    rustx_transcript::message::types::UserSource::Runtime
                 } else {
-                    crate::message::types::UserSource::Human
+                    rustx_transcript::message::types::UserSource::Human
                 };
                 runtime.append_title_source_for_test(&title_source_message(
                     "msg_0199c989-03a0-7000-8000-000000000002",
@@ -675,7 +712,7 @@ async fn compose_session_child(
     } else {
         projection_session.map(|session_id| {
             let catalog = controller.downgrade_catalog();
-            Box::new(move |runtime: &ConversationRuntime| {
+            Box::new(move |runtime: &SessionDriver| {
                 crate::local_runtime::session_display_projection::arm_display_projection(
                     catalog, session_id, runtime,
                 );
@@ -711,15 +748,17 @@ async fn compose_session_child(
 
 fn title_source_message(
     id: &str,
-    source: crate::message::types::UserSource,
-) -> crate::message::types::MessageBlock {
-    crate::message::types::MessageBlock::User(crate::message::types::UserMessageBlock {
-        id: MessageId::new(id),
-        content: user_text("the title subject"),
-        source,
-        kind: crate::message::types::InboundKind::Message,
-        timestamp: None,
-    })
+    source: rustx_transcript::message::types::UserSource,
+) -> rustx_transcript::message::types::MessageBlock {
+    rustx_transcript::message::types::MessageBlock::User(
+        rustx_transcript::message::types::UserMessageBlock {
+            id: MessageId::new(id),
+            content: user_text("the title subject"),
+            source,
+            kind: rustx_transcript::message::types::InboundKind::Message,
+            timestamp: None,
+        },
+    )
 }
 
 struct SessionLineage {
@@ -736,9 +775,9 @@ fn human_boundary(child: &Child, nth: usize) -> (SurfaceRevision, MessageId) {
     let id = messages
         .iter()
         .filter_map(|message| match message {
-            crate::message::types::MessageBlock::User(user)
-                if user.kind == crate::message::types::InboundKind::Message
-                    && user.source == crate::message::types::UserSource::Human =>
+            rustx_transcript::message::types::MessageBlock::User(user)
+                if user.kind == rustx_transcript::message::types::InboundKind::Message
+                    && user.source == rustx_transcript::message::types::UserSource::Human =>
             {
                 Some(user.id.clone())
             }
@@ -770,7 +809,7 @@ fn done(reason: ModelFinishReason) -> FakeStep {
 fn script_call(id: &'static str, name: &str, arguments: &serde_json::Value) -> ScriptedCall {
     ScriptedCall {
         id,
-        tool_id: crate::tools::code_mode::TOOL_ID,
+        tool_id: rustx_transcript::tools::types::CODE_MODE_TOOL_ID,
         name: "codemode",
         arguments: serde_json::json!({"code":format!("return await tools.{name}({arguments});")}),
     }
@@ -790,6 +829,45 @@ fn call_steps(index: u32, call: &ScriptedCall) -> Vec<FakeStep> {
         .into_iter()
         .map(FakeStep::Emit)
         .collect()
+}
+
+fn malformed_turn() -> Vec<FakeStep> {
+    vec![
+        started(),
+        FakeStep::Emit(ModelEvent::Failed {
+            error: ModelError::malformed_tool_proposal(
+                rustx_model::error::MalformedToolProposalSource::ProviderDeclared,
+                "invalid proposal at fixture boundary",
+            ),
+        }),
+    ]
+}
+fn overflow_turn() -> Vec<FakeStep> {
+    vec![
+        started(),
+        FakeStep::Emit(ModelEvent::Failed {
+            error: ModelError {
+                kind: ModelErrorKind::ContextWindowExceeded,
+                message: "context window exceeded".into(),
+                retry_disposition: ModelRetryDisposition::Never,
+                retry_after_ms: None,
+                provider_code: None,
+                context_overflow: Some(rustx_model::error::ContextOverflowReport {
+                    reported_input_tokens: None,
+                    context_limit: None,
+                }),
+                malformed_tool_proposal: None,
+                timeout_phase: None,
+                generation: None,
+            },
+        }),
+    ]
+}
+
+fn summary_text() -> FakeStep {
+    text(
+        r#"{"goal":"compact summary","constraints_and_preferences":[],"progress":{"done":[],"in_progress":[],"blocked":[]},"key_decisions":[],"next_steps":[],"critical_context":[],"retrieval_cues":[]}"#,
+    )
 }
 
 fn wide_text_chunk() -> FakeStep {
@@ -834,7 +912,7 @@ fn retryable_unresolved_output_turn() -> Vec<FakeStep> {
                 kind: ModelErrorKind::Transport,
                 message: "connection interrupted after partial retry output".to_owned(),
                 retry_disposition: ModelRetryDisposition::Transient,
-                retry_after_ms: None,
+                retry_after_ms: Some(325),
                 provider_code: None,
                 context_overflow: None,
                 malformed_tool_proposal: None,
@@ -851,6 +929,15 @@ fn retry_success_turn() -> Vec<FakeStep> {
         text("accepted after internal retries"),
         done(ModelFinishReason::Stop),
     ]
+}
+
+fn undeclared_turn(id: &'static str) -> Vec<FakeStep> {
+    calling_turn(&ScriptedCall {
+        id,
+        tool_id: rustx_transcript::tools::types::UNDECLARED_TOOL_ID,
+        name: "no_such_tool",
+        arguments: serde_json::json!({}),
+    })
 }
 
 fn short_text_turn() -> Vec<FakeStep> {
@@ -885,15 +972,19 @@ fn calling_turn(call: &ScriptedCall) -> Vec<FakeStep> {
     steps
 }
 
+fn question_call() -> ScriptedCall {
+    ScriptedCall {
+        id: "call-question",
+        tool_id: "tool-ask-user",
+        name: "ask_user_question",
+        arguments: serde_json::json!({"questions":[{"id":"note","question":"Which route?"}]}),
+    }
+}
+
 async fn run_questionnaire(root: &Path, start: bool) {
     let mut turns = Vec::new();
     if start {
-        turns.push(calling_turn(&ScriptedCall {
-            id: "call-question",
-            tool_id: "tool-ask-user",
-            name: "ask_user_question",
-            arguments: serde_json::json!({"questions":[{"id":"note","question":"Which route?"}]}),
-        }));
+        turns.push(calling_turn(&question_call()));
     }
     turns.push(wide_text_turn());
     let child = Child::require(root, turns, false, true).await;
@@ -951,7 +1042,7 @@ async fn answer_subagent_delegation(peer: &mut tokio::net::UnixStream) {
         &ChildFrame::Result(ResultFrame {
             status: ChildResultStatus::Succeeded,
             content: Some("the note says R1".to_owned()),
-            report: Some(rustx_types::runtime::subagent::ChildReportSource::new(
+            report: Some(rustx_events::runtime::subagent::ChildReportSource::new(
                 crate::runtime::identity::AttemptId::new("attempt"),
                 crate::runtime::identity::MessageId::new("assistant"),
                 "the note says R1",
@@ -989,15 +1080,21 @@ pub(crate) fn run(scenario: &str) -> ! {
 #[allow(clippy::too_many_lines)]
 async fn scenario_body(root: &Path, scenario: &str) {
     match scenario {
+        WORKFLOW_TOOL_TURN => {
+            let path = super::harness::lab_database(&root.join("private"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let store =
+                rustx_session::Session::open(ConversationId::new(CONVERSATION), &path).unwrap();
+            store.initialize(&[]).unwrap();
+            crate::agent::execution::workflow_tool_turn(Arc::new(store)).await;
+        }
+        name if name.starts_with("deferred_") => deferred::run(root, scenario).await,
         GOAL_REOPEN_PAUSED => {
             let child = Child::require(root, vec![], false, true).await;
             let runtime = child.runtime();
-            assert_eq!(
-                runtime.recovery().resume(),
-                crate::runtime::recovery::ResumeDisposition::PendingInboundOnly
-            );
+            assert!(runtime.store().dispatch_state(None).unwrap().task.is_none());
             let before = runtime.goal_view().unwrap().unwrap().current.unwrap();
-            assert_eq!(before.phase, crate::goal::GoalPhase::Paused);
+            assert_eq!(before.phase, rustx_transcript::goal::GoalPhase::Paused);
             assert_eq!(before.autonomous_rounds_consumed, 1);
             for _ in 0..8 {
                 runtime.admit_now_for_test();
@@ -1005,13 +1102,13 @@ async fn scenario_body(root: &Path, scenario: &str) {
             assert!(!runtime.has_current_attempt());
             assert_eq!(
                 child.model.requests(),
-                [] as [crate::model::types::ModelRequest; 0]
+                [] as [rustx_model::types::ModelRequest; 0]
             );
             runtime.shutdown().await.unwrap();
             assert_eq!(runtime.goal_view().unwrap().unwrap().current, Some(before));
             assert_eq!(
                 child.model.requests(),
-                [] as [crate::model::types::ModelRequest; 0]
+                [] as [rustx_model::types::ModelRequest; 0]
             );
             note("reopened-paused-proved");
             park_owning(child).await;
@@ -1021,7 +1118,7 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 Child::require(root, vec![vec![FakeStep::ParkUntilCancelled]], false, true).await;
             child
                 .runtime()
-                .control_goal(crate::goal::GoalControl::Create {
+                .control_goal(rustx_events::goal_lifecycle::GoalControl::Create {
                     objective: "Deliver after the durable round frontier".to_owned(),
                     budget: 2,
                 })
@@ -1030,6 +1127,24 @@ async fn scenario_body(root: &Path, scenario: &str) {
         }
         GOAL_RECOVER_INTERRUPT | GOAL_RECOVER_STALE_INTERRUPT | HUMAN_RECOVER_INTERRUPT => {
             recovered_interrupt(root, scenario).await;
+        }
+        ORDINARY_START | ORDINARY_REOPEN | CORRECTIVE_START | CORRECTIVE_REPEAT => {
+            let mut scripts = vec![short_text_turn()];
+            if matches!(scenario, CORRECTIVE_START | CORRECTIVE_REPEAT) {
+                scripts.insert(0, malformed_turn());
+            }
+            let child = Child::require(root, scripts, false, true).await;
+            if matches!(scenario, ORDINARY_START | CORRECTIVE_START) {
+                child.submit("go");
+            }
+            child.runtime().attempt_settlement(0).await;
+            let requests = child.model.requests();
+            assert_eq!(requests.len(), 1);
+            note(&format!(
+                "request:{}",
+                serde_json::to_string(&requests[0]).unwrap()
+            ));
+            park_owning(child).await;
         }
         TEXT_TURN | HELD_TEXT | TEXT_TURN_NO_CLIENT | TERMINAL_ONLY_TURN | STRUCTURAL_FAILURE
         | REJECTED_TOOL_TURN => {
@@ -1136,8 +1251,105 @@ async fn scenario_body(root: &Path, scenario: &str) {
             child.log.wait_settled(1).await;
             note("settled");
         }
+        QUESTION_WITH_READ => {
+            let mut steps = vec![started()];
+            steps.extend(call_steps(0, &question_call()));
+            steps.extend(call_steps(1, &read_call("early-read", "note.txt")));
+            steps.push(done(ModelFinishReason::ToolCalls));
+            let child = Child::require(root, vec![steps], false, true).await;
+            child.submit("ask and read independently");
+            child
+                .log
+                .wait_for(|seen| {
+                    seen.iter().any(|entry| {
+                        matches!(entry, Seen::Event(event) if matches!(
+                    &**event, RuntimeEvent::ToolExecutionCompleted { tool_call_id, .. }
+                    if tool_call_id.as_str() == "early-read"))
+                    })
+                })
+                .await;
+            std::fs::write(root.join("workspace/read-complete"), "").unwrap();
+            child.log.wait_settled(1).await;
+        }
         QUESTION_START | QUESTION_RESUME => {
             run_questionnaire(root, scenario == QUESTION_START).await;
+        }
+        TOOL_APPROVAL_CLOSED => {
+            let child = Child::require(root, vec![wide_text_turn()], false, true).await;
+            assert_eq!(child.runtime().pending_interaction_headers().len(), 0);
+            note("closed");
+        }
+        TOOL_APPROVAL_REJOIN => {
+            let child = Child::require(root, vec![wide_text_turn()], false, true).await;
+            child
+                .log
+                .wait_for(|seen| {
+                    terminal_count(seen) == 1
+                        || seen
+                            .iter()
+                            .any(|entry| matches!(entry, Seen::InteractionPending))
+                })
+                .await;
+            if let Some(header) = child.runtime().pending_interaction_headers().pop() {
+                rendezvous(&format!("approval:{}", header.interaction.interaction_id));
+                child
+                    .runtime()
+                    .respond_interaction(
+                        &header.interaction,
+                        InteractionResponse::Approval {
+                            decision: ApprovalDecision::Allow,
+                        },
+                    )
+                    .await
+                    .unwrap();
+            }
+            child.log.wait_settled(1).await;
+            note("settled");
+        }
+        TOOL_MIXED_APPROVAL => {
+            let mut steps = vec![started(), wide_text_chunk()];
+            for (index, id, path) in [
+                (1, "call-one", ".env.local"),
+                (2, "call-two", ".env.production"),
+            ] {
+                steps.extend(call_steps(
+                    index,
+                    &ScriptedCall {
+                        id,
+                        tool_id: "tool-write",
+                        name: "write",
+                        arguments: serde_json::json!({"path":path, "content":"x"}),
+                    },
+                ));
+            }
+            steps.push(done(ModelFinishReason::ToolCalls));
+            let child = Child::require(root, vec![steps], false, true).await;
+            child.submit("approve two independent writes");
+            child
+                .log
+                .wait_for(|seen| {
+                    seen.iter()
+                        .filter(|e| matches!(e, Seen::InteractionPending))
+                        .count()
+                        == 2
+                })
+                .await;
+            let pending = child.runtime().pending_interaction_headers();
+            note(&format!(
+                "approval:{}",
+                pending[0].interaction.interaction_id
+            ));
+            child
+                .runtime()
+                .respond_interaction(
+                    &pending[1].interaction,
+                    InteractionResponse::Approval {
+                        decision: ApprovalDecision::Allow,
+                    },
+                )
+                .await
+                .unwrap();
+            child.log.wait_settled(1).await;
         }
         TOOL_APPROVAL | TOOL_APPROVAL_PENDING => {
             let call = ScriptedCall {
@@ -1169,6 +1381,8 @@ async fn scenario_body(root: &Path, scenario: &str) {
                             .any(|entry| matches!(entry, Seen::InteractionPending))
                     })
                     .await;
+                let header = child.runtime().pending_interaction_headers().pop().unwrap();
+                note(&format!("approval:{}", header.interaction.interaction_id));
                 note("interaction-pending");
             } else {
                 child.log.wait_settled(1).await;
@@ -1266,6 +1480,43 @@ async fn scenario_body(root: &Path, scenario: &str) {
             note("settled");
             park_owning((child, peer)).await;
         }
+        REBUILD_OVERFLOW | REBUILD_SUMMARY => {
+            let mut steps = vec![
+                vec![started(), summary_text(), done(ModelFinishReason::Stop)],
+                short_text_turn(),
+            ];
+            if scenario == REBUILD_OVERFLOW {
+                steps.insert(0, overflow_turn());
+            }
+            let child = Child::require(root, steps, false, true).await;
+            child.runtime().attempt_settlement(0).await;
+            park_owning(child).await;
+        }
+        OVERFLOW_RETRY | REBUILD_COMBINED => {
+            let (release, receiver) = model_release();
+            let child = Child::require(
+                root,
+                vec![
+                    wide_text_turn(),
+                    if scenario == REBUILD_COMBINED {
+                        malformed_turn()
+                    } else {
+                        overflow_turn()
+                    },
+                    vec![started(), summary_text(), done(ModelFinishReason::Stop)],
+                    vec![FakeStep::ParkUntilReleased(receiver)],
+                ],
+                false,
+                true,
+            )
+            .await;
+            child.submit(&format!("go: {}", WIDE_TEXT.repeat(8)));
+            child.log.wait_settled(1).await;
+            child.submit("continue after overflow");
+            child.wait_model_parked().await;
+            note("corrected-request");
+            park_owning((child, release)).await;
+        }
         COMPACTION => {
             let (release, receiver) = model_release();
             let child = Child::require(
@@ -1275,7 +1526,7 @@ async fn scenario_body(root: &Path, scenario: &str) {
                     vec![
                         FakeStep::ParkUntilReleased(receiver),
                         started(),
-                        text(r#"{"goal":"compact summary","constraints_and_preferences":[],"progress":{"done":[],"in_progress":[],"blocked":[]},"key_decisions":[],"next_steps":[],"critical_context":[],"retrieval_cues":[]}"#),
+                        summary_text(),
                         done(ModelFinishReason::Stop),
                     ],
                     vec![
@@ -1338,10 +1589,13 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 true,
             )
             .await;
-            note(&format!(
-                "recovery:{:?}",
-                child.runtime().recovery().resume()
-            ));
+            note(
+                if child.runtime().store().open_work().unwrap().task.is_none() {
+                    "attached:empty"
+                } else {
+                    "attached:task"
+                },
+            );
             child.submit("after reopen");
             child.log.wait_settled(1).await;
             note("settled");
@@ -1357,7 +1611,8 @@ async fn scenario_body(root: &Path, scenario: &str) {
             let paths = lab_paths(root);
             let launch = paths.resolve();
             let runtime_config = launch.config().clone();
-            let adapter: Arc<dyn crate::model::ModelAdapter> = Arc::new(FakeModel::new(Vec::new()));
+            let adapter: Arc<dyn rustx_host::adapter::ModelAdapter> =
+                Arc::new(FakeModel::new(Vec::new()));
             let registry = fixture_registry(
                 &[FixtureModel::text(
                     MODEL,
@@ -1395,10 +1650,10 @@ async fn scenario_body(root: &Path, scenario: &str) {
             let accepted = core
                 .tool_runtime()
                 .durable_store()
-                .accept_inbound(crate::durable::InboundDraft {
+                .accept_inbound(rustx_session::InboundDraft {
                     message_id: None,
-                    source: crate::message::types::UserSource::Human,
-                    kind: crate::message::types::InboundKind::Message,
+                    source: rustx_transcript::message::types::UserSource::Human,
+                    kind: rustx_transcript::message::types::InboundKind::Message,
                     content: user_text("never adopted"),
                     timestamp: chrono::Utc::now(),
                     correlation: Some(INBOUND_CORRELATION.into()),
@@ -1482,7 +1737,76 @@ async fn scenario_body(root: &Path, scenario: &str) {
             note("settled");
             park_owning(child).await;
         }
-        TODO_STATUS_TURN => {
+        STAGED_TEXT | RESET_BATCHES => {
+            let (release, receiver) = model_release();
+            let mut turns = Vec::new();
+            if scenario == RESET_BATCHES {
+                turns.extend(["unknown-1", "unknown-2"].map(undeclared_turn));
+            }
+            turns.push(vec![
+                started(),
+                text("answered"),
+                FakeStep::ParkUntilReleased(receiver),
+                done(ModelFinishReason::Stop),
+            ]);
+            if scenario == RESET_BATCHES {
+                turns.push(undeclared_turn("unknown-3"));
+            }
+            turns.push(short_text_turn());
+            let child = Child::require(root, turns, false, true).await;
+            child.submit("go");
+            child.wait_model_parked().await;
+            child.submit("continue");
+            if scenario == STAGED_TEXT {
+                child
+                    .runtime()
+                    .store()
+                    .accept_inbound(rustx_session::InboundDraft {
+                        message_id: None,
+                        source: rustx_transcript::message::types::UserSource::Runtime,
+                        kind: rustx_transcript::message::types::ProducerTrigger::Actionable
+                            .inbound_kind(),
+                        content: user_text("producer result"),
+                        timestamp: chrono::Utc::now(),
+                        correlation: Some("producer:1".into()),
+                    })
+                    .unwrap();
+            }
+            release.send_replace(true);
+            child.log.wait_settled(1).await;
+            if scenario == STAGED_TEXT {
+                let requests = child.model.requests();
+                assert_eq!(requests.len(), 2);
+                note(&format!(
+                    "request:{}",
+                    serde_json::to_string(&requests[1]).unwrap()
+                ));
+            } else {
+                note("settled");
+            }
+            park_owning(child).await;
+        }
+        RESUME_RESET_BATCHES => {
+            let child = Child::require(
+                root,
+                vec![undeclared_turn("unknown-3"), short_text_turn()],
+                false,
+                true,
+            )
+            .await;
+            child.runtime().attempt_settlement(0).await;
+            note("settled");
+            park_owning(child).await;
+        }
+        MALFORMED_BATCHES => {
+            let turns = ["unknown-1", "unknown-2", "unknown-3"].map(undeclared_turn);
+            let child = Child::require(root, turns.into(), false, true).await;
+            child.submit("try unknown tools");
+            child.log.wait_settled(1).await;
+            note("settled");
+            park_owning(child).await;
+        }
+        TODO_STATUS_TURN | STEER_AFTER_TOOLS => {
             let call = script_call(
                 "call-todo-status",
                 "todo_write",
@@ -1506,9 +1830,20 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 steps.push(done(ModelFinishReason::ToolCalls));
                 turns.push(steps);
             }
+            let steering = (scenario == STEER_AFTER_TOOLS).then(|| {
+                let (release, receiver) = model_release();
+                let last = turns.last_mut().unwrap();
+                last.insert(last.len() - 1, FakeStep::ParkUntilReleased(receiver));
+                release
+            });
             turns.push(short_text_turn());
             let child = Child::require(root, turns, false, true).await;
             child.submit("create a Todo");
+            if let Some(release) = steering {
+                child.wait_model_parked().await;
+                child.submit("steer after the seventh read");
+                release.send_replace(true);
+            }
             child.log.wait_settled(1).await;
             note("settled");
             park_owning(child).await;
@@ -1574,6 +1909,7 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 supervisor
                     .controller
                     .fork_session(
+                        FORK_ID,
                         &supervisor.session_id,
                         Some(&supervisor.node_id),
                         revision,
@@ -1606,10 +1942,13 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 false,
             )
             .await;
-            note(&format!(
-                "recovery:{:?}",
-                child.runtime().recovery().resume()
-            ));
+            note(
+                if child.runtime().store().open_work().unwrap().task.is_none() {
+                    "attached:empty"
+                } else {
+                    "attached:task"
+                },
+            );
             child.submit("continue on the cut lineage");
             child.log.wait_settled(1).await;
             note("settled");
@@ -1651,7 +1990,7 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 .runtime()
                 .append_title_source_for_test(&title_source_message(
                     "msg_0199c989-03a0-7000-8000-000000000003",
-                    crate::message::types::UserSource::Human,
+                    rustx_transcript::message::types::UserSource::Human,
                 ));
             let after = child.runtime().title_metadata_for_test();
             assert_eq!(after.first_human_position, Some(2));
@@ -1683,10 +2022,15 @@ async fn scenario_body(root: &Path, scenario: &str) {
         }
         AUXILIARY_REOPEN => {
             let child = Child::require(root, Vec::new(), false, true).await;
-            assert!(matches!(
-                child.runtime().recovery().resume(),
-                crate::runtime::recovery::ResumeDisposition::PendingInboundOnly
-            ));
+            assert!(
+                child
+                    .runtime()
+                    .store()
+                    .dispatch_state(None)
+                    .unwrap()
+                    .task
+                    .is_none()
+            );
             child
                 .headless
                 .shutdown()
@@ -1699,11 +2043,71 @@ async fn scenario_body(root: &Path, scenario: &str) {
             note("auxiliary-reopen:idle:shutdown-ok");
             park_owning(child).await;
         }
+        PROMPT_EDIT => {
+            let child = Child::require(root, vec![short_text_turn()], false, true).await;
+            let runtime = child.runtime();
+            let pending = runtime
+                .store()
+                .accept_inbound(rustx_session::InboundDraft {
+                    message_id: None,
+                    source: rustx_transcript::message::types::UserSource::Human,
+                    kind: rustx_transcript::message::types::InboundKind::QueuedMessage,
+                    content: user_text("obsolete revision"),
+                    timestamp: chrono::Utc::now(),
+                    correlation: None,
+                })
+                .unwrap();
+            let expected = rustx_session::PendingInboundRef {
+                sequence: pending.sequence,
+                revision: 0,
+            };
+            let _gate = runtime
+                .vet_pending_edit(
+                    &expected,
+                    "approved revision",
+                    rustx_session::hooks::edit_correlation(PROMPT_ID).unwrap(),
+                )
+                .await
+                .unwrap();
+            park_owning(child).await;
+        }
+        PROMPT_STEER => {
+            let (release, receiver) = model_release();
+            let child = Child::require(
+                root,
+                vec![vec![started(), FakeStep::ParkUntilReleased(receiver)]],
+                false,
+                true,
+            )
+            .await;
+            let runtime = child.runtime();
+            runtime.submit_inbound(user_text("first")).await.unwrap();
+            child.wait_model_parked().await;
+            let target = runtime.current_peer_attempt().unwrap();
+            let _gate = runtime
+                .vet_turn_input(
+                    &rustx_session::inbox::input_correlation(PROMPT_ID).unwrap(),
+                    &user_text("steer"),
+                    Some(&target),
+                    false,
+                )
+                .await
+                .unwrap();
+            park_owning((child, release)).await;
+        }
         HOOK_PROMPT | RESUME_HOOK_PROMPT => {
             hook_prompt_recovery(root, scenario == RESUME_HOOK_PROMPT).await;
         }
         RESUME_STOP_CANCEL | RESUME_STOP_STEER => {
             recovered_stop_competitor(root, scenario == RESUME_STOP_CANCEL).await;
+        }
+        RETIRE_ORPHANS => {
+            let durable = super::harness::Lab::durable_at(
+                &ConversationId::new(CONVERSATION),
+                &super::harness::lab_database(&root.join("private")),
+            );
+            durable.recover();
+            note("retired");
         }
         RESUME_IDLE | RESUME_STOP_SETTLED => {
             let child = Child::require(
@@ -1720,11 +2124,20 @@ async fn scenario_body(root: &Path, scenario: &str) {
             if scenario == RESUME_STOP_SETTLED {
                 child.runtime().attempt_settlement(0).await;
                 note("stop-settled");
+            } else if std::env::var_os(process_death::GATE_ENV).is_none() {
+                if child.runtime().has_current_attempt() {
+                    child.runtime().attempt_settlement(0).await;
+                }
+                assert!(
+                    child
+                        .runtime()
+                        .store()
+                        .dispatch_state(None)
+                        .unwrap()
+                        .task
+                        .is_none()
+                );
             }
-            note(&format!(
-                "recovery:{:?}",
-                child.runtime().recovery().resume()
-            ));
             park_owning(child).await;
         }
         SESSION_PROJECTION => {
@@ -1782,7 +2195,6 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 live.runs.is_empty(),
                 "reopened runtime must never invent a phantom live workflow run: {live:?}"
             );
-            let _recovery = composed.0.runtime().recovery();
             note(&format!("workflow-reopen:live_runs={}", live.runs.len()));
             park_owning(composed).await;
         }
@@ -1797,7 +2209,7 @@ async fn compose_workflow_emulator_child(
     client: bool,
     with_execution: bool,
 ) -> (
-    HeadlessConversationRuntime,
+    HeadlessSessionDriver,
     Option<event_recorder::ObserverTask>,
     Arc<Log>,
     Option<ExecutionFixture>,
@@ -1845,7 +2257,7 @@ async fn compose_workflow_emulator_child(
     let core = LocalConversationCore::compose_with_access(
         &launch,
         &dependencies,
-        Arc::new(crate::runtime::types::SystemClock),
+        Arc::new(rustx_transcript::runtime::types::SystemClock),
         registry,
         runtime_config,
         state,
@@ -1854,7 +2266,7 @@ async fn compose_workflow_emulator_child(
         &database,
         Arc::new(access),
         crate::local_runtime::composition::McpInitialSubmission::default(),
-        &crate::runtime::cancellation::CancellationSignal::new(),
+        &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
         &[],
         execution.as_ref().map(|fixture| fixture.scope.clone()),
         None,
@@ -1869,13 +2281,18 @@ async fn compose_workflow_emulator_child(
 }
 
 async fn hook_prompt_recovery(root: &Path, reopen: bool) {
-    use crate::durable::hooks::HookSubmissionStatus;
+    use rustx_session::hooks::HookSubmissionStatus;
     let child = Child::require(root, vec![short_text_turn()], false, true).await;
     let runtime = child.runtime();
     if !reopen {
         let content = user_text("rejected human input");
         let _result = runtime
-            .vet_turn_input(PROMPT_ID, &content, None, true)
+            .vet_turn_input(
+                &rustx_session::inbox::input_correlation(PROMPT_ID).unwrap(),
+                &content,
+                None,
+                true,
+            )
             .await;
     }
     let key = format!("app-server:{PROMPT_ID}");
@@ -1929,7 +2346,7 @@ async fn recovered_stop_competitor(root: &Path, cancel: bool) {
             .start_or_steer_vetted(
                 user_text("intervening human"),
                 Some(&attempt),
-                "recovered-steer",
+                rustx_session::inbox::input_correlation("recovered-steer").unwrap(),
                 None,
             )
             .unwrap();
@@ -1945,28 +2362,25 @@ async fn recovered_stop_competitor(root: &Path, cancel: bool) {
 }
 
 async fn recovered_interrupt(root: &Path, scenario: &str) {
-    use crate::goal::{GoalControl, GoalMutation, GoalPhase};
-    use crate::runtime::conversation_runtime::Gate;
-    use crate::runtime::identity::AttemptId;
-    use crate::runtime::recovery::ResumeDisposition;
+    use crate::runtime::driver::Gate;
+    use {
+        rustx_events::goal_lifecycle::{GoalControl, GoalMutation},
+        rustx_transcript::goal::GoalPhase,
+    };
 
     let child = Child::require(root, vec![vec![FakeStep::ParkUntilCancelled]], false, true).await;
     let runtime = child.runtime();
     let goal = runtime.goal_view().unwrap().unwrap().current;
-    let expected = if scenario == HUMAN_RECOVER_INTERRUPT {
-        None
-    } else {
-        Some(goal.as_ref().unwrap().reference.clone())
-    };
-    assert_eq!(
-        runtime.recovery().resume(),
-        ResumeDisposition::ContinueAdoptedTurn { goal: expected }
-    );
     child.wait_model_parked().await;
-    let attempt = AttemptId::for_conversation(
-        runtime.conversation_id(),
-        runtime.recovery().next_attempt_ordinal(),
-    );
+    let attempt = runtime.input_target().expect("active recovered attempt");
+    let task = runtime
+        .store()
+        .open_work()
+        .unwrap()
+        .task
+        .expect("attached input");
+    assert_eq!(goal.is_none(), scenario == HUMAN_RECOVER_INTERRUPT);
+    assert_eq!(task.attempt.as_ref(), Some(&attempt));
 
     let admission = Arc::new(Gate::default());
     let admission_release = (scenario != GOAL_RECOVER_INTERRUPT).then(|| admission.arm_scoped());
@@ -2141,12 +2555,12 @@ async fn real_subagent_scenario(root: &Path, scenario: &str) {
             .send_message(
                 &agent_id,
                 "follow up after physical settlement",
-                crate::runtime::subagent::AgentActivationOrigin::ClientControl,
+                rustx_events::runtime::subagent::AgentActivationOrigin::ClientControl,
                 crate::runtime::subagent::ActivationPermissions::new(
-                    crate::runtime::types::ApprovalMode::FullAccess,
+                    rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                     &std::collections::BTreeMap::new(),
                 ),
-                crate::runtime::cancellation::CancellationSignal::new(),
+                rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
             .await
             .expect("resumed canonical Delegate acceptance");
@@ -2182,7 +2596,7 @@ async fn real_subagent_scenario(root: &Path, scenario: &str) {
         note(&identity);
     }
     if scenario == REOPEN_SUBAGENT_SETTLEMENT {
-        let report = crate::durable::subagent_facts::terminal_message_id(&agent.latest_activation);
+        let report = rustx_session::subagent_facts::terminal_message_id(&agent.latest_activation);
         if !child
             .runtime()
             .durable_ledger()

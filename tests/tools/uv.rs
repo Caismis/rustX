@@ -32,7 +32,10 @@ async fn production_uv_materializes_a_managed_package_environment() {
     let store = rustx::tools::python::PythonToolStore::new(directory.path().join("runtime"))
         .expect("store");
     let prepared = store
-        .ensure_prepared(&package, &rustx::runtime::CancellationSignal::new())
+        .ensure_prepared(
+            &package,
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+        )
         .await
         .expect("materialize");
     let interpreter = prepared.state_dir.join("venv/bin/python");
@@ -90,7 +93,10 @@ async fn production_uv_materializes_a_managed_package_environment() {
     );
 
     let reused = store
-        .ensure_prepared(&package, &rustx::runtime::CancellationSignal::new())
+        .ensure_prepared(
+            &package,
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+        )
         .await
         .expect("reuse");
     assert_eq!(reused, prepared);

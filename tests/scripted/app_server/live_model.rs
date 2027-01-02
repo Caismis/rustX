@@ -1,7 +1,7 @@
 use super::super::model_selection::selection;
 use super::*;
-use crate::model::catalog::{ModelProfileId, ModelRef};
 use crate::model::session::{AuxiliaryModelPolicy, SessionModelConfig};
+use rustx_declarations::model::catalog::{ModelProfileId, ModelRef};
 use serde_json::json;
 
 async fn select(
@@ -42,15 +42,13 @@ async fn select(
 async fn reattach(
     connection: &AppServerConnection,
     session_id: &crate::local_runtime::session::SessionId,
-) -> (
-    AttachmentTarget,
-    Box<crate::runtime_client::RuntimeClientSnapshot>,
-) {
+) -> (AttachmentTarget, Box<crate::session_view::ViewSnapshot>) {
     let MethodResult::Session { session, .. } = call(
         connection,
         468,
         Method::SessionRead {
             session_id: session_id.clone(),
+            browse: false,
         },
     )
     .await
@@ -179,7 +177,7 @@ async fn active_profile_selection_is_durable_and_reconnect_preserves_frozen_atte
             102,
             Method::TurnStart {
                 input_id: uuid::Uuid::new_v4().to_string(),
-                target: target.clone(),
+                target: target.input_target(),
                 content: wire_text("request-A"),
             },
         )
@@ -361,7 +359,7 @@ async fn active_profile_selection_is_durable_and_reconnect_preserves_frozen_atte
             105,
             Method::TurnStart {
                 input_id: uuid::Uuid::new_v4().to_string(),
-                target: target.clone(),
+                target: target.input_target(),
                 content: wire_text("next independent Attempt"),
             },
         )
@@ -413,7 +411,7 @@ pub(crate) async fn live_model_child_inheritance_boundary_scenario() {
             110,
             Method::TurnStart {
                 input_id: uuid::Uuid::new_v4().to_string(),
-                target: target.clone(),
+                target: target.input_target(),
                 content: wire_text("request-A"),
             },
         )
@@ -469,7 +467,7 @@ pub(crate) async fn live_model_child_inheritance_boundary_scenario() {
             111,
             Method::TurnStart {
                 input_id: uuid::Uuid::new_v4().to_string(),
-                target: target.clone(),
+                target: target.input_target(),
                 content: wire_text("independent request"),
             },
         )

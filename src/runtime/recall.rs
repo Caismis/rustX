@@ -8,14 +8,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rustx_durable::CanonicalStore;
-use rustx_durable::history::ConversationHistoryScope;
-use rustx_types::capabilities::selection::SourceExposure;
-use rustx_types::message::types::ContentBlockIndex;
-use rustx_types::runtime::identity::{ConversationId, MessageId, ToolCallId, ToolId};
+use rustx_declarations::capabilities::selection::SourceExposure;
+use rustx_identity::{ConversationId, MessageId, ToolCallId, ToolId};
+use rustx_session::history::ConversationHistoryScope;
+use rustx_transcript::message::types::ContentBlockIndex;
 use serde::{Deserialize, Serialize};
 
-use crate::runtime::CancellationSignal;
+use rustx_transcript::runtime::cancellation::CancellationSignal;
 
 /// Default maximum distinct messages allowed per term before Strategy B drops it as too frequent.
 pub const DEFAULT_PRECHECK_RARE_MAX_MESSAGES: usize = 5;
@@ -373,7 +372,7 @@ pub struct TurnHistoryExclusion {
 #[derive(Clone)]
 pub struct ConversationRecallExecutionContext {
     pub conversation_id: ConversationId,
-    pub store: Arc<dyn CanonicalStore>,
+    pub store: Arc<rustx_session::Session>,
     pub search_backend: Option<Arc<dyn ConversationSearchBackend>>,
     pub turn_exclusion: TurnHistoryExclusion,
     pub read_guidance_route: SourceExposure,

@@ -11,12 +11,12 @@ use crate::local_runtime::{
 use crate::runtime::agent_profile::{AgentProfileAuthority, AgentScope, resolve_agent_profile};
 use crate::runtime::capability_inspection::{AgentIdentity, AgentInspection, CapabilityInspection};
 use crate::runtime::resources::ManagedPythonCatalog;
-use crate::runtime::subagent::{AgentCatalog, SubagentName};
 use crate::runtime::workflow::WorkflowCatalog;
 use crate::skills::SkillSnapshot;
 use crate::tools::mcp::McpServerBindings;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use {crate::runtime::subagent::AgentCatalog, rustx_events::runtime::subagent::SubagentName};
 
 pub(in crate::local_runtime) struct ProfileMetadata {
     captured: Option<CapabilityInspection>,

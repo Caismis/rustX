@@ -2,21 +2,26 @@ use std::sync::Mutex;
 
 use serde_json::Value;
 
-use crate::runtime::cancellation::ExecutionCancellation;
-use crate::tools::deadline::ToolSettlementCertainty;
 use crate::tools::environment::ToolEnvironment;
-use crate::tools::executor::{
-    PreflightOutcome, ProgressReporter, ToolExecutionContext, ToolRegistration,
-};
-use crate::tools::output::BoundedStdoutCapture;
-use crate::tools::types::{
+use rustx_transcript::runtime::cancellation::ExecutionCancellation;
+use rustx_transcript::tools::deadline::ToolSettlementCertainty;
+use rustx_transcript::tools::output::stdout::BoundedStdoutCapture;
+use rustx_transcript::tools::types::{
     ToolCancellationPhase, ToolDefinition, ToolExecutionResult, ToolExecutionStatus,
     ToolInvocationId, ToolProgress,
 };
+use {
+    crate::tools::executor::{PreflightOutcome, ToolExecutionContext, ToolRegistration},
+    rustx_host::tools::ProgressReporter,
+};
 
-use super::{
-    AgentBash, Authorization, ForegroundInvocation, NativeInvocationFact, NativeInvocationServices,
-    ProgrammaticOutput, authorize, terminal,
+use {
+    super::{
+        AgentBash, Authorization, ForegroundInvocation, NativeInvocationServices,
+        ProgrammaticOutput, authorize,
+    },
+    rustx_host::tools::terminal,
+    rustx_transcript::tools::invocation::NativeInvocationFact,
 };
 
 pub(crate) struct NativeInvocationScope<'a> {
@@ -121,7 +126,7 @@ pub(crate) async fn invoke_fixed_leaf(
     let runner;
     let (business, code_review) = match arguments {
         FixedLeafArguments::Native(value) => {
-            if tool.origin == crate::tools::types::ToolOrigin::Builtin
+            if tool.origin == rustx_transcript::tools::types::ToolOrigin::Builtin
                 && tool.name == crate::tools::native::BASH_TOOL_NAME
             {
                 if value.get("timeout_seconds").is_none() {
@@ -142,10 +147,10 @@ pub(crate) async fn invoke_fixed_leaf(
         }
         FixedLeafArguments::WorkflowCode(review) => {
             if !matches!(id, ToolInvocationId::Workflow { .. })
-                || tool.origin != crate::tools::types::ToolOrigin::Builtin
+                || tool.origin != rustx_transcript::tools::types::ToolOrigin::Builtin
                 || tool.name != crate::tools::native::BASH_TOOL_NAME
                 || !stdout.as_ref().is_some_and(|capture| {
-                    capture.format == crate::tools::output::stdout::StdoutFormat::Code
+                    capture.format == rustx_transcript::tools::output::stdout::StdoutFormat::Code
                 })
                 || !review["stdin"].is_object()
             {
@@ -178,11 +183,12 @@ async fn authorize_proposal(
     cancellation: &ExecutionCancellation,
     parent: Option<&ToolExecutionContext<'_>>,
     executor: &mut std::sync::Arc<dyn crate::tools::executor::ToolExecutor>,
-) -> Result<Authorization, crate::runtime::interaction::InteractionFailure> {
+    approval: Option<super::Approval<'_>>,
+) -> Result<Authorization, rustx_events::runtime::interaction::InteractionFailure> {
     use crate::local_runtime::session_runtime_manager::SpawnReview;
-    use crate::runtime::permission::ResourcePermissionValue;
     use crate::tools::native::fleet::{ReviewedProposal, SPAWN_ID};
     use crate::tools::native::support::{failed_result, success_json};
+    use rustx_declarations::runtime::permission::resource::ResourcePermissionValue;
     let lifecycle = &services.lifecycle;
     let Some(fleet) = parent
         .and_then(|p| p.code_mode)
@@ -201,7 +207,7 @@ async fn authorize_proposal(
             .deterministic_denial(&view)
             .is_some()
     {
-        return authorize(lifecycle, &view, cancellation).await;
+        return authorize(lifecycle, &view, cancellation, approval).await;
     }
     let mut proposal = view.arguments.clone();
     let mut reviewed = view;
@@ -234,7 +240,7 @@ async fn authorize_proposal(
         }
     };
     reviewed.arguments = &proposal;
-    let outcome = authorize(lifecycle, &reviewed, cancellation).await?;
+    let outcome = authorize(lifecycle, &reviewed, cancellation, approval).await?;
     if let Authorization::Granted(review) = &outcome {
         if reviewed.resource_permission == ResourcePermissionValue::Ask
             && *review != super::Review::HumanApproved
@@ -297,7 +303,7 @@ pub(super) async fn invoke(
         tool_name: definition.name.clone(),
         display: None,
         arguments: options.parent.map(|_| reviewed.to_string()),
-        arguments_digest: crate::events::interaction::interaction_arguments_digest(reviewed),
+        arguments_digest: rustx_events::interaction::interaction_arguments_digest(reviewed),
     }))?;
     let runtime = &services.runtime;
     prepared.mutation_target = match crate::tools::native::support::bind_invocation_mutation_target(
@@ -368,26 +374,38 @@ pub(super) async fn invoke(
         resource_permission,
     };
     let mut executor = registration.executor.clone();
+    let approval = options.parent.and_then(|p| p.code_mode).and_then(|code| {
+        crate::runtime::wait::NativeWait::current(&prepared.invocation.id).map(|wait| {
+            super::Approval {
+                principal: code.principal,
+                turn: code.turn,
+                prepared: &prepared,
+                owner: super::ApprovalOwner::Child(wait),
+            }
+        })
+    });
     let authorization = match emit(LeafInvocationEvent::Authorizing) {
-        Ok(())
-            if matches!(
+        Ok(()) => {
+            let result = if matches!(
                 definition.id.as_str(),
                 crate::tools::native::fleet::MANAGE_ID | crate::tools::native::fleet::SPAWN_ID
-            ) =>
-        {
-            authorize_proposal(services, view, cancellation, options.parent, &mut executor)
+            ) {
+                authorize_proposal(
+                    services,
+                    view,
+                    cancellation,
+                    options.parent,
+                    &mut executor,
+                    approval,
+                )
                 .await
-                .map_err(|error| {
-                    LeafInvocationError::Control(InvocationControlFailure::Authority(
-                        error.to_string(),
-                    ))
-                })
-        }
-        Ok(()) => authorize(&services.lifecycle, &view, cancellation)
-            .await
-            .map_err(|error| {
+            } else {
+                authorize(&services.lifecycle, &view, cancellation, approval).await
+            };
+            result.map_err(|error| {
                 LeafInvocationError::Control(InvocationControlFailure::Authority(error.to_string()))
-            }),
+            })
+        }
         Err(error) => Err(error),
     };
     let ready = match authorization {
@@ -403,7 +421,8 @@ pub(super) async fn invoke(
     let code = options.parent.and_then(|parent| parent.code_mode);
     let settled = match ready {
         Ok(None)
-            if prepared.invocation.mode == crate::tools::types::ToolInvocationMode::Background =>
+            if prepared.invocation.mode
+                == rustx_transcript::tools::types::ToolInvocationMode::Background =>
         {
             let Some(code) = code.filter(|_| super::is_native_bash(&prepared)) else {
                 return Err(LeafInvocationError::Unavailable(
@@ -428,7 +447,7 @@ pub(super) async fn invoke(
                 child.code_mode = None;
                 child.native = registration.foreground().is_composite().then(|| {
                     std::sync::Arc::new(NativeInvocationServices {
-                        descendants: super::NativeChildScope::default(),
+                        descendants: rustx_host::tools::NativeChildScope::default(),
                         ..services.clone()
                     })
                 });
@@ -553,7 +572,7 @@ struct NativeProgress(Mutex<Vec<ToolProgress>>);
 impl ProgressReporter for NativeProgress {
     fn report(&self, progress: ToolProgress) {
         let mut values = self.0.lock().expect("progress buffer");
-        if values.len() < crate::tools::limits::MAX_PROGRESS_EVENTS_PER_FOREGROUND_CALL {
+        if values.len() < rustx_transcript::tools::limits::MAX_PROGRESS_EVENTS_PER_FOREGROUND_CALL {
             values.push(progress);
         } else {
             *values.last_mut().expect("positive bound") = progress;
@@ -562,7 +581,7 @@ impl ProgressReporter for NativeProgress {
 }
 
 fn bounded_status(status: &ToolExecutionStatus) -> ToolExecutionStatus {
-    use crate::tools::limits::bounded_text_preview;
+    use rustx_transcript::tools::limits::bounded_text_preview;
     let bound = |s: &str| bounded_text_preview(s.as_bytes(), 4096).0;
     match status {
         ToolExecutionStatus::Failed { error } => ToolExecutionStatus::Failed {

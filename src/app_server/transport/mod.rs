@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{connection::AppServerConnection, connection::Reply, delivery_access::Publication};
 
-pub(crate) use rustx_types::app_server::transport::auth;
+pub(crate) mod auth;
 pub mod resources;
 pub mod stdio;
 pub mod websocket;
@@ -487,7 +487,7 @@ fn serialize_envelope_record(value: &impl super::wire::Envelope) -> io::Result<S
 
 #[cfg(test)]
 pub(crate) fn view_notification_work(
-    view: &std::sync::Arc<crate::runtime_client::checkpoint::RuntimeClientCheckpoint>,
+    view: &std::sync::Arc<crate::session_view::checkpoint::ViewCheckpoint>,
 ) -> (usize, usize) {
     use super::protocol::{AttachmentTarget, JsonRpcVersion, Notification, NotificationMethod};
     let notification = Notification {
@@ -495,6 +495,9 @@ pub(crate) fn view_notification_work(
         notification: NotificationMethod::View {
             registration_id: "turn-work-registration".into(),
             target: AttachmentTarget {
+                node_id: crate::local_runtime::session::SessionNodeId::new(
+                    "node_00000000-0000-7000-8000-000000000001",
+                ),
                 session_id: crate::local_runtime::session::SessionId::new(
                     "ses_00000000-0000-7000-8000-000000000001",
                 ),
@@ -502,7 +505,7 @@ pub(crate) fn view_notification_work(
                     "conv_00000000-0000-7000-8000-000000000001",
                 ),
                 runtime_incarnation: serde_json::from_str("1").unwrap(),
-                attachment_id: crate::runtime_client::types::AttachmentId::new("turn-work"),
+                attachment_id: crate::session_view::types::AttachmentId::new("turn-work"),
             },
             view: view.clone(),
         },
@@ -629,7 +632,7 @@ pub(crate) mod notification_fault {
         else {
             return serialize_control_record_limit(notification, MAX_MESSAGE_BYTES);
         };
-        let canonical_user = view.snapshot.messages.iter().any(|message| matches!(message, crate::message::MessageBlock::User(user) if user.kind == crate::message::InboundKind::Message))
+        let canonical_user = view.snapshot.messages.iter().any(|message| matches!(message, rustx_transcript::message::types::MessageBlock::User(user) if user.kind == rustx_transcript::message::types::InboundKind::Message))
             || view.snapshot.message_descriptors.iter().any(|descriptor| descriptor.role == "user" && descriptor.kind == "message");
         if !canonical_user {
             return serialize_control_record_limit(notification, MAX_MESSAGE_BYTES);

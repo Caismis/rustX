@@ -9,16 +9,19 @@ mod testdata;
 
 use std::fmt::Write as _;
 
-use crate::tools::deadline::ToolProgressCapability;
-use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
-use crate::tools::invocation::ProgrammaticResultContent;
 use crate::tools::native::registration::{NativeToolRegistration, native_definition};
 use crate::tools::native::support::{
     cancelled_result, failed_result, interpret_file_path, success_text,
 };
-use crate::tools::types::ToolInvocationPolicy;
-use crate::tools::types::{
+use rustx_transcript::tools::deadline::ToolProgressCapability;
+use rustx_transcript::tools::invocation::ProgrammaticResultContent;
+use rustx_transcript::tools::types::ToolInvocationPolicy;
+use rustx_transcript::tools::types::{
     ToolExecutionResult, ToolExecutionStatus, ToolInvocation, ToolResultContent, TruncationState,
+};
+use {
+    crate::tools::executor::{ToolExecutionContext, ToolExecutor},
+    rustx_host::tools::ToolExecutionHandle,
 };
 
 use input::ReadInput;
@@ -28,7 +31,9 @@ pub const NAME: &str = "read";
 pub(crate) const TOOL_ID: &str = "tool-read";
 
 #[must_use]
-pub(super) fn definition(policy: ToolInvocationPolicy) -> crate::tools::types::ToolDefinition {
+pub(super) fn definition(
+    policy: ToolInvocationPolicy,
+) -> rustx_transcript::tools::types::ToolDefinition {
     native_definition::<ReadInput>(
         TOOL_ID,
         NAME,
@@ -286,7 +291,7 @@ fn read_failure(
 fn project_page(
     page: &rustx_confined_fs::TextPage,
     input: &ReadInput,
-    bash_route: crate::capabilities::selection::SourceExposure,
+    bash_route: rustx_declarations::capabilities::selection::SourceExposure,
     managed: bool,
 ) -> ToolExecutionResult {
     let offset = input.offset();
@@ -354,10 +359,10 @@ fn oversized_line(
     path: &str,
     offset: u64,
     bytes: u64,
-    bash_route: crate::capabilities::selection::SourceExposure,
+    bash_route: rustx_declarations::capabilities::selection::SourceExposure,
     managed: bool,
 ) -> String {
-    use crate::capabilities::selection::SourceExposure;
+    use rustx_declarations::capabilities::selection::SourceExposure;
     let size = format_size(bytes);
     let reason = format!(
         "Line {offset} is {size}, exceeds 50.0KB limit ({bytes} bytes in this line). A line offset cannot split a single line."
@@ -403,13 +408,16 @@ mod tests {
     use crate::skills::{SkillDiscovery, SkillDiscoveryConfig, SkillSnapshot};
     use crate::tools::artifacts::ArtifactStore;
     use crate::tools::environment::ToolEnvironment;
-    use crate::tools::executor::{ProgressReporter, ToolExecutionContext, ToolExecutor};
     use crate::tools::managed_output::ManagedToolOutput;
-    use crate::tools::types::{
+    use crate::tools::workspace::Workspace;
+    use rustx_transcript::tools::types::{
         ToolExecutionResult, ToolExecutionStatus, ToolInvocation, ToolInvocationMode,
         ToolInvocationPolicy, ToolProgress, ToolResultContent,
     };
-    use crate::tools::workspace::Workspace;
+    use {
+        crate::tools::executor::{ToolExecutionContext, ToolExecutor},
+        rustx_host::tools::ProgressReporter,
+    };
 
     struct NoProgress;
 
@@ -475,9 +483,9 @@ mod tests {
                 .discover();
         let snapshot = SkillSnapshot::from_discovery(discovered);
         let location = snapshot.catalog_entries()[0].location.clone();
-        let frozen_catalog = crate::skills::render_skill_catalog(
+        let frozen_catalog = rustx_transcript::context::code_mode::render_skill_catalog(
             snapshot.catalog_entries(),
-            crate::skills::SkillReadTool::Read,
+            rustx_transcript::context::code_mode::SkillReadTool::Read,
         );
         assert_eq!(
             Path::new(&location),
@@ -501,7 +509,7 @@ mod tests {
         let context = |call: &str, path: &str| {
             (
                 ToolInvocation {
-                    id: crate::tools::types::ToolInvocationId::Agent {
+                    id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                         call_id: ToolCallId::new(call),
                     },
                     tool_id: ToolId::new("tool-read"),
@@ -519,10 +527,11 @@ mod tests {
                     schedule: None,
                     conversation_id: &conversation_id,
                     execution_id: None,
-                    cancellation: crate::runtime::ExecutionCancellation::detached(
-                        crate::runtime::CancellationSignal::new(),
-                        crate::runtime::types::CancellationReason::UserRequested,
-                    ),
+                    cancellation:
+                        rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+                            rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+                            rustx_transcript::runtime::types::CancellationReason::UserRequested,
+                        ),
                     workspace: &workspace,
                     progress: &progress,
                     artifacts: &artifacts,
@@ -539,7 +548,7 @@ mod tests {
                     directory: None,
                     code_mode: None,
                     programmatic_output: None,
-                    bash_route: crate::capabilities::selection::SourceExposure::Direct,
+                    bash_route: rustx_declarations::capabilities::selection::SourceExposure::Direct,
                     bound_mutation: None,
                     bound_agent: None,
                 },
@@ -581,9 +590,9 @@ mod tests {
             "the earlier ToolResult value is not rewritten"
         );
         assert_eq!(
-            crate::skills::render_skill_catalog(
+            rustx_transcript::context::code_mode::render_skill_catalog(
                 snapshot.catalog_entries(),
-                crate::skills::SkillReadTool::Read
+                rustx_transcript::context::code_mode::SkillReadTool::Read
             ),
             frozen_catalog,
             "editing a known body cannot mutate the frozen catalog"
@@ -613,7 +622,8 @@ mod tests {
         let (invocation, execution) =
             context("read-skill-reference-link", &linked.to_string_lossy());
         let linked = ReadTool.start(invocation, execution).completion.await;
-        let crate::tools::types::ToolExecutionStatus::Failed { error } = &linked.status else {
+        let rustx_transcript::tools::types::ToolExecutionStatus::Failed { error } = &linked.status
+        else {
             panic!("a leaf symlink must be refused: {linked:?}");
         };
         assert!(
@@ -723,7 +733,7 @@ mod tests {
         }
 
         async fn read(&self, call: &str, arguments: serde_json::Value) -> ToolExecutionResult {
-            let signal = crate::runtime::CancellationSignal::new();
+            let signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
             self.execute_with_signal(call, arguments, &signal).await
         }
 
@@ -733,10 +743,10 @@ mod tests {
             &'a self,
             call: &str,
             arguments: serde_json::Value,
-            signal: &'a crate::runtime::CancellationSignal,
+            signal: &'a rustx_transcript::runtime::cancellation::CancellationSignal,
         ) -> futures_util::future::BoxFuture<'a, ToolExecutionResult> {
             let invocation = ToolInvocation {
-                id: crate::tools::types::ToolInvocationId::Agent {
+                id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new(call),
                 },
                 tool_id: ToolId::new(super::TOOL_ID),
@@ -754,10 +764,11 @@ mod tests {
                 schedule: None,
                 conversation_id: &self.conversation_id,
                 execution_id: None,
-                cancellation: crate::runtime::ExecutionCancellation::detached(
-                    signal.clone(),
-                    crate::runtime::types::CancellationReason::UserRequested,
-                ),
+                cancellation:
+                    rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+                        signal.clone(),
+                        rustx_transcript::runtime::types::CancellationReason::UserRequested,
+                    ),
                 workspace: &self.workspace,
                 progress: &self.progress,
                 artifacts: &self.artifacts,
@@ -774,7 +785,7 @@ mod tests {
                 directory: None,
                 code_mode: None,
                 programmatic_output: None,
-                bash_route: crate::capabilities::selection::SourceExposure::Direct,
+                bash_route: rustx_declarations::capabilities::selection::SourceExposure::Direct,
                 bound_mutation: None,
                 bound_agent: None,
             };
@@ -861,7 +872,7 @@ mod tests {
             .await;
         assert!(matches!(
             failed.status,
-            crate::tools::types::ToolExecutionStatus::Failed { .. }
+            rustx_transcript::tools::types::ToolExecutionStatus::Failed { .. }
         ));
     }
 
@@ -906,10 +917,10 @@ mod tests {
     async fn saved_output_keeps_logical_lines_without_exposing_byte_cursors() {
         let reader = TestRead::new();
         let scope = reader.workspace.execution_scope().unwrap().clone();
-        let signal = crate::runtime::CancellationSignal::new();
-        let cancellation = crate::runtime::ExecutionCancellation::detached(
+        let signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
+        let cancellation = rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
             signal,
-            crate::runtime::types::CancellationReason::UserRequested,
+            rustx_transcript::runtime::types::CancellationReason::UserRequested,
         );
         let boundary = rustx_execution_protocol::MAX_TEXT_BYTES - 1;
         let prefix = "x".repeat(boundary);
@@ -1284,7 +1295,7 @@ mod tests {
     #[tokio::test]
     async fn oversized_document_sources_fail_before_decoding() {
         let read = TestRead::new();
-        let bound = crate::tools::limits::MAX_DOCUMENT_SOURCE_BYTES;
+        let bound = rustx_transcript::tools::limits::MAX_DOCUMENT_SOURCE_BYTES;
         let path = read.write("huge.pdf", &vec![0u8; bound + 1]);
         let result = read.read("huge", serde_json::json!({ "path": path })).await;
         let error = failure_of(result);
@@ -1369,7 +1380,7 @@ mod tests {
         let _session = document::read_hooks::lock_session();
         let hook = document::read_hooks::install_sent(std::path::Path::new(&path));
 
-        let signal = crate::runtime::CancellationSignal::new();
+        let signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
         signal.cancel();
         let result = read
             .execute_with_signal("doc", serde_json::json!({ "path": path }), &signal)
@@ -1378,8 +1389,8 @@ mod tests {
         assert_eq!(
             result.status,
             ToolExecutionStatus::Cancelled {
-                reason: crate::runtime::types::CancellationReason::UserRequested,
-                phase: crate::tools::types::ToolCancellationPhase::BeforeStart,
+                reason: rustx_transcript::runtime::types::CancellationReason::UserRequested,
+                phase: rustx_transcript::tools::types::ToolCancellationPhase::BeforeStart,
             }
         );
         assert_eq!(hook.starts(), 0, "a cancelled read writes no request frame");
@@ -1392,7 +1403,7 @@ mod tests {
         let path = read.write("gate-cancelled.docx", &testdata::docx());
         let _session = document::read_hooks::lock_session();
         let mut hook = document::read_hooks::install_gated(std::path::Path::new(&path));
-        let signal = crate::runtime::CancellationSignal::new();
+        let signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
         let mut read_future =
             read.execute_with_signal("doc", serde_json::json!({ "path": path }), &signal);
 
@@ -1408,8 +1419,8 @@ mod tests {
         assert_eq!(
             result.status,
             ToolExecutionStatus::Cancelled {
-                reason: crate::runtime::types::CancellationReason::UserRequested,
-                phase: crate::tools::types::ToolCancellationPhase::DuringExecution,
+                reason: rustx_transcript::runtime::types::CancellationReason::UserRequested,
+                phase: rustx_transcript::tools::types::ToolCancellationPhase::DuringExecution,
             }
         );
         assert_eq!(hook.starts(), 1, "the admission cut was reached");
@@ -1428,7 +1439,7 @@ mod tests {
         let _session = document::read_hooks::lock_session();
         let mut hook = document::read_hooks::install_sent_gated(std::path::Path::new(&path));
 
-        let signal = crate::runtime::CancellationSignal::new();
+        let signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
         let mut read_future =
             read.execute_with_signal("doc", serde_json::json!({ "path": path }), &signal);
 
@@ -1463,8 +1474,8 @@ mod tests {
         assert_eq!(
             result.status,
             ToolExecutionStatus::Cancelled {
-                reason: crate::runtime::types::CancellationReason::UserRequested,
-                phase: crate::tools::types::ToolCancellationPhase::DuringExecution,
+                reason: rustx_transcript::runtime::types::CancellationReason::UserRequested,
+                phase: rustx_transcript::tools::types::ToolCancellationPhase::DuringExecution,
             }
         );
 

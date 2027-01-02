@@ -1,7 +1,7 @@
 //! The subagent child runtime driver (Issue #60): the `rustx
 //! --subagent-child` internal mode.
 //!
-//! The child is a real rustX runtime — the same `ConversationRuntime`,
+//! The child is a real rustX runtime — the same `SessionDriver`,
 //! Agent Loop, Context Assembly, Tool Plane, and `ModelAdapter` as an
 //! interactive session — composed headlessly from the typed
 //! `SubagentChildSpec` that arrives over the control channel. The driver
@@ -51,7 +51,7 @@
 //!
 //! IPC never appends to the child's canonical history: the delegated task
 //! becomes an ordinary durable inbound item through
-//! `ConversationRuntime::submit_sourced_inbound`, and the result travels
+//! `SessionDriver::submit_sourced_inbound`, and the result travels
 //! back as a **candidate** frame — terminal publication authority stays
 //! with the parent-side settlement owner.
 //!
@@ -67,8 +67,8 @@
 //! # Cancellation is runtime-owned, not observation-driven
 //!
 //! `ParentFrame::Cancel` commits directly into the child
-//! `ConversationRuntime`'s one-shot cancellation intent through
-//! `ConversationRuntime::cancel_current_or_next_attempt`: a current
+//! `SessionDriver`'s one-shot cancellation intent through
+//! `SessionDriver::cancel_current_or_next_attempt`: a current
 //! attempt's `AgentCancellation` is requested immediately, and a
 //! still-unadmitted attempt starts already-cancelled when admission
 //! consumes the intent. The `AttemptAdmitted` observation is **evidence,
@@ -81,18 +81,7 @@ use std::sync::Arc;
 use futures_util::future::BoxFuture;
 use rustx_execution_server::delegation::DelegatedWork;
 
-#[cfg(test)]
-use crate::events::types::RuntimeEvent;
-use crate::message::content::TextBlock;
-#[cfg(test)]
-use crate::message::types::MessageBlock;
-use crate::message::types::{UserContentBlock, UserSource};
-use crate::runtime::cancellation::CancellationSignal;
-use crate::runtime::conversation_runtime::{InboundAdmissionError, ParentGuidanceSeal};
-use crate::runtime::interaction::{
-    InteractionAdmissionError, InteractionPublicationPermit, InteractionRef, InteractionRoute,
-    InteractionRouteError, InteractionRouteEvent,
-};
+use crate::runtime::driver::{InboundAdmissionError, ParentGuidanceSeal};
 #[cfg(test)]
 use crate::runtime::observation::PendingObservations;
 use crate::runtime::subagent::ipc::{
@@ -102,6 +91,21 @@ use crate::runtime::subagent::ipc::{
 };
 use crate::runtime::subagent::{
     MAX_DIAGNOSTIC_BYTES, bound_utf8, child_conversation_inspection_socket_path,
+};
+#[cfg(test)]
+use rustx_events::types::RuntimeEvent;
+use rustx_transcript::message::content::TextBlock;
+#[cfg(test)]
+use rustx_transcript::message::types::MessageBlock;
+use rustx_transcript::message::types::{UserContentBlock, UserSource};
+use rustx_transcript::runtime::cancellation::CancellationSignal;
+use {
+    crate::runtime::interaction::{
+        InteractionPublicationPermit, InteractionRoute, InteractionRouteEvent,
+    },
+    rustx_events::runtime::interaction::{
+        InteractionAdmissionError, InteractionRef, InteractionRouteError,
+    },
 };
 
 use super::composition::{ChildPreparation, LocalConversationCore, LocalRuntimeDependencies};
@@ -360,7 +364,7 @@ async fn run_child(
 
 struct ChildPhysicalLifetime {
     preparation: ChildPreparation,
-    runtime: Option<crate::runtime::conversation_runtime::ConversationRuntime>,
+    runtime: Option<crate::runtime::driver::SessionDriver>,
 }
 
 impl ChildPhysicalLifetime {
@@ -404,7 +408,7 @@ async fn run_child_inner(
         .runtime_root()
         .map_err(|error| ChildExit::Startup(error.to_string()))?;
     let workflow_output = core.workflow_terminal();
-    // The child is a real live Runtime Client owner. Its host receives the
+    // The child is a real live session view owner. Its host receives the
     // primary projection queue, while the bounded parent activity projector
     // receives a separate fan-out queue; both are installed before the
     // activation cut, so live non-durable state belongs to the child's own
@@ -517,7 +521,7 @@ impl ParentTask {
 /// terminal observation, the one bounded result candidate, and the drain.
 ///
 /// This is the whole child-side conformance surface of Issue #138: the
-/// attempt that runs here is an ordinary `ConversationRuntime` attempt with
+/// attempt that runs here is an ordinary `SessionDriver` attempt with
 /// the ordinary retry, deadline, tool-cancellation, publication, and
 /// carryover semantics. The in-crate conformance suites drive this exact
 /// function over a socket pair with a scripted model behind the same
@@ -528,7 +532,7 @@ pub(crate) async fn serve_child_delegation(
     handle: &ChildControlHandle,
     parent: ParentTask,
     input_root: &std::path::Path,
-    runtime: crate::runtime::conversation_runtime::ConversationRuntime,
+    runtime: crate::runtime::driver::SessionDriver,
     workflow_output: Option<crate::runtime::workflow::WorkflowChildTerminal>,
 ) -> Result<(), ChildExit> {
     let delegate = loop {
@@ -762,7 +766,7 @@ pub(crate) async fn serve_child_delegation(
 async fn close_parent_admission(
     dispatcher: &mut ChildControlDispatcher,
     handle: &ChildControlHandle,
-    runtime: &crate::runtime::conversation_runtime::ConversationRuntime,
+    runtime: &crate::runtime::driver::SessionDriver,
     parent: &ParentTask,
     cancelled: &mut bool,
 ) -> Result<bool, ChildExit> {
@@ -776,7 +780,7 @@ async fn close_parent_admission(
 async fn await_parent_admission_boundary(
     dispatcher: &mut ChildControlDispatcher,
     handle: &ChildControlHandle,
-    runtime: &crate::runtime::conversation_runtime::ConversationRuntime,
+    runtime: &crate::runtime::driver::SessionDriver,
     parent: &ParentTask,
     reopening: bool,
     cancelled: &mut bool,
@@ -922,7 +926,7 @@ async fn compose_cancellably(
 
 async fn report_and_drain(
     handle: &ChildControlHandle,
-    runtime: &crate::runtime::conversation_runtime::ConversationRuntime,
+    runtime: &crate::runtime::driver::SessionDriver,
     frame: ResultFrame,
 ) -> Result<(), ChildExit> {
     handle
@@ -935,11 +939,11 @@ async fn report_and_drain(
 
 async fn apply_parent_guidance(
     handle: &ChildControlHandle,
-    runtime: &crate::runtime::conversation_runtime::ConversationRuntime,
+    runtime: &crate::runtime::driver::SessionDriver,
     parent: &ParentTask,
     guidance_id: u64,
     message: String,
-    attachments: Vec<crate::message::content::UploadedFileRef>,
+    attachments: Vec<rustx_transcript::message::content::UploadedFileRef>,
 ) -> Result<(), ChildExit> {
     let outcome = match runtime
         .child_control()
@@ -988,10 +992,10 @@ async fn answer_guidance(
 
 async fn send_interaction_response_result(
     handle: &ChildControlHandle,
-    runtime: &crate::runtime::conversation_runtime::ConversationRuntime,
+    runtime: &crate::runtime::driver::SessionDriver,
     response_id: u64,
-    interaction: crate::runtime::interaction::InteractionRef,
-    response: crate::runtime::interaction::InteractionControl,
+    interaction: rustx_events::runtime::interaction::InteractionRef,
+    response: rustx_events::runtime::interaction::InteractionControl,
 ) -> Result<(), ChildExit> {
     let result = runtime.control_interaction(&interaction, response).await;
     handle
@@ -1016,8 +1020,8 @@ enum AttemptTerminal {
 }
 
 impl AttemptTerminal {
-    fn from_native(receipt: crate::runtime::conversation_runtime::NativeAttemptSettlement) -> Self {
-        use crate::runtime::conversation_runtime::NativeAttemptOutcome;
+    fn from_native(receipt: crate::runtime::driver::NativeAttemptSettlement) -> Self {
+        use crate::runtime::driver::NativeAttemptOutcome;
         match receipt.outcome {
             NativeAttemptOutcome::Completed => Self::Completed(receipt.attempt_id),
             NativeAttemptOutcome::Cancelled => Self::Cancelled,
@@ -1039,7 +1043,7 @@ impl AttemptTerminal {
 
 async fn await_terminal(
     dispatcher: &mut ChildControlDispatcher,
-    runtime: &crate::runtime::conversation_runtime::ConversationRuntime,
+    runtime: &crate::runtime::driver::SessionDriver,
     handle: &ChildControlHandle,
     parent: &ParentTask,
     cancelled: &mut bool,
@@ -1060,7 +1064,7 @@ async fn await_terminal(
 #[cfg(test)]
 async fn await_terminal_with_probe(
     dispatcher: &mut ChildControlDispatcher,
-    runtime: &crate::runtime::conversation_runtime::ConversationRuntime,
+    runtime: &crate::runtime::driver::SessionDriver,
     handle: &ChildControlHandle,
     cancellation_before_admission: Arc<tokio::sync::Notify>,
     cancellation_after_admission: Arc<tokio::sync::Notify>,
@@ -1086,7 +1090,7 @@ async fn await_terminal_with_probe(
 #[allow(clippy::too_many_lines)]
 async fn await_terminal_inner<F>(
     dispatcher: &mut ChildControlDispatcher,
-    runtime: &crate::runtime::conversation_runtime::ConversationRuntime,
+    runtime: &crate::runtime::driver::SessionDriver,
     handle: &ChildControlHandle,
     parent: &ParentTask,
     cancelled: &mut bool,
@@ -1193,9 +1197,9 @@ where
 }
 
 async fn native_terminal_receipt(
-    runtime: &crate::runtime::conversation_runtime::ConversationRuntime,
+    runtime: &crate::runtime::driver::SessionDriver,
     observed: u64,
-) -> crate::runtime::conversation_runtime::NativeAttemptSettlement {
+) -> crate::runtime::driver::NativeAttemptSettlement {
     let receipt = runtime
         .child_control()
         .expect("child runtime")
@@ -1301,24 +1305,23 @@ impl NativeTerminalGate {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use crate::durable::{CanonicalStore, InboxStore, JournalStore};
+
     use std::sync::Arc;
 
     use super::*;
     use crate::agent::execution::test_sync::StartBoundaryPause;
     use crate::capabilities::{CapabilityCoordinator, CapabilityCoordinatorConfig};
-    use crate::context::{AgentStatusEngine, DefaultTokenEstimator};
-    use crate::model::adapter::ModelAdapter;
-    use crate::runtime::conversation_runtime::{
-        ConversationContextConfig, ConversationRuntime, CoordinatorProbe, Gate,
-        RuntimeConversationConfig,
+    use crate::runtime::driver::{
+        ConversationContextConfig, CoordinatorProbe, Gate, SessionConfig, SessionDriver,
     };
     use crate::runtime::identity::{AgentId, ConversationId};
-    use crate::runtime::types::CancellationReason;
     use crate::scripted_suites::support::fake::{FakeModel, FakeStep};
     use crate::scripted_suites::support::model::scripted_session_model;
     use crate::tools::executor::ToolRegistry;
     use crate::tools::runtime::ConversationToolRuntime;
+    use rustx_host::adapter::ModelAdapter;
+    use rustx_transcript::runtime::types::CancellationReason;
+    use {crate::context::AgentStatusEngine, rustx_host::tokens::DefaultTokenEstimator};
 
     async fn child_test_runtime(
         dir: &tempfile::TempDir,
@@ -1326,7 +1329,7 @@ pub(crate) mod tests {
         admission_gate: Option<Arc<Gate>>,
         conversation_id: ConversationId,
         model: Arc<FakeModel>,
-    ) -> ConversationRuntime {
+    ) -> SessionDriver {
         child_test_runtime_with_seal_gate(
             dir,
             start_pause,
@@ -1345,7 +1348,7 @@ pub(crate) mod tests {
         parent_guidance_seal_gate: Option<Arc<Gate>>,
         conversation_id: ConversationId,
         model: Arc<FakeModel>,
-    ) -> ConversationRuntime {
+    ) -> SessionDriver {
         child_test_runtime_full(
             dir,
             start_pause,
@@ -1366,7 +1369,7 @@ pub(crate) mod tests {
         model_arbitration_pause: crate::agent::execution::test_sync::ModelArbitrationPause,
         conversation_id: ConversationId,
         model: Arc<FakeModel>,
-    ) -> ConversationRuntime {
+    ) -> SessionDriver {
         child_test_runtime_full(
             dir,
             None,
@@ -1392,19 +1395,17 @@ pub(crate) mod tests {
         model_arbitration_pause: Option<crate::agent::execution::test_sync::ModelArbitrationPause>,
         conversation_id: ConversationId,
         model: Arc<FakeModel>,
-        store: Option<Arc<crate::durable::SqliteConversationStore>>,
+        store: Option<Arc<rustx_session::Session>>,
         tools: Option<ToolRegistry>,
-    ) -> ConversationRuntime {
+    ) -> SessionDriver {
         let workspace = dir.path().join("workspace");
         std::fs::create_dir_all(&workspace).expect("workspace");
-        let mut config = crate::tools::runtime::ConversationRuntimeConfig::new(
-            &workspace,
-            dir.path().join("artifacts"),
-        )
-        .with_extensions(crate::extensions::NativeAgentExtensions::with_agent_status(
-            crate::context::AgentStatusConfig::default(),
-        ));
-        config.durable_binding = store.map(crate::durable::ConversationStoreBinding::new);
+        let mut config =
+            crate::tools::runtime::ToolRuntimeConfig::new(&workspace, dir.path().join("artifacts"))
+                .with_extensions(crate::extensions::NativeAgentExtensions::with_agent_status(
+                    crate::context::AgentStatusConfig::default(),
+                ));
+        config.durable_binding = store;
         let tool_runtime = ConversationToolRuntime::from_config(conversation_id.clone(), config)
             .expect("tool runtime");
         let mut activation = crate::capabilities::AgentActivation::default();
@@ -1428,15 +1429,16 @@ pub(crate) mod tests {
         let candidate = capability.prepare_candidate().await.expect("candidate");
         capability.commit(candidate).expect("capability commit");
         let adapter: Arc<dyn ModelAdapter> = model;
-        ConversationRuntime::with_probe(
-            RuntimeConversationConfig {
+        SessionDriver::with_probe(
+            SessionConfig {
                 explicit_model: true,
                 agent_id: AgentId::new("agent-child"),
                 model: scripted_session_model(adapter),
-                approval_mode: crate::runtime::ApprovalMode::Plan,
-                model_timeout_policy: crate::model::ModelTimeoutPolicy::default(),
-                tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(
-                ),
+                approval_mode:
+                    rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::Plan,
+                model_timeout_policy: rustx_model::deadline::ModelTimeoutPolicy::default(),
+                tool_deadline_policy:
+                    rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy::default(),
                 context: ConversationContextConfig {
                     status_clock: std::sync::Arc::new(crate::context::SystemClock),
 
@@ -1456,13 +1458,11 @@ pub(crate) mod tests {
                 initial_messages: Vec::new(),
                 subagents: None,
                 role: match &workflow_output {
-                    Some(latch) => {
-                        crate::runtime::conversation_runtime::ConversationRole::WorkflowAgentRun {
-                            output: Some(latch.clone()
-                                as Arc<dyn crate::runtime::workflow::WorkflowOutputTerminal>),
-                        }
-                    }
-                    None => crate::runtime::conversation_runtime::ConversationRole::SubagentChild,
+                    Some(latch) => crate::runtime::ConversationRole::WorkflowAgentRun {
+                        output: Some(latch.clone()
+                            as Arc<dyn crate::runtime::workflow::WorkflowOutputTerminal>),
+                    },
+                    None => crate::runtime::ConversationRole::SubagentChild,
                 },
             },
             CoordinatorProbe {
@@ -1476,7 +1476,7 @@ pub(crate) mod tests {
         .expect("child runtime")
     }
     async fn send_cancel(
-        runtime: &ConversationRuntime,
+        runtime: &SessionDriver,
         before_probe: Arc<tokio::sync::Notify>,
         after_probe: Arc<tokio::sync::Notify>,
     ) -> (
@@ -1520,7 +1520,7 @@ pub(crate) mod tests {
         assert!(matches!(terminal, AttemptTerminal::Cancelled));
     }
 
-    fn assert_cancelled_before_request(runtime: &ConversationRuntime, model: &FakeModel) {
+    fn assert_cancelled_before_request(runtime: &SessionDriver, model: &FakeModel) {
         assert!(
             model.requests().is_empty(),
             "no model request crossed cancellation: {:?}",
@@ -1537,7 +1537,7 @@ pub(crate) mod tests {
                 .any(|event| matches!(
                     event.event,
                     RuntimeEvent::ModelRequestStarted {
-                        owner: crate::model::snapshot::ModelRequestOwner::Agent { .. },
+                        owner: rustx_model::snapshot::ModelRequestOwner::Agent { .. },
                         ..
                     }
                 ))
@@ -1810,7 +1810,7 @@ pub(crate) mod tests {
                 skill_roots: Vec::new(),
 
                 selection: crate::runtime::agent_profile::FrozenAgentSelection::default(),
-                agent: crate::runtime::subagent::SubagentName::parse("explore")
+                agent: rustx_events::runtime::subagent::SubagentName::parse("explore")
                     .expect("canonical name"),
                 definition_digest: serde_json::from_value::<
                     crate::runtime::subagent::NamedAgentDefinitionDigest,
@@ -1829,9 +1829,11 @@ pub(crate) mod tests {
                     crate::runtime::subagent::resolver::ResolvedSubagentMaterialization::default(),
                 extensions: crate::extensions::NativeAgentExtensions::none(),
             },
-            approval_mode: crate::runtime::ApprovalMode::Plan,
-            model_timeout_policy: crate::model::ModelTimeoutPolicy::default(),
-            tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
+            approval_mode:
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::Plan,
+            model_timeout_policy: rustx_model::deadline::ModelTimeoutPolicy::default(),
+            tool_deadline_policy:
+                rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy::default(),
             execution: None,
             workspace: workspace.clone(),
             incarnation: "incarnation-test".to_owned(),
@@ -1891,12 +1893,12 @@ pub(crate) mod tests {
         lifetime.settle(false).await.unwrap();
         assert_eq!(
             runtime.lifecycle_state(),
-            crate::runtime::types::ConversationLifecycleState::Quiescent
+            rustx_transcript::runtime::types::ConversationLifecycleState::Quiescent
         );
         assert!(!runtime.has_current_attempt());
         assert_eq!(
             runtime.durable_ledger().unwrap(),
-            [] as [crate::message::types::MessageBlock; 0]
+            [] as [rustx_transcript::message::types::MessageBlock; 0]
         );
         dispatcher.shutdown().await;
     }
@@ -2106,13 +2108,13 @@ pub(crate) mod tests {
 
     fn answer(text: &str) -> Vec<FakeStep> {
         vec![
-            FakeStep::Emit(crate::model::event::ModelEvent::Started),
-            FakeStep::Emit(crate::model::event::ModelEvent::TextDelta {
-                block_index: crate::message::types::ContentBlockIndex::new(0),
+            FakeStep::Emit(rustx_model::event::ModelEvent::Started),
+            FakeStep::Emit(rustx_model::event::ModelEvent::TextDelta {
+                block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
                 text: text.to_owned(),
             }),
-            FakeStep::Emit(crate::model::event::ModelEvent::Completed {
-                finish_reason: crate::model::finish::ModelFinishReason::Stop,
+            FakeStep::Emit(rustx_model::event::ModelEvent::Completed {
+                finish_reason: rustx_transcript::model::finish::ModelFinishReason::Stop,
                 usage: None,
             }),
         ]
@@ -2128,19 +2130,19 @@ pub(crate) mod tests {
         observations: Arc<PendingObservations>,
     }
 
-    fn serve_child(runtime: &ConversationRuntime) -> SealFixture {
+    fn serve_child(runtime: &SessionDriver) -> SealFixture {
         serve_child_with_output(runtime, None)
     }
 
     fn serve_child_with_output(
-        runtime: &ConversationRuntime,
+        runtime: &SessionDriver,
         workflow_output: Option<Arc<crate::runtime::workflow::WorkflowOutputLatch>>,
     ) -> SealFixture {
         serve_child_with_reopen_gate(runtime, workflow_output, None)
     }
 
     fn serve_child_with_reopen_gate(
-        runtime: &ConversationRuntime,
+        runtime: &SessionDriver,
         workflow_output: Option<Arc<crate::runtime::workflow::WorkflowOutputLatch>>,
         reopen_gate: Option<Arc<Gate>>,
     ) -> SealFixture {
@@ -2261,13 +2263,13 @@ pub(crate) mod tests {
         let mut tools = ToolRegistry::new();
         let read = crate::tools::native::subagent_child_definition(
             "read",
-            crate::tools::types::ToolInvocationPolicy::default(),
+            rustx_transcript::tools::types::ToolInvocationPolicy::default(),
         )
         .unwrap();
         crate::tools::native::register_subagent_child_tools(
             &mut tools,
             &[read],
-            rustx_types::tools::types::TerminalPolicy::Background,
+            rustx_transcript::tools::types::TerminalPolicy::Background,
         )
         .unwrap();
         let runtime = child_test_runtime_full(
@@ -2320,8 +2322,8 @@ pub(crate) mod tests {
         );
         let request = model.requests().pop().unwrap();
         assert!(request.messages.iter().any(|message| matches!(message,
-            crate::model::input::ModelInputMessage::Canonical(crate::message::types::MessageBlock::User(user))
-                if user.content.iter().filter(|block| matches!(block, crate::message::types::UserContentBlock::Text(text)
+            rustx_model::input::ModelInputMessage::Canonical(rustx_transcript::message::types::MessageBlock::User(user))
+                if user.content.iter().filter(|block| matches!(block, rustx_transcript::message::types::UserContentBlock::Text(text)
                     if text.text.contains("inspect this text") && text.text.contains("/.rustx-output/delegation/") && text.text.len() < body.len())).count() == 2
         )));
         fixture.serve.await.unwrap().unwrap();
@@ -2352,8 +2354,7 @@ pub(crate) mod tests {
     async fn delegation_durable_acceptance_failure_never_acknowledges_input() {
         let dir = tempfile::tempdir().unwrap();
         let id = ConversationId::generate();
-        let store =
-            Arc::new(crate::durable::SqliteConversationStore::in_memory(id.clone()).unwrap());
+        let store = Arc::new(rustx_session::Session::in_memory(id.clone()).unwrap());
         let model = Arc::new(FakeModel::new(vec![answer("must not run")]));
         let runtime = child_test_runtime_full(
             &dir,
@@ -2393,11 +2394,11 @@ pub(crate) mod tests {
         );
         assert_eq!(
             store.load_pending().unwrap(),
-            [] as [crate::durable::inbox::PendingInboundItem; 0]
+            [] as [rustx_session::inbox::PendingInboundItem; 0]
         );
         assert_eq!(
             store.load_canonical().unwrap(),
-            [] as [crate::message::types::MessageBlock; 0]
+            [] as [rustx_transcript::message::types::MessageBlock; 0]
         );
         assert!(
             tokio::time::timeout(
@@ -2412,13 +2413,13 @@ pub(crate) mod tests {
         fixture.serve.await.unwrap().unwrap();
         assert_eq!(
             model.requests(),
-            [] as [crate::model::types::ModelRequest; 0]
+            [] as [rustx_model::types::ModelRequest; 0]
         );
     }
 
     #[test]
     fn native_handoffs_preserve_typed_timeout_limit_and_failure() {
-        use crate::runtime::conversation_runtime::{NativeAttemptOutcome, NativeAttemptSettlement};
+        use crate::runtime::driver::{NativeAttemptOutcome, NativeAttemptSettlement};
         for outcome in [
             NativeAttemptOutcome::TimedOut,
             NativeAttemptOutcome::LimitExceeded,
@@ -2447,16 +2448,16 @@ pub(crate) mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[allow(clippy::too_many_lines)]
     async fn failed_activation_preserves_admitted_guidance_for_the_next_activation() {
-        use crate::model::event::ModelEvent;
         use crate::runtime::subagent::ipc::{GuidanceFrame, read_child_frame, write_parent_frame};
+        use rustx_model::event::ModelEvent;
 
         for (terminal, request_count) in [
             (
                 ModelEvent::Failed {
-                    error: crate::model::ModelError {
-                        kind: crate::model::ModelErrorKind::InvalidRequest,
+                    error: rustx_model::error::ModelError {
+                        kind: rustx_model::error::ModelErrorKind::InvalidRequest,
                         message: "first failure is final".into(),
-                        retry_disposition: crate::model::error::ModelRetryDisposition::Never,
+                        retry_disposition: rustx_model::error::ModelRetryDisposition::Never,
                         retry_after_ms: None,
                         provider_code: None,
                         context_overflow: None,
@@ -2469,7 +2470,7 @@ pub(crate) mod tests {
             ),
             (
                 ModelEvent::Completed {
-                    finish_reason: crate::model::finish::ModelFinishReason::Length,
+                    finish_reason: rustx_transcript::model::finish::ModelFinishReason::Length,
                     usage: None,
                 },
                 2,
@@ -2477,8 +2478,7 @@ pub(crate) mod tests {
         ] {
             let dir = tempfile::tempdir().unwrap();
             let id = ConversationId::generate();
-            let store =
-                Arc::new(crate::durable::SqliteConversationStore::in_memory(id.clone()).unwrap());
+            let store = Arc::new(rustx_session::Session::in_memory(id.clone()).unwrap());
             let mut scripts = vec![
                 vec![
                     FakeStep::Emit(ModelEvent::Started),
@@ -2571,7 +2571,7 @@ pub(crate) mod tests {
             );
             assert!(matches!(
                 runtime.attempt_settlement(0).await.outcome,
-                crate::runtime::conversation_runtime::NativeAttemptOutcome::ModelFailed
+                crate::runtime::driver::NativeAttemptOutcome::ModelFailed
             ));
             assert_eq!(read_child_frame(&mut parent).await.unwrap(), None);
             serve.await.unwrap().unwrap();
@@ -2619,7 +2619,7 @@ pub(crate) mod tests {
             assert!(!resumed.has_current_attempt());
             assert_eq!(
                 resumed_model.requests(),
-                [] as [crate::model::types::ModelRequest; 0]
+                [] as [rustx_model::types::ModelRequest; 0]
             );
             assert_eq!(store.load_pending().unwrap(), pending);
             delegate(&mut fixture.parent, "later activation task").await;
@@ -2638,7 +2638,7 @@ pub(crate) mod tests {
             );
             assert_eq!(
                 store.load_pending().unwrap(),
-                [] as [crate::durable::inbox::PendingInboundItem; 0]
+                [] as [rustx_session::inbox::PendingInboundItem; 0]
             );
         }
     }
@@ -2649,8 +2649,7 @@ pub(crate) mod tests {
         use crate::runtime::subagent::ipc::{GuidanceFrame, read_child_frame, write_parent_frame};
         let dir = tempfile::tempdir().unwrap();
         let id = ConversationId::generate();
-        let store =
-            Arc::new(crate::durable::SqliteConversationStore::in_memory(id.clone()).unwrap());
+        let store = Arc::new(rustx_session::Session::in_memory(id.clone()).unwrap());
         let model = Arc::new(FakeModel::new(vec![answer("first"), answer("forbidden")]));
         let runtime = child_test_runtime_full(
             &dir,
@@ -2783,7 +2782,7 @@ pub(crate) mod tests {
         assert_eq!(next_model.requests().len(), 2);
         assert_eq!(
             store.load_pending().unwrap(),
-            [] as [crate::durable::inbox::PendingInboundItem; 0]
+            [] as [rustx_session::inbox::PendingInboundItem; 0]
         );
         assert_eq!(
             adopted_guidance(&resumed),
@@ -2802,8 +2801,7 @@ pub(crate) mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let id = ConversationId::generate();
-        let store =
-            Arc::new(crate::durable::SqliteConversationStore::in_memory(id.clone()).unwrap());
+        let store = Arc::new(rustx_session::Session::in_memory(id.clone()).unwrap());
         let model = Arc::new(FakeModel::new(vec![
             answer("first answer"),
             answer("must not run"),
@@ -2929,7 +2927,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn adopted_guidance(runtime: &ConversationRuntime) -> Vec<String> {
+    fn adopted_guidance(runtime: &SessionDriver) -> Vec<String> {
         runtime
             .durable_ledger()
             .expect("child ledger")
@@ -3035,7 +3033,7 @@ pub(crate) mod tests {
         assert!(
             last.messages.iter().any(|message| matches!(
                 message,
-                crate::model::input::ModelInputMessage::Canonical(MessageBlock::User(user))
+                rustx_model::input::ModelInputMessage::Canonical(MessageBlock::User(user))
                     if user.content.iter().any(|content| matches!(
                         content,
                         UserContentBlock::Text(text)
@@ -3227,7 +3225,7 @@ pub(crate) mod tests {
             .expect("the absorbing durability-failure fact is committed");
         assert_eq!(
             failure.operation,
-            crate::runtime::types::DurableOperation::ParentGuidanceSeal,
+            rustx_transcript::runtime::types::DurableOperation::ParentGuidanceSeal,
             "the failure is attributed to the seal's own durable operation"
         );
         assert_eq!(failure.diagnostic, diagnostic);
@@ -3265,7 +3263,7 @@ pub(crate) mod tests {
 
         let dir = tempfile::tempdir().expect("temp root");
         let model = Arc::new(FakeModel::new(vec![vec![
-            FakeStep::Emit(crate::model::event::ModelEvent::Started),
+            FakeStep::Emit(rustx_model::event::ModelEvent::Started),
             FakeStep::ParkUntilCancelled,
         ]]));
         let (model_pause, mut model_pause_reached, model_pause_release) =
@@ -3345,11 +3343,10 @@ pub(crate) mod tests {
         id: ConversationId,
         mode: &str,
     ) -> ResultFrame {
-        use crate::message::types::ContentBlockIndex;
-        use crate::model::event::ModelEvent;
-        use crate::model::finish::ModelFinishReason;
-        let store =
-            Arc::new(crate::durable::SqliteConversationStore::open(id.clone(), database).unwrap());
+        use rustx_model::event::ModelEvent;
+        use rustx_transcript::message::types::ContentBlockIndex;
+        use rustx_transcript::model::finish::ModelFinishReason;
+        let store = Arc::new(rustx_session::Session::open(id.clone(), database).unwrap());
         let refusal = vec![
             FakeStep::Emit(ModelEvent::Started),
             FakeStep::Emit(ModelEvent::RefusalDelta {
@@ -3474,7 +3471,7 @@ pub(crate) mod tests {
             assert_eq!(
                 answer.as_deref(),
                 if matches!(mode, "refusal" | "narration")
-                    || mode.len() > crate::runtime::subagent::REPORT_INLINE_BYTES
+                    || mode.len() > rustx_events::runtime::subagent::REPORT_INLINE_BYTES
                 {
                     None
                 } else {
@@ -3500,34 +3497,34 @@ pub(crate) mod tests {
         );
         assert_eq!(
             store.load_pending().unwrap(),
-            [] as [crate::durable::inbox::PendingInboundItem; 0]
+            [] as [rustx_session::inbox::PendingInboundItem; 0]
         );
         result
     }
 
     fn workflow_output_answer(value: serde_json::Value) -> Vec<FakeStep> {
         vec![
-            FakeStep::Emit(crate::model::event::ModelEvent::Started),
-            FakeStep::Emit(crate::model::event::ModelEvent::ToolCallStarted {
-                block_index: crate::message::types::ContentBlockIndex::new(0),
-                call: crate::tools::types::ToolCallStart {
+            FakeStep::Emit(rustx_model::event::ModelEvent::Started),
+            FakeStep::Emit(rustx_model::event::ModelEvent::ToolCallStarted {
+                block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
+                call: rustx_transcript::tools::types::ToolCallStart {
                     id: crate::runtime::identity::ToolCallId::new("call-workflow-output"),
                     tool_id: crate::runtime::identity::ToolId::new("runtime-workflow-output"),
-                    name: crate::runtime::workflow::WORKFLOW_OUTPUT_TOOL_NAME.to_owned(),
+                    name: rustx_transcript::runtime::workflow::WORKFLOW_OUTPUT_TOOL_NAME.to_owned(),
                 },
             }),
-            FakeStep::Emit(crate::model::event::ModelEvent::ToolCallCompleted {
-                block_index: crate::message::types::ContentBlockIndex::new(0),
-                call: crate::tools::types::ToolCall {
+            FakeStep::Emit(rustx_model::event::ModelEvent::ToolCallCompleted {
+                block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
+                call: rustx_transcript::tools::types::ToolCall {
                     id: crate::runtime::identity::ToolCallId::new("call-workflow-output"),
                     tool_id: crate::runtime::identity::ToolId::new("runtime-workflow-output"),
-                    name: crate::runtime::workflow::WORKFLOW_OUTPUT_TOOL_NAME.to_owned(),
+                    name: rustx_transcript::runtime::workflow::WORKFLOW_OUTPUT_TOOL_NAME.to_owned(),
                     arguments: value,
                     arguments_error: None,
                 },
             }),
-            FakeStep::Emit(crate::model::event::ModelEvent::Completed {
-                finish_reason: crate::model::finish::ModelFinishReason::ToolCalls,
+            FakeStep::Emit(rustx_model::event::ModelEvent::Completed {
+                finish_reason: rustx_transcript::model::finish::ModelFinishReason::ToolCalls,
                 usage: None,
             }),
         ]
@@ -3547,8 +3544,7 @@ pub(crate) mod tests {
         stage("construct native child runtime");
         let dir = tempfile::tempdir().unwrap();
         let id = ConversationId::generate();
-        let store =
-            Arc::new(crate::durable::SqliteConversationStore::in_memory(id.clone()).unwrap());
+        let store = Arc::new(rustx_session::Session::in_memory(id.clone()).unwrap());
         let value = serde_json::json!({"summary": "committed answer"});
         let model = Arc::new(FakeModel::new(vec![
             workflow_output_answer(value.clone()),

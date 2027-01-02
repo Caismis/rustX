@@ -71,7 +71,10 @@ use super::SessionRuntimeManager;
 use crate::local_runtime::configuration::settings::SourceTarget;
 
 use crate::local_runtime::resource_directory::SOURCE_ENTRIES;
-use crate::plugins::{MANIFEST_PATH, PLUGIN_COLLECTION, PLUGIN_REFRESH_STATE, PluginBindingKey};
+use {
+    crate::plugins::{MANIFEST_PATH, PLUGIN_COLLECTION, PLUGIN_REFRESH_STATE},
+    rustx_declarations::plugins::PluginBindingKey,
+};
 
 fn same_entry(actual: &Path, fixed: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
@@ -133,21 +136,22 @@ fn skill_collections<'a>(
 ) -> impl Iterator<Item = (SourceTarget, PathBuf)> + 'a {
     std::iter::once((
         SourceTarget::User,
-        user.resources.join(crate::skills::SKILLS_ROOT),
+        user.resources
+            .join(rustx_packages::skills::source::SKILLS_ROOT),
     ))
     .chain(workspaces.iter().map(|directory| {
         (
             SourceTarget::Workspace {
                 directory: directory.clone(),
             },
-            crate::skills::AutomaticSkillRoot::workspace(directory).root,
+            rustx_packages::skills::source::AutomaticSkillRoot::workspace(directory).root,
         )
     }))
 }
 
 fn skill_entry(root: &Path, rest: &Path, same: &impl Fn(&Path, &Path) -> bool) -> Option<PathBuf> {
-    use crate::skills::discovery::{IGNORE_FILES, hidden};
-    use crate::skills::package::SKILL_MARKDOWN_FILE;
+    use rustx_packages::skills::discovery::{IGNORE_FILES, hidden};
+    use rustx_packages::skills::package::SKILL_MARKDOWN_FILE;
     let mut directory = root.to_path_buf();
     let mut parts = rest.components().peekable();
     while let Some(component) = parts.next() {
@@ -547,8 +551,8 @@ impl WatchPlan {
         path: &Path,
         same: &impl Fn(&Path, &Path) -> bool,
     ) -> impl Iterator<Item = SourceTarget> {
-        use crate::skills::discovery::IGNORE_FILES;
-        use crate::skills::package::SKILL_MARKDOWN_FILE;
+        use rustx_packages::skills::discovery::IGNORE_FILES;
+        use rustx_packages::skills::package::SKILL_MARKDOWN_FILE;
 
         let scanned =
             path.parent()
@@ -591,7 +595,7 @@ fn desired(sources: &KnownSources) -> BTreeMap<PathBuf, RecursiveMode> {
 }
 
 fn watch_plan(sources: &KnownSources) -> WatchPlan {
-    use crate::skills::discovery::{Discovery, Native, visit_from};
+    use rustx_packages::skills::discovery::{Discovery, Native, visit_from};
     let KnownSources {
         user,
         workspaces,
@@ -626,7 +630,7 @@ fn watch_plan(sources: &KnownSources) -> WatchPlan {
                 .entry(parent.to_path_buf())
                 .or_insert(RecursiveMode::NonRecursive);
         }
-        let signal = crate::runtime::CancellationSignal::new();
+        let signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
         let _ = visit_from(root, &signal, &Native, &mut |event| {
             match event {
                 Discovery::File(_) | Discovery::Inaccessible(_) => {}

@@ -1,0 +1,56 @@
+[package]
+name = "rustx-session"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+
+[dependencies]
+rustx-kernel = { path = "../rustx-kernel" }
+url = "2"
+tempfile = "3.27.0"
+rustx-declarations = { path = "../rustx-declarations" }
+rustx-events = { path = "../rustx-events" }
+rustx-execution-protocol = { path = "../execution-protocol" }
+rustx-model = { path = "../rustx-model" }
+rustx-observation = { path = "../rustx-observation" }
+rustx-schedule = { path = "../rustx-schedule" }
+rustx-transcript = { path = "../rustx-transcript" }
+rustx-workflow = { path = "../rustx-workflow" }
+rustx-identity = { path = "../rustx-identity" }
+rustx-bounded-file = { path = "../rustx-bounded-file" }
+rustx-bounded-json = { path = "../rustx-bounded-json" }
+rusqlite = { version = "0.40.2", features = ["bundled", "hooks", "functions", "preupdate_hook", "fallible_uint", "trace", "array"] }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
+schemars = { version = "1", features = ["chrono04"] }
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
+serde_yaml_ng = "0.10.0"
+sha2 = "0.10"
+blake3 = "1.8.7"
+rmp-serde = "1"
+base64 = "0.22"
+uuid = { version = "1.24", features = ["v7"] }
+strum = { version = "0.27.2", features = ["derive"] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "sync", "time", "fs"] }
+futures-util = "0.3"
+nix = { version = "0.31.3", features = ["fs", "signal", "process"] }
+imbl = { version = "7.0.0", features = ["serde"] }
+libc = "0.2"
+
+[dev-dependencies]
+rustx-events = { path = "../rustx-events", features = ["test-fixtures"] }
+rustx-model = { path = "../rustx-model", features = ["test-fixtures"] }
+rustx-observation = { path = "../rustx-observation", features = ["test-fixtures"] }
+rustx-transcript = { path = "../rustx-transcript", features = ["test-fixtures"] }
+rustx-identity = { path = "../rustx-identity", features = ["test-fixtures"] }
+
+[features]
+test-hooks = ["rustx-events/test-fixtures", "rustx-model/test-fixtures", "rustx-observation/test-fixtures", "rustx-transcript/test-fixtures"]
+issue-387-profile = ["rustx-model/issue-387-profile"]
+
+[lints]
+workspace = true

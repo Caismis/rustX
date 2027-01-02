@@ -83,7 +83,7 @@ async fn unchanged_catalog_keeps_named_agent_controls_in_code_mode() {
             execute_current_tool(&runtime, serde_json::json!({"id":"unchanged"}))
                 .await
                 .status,
-            crate::tools::types::ToolExecutionStatus::Success
+            rustx_transcript::tools::types::ToolExecutionStatus::Success
         ));
         let discovered = runtime.capability().catalog_revision();
         observed
@@ -169,7 +169,7 @@ async fn active_attempt_keeps_agent_controls_and_next_attempt_gets_live_schema()
             execute_current_tool(&runtime, serde_json::json!({"id":"old"}))
                 .await
                 .status,
-            crate::tools::types::ToolExecutionStatus::Failed { .. }
+            rustx_transcript::tools::types::ToolExecutionStatus::Failed { .. }
         ));
         assert_eq!(runtime.runtime_resources().revision(), frozen.revision());
         assert_eq!(

@@ -62,9 +62,6 @@ pub mod session_inputs;
 pub mod session_runtime_manager;
 pub(crate) mod session_title;
 pub mod settings;
-#[cfg(test)]
-#[cfg(test)]
-pub(crate) use rustx_types::local_runtime::static_effects;
 pub mod subagent_child;
 pub mod workflow_authoring;
 mod workflow_inspection;
@@ -73,9 +70,9 @@ pub mod workflow_tools;
 
 pub use cli::ArgumentError;
 pub use composition::{
-    HeadlessConversationRuntime, LocalConversationCore, LocalConversationRuntime,
-    LocalConversationShutdownError, LocalProjectionJoinFailure, LocalRuntimeDependencies,
-    LocalRuntimeError, StartupSession,
+    HeadlessSessionDriver, LocalConversationCore, LocalConversationShutdownError,
+    LocalProjectionJoinFailure, LocalRuntimeDependencies, LocalRuntimeError, LocalSessionDriver,
+    StartupSession,
 };
 pub use config::{
     CurrentRuntimeConfig, CurrentRuntimeConfigError, McpServerDocument, McpTransportType,
@@ -102,7 +99,7 @@ pub use configuration::{
     UserConfigSources,
 };
 
-pub use rustx_types::local_runtime::app_server_policy;
+pub mod app_server_policy;
 
 #[cfg(test)]
 mod mcp_tests;

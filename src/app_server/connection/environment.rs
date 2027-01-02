@@ -58,13 +58,13 @@ fn tool_read_error(io: std::io::Error) -> RpcError {
     use std::io::ErrorKind;
     match io.kind() {
         ErrorKind::AlreadyExists => domain(ErrorData::SessionFileRead {
-            reason: crate::tools::session_files::SessionFileReadFailure::Replaced,
+            reason: rustx_transcript::tools::session_files::SessionFileReadFailure::Replaced,
         }),
         ErrorKind::FileTooLarge => domain(ErrorData::SessionFileRead {
-            reason: crate::tools::session_files::SessionFileReadFailure::TooLarge,
+            reason: rustx_transcript::tools::session_files::SessionFileReadFailure::TooLarge,
         }),
         ErrorKind::Unsupported => domain(ErrorData::SessionFileRead {
-            reason: crate::tools::session_files::SessionFileReadFailure::Unavailable,
+            reason: rustx_transcript::tools::session_files::SessionFileReadFailure::Unavailable,
         }),
         ErrorKind::ResourceBusy => domain(ErrorData::EnvironmentCapacityOrConflict),
         _ => file_query_error(io),
@@ -499,7 +499,7 @@ mod tests {
         assert!(matches!(
             tool_read_error(ErrorKind::AlreadyExists.into()).data,
             Some(ErrorData::SessionFileRead {
-                reason: crate::tools::session_files::SessionFileReadFailure::Replaced
+                reason: rustx_transcript::tools::session_files::SessionFileReadFailure::Replaced
             })
         ));
         for kind in [ErrorKind::WouldBlock, ErrorKind::ResourceBusy] {

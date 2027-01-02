@@ -1,24 +1,34 @@
 use std::sync::{Arc, Mutex};
 
 use super::WorkflowExecutionContext;
-use crate::context::{ContextError, ContextErrorKind, TokenEstimator as _};
-use crate::events::types::RuntimeEvent;
-use crate::model::{
-    AuxiliaryAttribution, AuxiliaryBusinessSource, AuxiliaryCallStart, AuxiliaryFingerprint,
-    AuxiliaryInputEvidence, ModelErrorKind, ModelFinishReason, ModelRequest,
-};
 use crate::runtime::auxiliary::executor::{
     AuxiliaryConsumer, AuxiliaryExecutor, AuxiliaryScope, ConfirmedExecution, FrozenCall,
 };
 use crate::runtime::auxiliary::output::{AuxiliaryOutput, AuxiliaryOutputFormat};
-use crate::runtime::cancellation::ExecutionCancellation;
 use crate::runtime::identity::{AuxiliaryCallId, RequestId};
-use crate::tools::types::ToolExecutionStatus;
+use rustx_events::types::RuntimeEvent;
+use rustx_transcript::runtime::cancellation::ExecutionCancellation;
+use rustx_transcript::tools::types::ToolExecutionStatus;
+use {
+    rustx_host::tokens::TokenEstimator as _,
+    rustx_model::context::error::{ContextError, ContextErrorKind},
+};
+use {
+    rustx_model::auxiliary::{
+        AuxiliaryAttribution, AuxiliaryBusinessSource, AuxiliaryCallStart, AuxiliaryFingerprint,
+        AuxiliaryInputEvidence,
+    },
+    rustx_model::error::ModelErrorKind,
+    rustx_model::types::ModelRequest,
+    rustx_transcript::model::finish::ModelFinishReason,
+};
 
-use super::{
-    MAX_VALUE_BYTES, Value, WorkflowModelMessage, WorkflowModelOutput, WorkflowModelProgram,
-    WorkflowModelRole, WorkflowNodeInstance, WorkflowRun, WorkflowRunError, WorkflowRuntime,
-    WorkflowValue,
+use {
+    super::{
+        Value, WorkflowModelMessage, WorkflowModelOutput, WorkflowModelProgram, WorkflowModelRole,
+        WorkflowRun, WorkflowRunError, WorkflowRuntime, WorkflowValue,
+    },
+    rustx_transcript::runtime::workflow::{MAX_VALUE_BYTES, WorkflowNodeInstance},
 };
 
 use crate::runtime::auxiliary::PROVIDER_BODY_BYTES;
@@ -131,8 +141,12 @@ pub(super) struct ModelFrontierHook {
 }
 
 struct ModelConsumer {
-    lease: Mutex<Option<crate::tools::invocation::NativeChildLease>>,
+    lease: Mutex<Option<rustx_host::tools::NativeChildLease>>,
 }
+impl rustx_host::auxiliary::TextConsumer for ModelConsumer {
+    fn text(&self, _: &RequestId, _: &str) {}
+}
+
 impl AuxiliaryConsumer for ModelConsumer {
     fn registered(&self) {}
     fn output_limit(&self) -> usize {
@@ -143,7 +157,6 @@ impl AuxiliaryConsumer for ModelConsumer {
     }
     fn stopped(&self) {}
     fn attempt(&self, _: &RequestId, _: u32) {}
-    fn text(&self, _: &RequestId, _: &str) {}
     fn settled(&self, _: &Result<ConfirmedExecution, ContextError>) {
         self.lease.lock().expect("model descendant").take();
     }
@@ -199,7 +212,7 @@ impl WorkflowRuntime {
         &self,
         run: &WorkflowRun,
         node: &WorkflowNodeInstance,
-        reason: super::read_model::WorkflowWait,
+        reason: rustx_transcript::runtime::workflow::read_model::WorkflowWait,
         auxiliary_call_id: Option<AuxiliaryCallId>,
     ) {
         self.read_model.node(node, |view| {
@@ -239,7 +252,7 @@ impl WorkflowRuntime {
         let format = match &program.output {
             WorkflowModelOutput::Text {} => AuxiliaryOutputFormat::Text,
             WorkflowModelOutput::JsonSchema { schema } => AuxiliaryOutputFormat::JsonSchema(
-                crate::model::structured::ResponseSchema::new(
+                rustx_model::structured::ResponseSchema::new(
                     "workflow_output".into(),
                     schema.clone(),
                     MAX_VALUE_BYTES,
@@ -250,7 +263,7 @@ impl WorkflowRuntime {
         let request = format
             .prepare(ModelRequest {
                 prompt_fallback_authorization:
-                    crate::model::types::PromptFallbackAuthorization::default(),
+                    rustx_model::types::PromptFallbackAuthorization::default(),
                 response_schema: None,
                 response_byte_limit: None,
                 images: super::BTreeMap::default(),
@@ -259,11 +272,15 @@ impl WorkflowRuntime {
                     .turns
                     .into_iter()
                     .map(|(role, text)| {
-                        crate::model::ModelInputMessage::RequestOnly(match role {
+                        rustx_model::input::ModelInputMessage::RequestOnly(match role {
                             WorkflowModelRole::Assistant => {
-                                crate::model::RequestOnlyModelContext::AuxiliaryAnswer { text }
+                                rustx_model::input::RequestOnlyModelContext::AuxiliaryAnswer {
+                                    text,
+                                }
                             }
-                            _ => crate::model::RequestOnlyModelContext::AuxiliaryQuestion { text },
+                            _ => rustx_model::input::RequestOnlyModelContext::AuxiliaryQuestion {
+                                text,
+                            },
                         })
                     })
                     .collect::<Vec<_>>()
@@ -274,7 +291,7 @@ impl WorkflowRuntime {
                 continuation_source: None,
             })
             .map_err(|_| failure(node, failed("cannot prepare frozen Model output contract")))?;
-        crate::model::adapter::validation::validate_bounded_prepared_request(
+        rustx_host::adapter::validation::validate_bounded_prepared_request(
             &request,
             PROVIDER_BODY_BYTES,
         )
@@ -284,14 +301,15 @@ impl WorkflowRuntime {
                 failed("prepared Model input exceeds its request bound"),
             )
         })?;
-        let input_limit = crate::context::ContextConfig {
+        let input_limit = rustx_model::context::engine::ContextConfig {
             context_window_tokens: invocation.context_window(),
             reserve_tokens: crate::context::policy::automatic_margin(invocation.context_window()),
             keep_recent_tokens: 0,
         }
         .admissible_input_limit(invocation.max_output_tokens())
         .map_err(|_| failure(node, failed("Model configuration has no input budget")))?;
-        if crate::context::DefaultTokenEstimator.estimate_frozen_request(&request) > input_limit {
+        if rustx_host::tokens::DefaultTokenEstimator.estimate_frozen_request(&request) > input_limit
+        {
             return Err(failure(
                 node,
                 failed("Model input exceeds the frozen model context window"),
@@ -322,7 +340,7 @@ impl WorkflowRuntime {
                         self.publish_model_wait(
                             run,
                             node,
-                            super::read_model::WorkflowWait::Capacity,
+                            rustx_transcript::runtime::workflow::read_model::WorkflowWait::Capacity,
                             None,
                         );
                         admission_waiting = true;
@@ -359,7 +377,7 @@ impl WorkflowRuntime {
         self.publish_model_wait(
             run,
             node,
-            super::read_model::WorkflowWait::Model,
+            rustx_transcript::runtime::workflow::read_model::WorkflowWait::Model,
             Some(call_id.clone()),
         );
         let reference = {

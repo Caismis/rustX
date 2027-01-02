@@ -29,6 +29,12 @@ PROTOCOL_VERSION = int(re.search(r'APP_SERVER_PROTOCOL_VERSION: u16 = (\d+)',
                        (REPO / 'src/app_server/protocol.rs').read_text())[1])
 
 
+def input_target(target):
+    if PROTOCOL_VERSION <= 108:
+        return target
+    return {key: target[key] for key in ('session_id', 'node_id', 'conversation_id')}
+
+
 def canonical_messages(connection, thread):
     (row,) = connection.execute('SELECT id FROM conversations WHERE key = ?', (thread,)).fetchone()
     connection.create_function('rustx_conversation_row', 0, lambda: row)
@@ -139,6 +145,21 @@ class Client:
                 self.changed[thread].clear()
                 await self.changed[thread].wait()
 
+    def notification(self, value, size):
+        method = value['method']
+        self.cost.deliveries[method] += 1
+        self.cost.notifications['frames'] += 1
+        self.cost.notifications['bytes'] += size
+        if method == 'thread/status/changed':
+            self.cost.status(self.path.stem, value['params'], time.monotonic_ns())
+        elif method == 'session/view':
+            self.observe(value['params'])
+        elif method == 'session/observationUnavailable':
+            if not self.pending:
+                self.cost.call(method, self.path.stem, time.monotonic_ns(), 0, 0,
+                               {'data': {'kind': 'observation_failure'}})
+            raise ObservationFailure(method)
+
     async def read(self):
         try:
             with self.path.open('w') as log:
@@ -151,21 +172,10 @@ class Client:
                         if method == 'session/subscribe' and 'result' in value:
                             receipt = value['result']
                             self.subscriptions[receipt['target']['conversation_id']] = receipt.copy()
-                        future.set_result(value)
+                        if not future.cancelled():
+                            future.set_result(value)
                     else:
-                        method = value['method']
-                        self.cost.deliveries[method] += 1
-                        self.cost.notifications['frames'] += 1
-                        self.cost.notifications['bytes'] += len(raw.encode())
-                        if method == 'thread/status/changed':
-                            self.cost.status(self.path.stem, value['params'], time.monotonic_ns())
-                        elif method == 'session/view':
-                            self.observe(value['params'])
-                        elif method == 'session/observationUnavailable':
-                            if not self.pending:
-                                self.cost.call(method, self.path.stem, time.monotonic_ns(), 0, 0,
-                                               {'data': {'kind': 'observation_failure'}})
-                            raise ObservationFailure(method)
+                        self.notification(value, len(raw.encode()))
             if self.pending:
                 raise ConnectionError("App Server disconnected")
         except BaseException as error:
@@ -453,7 +463,7 @@ shutdown_deadline_seconds = 30
             turn = turn_counts[index]
             turn_counts[index] += 1
             began = time.monotonic_ns()
-            acknowledgement = await owners[index].call('turn/start', {'target': target,
+            acknowledgement = await owners[index].call('turn/start', {'target': input_target(target),
                 'inputId': f'capacity-{index}-{turn}', 'content': [
                 {'type': 'text', 'text': f'capacity turn session={index:04} turn={turn:04}'}]})
             accepted = time.monotonic_ns()
@@ -664,7 +674,7 @@ shutdown_deadline_seconds = 30
             targets[slow_index] = None
             slow_turn = turn_counts[slow_index]
             turn_counts[slow_index] += 1
-            await slow.call('turn/start', {'target': slow_target, 'inputId': f'capacity-{slow_index}-{slow_turn}', 'content': [
+            await slow.call('turn/start', {'target': input_target(slow_target), 'inputId': f'capacity-{slow_index}-{slow_turn}', 'content': [
                 {'type': 'text', 'text': f'capacity turn session={slow_index:04} turn={slow_turn:04}'}]})
             await gate('slow')
             slow.task.cancel()

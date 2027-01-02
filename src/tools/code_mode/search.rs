@@ -39,8 +39,8 @@ pub(crate) fn search_registration() -> ToolRegistration {
 struct Search;
 
 impl ToolExecutor for Search {
-    fn progress_capability(&self) -> crate::tools::deadline::ToolProgressCapability {
-        crate::tools::deadline::ToolProgressCapability::None
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::None
     }
 
     fn start<'a>(

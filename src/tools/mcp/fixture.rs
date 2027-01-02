@@ -168,7 +168,7 @@ pub const MRTR_TYPED_TOOL: &str = "mrtr_typed";
 /// JavaScript safe-integer range, and its `number` property's maximum is `2^53`
 /// itself. Together they are the end-to-end proof of the repaired scalar
 /// contract: a real MCP server declares these bounds, a real answer crosses
-/// the Runtime Client protocol, and the value the runtime validated is the
+/// the session view protocol, and the value the runtime validated is the
 /// value the server receives — unrounded.
 pub const MRTR_EXACT_SCALARS_TOOL: &str = "mrtr_exact_scalars";
 /// The MRTR guard tool that asks one multi-select `enum` with explicit

@@ -408,7 +408,7 @@ read in flight (which may be an adoption's owed reread). A publication delivered
 while `offline` — or together with the transition into `connected` — is answered
 by the span's owed read, never by a second one. Nothing polls.
 
-The Session's Runtime Client snapshot is not part of this transport. Its
+The Session's session view snapshot is not part of this transport. Its
 identity changes with every streamed delta and is never a configuration
 invalidation signal: a client publication caused only by runtime traffic
 changes nothing the actor observes and is no transition at all. Adoption

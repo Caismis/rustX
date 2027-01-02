@@ -1,8 +1,8 @@
-use crate::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
-use crate::runtime::types::CancellationReason;
 use crate::runtime::workflow::transform;
 use crate::runtime::workflow::{WorkflowRunError, WorkflowValue};
 use rustx_process_supervisor::process_runner::{RunnerTerminalHold, RunnerTestControl};
+use rustx_transcript::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
+use rustx_transcript::runtime::types::CancellationReason;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -29,7 +29,7 @@ fn empty_substring_count_uses_python_character_boundaries() {
 #[test]
 fn template_admission_only_parses_potentially_expanding_constants() {
     let source = "{{ ('x' * 100000000) ~ ('x' * 100000000) }}";
-    let (result, effects) = crate::local_runtime::static_effects::measure(|| {
+    let (result, effects) = rustx_transcript::static_effects::measure(|| {
         transform::validate_template(source, &BTreeMap::new())
     });
     result.unwrap();

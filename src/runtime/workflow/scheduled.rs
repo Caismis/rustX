@@ -1,5 +1,5 @@
 //! Bounded scheduled-start contracts over native immutable resources;
-//! persisted contracts live in `rustx_durable::workflow::scheduled`.
+//! persisted contracts live in `rustx_session::workflow::scheduled`.
 //!
 //! Preparation performs no graph effects and grants no execution authority.
 //! The Workflow owner must still retain/revalidate these resources through its
@@ -7,21 +7,27 @@
 pub(crate) mod effects;
 pub(crate) mod executor;
 
-pub use rustx_durable::workflow::scheduled::*;
+pub use rustx_session::workflow::scheduled::*;
 
-use super::{WorkflowBlockProgram, WorkflowId, WorkflowNodeProgram, WorkflowProgram};
-use crate::capabilities::ToolSourceId;
 use crate::model::frozen::FrozenModelInvocation;
 use crate::model::invocation::ModelBindingRegistry;
 use crate::model::session::SessionModelConfig;
-use crate::runtime::ApprovalMode;
 use crate::runtime::identity::AgentId;
 use crate::runtime::resources::RuntimeResourceSnapshot;
-use crate::runtime::subagent::{InheritedExecutionPolicy, ResolvedSubagentSpec};
 use crate::scheduler::ScheduleBinding;
+use rustx_declarations::capabilities::source::ToolSourceId;
+use rustx_declarations::runtime::permission::mode::ExecutionPermissionMode as ApprovalMode;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
+use {
+    super::{WorkflowBlockProgram, WorkflowNodeProgram, WorkflowProgram},
+    rustx_transcript::runtime::workflow::WorkflowId,
+};
+use {
+    crate::runtime::subagent::ResolvedSubagentSpec,
+    rustx_events::runtime::subagent::InheritedExecutionPolicy,
+};
 
 /// A bound Agent node retained off-side, without starting a native child.
 pub struct PreparedScheduledAgent {
@@ -152,7 +158,7 @@ impl ScheduledWorkflowPreparation {
         mut self,
         capability: &crate::capabilities::CapabilityCoordinator,
         id: &WorkflowId,
-        signal: &crate::runtime::CancellationSignal,
+        signal: &rustx_transcript::runtime::cancellation::CancellationSignal,
     ) -> Result<Self, Error> {
         if !self
             .resources
@@ -268,7 +274,7 @@ impl ScheduledWorkflowPreparation {
     pub(crate) fn execution_context(
         &self,
         capability: crate::capabilities::CapabilityCoordinator,
-        start_id: lifecycle::ScheduledWorkflowStartId,
+        start_id: rustx_transcript::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowStartId,
     ) -> crate::runtime::subagent::NativeExecutionContext {
         crate::runtime::subagent::NativeExecutionContext::scheduled(
             capability,
@@ -322,7 +328,7 @@ impl ScheduledWorkflowPreparation {
                         .registration(definition)
                         .map_err(|_| Error::DependencyUnavailable)?;
                     if registration.foreground()
-                        != rustx_types::tools::deadline::ForegroundPolicy::Leaf
+                        != rustx_transcript::tools::deadline::ForegroundPolicy::Leaf
                     {
                         return Err(Error::DependencyUnavailable);
                     }

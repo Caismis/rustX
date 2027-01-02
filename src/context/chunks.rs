@@ -13,21 +13,21 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
-use super::checkpoint::SummaryGenerationRef;
-use super::error::{ContextError, ContextErrorKind};
 use super::resources::ResourceLimits;
 use super::summarizer::{SummaryGeneration, SummaryRequest, write_summary_message};
 use super::summary_content::SummaryCueProvenance;
-use crate::capabilities::selection::SourceExposure;
-use crate::message::types::{
-    AssistantContentBlock, ContextKind, InboundKind, MessageBlock, UserSource,
-};
-use crate::model::SelectedModelInput;
-use crate::model::auxiliary::{AuxiliarySourceRange, AuxiliarySourceRole};
-use crate::model::projected::{
+use crate::runtime::identity::MessageId;
+use rustx_declarations::capabilities::selection::SourceExposure;
+use rustx_model::auxiliary::{AuxiliarySourceRange, AuxiliarySourceRole};
+use rustx_model::context::checkpoint::SummaryGenerationRef;
+use rustx_model::context::error::{ContextError, ContextErrorKind};
+use rustx_model::projected::{
     ModelMessageView, ProjectedMessage, ProjectedUserKind, SemanticTransformation,
 };
-use crate::runtime::identity::MessageId;
+use rustx_model::selected_input::SelectedModelInput;
+use rustx_transcript::message::types::{
+    AssistantContentBlock, ContextKind, InboundKind, MessageBlock, UserSource,
+};
 
 /// Detached, ordered portions of captured projected sources.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,16 +155,16 @@ struct Source {
     group_end: bool,
 }
 
-pub(super) fn source_identity(message: &crate::model::ModelInputMessage) -> SummarySource {
+pub(super) fn source_identity(message: &rustx_model::input::ModelInputMessage) -> SummarySource {
     match message {
-        crate::model::ModelInputMessage::Canonical(MessageBlock::User(user)) => {
+        rustx_model::input::ModelInputMessage::Canonical(MessageBlock::User(user)) => {
             SummarySource::User {
                 source: user.source.clone(),
                 kind: SummarySourceKind::from(&user.kind),
                 earlier_summary: false,
             }
         }
-        crate::model::ModelInputMessage::Derived(derived) => match &derived.message {
+        rustx_model::input::ModelInputMessage::Derived(derived) => match &derived.message {
             ProjectedMessage::User { source, kind, .. } => SummarySource::User {
                 source: source.clone(),
                 kind: SummarySourceKind::from(kind),
@@ -175,11 +175,13 @@ pub(super) fn source_identity(message: &crate::model::ModelInputMessage) -> Summ
             ProjectedMessage::Assistant { .. } => SummarySource::Assistant,
             ProjectedMessage::Tool { .. } => SummarySource::Tool,
         },
-        crate::model::ModelInputMessage::Canonical(MessageBlock::Assistant(_)) => {
+        rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Assistant(_)) => {
             SummarySource::Assistant
         }
-        crate::model::ModelInputMessage::Canonical(MessageBlock::Tool(_)) => SummarySource::Tool,
-        crate::model::ModelInputMessage::RequestOnly(_) => {
+        rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Tool(_)) => {
+            SummarySource::Tool
+        }
+        rustx_model::input::ModelInputMessage::RequestOnly(_) => {
             unreachable!("request-only input was rejected")
         }
     }
@@ -210,7 +212,7 @@ fn failure(kind: ContextErrorKind, message: &str) -> ContextError {
 }
 
 fn render_source(
-    message: &crate::model::ModelInputMessage,
+    message: &rustx_model::input::ModelInputMessage,
     bodies: &mut tempfile::SpooledTempFile,
     offset: u64,
     next_cue_ref: &mut u64,
@@ -274,7 +276,7 @@ impl ChunkPlan {
         retired_count: usize,
         mut render: impl FnMut(
             usize,
-            &mut std::sync::Arc<crate::model::ModelInputMessage>,
+            &mut std::sync::Arc<rustx_model::input::ModelInputMessage>,
         ) -> Result<(), ContextError>,
     ) -> Result<Self, ContextError> {
         let limits = ResourceLimits::default();
@@ -368,7 +370,7 @@ impl ChunkPlan {
         original: &SelectedModelInput,
         rendered: &SelectedModelInput,
         retired_count: usize,
-        cut: &super::resources::ResourceReadCut,
+        cut: &rustx_model::context::resources::ResourceReadCut,
     ) -> Result<Self, ContextError> {
         Self::capture(original, rendered, retired_count, cut, |_, _| Ok(()))
     }
@@ -377,10 +379,10 @@ impl ChunkPlan {
         original: &SelectedModelInput,
         rendered: &SelectedModelInput,
         retired_count: usize,
-        cut: &super::resources::ResourceReadCut,
+        cut: &rustx_model::context::resources::ResourceReadCut,
         render: impl FnMut(
             usize,
-            &mut std::sync::Arc<crate::model::ModelInputMessage>,
+            &mut std::sync::Arc<rustx_model::input::ModelInputMessage>,
         ) -> Result<(), ContextError>,
     ) -> Result<Self, ContextError> {
         if original.len() != rendered.len() {
@@ -408,7 +410,7 @@ impl ChunkPlan {
                 "unbound source planning cannot authorize prefix retirement",
             )
         })?;
-        let mut digest = crate::model::projected::DigestWriter::default();
+        let mut digest = rustx_model::projected::DigestWriter::default();
         let mut rendered_bytes = 0_u64;
         let mut bodies = self.bodies.lock().expect("source spool");
         let digest_error = || failure(ContextErrorKind::Internal, "frozen source digest failed");
@@ -782,13 +784,13 @@ impl ChunkPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::message::content::TextBlock;
-    use crate::message::types::{
+    use crate::runtime::identity::{MessageId, ToolCallId, ToolId};
+    use rustx_transcript::message::content::TextBlock;
+    use rustx_transcript::message::types::{
         AssistantMessageBlock, ContentBlockIndex, InboundKind, MessageBlock, ToolCallOccurrenceRef,
         ToolMessageBlock, UserContentBlock, UserMessageBlock, UserSource,
     };
-    use crate::runtime::identity::{MessageId, ToolCallId, ToolId};
-    use crate::tools::types::{
+    use rustx_transcript::tools::types::{
         ToolCall, ToolExecutionResult, ToolExecutionStatus, ToolResultContent,
     };
 
@@ -1012,15 +1014,15 @@ mod tests {
         assert!(plan.accept(&request).is_err());
     }
 
-    fn capture_cut() -> super::super::resources::ResourceReadCut {
-        super::super::resources::ResourceReadCut {
+    fn capture_cut() -> rustx_model::context::resources::ResourceReadCut {
+        rustx_model::context::resources::ResourceReadCut {
             conversation_id: crate::runtime::identity::ConversationId::new(
                 "conv_019a0000-0000-7000-8000-000000000003",
             ),
-            ledger: super::super::resources::LedgerFrontier(2),
-            journal: super::super::resources::JournalFrontier(7),
-            transcript: crate::durable::TranscriptCursor::new(2),
-            projection_activation: super::super::checkpoint::ProjectionActivationId(0),
+            ledger: rustx_model::context::resources::LedgerFrontier(2),
+            journal: rustx_model::context::resources::JournalFrontier(7),
+            transcript: rustx_transcript::durable::canonical::TranscriptCursor::new(2),
+            projection_activation: rustx_model::context::checkpoint::ProjectionActivationId(0),
         }
     }
 
@@ -1068,7 +1070,7 @@ mod tests {
                 .map(|index| plan.sources.get(index).unwrap().len as u64)
                 .sum::<u64>()
         );
-        let mut digest = crate::model::projected::DigestWriter::default();
+        let mut digest = rustx_model::projected::DigestWriter::default();
         for index in 0..plan.sources.len() {
             let source = plan.sources.get(index).unwrap();
             serde_json::to_writer(&mut digest, &(index, &source.role, source.len)).unwrap();
@@ -1087,7 +1089,7 @@ mod tests {
         fn complete(
             original: &SelectedModelInput,
             rendered: &SelectedModelInput,
-            cut: &super::super::resources::ResourceReadCut,
+            cut: &rustx_model::context::resources::ResourceReadCut,
         ) -> CompletedSourceCoverage {
             let mut plan = ChunkPlan::new_captured(original, rendered, 1, cut).unwrap();
             let request = plan.next(None, None, None, u64::MAX, true, cost).unwrap();
@@ -1107,7 +1109,7 @@ mod tests {
         assert_ne!(first.capture_digest(), changed_source.capture_digest());
         assert_eq!(first.rendered_digest(), changed_source.rendered_digest());
         let mut later = cut.clone();
-        later.ledger = super::super::resources::LedgerFrontier(3);
+        later.ledger = rustx_model::context::resources::LedgerFrontier(3);
         assert_ne!(
             first.capture_digest(),
             complete(&original, &rendered, &later).capture_digest()
@@ -1196,7 +1198,7 @@ mod tests {
 
     #[test]
     fn short_summary_keeps_large_provenance_out_of_the_fragment() {
-        use crate::model::projected::{CanonicalMessageRef, DerivedModelMessage};
+        use rustx_model::projected::{CanonicalMessageRef, DerivedModelMessage};
         let cut = capture_cut();
         let mut reference = CanonicalMessageRef::of(&cut.conversation_id, &user("source"));
         let sources = (0..10_000)
@@ -1215,9 +1217,10 @@ mod tests {
             serde_json::to_vec(&derived.sources).unwrap().len()
                 > ResourceLimits::default().record_bytes
         );
-        let messages = SelectedModelInput::from(vec![crate::model::ModelInputMessage::Derived(
-            derived.clone(),
-        )]);
+        let messages =
+            SelectedModelInput::from(vec![rustx_model::input::ModelInputMessage::Derived(
+                derived.clone(),
+            )]);
         let mut plan = ChunkPlan::new_captured(&messages, &messages, 1, &cut).unwrap();
         let request = plan.next(None, None, None, 64, true, cost).unwrap();
         assert_eq!(
@@ -1231,8 +1234,9 @@ mod tests {
             .iter()
             .take(derived.sources.len() - 1)
             .collect();
-        let input =
-            SelectedModelInput::from(vec![crate::model::ModelInputMessage::Derived(derived)]);
+        let input = SelectedModelInput::from(vec![rustx_model::input::ModelInputMessage::Derived(
+            derived,
+        )]);
         assert_ne!(
             witness.capture_digest(),
             super::super::coverage::capture_digest(&cut, &input, 1).unwrap()
@@ -1299,8 +1303,8 @@ mod tests {
     #[test]
     fn request_only_context_cannot_be_retired() {
         let mut input = SelectedModelInput::default();
-        input.push(crate::model::ModelInputMessage::RequestOnly(
-            crate::model::input::RequestOnlyModelContext::AuxiliaryQuestion {
+        input.push(rustx_model::input::ModelInputMessage::RequestOnly(
+            rustx_model::input::RequestOnlyModelContext::AuxiliaryQuestion {
                 text: "protected".into(),
             },
         ));
@@ -1336,7 +1340,7 @@ mod tests {
 
     #[test]
     fn chunk_refs_tag_only_nonempty_canonical_messages_and_enforce_acceptance() {
-        fn user_with_id(id: &str, text: &str) -> crate::model::ModelInputMessage {
+        fn user_with_id(id: &str, text: &str) -> rustx_model::input::ModelInputMessage {
             MessageBlock::User(UserMessageBlock {
                 id: MessageId::new(id),
                 content: vec![UserContentBlock::Text(TextBlock { text: text.into() })],
@@ -1347,15 +1351,15 @@ mod tests {
             .into()
         }
 
-        let derived_summary = crate::model::ModelInputMessage::Derived(
-            crate::model::projected::DerivedModelMessage {
+        let derived_summary = rustx_model::input::ModelInputMessage::Derived(
+            rustx_model::projected::DerivedModelMessage {
                 message: ProjectedMessage::from(&user("earlier summary body")),
                 sources: [].into(),
                 checkpoint_sources: [].into(),
                 transformations: vec![SemanticTransformation::Summary],
             },
         );
-        let empty = crate::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
+        let empty = rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Assistant(
             AssistantMessageBlock {
                 aborted: false,
                 id: MessageId::new("empty"),
@@ -1432,16 +1436,16 @@ mod tests {
 
     #[test]
     fn continued_fragment_tags_only_canonical_continuations() {
-        let derived = crate::model::ModelInputMessage::Derived(
-            crate::model::projected::DerivedModelMessage {
+        let derived = rustx_model::input::ModelInputMessage::Derived(
+            rustx_model::projected::DerivedModelMessage {
                 message: ProjectedMessage::from(&user(&"x".repeat(80))),
                 sources: [].into(),
                 checkpoint_sources: [].into(),
                 transformations: vec![SemanticTransformation::Summary],
             },
         );
-        let canonical =
-            crate::model::ModelInputMessage::Canonical(MessageBlock::User(UserMessageBlock {
+        let canonical = rustx_model::input::ModelInputMessage::Canonical(MessageBlock::User(
+            UserMessageBlock {
                 id: MessageId::new("canon-long"),
                 content: vec![UserContentBlock::Text(TextBlock {
                     text: "y".repeat(80),
@@ -1449,7 +1453,8 @@ mod tests {
                 source: UserSource::Human,
                 kind: InboundKind::Message,
                 timestamp: None,
-            }));
+            },
+        ));
         let messages = SelectedModelInput::from(vec![derived, canonical]);
         let mut plan = ChunkPlan::new(&messages, 2).unwrap();
 

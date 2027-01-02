@@ -250,7 +250,7 @@ fn cli08_production_static_dispatch_has_zero_prohibited_effects() {
         vec!["workflow", "check", "review", &workspace, &config],
         vec!["workflow", "explain", "review", &workspace, &config],
     ] {
-        let (_, effects) = super::super::static_effects::measure(|| {
+        let (_, effects) = rustx_transcript::static_effects::measure(|| {
             runtime.block_on(super::super::run_process(
                 args.iter().map(ToString::to_string),
             ))

@@ -3,8 +3,8 @@ use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn queued_edit_hook_checks_native_eligibility_and_deduplicates_requests() {
-    use crate::durable::{InboundDraft, PendingInboundRef, PendingMutationOutcome as Outcome};
-    use crate::message::types::{InboundKind, UserContentBlock, UserSource};
+    use rustx_session::{InboundDraft, PendingInboundRef, PendingMutationOutcome as Outcome};
+    use rustx_transcript::message::types::{InboundKind, UserContentBlock, UserSource};
     use std::sync::Arc;
 
     Box::pin(bounded(async {
@@ -37,7 +37,7 @@ argv = ["/bin/sh", "-c", '''cat >/dev/null && echo ran >> edit-hook-runs && prin
             PendingInboundRef { sequence: item.sequence, revision: 0 }
         };
         let expected = accept(input("original"));
-        let image = crate::message::content::ImageReference {
+        let image = rustx_transcript::message::content::ImageReference {
             artifact_id: runtime.tool_runtime().artifacts().put_bounded(b"fixture image bytes").unwrap(),
             alt: None,
         };
@@ -145,7 +145,7 @@ async fn hosted_uploads_share_the_normal_request_id_association() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn headless_interactions_broadcast_survive_disconnect_and_select_one_response() {
     bounded(async {
-        use crate::runtime::interaction::{ApprovalDecision, InteractionResponse, InteractionSettleGate, QuestionnaireResponse};
+        use {rustx_events::runtime::interaction::{ApprovalDecision, InteractionResponse}, crate::runtime::interaction::InteractionSettleGate, rustx_events::interaction::QuestionnaireResponse};
         use std::sync::Arc;
         struct ReleaseSettlement(Arc<InteractionSettleGate>);
         impl Drop for ReleaseSettlement {fn drop(&mut self){self.0.release();}}
@@ -160,7 +160,7 @@ async fn headless_interactions_broadcast_survive_disconnect_and_select_one_respo
                 if tool == "read" { runtime.install_test_pre_tool_policy(Arc::new(AskPolicy)); }
                 let coordinator = runtime.interaction_test_owner();
                 call(&connection, 60, Method::TurnStart { input_id: uuid::Uuid::new_v4().to_string(),
-                    target: initial.clone(), content: vec![UserInputBlock::Text(crate::message::content::TextBlock { text:"request-A".into() })],
+                    target: initial.input_target(), content: vec![UserInputBlock::Text(rustx_transcript::message::content::TextBlock { text:"request-A".into() })],
                 }).await;
                 f.gates[0].wait_entered().await;
                 call(&connection, 61, Method::SessionDetach { target:initial.clone() }).await;
@@ -212,7 +212,7 @@ async fn headless_interactions_broadcast_survive_disconnect_and_select_one_respo
                         && view.snapshot.attempt.as_ref().is_some_and(|attempt| {
                             matches!(
                                 attempt.phase,
-                                crate::runtime_client::snapshot::RuntimeClientAttemptPhase::Settled { .. }
+                                crate::session_view::snapshot::ViewAttemptPhase::Settled { .. }
                             )
                         })
                     {
@@ -230,7 +230,7 @@ async fn headless_interactions_broadcast_survive_disconnect_and_select_one_respo
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn exact_pending_mutations_are_routed_cas_bound_and_do_not_cancel_attempts() {
-    use crate::durable::{PendingInboundRef, PendingMutationOutcome as Outcome};
+    use rustx_session::{PendingInboundRef, PendingMutationOutcome as Outcome};
     bounded(async {
         let f = Fixture::new().await;
         let connection = AppServerConnection::new(f.host.clone());
@@ -238,7 +238,7 @@ async fn exact_pending_mutations_are_routed_cas_bound_and_do_not_cancel_attempts
         let a = attach(&connection, &f, 0).await;
         let b = attach(&connection, &f, 1).await;
         let content = |text: &str| {
-            vec![UserInputBlock::Text(crate::message::content::TextBlock {
+            vec![UserInputBlock::Text(rustx_transcript::message::content::TextBlock {
                 text: text.into(),
             })]
         };
@@ -246,7 +246,7 @@ async fn exact_pending_mutations_are_routed_cas_bound_and_do_not_cancel_attempts
             &connection,
             700,
             Method::TurnStart { input_id: uuid::Uuid::new_v4().to_string(),
-                target: a.clone(),
+                target: a.input_target(),
                 content: content("request-A"),
             },
         )
@@ -259,7 +259,7 @@ async fn exact_pending_mutations_are_routed_cas_bound_and_do_not_cancel_attempts
             &connection,
             701,
             Method::InboundQueue { input_id: uuid::Uuid::new_v4().to_string(),
-                target: a.clone(),
+                target: a.input_target(),
                 content: content("pending original"),
             },
         )
@@ -303,7 +303,7 @@ async fn exact_pending_mutations_are_routed_cas_bound_and_do_not_cancel_attempts
         let mut wrong_incarnation = a.clone();
         wrong_incarnation.runtime_incarnation = serde_json::from_str("0").unwrap();
         let mut wrong_attachment = a.clone();
-        wrong_attachment.attachment_id = crate::runtime_client::AttachmentId::new("obsolete");
+        wrong_attachment.attachment_id = crate::session_view::AttachmentId::new("obsolete");
         let mut wrong_session = a.clone();
         wrong_session.session_id = f.sessions[1].id.clone();
         for target in [wrong_incarnation, wrong_attachment, wrong_session] {
@@ -421,7 +421,7 @@ async fn exact_pending_mutations_are_routed_cas_bound_and_do_not_cancel_attempts
             panic!("snapshot")
         };
         let snapshot = Box::new(checkpoint_12.snapshot);
-        assert_eq!(snapshot.inbound.pending, [] as [crate::runtime_client::snapshot::InboundItemView; 0]);
+        assert_eq!(snapshot.inbound.pending, [] as [crate::session_view::snapshot::InboundItemView; 0]);
         assert!(
             f.manager
                 .load(&a.session_id, None)
@@ -440,8 +440,8 @@ async fn exact_pending_mutations_are_routed_cas_bound_and_do_not_cancel_attempts
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn direct_turn_steer_reports_steer_unavailable_non_admission_while_inbound_steer_stays_strict()
  {
-    use crate::durable::{PendingInboundRef, PendingMutationOutcome, PendingSteerScope};
-    use crate::runtime::conversation_runtime::Gate;
+    use crate::runtime::driver::Gate;
+    use rustx_session::{PendingInboundRef, PendingMutationOutcome, PendingSteerScope};
     use std::sync::Arc;
     bounded(async {
         let f = Fixture::new().await;
@@ -451,16 +451,16 @@ async fn direct_turn_steer_reports_steer_unavailable_non_admission_while_inbound
         let stale_turn = crate::runtime::identity::AttemptId::new("missing-attempt");
         let reusable_input_id = uuid::Uuid::new_v4().to_string();
         let text_input = |text: &str| {
-            vec![UserInputBlock::Text(crate::message::content::TextBlock {
-                text: text.into(),
-            })]
+            vec![UserInputBlock::Text(
+                rustx_transcript::message::content::TextBlock { text: text.into() },
+            )]
         };
 
         assert_eq!(
             rejected(
                 &connection,
                 Method::TurnSteer {
-                    target: target.clone(),
+                    target: target.input_target(),
                     input_id: reusable_input_id.clone(),
                     expected_turn_id: stale_turn.clone(),
                     content: text_input("fall back to queue"),
@@ -484,7 +484,7 @@ async fn direct_turn_steer_reports_steer_unavailable_non_admission_while_inbound
             &connection,
             801,
             Method::TurnStart {
-                target: target.clone(),
+                target: target.input_target(),
                 input_id: uuid::Uuid::new_v4().to_string(),
                 content: text_input("active-attempt"),
             },
@@ -501,7 +501,7 @@ async fn direct_turn_steer_reports_steer_unavailable_non_admission_while_inbound
             &connection,
             802,
             Method::InboundQueue {
-                target: target.clone(),
+                target: target.input_target(),
                 input_id: reusable_input_id,
                 content: text_input("fall back to queue"),
             },
@@ -546,7 +546,7 @@ async fn direct_turn_steer_reports_steer_unavailable_non_admission_while_inbound
 
         let cancelled_steer_input_id = uuid::Uuid::new_v4().to_string();
         let cancelled_steer = Method::TurnSteer {
-            target: target.clone(),
+            target: target.input_target(),
             input_id: cancelled_steer_input_id.clone(),
             expected_turn_id: active_turn.clone(),
             content: text_input("steered-after-cancel"),
@@ -556,7 +556,7 @@ async fn direct_turn_steer_reports_steer_unavailable_non_admission_while_inbound
             ErrorData::SteerUnavailable,
         );
         let start_next_turn = Method::TurnStart {
-            target: target.clone(),
+            target: target.input_target(),
             input_id: uuid::Uuid::new_v4().to_string(),
             content: text_input("start-next-turn"),
         };
@@ -614,7 +614,7 @@ async fn direct_turn_steer_reports_steer_unavailable_non_admission_while_inbound
                 &connection,
                 806,
                 Method::InboundQueue {
-                    target,
+                    target: target.input_target(),
                     input_id: cancelled_steer_input_id,
                     content: text_input("steered-after-cancel"),
                 },
@@ -630,7 +630,7 @@ async fn direct_turn_steer_reports_steer_unavailable_non_admission_while_inbound
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_committed_attempt_accepts_the_next_input_before_slot_release() {
-    use crate::runtime::conversation_runtime::Gate;
+    use crate::runtime::driver::Gate;
     use std::sync::Arc;
 
     bounded(async {
@@ -646,7 +646,7 @@ async fn a_committed_attempt_accepts_the_next_input_before_slot_release() {
             .start_or_steer_vetted(
                 input("first"),
                 None,
-                &uuid::Uuid::new_v4().to_string(),
+                rustx_session::inbox::input_correlation(&uuid::Uuid::new_v4().to_string()).unwrap(),
                 None,
             )
             .unwrap()
@@ -661,19 +661,26 @@ async fn a_committed_attempt_accepts_the_next_input_before_slot_release() {
             rejected(
                 &connection,
                 Method::TurnSteer {
-                    target,
+                    target: target.input_target(),
                     input_id: id.clone(),
                     expected_turn_id: first.clone(),
-                    content: vec![UserInputBlock::Text(crate::message::content::TextBlock {
-                        text: "next".into()
-                    })],
+                    content: vec![UserInputBlock::Text(
+                        rustx_transcript::message::content::TextBlock {
+                            text: "next".into()
+                        }
+                    )],
                 }
             )
             .await,
             ErrorData::SteerUnavailable,
         );
         let mut next = runtime
-            .start_or_steer_vetted(input("next"), None, &id, None)
+            .start_or_steer_vetted(
+                input("next"),
+                None,
+                rustx_session::inbox::input_correlation(&id).unwrap(),
+                None,
+            )
             .unwrap();
         assert!(next.started);
         assert_eq!(

@@ -1,18 +1,26 @@
-use rustx::message::content::TextBlock;
-use rustx::message::types::{
+use rustx::runtime::identity::{MessageId, ToolCallId};
+use rustx::tools::PreflightOutcome;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
     AssistantContentBlock, AssistantMessageBlock, ContentBlockIndex, MessageBlock,
     ToolCallOccurrenceRef, ToolMessageBlock,
 };
-use rustx::model::{
-    AnthropicAdapterConfig, AnthropicMessagesAdapter, ModelAdapter, ModelEvent, ModelInputMessage,
-    ModelProtocol, ModelRequest, OpenAiAdapterConfig, OpenAiChatCompletionsAdapter,
-    OpenAiResponsesAdapter,
+use rustx_transcript::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES;
+use rustx_transcript::tools::types::{
+    ToolCall, ToolExecutionResult, ToolExecutionStatus, ToolResultContent,
 };
-use rustx::runtime::identity::{MessageId, ToolCallId};
-use rustx::tools::PreflightOutcome;
-use rustx::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES;
-use rustx::tools::types::{ToolCall, ToolExecutionResult, ToolExecutionStatus, ToolResultContent};
 use serde_json::{Value, json};
+use {
+    rustx_declarations::model::protocol::ModelProtocol,
+    rustx_host::adapter::ModelAdapter,
+    rustx_host::adapter::anthropic::AnthropicMessagesAdapter,
+    rustx_host::adapter::openai::{OpenAiChatCompletionsAdapter, OpenAiResponsesAdapter},
+    rustx_model::event::ModelEvent,
+    rustx_model::input::ModelInputMessage,
+    rustx_model::types::ModelRequest,
+    rustx_provider::anthropic::config::AnthropicAdapterConfig,
+    rustx_provider::openai::config::OpenAiAdapterConfig,
+};
 
 const CALL_IDS: [&str; 3] = ["call-before", "call-rejected-ask-user", "call-after"];
 
@@ -475,7 +483,7 @@ async fn assert_unicode_stream(protocol: ModelProtocol) {
         matches!(
             events.last(),
             Some(ModelEvent::Completed {
-                finish_reason: rustx::model::finish::ModelFinishReason::ToolCalls,
+                finish_reason: rustx_transcript::model::finish::ModelFinishReason::ToolCalls,
                 ..
             })
         ),

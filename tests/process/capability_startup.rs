@@ -1,13 +1,12 @@
 use crate::launch_fixture::LaunchFixture;
 use std::sync::Arc;
 
-use rustx::local_runtime::composition::{LocalConversationRuntime, LocalRuntimeDependencies};
+use rustx::local_runtime::composition::{LocalRuntimeDependencies, LocalSessionDriver};
 use rustx::model::catalog::MapCredentialEnvironment;
 use rustx::observation::capability_source::{
     CapabilitySourceDescriptor, CapabilitySourceStateView,
 };
 use rustx::runtime::identity::ConversationId;
-use rustx::runtime_client::{RUNTIME_CLIENT_PROTOCOL_VERSION, RuntimeClientResult};
 
 const MODELS_TOML: &str = r#"[providers.local]
 protocol = "openai_chat_completions"
@@ -93,16 +92,8 @@ fn python_source(name: &str) -> CapabilitySourceDescriptor {
     }
 }
 
-fn attach_snapshot(
-    runtime: &LocalConversationRuntime,
-) -> rustx::runtime_client::RuntimeClientSnapshot {
-    let (_attachment, result) = runtime
-        .host()
-        .attach(RUNTIME_CLIENT_PROTOCOL_VERSION)
-        .expect("attach");
-    let RuntimeClientResult::Initialized { .. } = result else {
-        panic!("initialize returns the bounded identity receipt");
-    };
+fn attach_snapshot(runtime: &LocalSessionDriver) -> rustx::session_view::ViewSnapshot {
+    let _attachment = runtime.host().attach().expect("attach");
     runtime
         .host()
         .checkpoint()
@@ -111,7 +102,7 @@ fn attach_snapshot(
 }
 
 fn source_state(
-    snapshot: &rustx::runtime_client::RuntimeClientSnapshot,
+    snapshot: &rustx::session_view::ViewSnapshot,
     source: &CapabilitySourceDescriptor,
 ) -> Option<CapabilitySourceStateView> {
     snapshot
@@ -122,7 +113,7 @@ fn source_state(
         .map(|entry| entry.state.clone())
 }
 
-async fn prove_native_tool_executes(runtime: &LocalConversationRuntime) {
+async fn prove_native_tool_executes(runtime: &LocalSessionDriver) {
     prove_native_tool_executes_with(runtime.capability(), runtime.tool_runtime()).await;
 }
 
@@ -149,10 +140,10 @@ async fn execute_committed_tool(
     tool_runtime: &rustx::tools::runtime::ConversationToolRuntime,
     name: &str,
     arguments: serde_json::Value,
-) -> rustx::tools::types::ToolExecutionResult {
+) -> rustx_transcript::tools::types::ToolExecutionResult {
     struct NoProgress;
-    impl rustx::tools::executor::ProgressReporter for NoProgress {
-        fn report(&self, _progress: rustx::tools::types::ToolProgress) {}
+    impl rustx_host::tools::ProgressReporter for NoProgress {
+        fn report(&self, _progress: rustx_transcript::tools::types::ToolProgress) {}
     }
     let registry = capability.current_snapshot().tool_registry().clone();
     let tool = registry
@@ -163,21 +154,21 @@ async fn execute_committed_tool(
     let executor = registry.executor(&tool.id);
     let result = rustx::tools::executor::ToolExecutor::start(
         executor.as_ref(),
-        rustx::tools::types::ToolInvocation {
-            id: rustx::tools::types::ToolInvocationId::Agent {
+        rustx_transcript::tools::types::ToolInvocation {
+            id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                 call_id: rustx::runtime::identity::ToolCallId::new(format!("issue81-{name}")),
             },
             tool_id: tool.id.clone(),
             tool_name: name.to_owned(),
-            mode: rustx::tools::types::ToolInvocationMode::Foreground,
+            mode: rustx_transcript::tools::types::ToolInvocationMode::Foreground,
             arguments,
         },
         rustx::tools::executor::ToolExecutionContext::new(
             tool_runtime.conversation_id(),
             None,
-            rustx::runtime::ExecutionCancellation::detached(
-                rustx::runtime::CancellationSignal::new(),
-                rustx::runtime::types::CancellationReason::UserRequested,
+            rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+                rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+                rustx_transcript::runtime::types::CancellationReason::UserRequested,
             ),
             tool_runtime.workspace(),
             &NoProgress,
@@ -188,7 +179,7 @@ async fn execute_committed_tool(
     )
     .completion
     .await;
-    let rustx::tools::types::ToolExecutionStatus::Success = result.status else {
+    let rustx_transcript::tools::types::ToolExecutionStatus::Success = result.status else {
         panic!("{name} must execute: {:?}", result.status);
     };
     result
@@ -199,7 +190,7 @@ async fn invalid_optional_python_does_not_prevent_native_calls() {
     let root = tempfile::tempdir().unwrap();
     let (_, paths) = startup(&root, SESSION_TOML);
     write_broken_python_package(&paths.workspace, "broken-tool");
-    let runtime = LocalConversationRuntime::compose(&paths.resolve(), &dependencies())
+    let runtime = LocalSessionDriver::compose(&paths.resolve(), &dependencies())
         .await
         .unwrap();
     prove_native_tool_executes(&runtime).await;
@@ -221,7 +212,7 @@ async fn managed_python_uses_the_client_instead_of_the_host_store() {
     )
     .expect("conflicting regular file");
 
-    let runtime = LocalConversationRuntime::compose(&(paths).resolve(), &dependencies())
+    let runtime = LocalSessionDriver::compose(&(paths).resolve(), &dependencies())
         .await
         .expect("a conflicting host package store must not terminate composition");
     let snapshot = attach_snapshot(&runtime);
@@ -381,7 +372,7 @@ async fn core_and_base_plane_failures_remain_fatal() {
 
 #[cfg(all(unix, feature = "mcp-fixture"))]
 mod mcp {
-    use rustx::local_runtime::composition::HeadlessConversationRuntime;
+    use rustx::local_runtime::composition::HeadlessSessionDriver;
     use rustx::tools::mcp::fixture::{self, FixtureServer, PROTOCOL_VERSIONS_ENV};
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -597,7 +588,7 @@ mod mcp {
         let (_canonical, paths) = startup(&root, &session);
 
         let mut composing = tokio::spawn(async move {
-            HeadlessConversationRuntime::compose(&paths.resolve(), &dependencies()).await
+            HeadlessSessionDriver::compose(&paths.resolve(), &dependencies()).await
         });
         let mut peer = held_startup(&gate, &mut composing).await;
         release_startup(&mut peer).await;
@@ -608,22 +599,24 @@ mod mcp {
             .unwrap();
         let availability = runtime.capability().availability();
         for (id, expected) in [
-            ("good", rustx::capabilities::CapabilitySourceState::Ready),
+            (
+                "good",
+                rustx_declarations::capabilities::availability::CapabilitySourceState::Ready,
+            ),
             (
                 "bad",
-                rustx::capabilities::CapabilitySourceState::Unprepared,
+                rustx_declarations::capabilities::availability::CapabilitySourceState::Unprepared,
             ),
         ] {
-            let source = rustx::capabilities::ToolSourceId::Mcp(
+            let source = rustx_declarations::capabilities::source::ToolSourceId::Mcp(
                 rustx::runtime::identity::McpServerId::new(id),
             );
             assert_eq!(availability[&source], expected);
         }
-        assert!(
-            availability
-                .keys()
-                .all(|source| matches!(source, rustx::capabilities::ToolSourceId::Mcp(_)))
-        );
+        assert!(availability.keys().all(|source| matches!(
+            source,
+            rustx_declarations::capabilities::source::ToolSourceId::Mcp(_)
+        )));
         let snapshot = runtime.capability().current_snapshot();
         assert!(snapshot.tool_registry().names().contains(&"bash"));
         assert!(!snapshot.tool_registry().names().contains(&"echo"));
@@ -655,7 +648,7 @@ mod mcp {
             session_with_two_servers(root.path(), &program, &args, gate.local_addr().unwrap());
         let (_canonical, paths) = startup(&root, &session);
         let mut composing = tokio::spawn(async move {
-            super::LocalConversationRuntime::compose(&paths.resolve(), &dependencies()).await
+            super::LocalSessionDriver::compose(&paths.resolve(), &dependencies()).await
         });
         let mut peer = held_startup(&gate, &mut composing).await;
         composing.abort();
@@ -700,7 +693,7 @@ mod mcp {
         let (_, paths) = startup(&root, super::SESSION_TOML);
         require_startup_catalog(root.path(), "alien");
         let mut composing = tokio::spawn(async move {
-            HeadlessConversationRuntime::compose(&paths.resolve(), &dependencies()).await
+            HeadlessSessionDriver::compose(&paths.resolve(), &dependencies()).await
         });
         let mut peer = held_startup(&gate, &mut composing).await;
         release_startup(&mut peer).await;
@@ -709,12 +702,13 @@ mod mcp {
             .unwrap()
             .unwrap()
             .unwrap();
-        let source = rustx::capabilities::ToolSourceId::Mcp(
+        let source = rustx_declarations::capabilities::source::ToolSourceId::Mcp(
             rustx::runtime::identity::McpServerId::new("alien"),
         );
         let availability = runtime.capability().availability();
-        let rustx::capabilities::CapabilitySourceState::Unavailable { reason } =
-            &availability[&source]
+        let rustx_declarations::capabilities::availability::CapabilitySourceState::Unavailable {
+            reason,
+        } = &availability[&source]
         else {
             panic!("invalid MCP must be unavailable")
         };
@@ -770,7 +764,7 @@ mod mcp {
         let (_, paths) = startup(&root, super::SESSION_TOML);
         require_startup_catalog(root.path(), "loud");
         let mut composing = tokio::spawn(async move {
-            HeadlessConversationRuntime::compose(&paths.resolve(), &dependencies()).await
+            HeadlessSessionDriver::compose(&paths.resolve(), &dependencies()).await
         });
         let mut peer = held_startup(&gate, &mut composing).await;
         release_startup(&mut peer).await;
@@ -779,12 +773,13 @@ mod mcp {
             .unwrap()
             .unwrap()
             .unwrap();
-        let source = rustx::capabilities::ToolSourceId::Mcp(
+        let source = rustx_declarations::capabilities::source::ToolSourceId::Mcp(
             rustx::runtime::identity::McpServerId::new("loud"),
         );
         let availability = runtime.capability().availability();
-        let rustx::capabilities::CapabilitySourceState::Unavailable { reason } =
-            &availability[&source]
+        let rustx_declarations::capabilities::availability::CapabilitySourceState::Unavailable {
+            reason,
+        } = &availability[&source]
         else {
             panic!("invalid MCP must be unavailable")
         };

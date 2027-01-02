@@ -1,4 +1,4 @@
-use super::{CapabilitySourceView, CapabilityView, RuntimeClientSkill, RuntimeClientTool};
+use super::{CapabilitySourceView, CapabilityView, ViewSkill, ViewTool};
 use crate::observation::capture::Capture;
 use crate::observation::cut::CollectionFrontier;
 use serde::{Serialize, de::DeserializeOwned};
@@ -57,9 +57,9 @@ impl<T: Serialize + DeserializeOwned + Clone> PreparedPage<T> {
 #[derive(Debug)]
 struct PreparedCapability {
     revision: crate::runtime::identity::CapabilityRevision,
-    tools: PreparedPage<RuntimeClientTool>,
-    available: PreparedPage<RuntimeClientTool>,
-    skills: PreparedPage<RuntimeClientSkill>,
+    tools: PreparedPage<ViewTool>,
+    available: PreparedPage<ViewTool>,
+    skills: PreparedPage<ViewSkill>,
     sources: PreparedPage<CapabilitySourceView>,
     frontiers: Vec<CollectionFrontier>,
 }
@@ -98,6 +98,7 @@ impl PreparedCapabilityHead {
             sources: self.0.sources.capture("capabilities.sources", capture),
         }
     }
+    #[cfg(test)]
     pub(crate) fn same_owner(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }

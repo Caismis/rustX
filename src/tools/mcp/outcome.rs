@@ -1,12 +1,12 @@
 use rmcp::model::ServerResult;
 
-use crate::tools::types::{ToolExecutionResult, ToolExecutionStatus};
+use rustx_transcript::tools::types::{ToolExecutionResult, ToolExecutionStatus};
 
 use super::bound_error;
 
 pub(super) enum McpPhysicalOutcome {
     RefusedByCancellation {
-        reason: crate::runtime::types::CancellationReason,
+        reason: rustx_transcript::runtime::types::CancellationReason,
     },
     Refused {
         result: Box<ToolExecutionResult>,
@@ -128,7 +128,7 @@ pub(super) fn post_dispatch_cancellation_status(
 #[cfg(test)]
 mod tests {
     use super::{RemoteCancellation, post_dispatch_cancellation_status};
-    use crate::tools::types::ToolExecutionStatus;
+    use rustx_transcript::tools::types::ToolExecutionStatus;
 
     #[test]
     fn post_dispatch_cancellation_is_outcome_unknown_whether_the_request_succeeded_or_failed() {

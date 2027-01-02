@@ -1,5 +1,8 @@
 # Architecture
 
+See the [session kernel](session-kernel.md) for submission, task ownership,
+crash recovery, publication and the model boundaries.
+
 ## Rust engineering ownership (#560)
 
 Rust 1.100 is the sole compiler baseline. Native companions follow one
@@ -24,7 +27,7 @@ The context planner spools rendered Summary sources and their coordinates separa
 
 Checkpoint replay streams occurrences and provenance. The reference index orders and deduplicates identities on disk. A timeline page identifies activations and their checkpoints. Opening historical detail uses a separately sealed record, leaving the live preview small. Fork materialization remaps the selected checkpoints and copies referenced content, including child reports and captured Bash output, into the new Session.
 
-The [frozen input reader](../crates/rustx-durable/src/sqlite/request/input.rs)
+The [frozen input reader](../crates/rustx-session/src/sqlite/request/input.rs)
 reuses the request's own history cut when admission has verified its complete
 prefix. A scoped checkpoint supplies unmodified projected items. Canonical
 messages between that checkpoint and the saved frontier supply the rest of
@@ -36,7 +39,7 @@ separate write savings from the cost of verifying a cold read. The
 describe which reads depend on the visible page, the active checkpoint,
 the inherited prefix and the frozen selection.
 
-The [trace reader](../crates/rustx-durable/src/sqlite/observation_request/frozen_read.rs)
+The [trace reader](../crates/rustx-session/src/sqlite/observation_request/frozen_read.rs)
 resolves a preview or a range of messages from the same selection. A complete
 detail shares one reconstruction across reads on the same connection. For
 large requests, the reader indexes the preview and streams the complete
@@ -45,7 +48,7 @@ The file belongs to that reader and disappears with the detail. Recovery
 and export continue to use the durable request.
 
 Editing and Fork read the usage and request settings at the selected
-boundary to calculate context occupancy. A new Session copies its history.
+boundary to calculate context occupancy. An independent Fork copies its history.
 A node within a Session refers to its parent through the saved cutoff.
 Successive unchanged nodes with the same cutoff can share one read of
 that immutable history.
@@ -70,99 +73,31 @@ credential and network policy. See [the execution protocol](execution-protocol.m
 
 ## Workspace crate boundary (#560)
 
-`rustx` is a Cargo workspace whose `crates/rustx-*` members own shared
-contracts that lower layers need without pulling in the monolith. The
-dependency graph points strictly inward — leaves first:
+The root package assembles the runtime and the product interfaces. The
+[workspace manifest](../Cargo.toml) lists the packages.
 
-```text
-rustx-identity          canonical identity types                 (leaf)
-rustx-bounded-file      bounded file reader                      (leaf)
-rustx-bounded-json      bounded JSON reader                      (leaf)
-rustx-types             the shared contract plane                → identity
-rustx-workflow          the Workflow DSL contract                → types, identity, bounded-file, bounded-json
-rustx-conversation      mutable conversation hot state           → types
-rustx-publication       durable user-facing publication plane    → types
-rustx-durable           the native durable conversation authority → types, workflow, identity, conversation, publication, bounded-file, bounded-json
-rustx (monolith)        everything else                          → all members
-```
+| Owner | Responsibility |
+| --- | --- |
+| [rustx-kernel](../crates/rustx-kernel/src/lib.rs) | Pure decisions about retries, tool replay, restart limits, deadlines and dispatch. Callers supply committed facts and the clock sample. |
+| [rustx-session](../crates/rustx-session/src/lib.rs) | Session database, conversation working set, history, frozen requests, pending input, waits, publication and recovery. |
+| [rustx-host](../crates/rustx-host/src/lib.rs) | Model stream assembly, generation, output buffering and tool execution under caller policy. |
+| [rustx-provider](../crates/rustx-provider/src/lib.rs) | OpenAI and Anthropic adapters and HTTP transport. |
+| [rustx-model](../crates/rustx-model/src/lib.rs) | Model inputs, context selection, stream types, deadlines and request identity. |
+| [rustx-transcript](../crates/rustx-transcript/src/lib.rs), [rustx-events](../crates/rustx-events/src/lib.rs) and [rustx-identity](../crates/rustx-identity/src/lib.rs) | Message and tool contracts, runtime events and identifiers. |
+| [rustx-observation](../crates/rustx-observation/src/lib.rs) | Bounded content and observation types. |
+| [rustx-workflow](../crates/rustx-workflow/src/lib.rs) and [rustx-schedule](../crates/rustx-schedule/src/lib.rs) | Workflow definitions and scheduling contracts. |
 
-`rustx-conversation` owns the
-mutable conversation hot state: `ConversationState` is the single mutable
-authority, holding the canonical `MessageLedger` (identity-deduped,
-allocation-owning history), the `ConversationSurface` (the mutable active
-working set), `CanonicalSelection` and `CanonicalBodies` (the bounded weak-lease
-registry of canonical `ModelInputMessage` allocations shared by the Ledger, the
-Surface and selected-input manifests). Its prepare→install primitives
-(`bind_bodies`, `append_after_validation`, `append_shared_after_validation`,
-`shared`, `CanonicalBodies::admit`, Surface append) are `pub(crate)`-narrowed:
-cross-crate callers go through `ConversationState` entry points
-(`commit`, `prepare_owned_commit`/`prepare_owned_batch`, `install_prepared`,
-`from_shared_durable_head`, `bind_bodies`) and read accessors; the only
-`pub` primitives that remain are `CanonicalBodies::share` (durable projection
-leases bodies into `SelectedInputManifest`s) and `CanonicalSelection::append`
-(the status surface rebuilds one exact selection). `rustx-publication` holds
-the durable user-facing publication plane: carryover accounting, the
-coalescer and frame records. `rustx-durable` is the native durable
-conversation authority (Issue #11): the backend-independent semantic store
-for the durable domains — the pending-inbound inbox and canonical-adoption
-transaction, observation capture and projection, read layouts, recovery and
-the SQLite backend — plus the frozen request-time model records
-`model::snapshot` and `model::occurrence`. `rustx-workflow` owns only the
-Workflow DSL contract: serialized definitions, the workflow-file document
-model, compile diagnostics, list/nav/review selections and tool-result
-typing shared by the runtime engine and the durable journal; execution and
-the compile driver stay in the monolith. The
-monolith re-exports each moved item at its original `crate::` path, so
-consumer paths do not change; extracted crates never depend back on `rustx`
-and keep dependencies pointing inward toward rustX-owned contracts. Lint
-configuration is workspace-wide (`[workspace.lints]`): `unsafe_code` is
-denied and clippy `all`/`pedantic` warnings apply to every member through
-`[lints] workspace = true`, so extracted crates keep the monolith's bar.
-
-Beyond `model`, `rustx-types` is the shared leaf for cross-layer plumbing:
-`skills` (file discovery, frontmatter, package/identity/source),
-`package_io` (confined descriptor-relative package I/O),
-`toml_authoring` (source TOML parsing, writing and structured diagnostics),
-`app_server::transport::auth` (instance JWT authentication at WebSocket
-admission), plus `context`, `runtime`, `runtime_client`, `tools`,
-`capabilities`, `events`, `message`, `observation`, `agent`, `scheduler`,
-`goal`/`goal_lifecycle`, `local_runtime`, `durable::canonical` and
-`workspace_changes`.
-
-Under `rustx-types`, `model` holds the model contract plane:
-`input` (`ModelInputMessage`, canonical/request-only context, carryover
-rendering), `projected` (model-visible views, canonical body identity),
-`images` (frozen image payloads and PNG measurement), `transformations`
-(provider payload rewrites), `uploads` (attachment upload accounting),
-`selected_input` (manifest assembly via `assemble_selected_model_input` and
-`SelectedModelInput`, plus the shared `InputPreparation` cell whose
-incremental continuation-candidate index and semantic-prefix digest are
-reused by request preparation in the runtime, durable reads and the provider
-adapter; engine-owned request state rides in its `engine` slot),
-`structured`, `auxiliary`, `snapshot` (request-identity vocabulary; the
-frozen records live in `rustx-durable`), `adapter` (provider transport,
-correlation, stream, retry, profile and the `anthropic`/`openai` wire
-configurations), `types` (the semantic-fingerprint cluster) and the rest of
-the request/response vocabulary. `model::media` stays in the monolith; the
-monolith re-exports `model::occurrence`/`model::snapshot` from
-`rustx-durable` and `model::selected_input`/`model::types`/`model::structured`
-from `rustx-types` at their original `crate::model` paths. Test-only
-instrumentation (`model::hash_work`, image decode
-counting, `agent::execution::attribution`) is compiled under
-`cfg(any(test, feature = "test-fixtures"))`, which the monolith enables only
-through its dev-dependency edge, so production builds never carry it.
-
-`rustx-types` also owns the continuation contract under `runtime`:
-`runtime::continuation` holds `ProviderContinuationState` (the provider
-boundary), `OpenAiResponsesContinuation`, `AnthropicContinuation` and
-`AcceptedOutputContinuationSource`. `from_accepted_output` takes the covered
-input's semantic fingerprint as a `String` rather than `&SelectedModelInput`,
-so the contract does not pull request selection back into the types crate;
-callers in the monolith pass `input.semantic_fingerprint()` explicitly.
+In the root package, [SessionController](../src/local_runtime/session_controller.rs)
+manages Session operations. [SessionRuntimeManager](../src/local_runtime/session_runtime_manager.rs)
+loads and unloads runtimes. [SessionDriver](../src/runtime/driver.rs) coordinates
+admission, activation and shutdown. [AgentExecution](../src/agent/execution.rs)
+runs the model and tool loop. The driver lends the conversation's
+[WorkingSet](../crates/rustx-session/src/working_set.rs) to the active operation.
+App Server routes product commands and exposes views to Web and TUI.
 
 ## App Server environment services (#533)
 
-The v80 App Server routes independent argv/PTY execution to the existing native Bash supervision kernel, filesystem operations to instance-granted descriptor-relative native roots, and management to the existing source/catalog/Skills/MCP owners. Connection-owned processes and watches are separate from server-owned Agent work. No Agent Attempt, canonical journal, configuration database or second supervisor is introduced. See [the environment and management contract](app-server/environment-services.md) and [archived delivery evidence](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-533/README.md).
+App Server routes independent argv/PTY execution to the existing native Bash supervision kernel, filesystem operations to instance-granted descriptor-relative native roots, and management to the existing source/catalog/Skills/MCP owners. Connection-owned processes and watches are separate from server-owned Agent work. No Agent Attempt, canonical journal, configuration database or second supervisor is introduced. See [the environment and management contract](app-server/environment-services.md) and [archived delivery evidence](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-533/README.md).
 
 The current Web conversation/composer lifecycle and subscription boundaries are
 specified in [WEB-16 resident conversation ownership](../web-console/AGENT-ARCHITECTURE.md).
@@ -237,11 +172,11 @@ browser can publish the preview. See [geometry previews](geometry-previews.md).
 
 ## Native conversation reading (#430)
 
-ConversationStore owns Attempt turn identity/order/location and finite outline/
+`rustx_session::Session` owns Attempt turn identity/order/location and finite outline/
 window reads. Journal and transcript read-cut coordinates are frozen inclusive
 upper bounds; append-only execution and compaction preserve old addresses.
 Only unreconstructible semantic mutations retire their native mutation epoch.
-ConversationStore reads one transactional `LineageReadCut` with authority `(R, C)`:
+`rustx_session::Session` reads one transactional `LineageReadCut` with authority `(R, C)`:
 selected SurfaceRevision R owns structural history/Ledger closure; invocation-time
 native read cut C owns execution-derived historical facts. The first SELECT
 captures C in one SQLite read transaction. R is not an execution timestamp: a
@@ -250,7 +185,7 @@ Once captured, `(R, C)` is immutable. Fork/tree boundaries only narrow its struc
 Session remaps separate `TurnReadingProvenance`, preserving retained origins and
 member/terminal destination references without copying execution events. Its
 immutable outcome cannot be Running; live-at-cut output becomes IncompleteAtCut.
-Runtime Client supplies the live Attempt;
+session view supplies the live Attempt;
 Web merges it with bounded outline and loaded anchors. ChatViewport is the sole
 automatic Chat scroll writer. Width remains local presentation state.
 Outline paging records latest versus explicit offset intent, retaining one page.
@@ -263,7 +198,7 @@ In externally managed deployments, one authenticated user maps to one rustX
 App Server process, one configuration/source environment and one durable runtime
 root. A process hosts many durable Sessions and independently loaded runtimes;
 there is no process-global active Session. The manager admits at most one writable
-live runtime per Conversation, with one resident node per Session in v1.
+live runtime per Conversation, with one resident node per Session.
 
 The higher-level host owns authentication, user/process routing, workspace
 allocation/isolation, environment/credential injection and external restart policy.
@@ -285,9 +220,9 @@ external server. Session cwd is execution/config-resolution context, not a
 filesystem sandbox. See [protocol and ownership](app-server-protocol.md) and the
 [composition evidence and developer flows](app-server-acceptance.md).
 
-Goal joins the existing Runtime Client projection contract: the inactive bootstrap
+Goal joins the existing session view projection contract: the inactive bootstrap
 cut seeds its bounded view, and native authoritative observations update that copy
-and publish `goal_changed` through the single cursor/replay owner. Journal Written
+and publish `goal_changed` through the projection cursor. Journal Written
 and RoundAdmitted facts commit atomically with Goal state and ordinary round
 acceptance; those two are the complete bounded fact vocabulary. Journal facts
 never reconstruct Goal state. The durable snapshot records phase and activation.
@@ -305,7 +240,7 @@ and lock contract in [Goal extension](goal-extension.md).
 Canonical `ProductRoot` is the sole authority for rustX-owned product storage
 paths. Session, Conversation and child allocations are derived from that identity
 before any private path is authored. Equivalent root aliases converge; symlinks
-below the product root remain invalid private identities. Subagent IPC v28 carries
+below the product root remain invalid private identities. Subagent IPC carries
 canonical product identity plus child Conversation identity and an incarnation
 name, never a second absolute private runtime root. Inspection uses the same
 identity-derived allocation. Embedded workspace managers may remain independent;
@@ -316,7 +251,7 @@ native workspace managers derive storage from their composed Conversation access
 `SessionArchiveProducer` in the native library reads catalog/lineage, immutable
 SQLite history and ArtifactStore bytes. It owns one finite cut and one versioned
 inspection archive, without loading runtimes or depending on transport/Trace.
-App Server v35 prepares a scoped streaming-download capability; Web consumes it
+App Server prepares a scoped streaming-download capability; Web consumes it
 through the browser download manager and TUI writes bytes to a client-local file.
 Neither client composes the archive. Execution coordination ends before history
 serialization, compression or transport backpressure. See the exact authority,
@@ -356,10 +291,10 @@ Canonical `ProductRoot` identity, `ProductController` admission and target
 Conversation lifecycle access are separate. Preflight freezes ownership
 transitions, derives native ownership, then locks only target Conversation
 allocations exclusively in sorted identity order. A live unrelated Session and
-its Runtime Client remain usable; actual target runtime/child/inspection/private
+its session view remain usable; actual target runtime/child/inspection/private
 writer access blocks exclusivity. Ordinary activity does not hold the ownership
 freeze. Guards release through drop or OS process death; aliases share identity.
-ConversationStore exposes durable semantics only, with no local OS-lock capability.
+`rustx_session::Session` exposes durable semantics only, with no local OS-lock capability.
 Concrete SQLite internally guards ownership-sensitive event transactions.
 The semantic revision hashes only target membership and owned allocations,
 never raw catalog bytes or execution history.
@@ -400,227 +335,58 @@ See [Tool lifecycle](tool-lifecycle.md) for frontiers and settlement semantics.
 
 ## 1. Architectural objective
 
-rustX is an execution kernel, not an agent application framework and not a control plane. Its responsibility is to execute an immutable runtime manifest, produce durable execution facts, and expose stable runtime-owned contracts to higher-level systems.
+A Session can keep running without a connected client. The runtime uses
+committed work to decide what can continue after a restart. Clients read
+the resulting state and submit commands through App Server.
 
-The architecture is layered so that external SDKs, storage backends, process managers, and UI protocols can change without rewriting the agent kernel.
+## 1.1 Native durable conversation authority
 
-## 1.1 Native durable conversation authority (M8 / Issue #11)
+Each Session has one [store.sqlite](../src/local_runtime/session/creation.rs).
+A [Session](../crates/rustx-session/src/sqlite.rs) handle binds a writer to one
+conversation in that database. A `SessionReader` reads a conversation without
+starting its driver. The [schema opener](../crates/rustx-session/src/sqlite/schema.rs)
+sets SQLite `user_version` to 5 for a fresh store. An existing store with
+another format fails to open. There is no migration.
 
-The conversation has one backend-independent durability owner,
-`ConversationStore`, implemented locally by `SqliteConversationStore`. One
-SQLite database is physical colocation only; semantic ownership remains
-separate:
+The [record schema](../crates/rustx-session/src/records/sql.rs) separates
+conversation state from the records that state references.
 
-| Domain | Durable authority |
+| Table | Contents |
 | --- | --- |
-| Pending Inbound Inbox | Accepted, not-yet-adopted deliveries, one shared `InboundSequence`, and correlation/idempotency state. |
-| Message Ledger | Append-only canonical `MessageBlock` bodies, stable `MessageId`, and commit order. |
-| Canonical working cache | Append-only canonical identity bookkeeping and bounded hot facts; no compaction selection authority. |
-| Request Snapshot | Exact frozen provider-neutral input, Original dependencies, request-local Derived bodies, images and invocation for one actual `RequestId`. |
-| Event Journal | Append-only typed execution facts with `EventId`, per-conversation `EventSequence`, schema version, reference checks, and terminal constraints. |
-| Projection checkpoint/timeline | Immutable typed historical context, complete base-frontier decisions, local activation or inherited origin/installation, head CAS and operation receipts. |
-| `ConversationInboundMailbox` | Process-local acceptance coordination and wakeup only; it is not durable authority. |
-| Runtime Client | Projection, cursor, and control adapter only; reconnect never supplies recovery facts. |
+| `conversations` | Conversation identity, parent and cutoff, active attempt, model and tool phases, retry deadline, restart count and unanswered input. |
+| `entries` | Ordered records with indexes for journal, message and transcript reads. |
+| `submissions` | Input admission and operation identity. |
+| `tasks` | Work owned by the conversation, including waits. |
+| `output_chunks` | Checkpointed output from an unfinished generation. |
+| `request_images` | Image bytes keyed by digest. |
 
-There is no `ConversationRecord`, full transcript table, request-message
-copy, generic repository, or second durable history. Canonical message bodies
-are stored once in the Ledger. A historical request reconstructs its exact frozen input and immutable dependencies. Checkpoint items select context independently of canonical append bookkeeping.
+A commit updates the facts and their open-work references together.
+A user input can be pending before it becomes part of the model's history.
+The [inbox](../crates/rustx-session/src/sqlite/inbox.rs) allocates its
+sequence and saves the pending record in one transaction.
+Adoption commits its messages and the obligation to answer them together.
+A request start records the exact input for that physical request. An
+inspection uses the saved selection even if configuration changes later.
 
-In memory, the canonical Surface shares immutable Ledger body allocations in an
-ordered persistent selection. Its status-generation and ordinary-message-count
-indexes advance with canonical append, or rebuild from the exact durable
-selection during bootstrap. A contributor captures that root and its revision;
-it does not hydrate all prior bodies on each turn. This canonical selection is
-separate from compiled Original/Derived model input. The compiled immutable input
-root passes through context preparation, exact observation-anchor comparison,
-measurement and request assembly. Explicit provider encoders may enumerate the
-actual request; observation and preparation do not flatten it merely to pass it
-to another owner. The default estimator caches exact model-visible JSON byte
-lengths and rounds the complete aggregate once. Arbitrary estimators retain their
-complete-input contract; additivity is never assumed.
+### Branches and independent Sessions
 
-Native publication progress is scoped to the writer connection's TEMP epoch.
-Committed evidence can leave pending event and transcript holes until the
-publication owner releases them. Release removes the exact holes after
-validating the durable cut. Direct delivery also records disjoint event ranges
-for replay suppression. Adjacent direct positions coalesce, and deletion of a
-native row splits its range within the same transaction. Reopen or epoch
-replacement establishes the committed baseline and retires process-local
-direct evidence.
+A branch in the same Session records a parent conversation and a cutoff.
+[History reads](../crates/rustx-session/src/sqlite/forks.rs) follow the
+ancestor ranges and combine them with the branch's own entries. Subsequent
+parent writes stay outside the saved range. A [tree update](../crates/rustx-session/src/sqlite/tree.rs)
+can publish the branch, selection and first input in one transaction.
+A reservation while a hook runs does not publish a selection or an input receipt.
 
-New Session databases record SQLite `user_version = 4` at creation. Format 4
-stores each distinct frozen request PNG once in `request_images`. Each request
-maps its artifact IDs to content digests. SQLite stores the summary, context IDs,
-retry and message identities, predecessor and catalog digest as generated columns
-ahead of the request body. Observation readers can skip the body and image bytes. Opening any other
-format fails before history paging, request reconstruction or observation. Use its original
-rustX build to read it, or start a new Session. Compatible databases recreate
-missing schema objects idempotently. The schema stores plugin provenance in MCP tool
-origins, lifecycle hook obligations, input-gate decisions, phase budgets, and
-foreground compaction event indexes for bounded reads after restart. Durable
-Admission binds Workflow run snapshots in `documents` and `document_revisions` together with the
-generated workflow-agent node index, and requires independently durable typed
-checkpoints, historical activations/head, idempotent compaction receipts, exact
-request manifests, an explicit owner on every model-request start, and atomic
-run-start immutable definition snapshots. Authenticated Source pages use the
-versioned bounded binary codec; small fact spools have byte/count bounds and spill
-to disk. Source child indexes retain bounded paths to the existing field Fact
-instead of duplicating its payload; original bytes and capture witnesses remain
-unchanged. Original Workflow node input/output Journal facts and their data-node
-kinds live beside exact Workflow run/instance indexes so terminal and missing-I/O
-reads do not scan unrelated history. The Agent request kind index is scoped to
-Agent-owned facts, shared-control inbox semantics extend that layout, and 8 KiB
-physical segments hold live suffixes with their copy-through audit and raw argument
-representations; the public 64 KiB range bound remains in place. Auxiliary event
-indexes are narrow and the broad Trace-kind index is absent. The independent native
-and observation global kind indexes store compact typed keys for common lifecycle
-kinds while public kinds and all scoped query indexes stay unchanged. 512-byte
-pages carry the Surface head and recovery and identity frontiers in the store root,
-Content frontier keys are ordered by source coordinate, a partial index serves Goal
-cleanup, and canonical Tool lookup has an independent native Ledger position.
+Web submits edits and retries through `session/submitBranch` without attaching the source.
+After a lost acknowledgement, the client keeps the correlation and reads
+`session/branchReceipt`. For ordinary input, `inbound/submissionLookup`
+uses the original target and input ID. Neither lookup resends input.
 
-The store also carries the `WorkflowNodeWaiting` Journal vocabulary: native node identity,
-wait reason and an optional reserved Auxiliary Call identity. A confirmed append
-releases its Workflow read-model cut without claiming provider dispatch or
-settlement. The native JSON Schema capability and prepared response-schema fields
-are part of frozen request fingerprints, including ordinary text requests.
-
-`ModelRequestStarted.owner` is the authoritative request-to-owner fact. Agent starts retain native Snapshot/Context authority; auxiliary starts require an active Call with bounded source metadata. Mandatory derived owner and Call indexes are committed with their original facts. Terminals must match that ownership. Auxiliary facts never acquire Agent P/U/C authority. See [Auxiliary request facts and inspection](auxiliary-execution.md) for the semantic transitions, bounded readers, uncertainty and source-audit lifetime.
-
-Auxiliary preparation belongs to the admitted native Call worker. The adapter
-owns the provider encoding, which the worker shares across ordinary retries
-under the same capacity permit. Each retry uses a fresh durable RequestStart.
-Workflow's translated-size check before capacity admission retains only a count.
-
-Auxiliary storage admits bounded consumer-defined purpose, activation cause and
-opaque business references without importing consumers or dispatching by purpose.
-Native Compaction/Human references keep their integrity checks independently of
-historical input cuts. The shared durable terminal-envelope constructor owns
-canonical event identity; consumers retain its exact payload for confirmation.
-
-The Session format has no migration chain, legacy reader or dual write.
-File-backed stores use WAL, connection-local `synchronous=NORMAL`, foreign-key
-enforcement, and the explicit bounded writer busy handler. A successful SQLite
-commit is the local publication and process-crash durability linearization point.
-Committed facts survive process termination while the OS/filesystem remains healthy.
-Power loss or OS failure may lose recent transactions; there is no promised time
-window or per-commit stable-media guarantee. Ordinary accepted model output commits P, U and C together, including its no-tool inbox/terminal boundary.
-Known write/commit failures remain errors. SQLite owns WAL/SHM recovery and the
-7,825-frame automatic checkpoint (approximately 4 MiB including frame headers); no per-turn forced checkpoint is added. SQLite uses a suggested page-cache size of approximately 2,000 KiB, not a hard memory limit; in-memory databases retain their contents in memory.
-See [the archived durability audit](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-480/durability.md) for connection and lifetime rules.
-
-Version 9 froze the durable **answer obligation** (Issue #111): adoption
-commits an `InboundTurnAdopted` fact naming the exact adopted batch, and
-startup recovery decides continuation from that fact alone. No table changed;
-the former version gate refused journals written before the vocabulary because a
-current reader would otherwise read their silence as "no answer is owed" and
-strand precisely the crash states the obligation rescues.
-
-Version 10 freezes the structured Questionnaire interaction audit vocabulary
-(Issue #126): one requested fact stores the complete bounded questionnaire by
-value, and one terminal settlement stores either the canonical submitted
-answers, an explicit decline, or owning-attempt cancellation. A journal written
-before this vocabulary may contain the obsolete Question/Answered payloads;
-there is no migration or compatibility decoding.
-
-The physical tables are deliberately semantic rather than generic:
-
-| Table | Purpose and constraints |
-| --- | --- |
-| `rustx_store` | One-row conversation binding, schema version, durable next `InboundSequence` / Event Journal / transcript position counters, the Todo-specific logical-primary-start progress sequence, and the pending unresolved-output `PublicationStreamId` pointer, and the nullable canonical Surface revision and compaction generation. |
-| `pending_inbound` | Pending deliveries keyed by `InboundSequence`, with unique `MessageId`, serialized User body, and optional correlation. |
-| `inbound_correlation` | Exactly-once correlation mapping to the accepted sequence and unique `MessageId`. |
-| `message_ledger` | Append-only canonical bodies keyed by commit `position` and unique `MessageId`. |
-| `bootstrap_identity` | Immutable initial-history count and digest, including an explicit empty bootstrap. |
-| `surface_ops` | Canonical `Append` bookkeeping only. No replacement operation exists. |
-| `projection_checkpoints` | Immutable typed candidate bodies, candidate fingerprints and independently validated trusted summary metadata. |
-| `projection_activations` / `projection_head` | Ordered historical installations, separate source origins/destination installations, and current head. |
-| `compaction_operations` | Stable OperationId + candidate fingerprint and immutable commit receipt. |
-| `context_checkpoints` | Current structural/index checkpoint matching the Surface head in `rustx_store`; it is not message history. |
-| `request_snapshots` | One immutable non-history snapshot per `RequestId`, its frozen provisional Assistant identity, Surface revision, committed start sequence, and optional request-only carryover source/representation/anchor. |
-| `events` | Append-only typed envelopes keyed by per-conversation Event Journal sequence and unique `EventId`. The latest emission for a producer and semantic key comes from its most recent matching journal event. |
-| `lifecycle_state` | Durable terminal markers enforcing zero-or-one terminal event and terminal absorption for attempt, turn, and background-execution lifecycles. |
-| `publication_streams` | One frozen publication generation per provider request, with terminal marker and one of the three settlements. |
-| `publication_frames` | Contiguous transient release staging for one publication stream. |
-| `publication_proposals` | Proposal ownership keyed by `(stream_id, ToolCallId)`, with frozen block/tool/name identity, explicit `started`/`completed` state, execution, and settlement state. Provider call IDs are publication-scoped. |
-| `publication_audits` | One bounded immutable audit for each non-canonical publication settlement. |
-| `transcript_order` | A narrow durable ordering spine of references to canonical Ledger messages, publication audits, and interaction audit events; it stores no message or audit body. |
-
-`MessageId`, `InboundSequence`, `SurfaceRevision`, `RequestId`, `EventId`,
-Event Journal sequence, `AttemptId`, `TurnId`, `ToolCallId`,
-`ToolExecutionId`, `CapabilityRevision`, and `ContextGeneration` remain
-distinct identity domains even where SQLite stores their serialized values as
-integers or text. The unique constraints prevent identity reuse; semantic
-reference checks prevent an Event Journal fact or Surface operation from
-pointing at an unavailable authority.
-
-The semantic write pattern is always:
-
-```text
-prepare and validate all fallible state
-        ↓
-one ConversationStore SQLite transaction
-        ↓ COMMIT = durable authority linearization
-install the already-validated hot result, or reload it from the authority
-```
-
-Inbound acceptance commits sequence allocation, pending delivery, and
-correlation state together. Adoption commits the selected finite pending
-watermark, canonical User Ledger rows, Surface Append revisions, checkpoint
-metadata, and pending deletion together. Ordinary canonical appends and
-ToolResult sibling batches append Ledger bodies and Surface revisions in one
-transaction; committed-message events share that transaction. Compaction atomically commits typed checkpoint content, activation/head, actual local completion and the idempotent operation receipt. It adds no canonical summary message. Request start commits
-the immutable Request Snapshot and `ModelRequestStarted` fact together before
-the provider adapter is called. When that snapshot carries unresolved-output
-carryover, the same start transaction clears its pending source pointer.
-Background terminal publication commits its terminal inbound row and reference
-fact together.
-
-Publication opening is a second durable admission boundary: the store decodes
-the named Request Snapshot and its exact start event before it can insert or
-idempotently reopen a stream. The stream must match the snapshot's
-`RequestId`, `AttemptId`, `TurnId`, provisional Assistant `MessageId`, and
-derived `PublicationStreamId`. Provider outcomes must identify that same
-started snapshot and envelope generation; only one successful
-`ModelRequestCompleted` can establish P.
-
-The durable request-start flow is:
-
-```text
-assemble provider-neutral ModelRequest
-→ freeze RequestSnapshot / RequestId
-→ commit snapshot + ModelRequestStarted
-→ independently reconstruct and compare exact ModelRequest
-→ invoke provider adapter
-```
-
-Historical reconstruction reads only the immutable snapshot, the referenced
-Surface operation history, and keyed Ledger bodies. It never reruns
-contributors, Skill discovery, extension/DSH logic, current status sampling,
-workspace inspection, or current model/tool/capability configuration.
-
-The Event Journal lifecycle table rejects a second terminal attempt, turn, or
-background-execution fact and rejects every later fact in that lifecycle. An
-attempt terminal is an attempt-level fact; it is not treated as a late event
-inside a turn that already emitted `TurnCompleted`.
-
-The generic `ConversationStore::append_event` transition is limited to facts
-whose durable owner does not need a purpose-specific receipt. It rejects
-`InteractionRequested` and `InteractionSettled` before opening a transaction;
-the dedicated `append_interaction_audit` transition commits the Event Journal
-fact and its `transcript_order` reference together and returns the exact
-`TranscriptCursor` to the live publication path.
-
-Runtime bootstrap loads only the current Surface head, active IDs, active
-message bodies, structural checkpoint metadata, pending items, and bounded
-projection state. The Runtime Client also receives only the newest bounded
-page of the derived transcript; old transcript entries are read lazily from
-the ordering spine. Event pages, old requests, retired Ledger rows, and
-historical Surface revisions are read lazily. M8 stores the evidence; M9a
-(Issue #12) adds the startup recovery that classifies and reconciles it — see
-[Recovery model](#7-recovery-model). Model-turn cancellation redesign (M9b)
-and runtime supervision/quiescence (M9c) are delivered below; replay/resend
-policy and retry orchestration remain intentionally outside this architecture.
+An independent Fork materializes the selected history and its referenced
+content in a new Session. Destination identifiers address the copies.
+[Response provenance](../crates/rustx-session/src/response.rs) preserves
+the original execution identity. Deleting the source leaves the Fork usable.
+The destination does not inherit permission to resume the source's work.
 
 ## 1.2 Runtime supervision and quiescence (M9c / Issue #12)
 
@@ -722,7 +488,7 @@ Completed. Provider observation, remote uncertainty and local outcome stay
 separate. Context validates the settled Summary JSON against its contract before accepting
 a chunk; domain rejection does not itself authorize another provider entry.
 
-Manual compaction transfers its whole business tail to ConversationRuntime
+Manual compaction transfers its whole business tail to SessionDriver
 before releasing the manager OperationLease. The resident worker or drain
 owner joins the retained maintenance task; callers await a reply view outside
 the manager lease. Responses use that invocation's exact native receipt,
@@ -763,7 +529,7 @@ residency claim, allowing a later exclusive recovery attempt. Unproven native
 or projection retirement retains the isolated old writer and its failure;
 neither path fabricates successful logical quiescence or replays a Request.
 
-`ConversationRuntime` owns one lifecycle authority:
+`SessionDriver` owns one lifecycle authority:
 
 ```text
 Inactive --activate--> Running --shutdown linearization--> Draining
@@ -788,7 +554,7 @@ ownership. A background-late settlement failure follows this identical
 failure-drain transition, so there is no post-publication interval in which a
 runtime is still healthily `Running`.
 
-`ConversationRuntime::shutdown()` is the one public semantic shutdown
+`SessionDriver::shutdown()` is the one public semantic shutdown
 operation. It is asynchronous and idempotent: concurrent and repeated calls
 join one drain completion, and success means `Quiescent`, not merely that a
 cancellation signal was set. `Inactive` shutdown is refused. `Draining` still
@@ -798,7 +564,7 @@ settlement callbacks.
 The ownership graph is concrete:
 
 ```text
-ConversationRuntime
+SessionDriver
 ├─ admission worker (explicit exit boundary)
 ├─ current AgentExecution
 │  ├─ M9b model-start arbitration and provider settlement
@@ -914,7 +680,7 @@ Named Agents resolve and
 validate their own Direct selections before starting a child.
 
 Preparation without accepted executable intent has no elapsed-time startup deadline.
-Native captures the first submission intent's monotonic receipt before any
+Native captures the first input command's monotonic receipt before any
 MCP-dependent load, attach or readiness wait. That receipt arms one absolute deadline
 for the batch: receipt plus the resolved `mcp_startup_policy.wait_timeout_seconds`
 (default 15 seconds). Queueing, protocol negotiation, all discovery pages and
@@ -932,17 +698,13 @@ context. Automatic preparation belongs to the admitted Session, with the
 Conversation coordinator owning discovery, cancellation and retirement for both
 HTTP and stdio sources.
 
-An actual Web Send sets `submission: true` in `thread/start`. Product Host
-admission authorizes the exact Workspace before dispatch. Native admission
-captures the monotonic receipt and starts submitted creation. Creation
-acknowledges the durable identity independently of runtime readiness. Web's
-first-submission owner retains that Session and its input through attachment and
-navigation, and preserves uncertain outcomes across reconnect.
+Web authorizes the selected Workspace and commits the Session through
+`thread/start`. Creation starts no runtime. First Send uses the returned Session,
+node and Conversation directly. Native receives the content, starts or joins the
+selected loading flight and owns input admission through disconnection. Opening
+the transcript can proceed independently. Uncertain inputs are resolved by
+their original ID and lineage without repeating a mutation.
 
-Submitted creation registers its unique loading flight while the Session catalog
-publication lock is still held, before list/attach observers can resolve its identity.
-The creation reservation becomes that residency slot under the same registry cut;
-no post-publication insertion can overwrite another client or a deletion fence.
 A failed submitted initialization retains its terminal result per Conversation
 in `failed_submissions` once the loading owner has settled. The physical
 registry and its per-Session ownership index contain only Loading, Loaded and
@@ -968,15 +730,15 @@ restarted, and forked states without activating a closed session. Mutable
 transcript windows (`session/history`) still fence `Loading`, `Unloading`, and
 invalid live cuts. Reading neither retries initialization nor clears a
 WriterAbsent failure.
-Loading, loaded and unproven unloading owners remain counted, including pending
-creation reservations. Explicit retry, submission intent and replacement reserve
+Loading, loaded and unproven unloading owners remain counted.
+Explicit retry, submission and replacement reserve
 capacity again under the registry lock before replacing a retained failure with
 Loading; capacity refusal preserves the same failure for automatic attachment.
 
 Durable Pending Inbox or a safe `ContinueAdoptedTurn` already supplies accepted
 executable intent. Native load/headless entry captures a prospective monotonic
 receipt before metadata resolution or allocation claim. Read-only existing
-`RecoveryEvidence`/`RecoveryPlan` recognition runs before source preparation,
+a read-only `OpenWork` preview runs before source preparation,
 including selected managed Python; only recognized executable work makes that
 receipt arm the wait. Empty/completed history alone stays unarmed. If recognition
 finds an earlier receipt after a later Send, the shared clock takes the earlier
@@ -1001,8 +763,8 @@ validation.
 Selecting a cold Session, including from another Session, Workflows or History,
 and returning from History to a cold Session immediately selects that target's
 editable local draft. Selection alone arms no deadline; only its
-explicit Send records the exact-node submission intent before awaiting Attach.
-Upload and turn dispatch still require the real attachment. A pending draft keeps
+explicit Send submits the input to the selected node independently of observation.
+An upload requires a writable attachment. A pending draft keeps
 its file intake local until executable route publication, so it cannot retire the
 previous Session's admitted uploads or consume another submission's receipts.
 Failure or cancellation leaves those local files with that draft for explicit
@@ -1098,7 +860,7 @@ coordinator its final admission callback. The attempt task therefore holds
 its own counted lifecycle admission from the publication that fills the slot
 until the task body has fully returned, so quiescence covers the task's
 callback authority and not only the slot. `AgentExecution` remains the
-execution and terminal semantic authority; `ConversationRuntime` remains the
+execution and terminal semantic authority; `SessionDriver` remains the
 task/runtime lifetime composition authority.
 
 Foreground tool results retain one slot per model call and canonical model
@@ -1114,7 +876,7 @@ quiescence; an unproven process or notification-task settlement is reported
 as a runtime failure, not as successful shutdown. All runtime capability
 commit points refuse after drain.
 
-Runtime Client remains projection, control, and attachment state only. Client
+session view remains projection, control, and attachment state only. Client
 detach, stdio EOF, TUI exit, and attachment drop do not cancel or drain a
 conversation. The async client shutdown request awaits the runtime operation;
 the `RuntimeShutdown` projection event marks admission closure, while the
@@ -1132,7 +894,7 @@ ToolRegistry preflight
        Allow ------------------------------┐
        Deny -> one typed denied result      │
        Ask -> InteractionCoordinator        │
-                   -> Runtime Client       │
+                   -> session view       │
                    <- typed response       │
        Automatic Review -> Auxiliary       │
        -> existing cancellation/start frontier
@@ -1142,7 +904,7 @@ ToolRegistry preflight
 `InteractionCoordinator` is the sole owner of interaction identity,
 pending state, terminal response/cancellation coordination, and the waiter
 rendezvous. `AgentExecution` remains the owner of tool scheduling and
-execution. The Runtime Client and TUI only project and transport the
+execution. The session view and TUI only project and transport the
 request; neither can mutate canonical history, execute a tool, or rewrite
 arguments.
 
@@ -1155,12 +917,12 @@ The ownership table is:
 | Tool scheduling and start | Agent Loop |
 | Tool identity and validated arguments | original `ToolCall` + `PreparedInvocation` |
 | Tool result settlement | Tool Plane / Agent Loop |
-| Response transport | Runtime Client |
+| Response transport | session view |
 | Rendering and input | TUI projection |
 | Attempt cancellation | `AgentCancellation` |
 | Tool cancellation observation | owner-observing `ExecutionCancellation` with one-way child derivation |
 | Native Questionnaire capability | crate-private `QuestionnaireRequester` bound by the Agent Loop attempt |
-| Runtime drain and quiescence | `ConversationRuntime` / `ConversationLifecycle` |
+| Runtime drain and quiescence | `SessionDriver` / `ConversationLifecycle` |
 | Crash recovery | existing M9 recovery owner |
 
 The pre-tool seam is total and typed: every `AttemptLifecycle` carries one
@@ -1198,7 +960,7 @@ Assistant ToolCall(ask_user_question)
   -> registry preflight and one immutable QuestionnaireSpecification
   -> ordinary executor
   -> one InteractionCoordinator Questionnaire publication
-  -> one pending Runtime Client questionnaire
+  -> one pending session view questionnaire
   -> one submitted or declined response
   -> one durable settlement
   -> ordinary ToolResult
@@ -1246,7 +1008,7 @@ native ask_user_question, no options -> Text
 
 Two properties follow, and both are load-bearing:
 
-- **the request declares the legal answer shape.** A Runtime Client never has
+- **the request declares the legal answer shape.** A session view never has
   to guess which answers are legal, and a free-text row exists only where a
   question sets `allow_custom`. A bounded MCP `enum` sets it to `false`, so
   the client offers no custom row and the protocol cannot express one — the
@@ -1254,7 +1016,7 @@ Two properties follow, and both are load-bearing:
   is gone by construction rather than by a special case.
 - **response validation derives from those immutable request facts**, in
   `events::interaction`, which is the one authority the live coordinator, the
-  durable store, and every producer share. A Runtime Client may reject
+  durable store, and every producer share. A session view may reject
   obviously invalid input earlier for the user's benefit, but client-side
   validation is UX and runtime-side validation is authoritative. An invalid
   answer is refused while the interaction stays pending; it never fails the
@@ -1263,7 +1025,7 @@ Two properties follow, and both are load-bearing:
 ###### The scalar domains
 
 Each scalar shape names exactly **one** domain, and that same domain is used by
-the request bound, the Runtime Client wire, the authoritative comparison, and
+the request bound, the App Server wire, the authoritative comparison, and
 the value finally emitted to a provider. No stage widens or narrows, so there
 is nowhere for a validated value and an emitted value to disagree.
 
@@ -1279,7 +1041,7 @@ domain all of them can share:
 ```text
 MCP NumberSchema bound (f64)
   -> NumberAnswerSpecification bound (FiniteNumber)
-  -> Runtime Client wire              "43e0000000000000"   (canonical binary64 text)
+  -> App Server wire                "43e0000000000000"   (canonical binary64 text)
   -> client `number`, reconstructed exactly                (binary64)
   -> NumberAnswer value              (FiniteNumber)
   -> authoritative range comparison  (FiniteNumber)
@@ -1311,7 +1073,7 @@ to reject the second, and a question whose only legal answer is `2^63` becomes
 publishable and unanswerable. **Binary64 identity must therefore not depend on
 any language's decimal rendering of a `number`.**
 
-*The canonical wire form.* A `FiniteNumber` crosses the Runtime Client protocol
+*The canonical wire form.* A `FiniteNumber` crosses the App Server protocol
 — and is stored in the Event Journal — as its IEEE-754 bit pattern written as
 exactly 16 lowercase hexadecimal digits, most significant first:
 
@@ -1336,7 +1098,7 @@ refuse. `FiniteNumber::from_wire` is the one authoritative parse, and
 seam, shared by the TUI and the Web console; every bound and every answer on
 both sides goes through them.
 
-The representation is internal to the Runtime Client protocol and the durable
+The representation is internal to the App Server protocol and the durable
 audit. A human never sees it — each client reads a decimal draft, validates it with
 the shared `readNumberDraft`/`readScalarAnswer` (machine-readable reasons each UI words itself), and renders bounds as ordinary decimals — and an MCP server
 never sees it either: `accept.content` carries the ordinary JSON number built
@@ -1372,7 +1134,7 @@ the domain the protocol hands rustX, and no MCP integer schema can name a bound
 outside it — refusing an out-of-domain integer schema is vacuous here by
 construction, not missing.
 
-The stage that *cannot* hold that domain is the Runtime Client protocol, whose
+The stage that *cannot* hold that domain is the App Server protocol, whose
 JavaScript `number` is a binary64 and loses whole numbers above `2^53`. A
 question bounded to `9007199254740992..=9007199254740993` would then be
 publishable by the runtime and unanswerable by any client — a published
@@ -1383,7 +1145,7 @@ and is parsed back exactly once, by the runtime:
 ```text
 MCP IntegerSchema bound (i64)
   -> IntegerAnswerSpecification bound (ExactInteger)  "9007199254740993"
-  -> Runtime Client JSON string                       "9007199254740993"
+  -> App Server JSON string                       "9007199254740993"
   -> TUI draft, edited as decimal text                 9007199254740993
   -> ExactInteger::parse — the one authoritative parse (i64)
   -> authoritative range comparison                    (i64)
@@ -1429,7 +1191,7 @@ Every Questionnaire also carries an `InteractionRequester` — the
 registry-resolved `{ tool_id, tool_name, origin }` of the tool that asked. It
 is canonical, provider-independent identity, never a display string and never
 an MCP SDK value, and it flows unchanged through the live request, the Event
-Journal subject, the Runtime Client projection, and the TUI. It is
+Journal subject, the session view projection, and the TUI. It is
 deliberately orthogonal to `InteractionSource`: *where* an interaction came
 from (primary or subagent) and *who* asked (a native tool, or an MCP server
 named by `ToolOrigin::Mcp`) are two independent facts and are never collapsed
@@ -1478,7 +1240,7 @@ Pending --owner cancellation/runtime drain--> Cancelled
 The losing operation receives `not_pending` and cannot wake or resume the
 owner. A terminal transition removes the live map entry, but its waiter keeps
 a counted `LifecycleAdmission` until the owner consumes or drops the outcome.
-The Runtime Client settled observation is published only after that waiter
+The session view settled observation is published only after that waiter
 authority is released and while a second counted settlement admission covers
 the leaf observation callback. Thus an empty pending map is not quiescence,
 and no interaction callback can begin after `Quiescent`.
@@ -1492,7 +1254,7 @@ signal whose cancellation does not propagate upward. A response that arrives
 after cancellation is observable cannot publish `Responded`; it is rejected as
 `not_pending` after the matching `Cancelled { reason }` transition. During
 drain,
-`ConversationRuntime` requests `RuntimeShutdown`, reads the active attempt's
+`SessionDriver` requests `RuntimeShutdown`, reads the active attempt's
 winner, and propagates that reason to every live pending interaction. A prior
 `UserRequested` cause therefore remains `UserRequested`; absent an earlier
 winner, all interaction, tool, and attempt cancellation facts report
@@ -1505,7 +1267,7 @@ propagated. `finish_attempt` clears the slot only after the attempt's semantic
 settlement and final callback, while interaction waiter admissions keep
 quiescence behind the same boundary.
 
-Process-local interactions use `{AttemptId}-interaction-{ordinal}`. An admitted
+Each new interaction gets a fresh UUIDv7. An admitted
 native questionnaire uses a unique ID saved with its executable wait. On
 reentry the original direct call or programmatic child must match the owning
 Conversation, Attempt, Assistant occurrence, invocation, turn and questionnaire.
@@ -1529,13 +1291,9 @@ creates or settles the task in that same transaction. An audit record alone
 cannot restore a prompt. Approval, MCP elicitation and Workflow review keep
 their live owners and have no executable wait record.
 
-The native Runtime Client projection and App Server clients fail closed for cursor contradictions:
-cursor absence is legal only for a hidden Context-kind User message. A visible
-User, Assistant, or Tool message, and every visible inbound, must carry its
-durable `TranscriptCursor`; a hidden Context carrying one is also invalid.
-Protocol validation and the presentation reducer share this visibility rule,
-so a malformed event cannot silently advance or rewrite accepted presentation
-state.
+Visible committed messages carry a durable `TranscriptCursor`. Hidden
+Context messages have no display position. A pending submission has its
+own inbound identity until adoption.
 
 `InteractionRequested` opens the `interaction:{id}` durable lifecycle and
 `InteractionSettled` closes it exactly once, in the same shape the background
@@ -1685,7 +1443,7 @@ completion. `DuringExecution` does not promise rollback or absence of side
 effects. The Agent Loop selects the phase and settles the one result slot;
 executors own physical work and cleanup and may report a provisional physical
 cancellation status, but the owning scheduler or registry derives and
-normalizes the canonical phase. Provider adapters, Runtime Client projection,
+normalizes the canonical phase. Provider adapters, session view projection,
 and TUI only project the already-authoritative typed fact. The
 foreground projection has one at-most-once slot transition: a live execution
 settlement closes it when that fact arrives, while a canonical ToolMessage
@@ -1760,8 +1518,8 @@ A successful transfer moves the same live process and output to the registry.
 The receipt identifies the Job and the reason for transfer. Only the new owner
 can settle it. See [Job handoff and supervision](jobs-and-agents.md).
 
-The real `ConversationRuntime::shutdown()` path is covered by a deterministic
-regression: it observes the Runtime Client pending event, linearizes
+The real `SessionDriver::shutdown()` path is covered by a deterministic
+regression: it observes the session view pending event, linearizes
 `Running -> Draining`, requests cancellation through runtime-owned
 `AgentCancellation`, and remains incomplete while a test gate holds the
 waiter handoff after pending-map removal. Only after the interaction waiter,
@@ -1770,73 +1528,16 @@ authority may the lifecycle publish `Quiescent`.
 
 ### 1.3.2 Durable transcript history and paging (FND-05 / Issue #110)
 
-The transcript is a derived read model, not a new conversation owner. The
-ownership boundary is:
+Transcript pages resolve ordered references in `entries` against the
+committed messages and interaction records. Compaction changes the active
+model context while older messages remain readable. The UI can show
+accepted pending input before adoption assigns its message a position in
+canonical history.
 
-```text
-Message Ledger bodies       canonical User / Assistant / Tool message facts
-Publication audits          released non-canonical model output
-Event Journal interaction   requested/settled human-decision audits
-transcript_order            stable references and ordering only
-Conversation Surface        current active model-context working set
-Runtime Client / TUI        bounded projection and presentation only
-```
-
-`transcript_order` contains only a reference kind, reference identity, and a
-monotonic position. Its identity is the composite `(reference_kind,
-reference_id)` key: a MessageId, PublicationStreamId, and EventId may reuse
-the same opaque string without colliding. The store appends that reference in
-the same transaction as the owning durable fact. Reading a page resolves the body from its
-canonical owner on demand, so the transcript cannot become a second body
-store or an unbounded in-memory vector. Accepted inbound User content is not
-displayable until its acceptance transaction commits. Acceptance fixes the
-durable message identity, inbound sequence, and correlation. Adoption into the
-Ledger assigns the canonical transcript position in actual adoption order.
-
-Surface and transcript intentionally diverge. Surface owns the finite active
-identity/order sent to the model and is replaced by compaction. Transcript
-retains the durable readable history of visible canonical messages and audits
-after those messages leave Surface. Normal transcript visibility includes
-User, Assistant, Tool, and compaction-summary messages. All Context-kind User
-messages, including Agent Status, runtime observations, and extension
-environment facts, are hidden from normal chat history. The durable position
-is allocated before the observation is released; every live visible message
-or audit carries that exact `TranscriptCursor`. The Runtime Client event
-cursor remains only an observation-stream position and is never a transcript
-ordering input.
-
-The Runtime Client snapshot contains a newest transcript page capped at 64
-entries. `transcript_page_get` accepts an exclusive `before_cursor` and a
-limit from 1 through 256; the response is chronological within the page and
-returns the exclusive cursor for the next older page. The caller passes that
-`next_cursor` unchanged on the next older-page request: it is the current
-page's oldest boundary, not a newest-entry cursor. This transcript cursor is
-independent of the subscription version. Clients page through durable
-history without advancing the display. Every live
-transcript-visible observation carries the cursor allocated by the same
-durable transaction as its owning fact, so live, snapshot, reattach, headless,
-cold reopen, and paging folds have one order. A detached, reattached,
-headless, or cold reopened runtime reads the same durable pages and never
-enumerates the whole conversation at bootstrap.
-
-Publication audits render as explicitly non-canonical Assistant transcript
-items. They are derived from the publication-audit owner rather than the
-Message Ledger, and do not imply canonical acceptance or execution.
-Incomplete and Unaccepted audits remain distinct. A model-proposed tool call
-inside either audit is typed and rendered as proposed, unaccepted, and
-unexecuted; it is never a Tool Plane invocation and never implies execution,
-a result, or side effects. Historical interaction requested/settled audits
-are visible evidence only: recovery never recreates their waiters or grants
-authority. Resource discovery and Session adoption likewise produce no transcript item;
-old RequestSnapshots retain exact System/resource bytes. Runtime recreation
-within the process restores the Session adopted binding.
-
-The TUI therefore sends user input through the App Server and renders it
-only after durable acceptance. It does not maintain an optimistic semantic
-echo or a parallel transcript. Page-up reads older durable pages and merges
-live and historical entries by their durable transcript cursors without
-moving the live view version. Entry identity detects duplicates.
-Historical audits are non-actionable presentation rows.
+Web and TUI use the durable transcript cursor to merge history with live
+messages. Reading older pages leaves the subscription version unchanged.
+An interaction in history records what happened. Only a current pending
+request authorizes a response.
 
 ## Agent Plugin packages
 
@@ -1890,237 +1591,7 @@ This layer contains runtime-owned data contracts only:
 
 It must not depend on provider SDKs, MCP SDKs, databases, HTTP frameworks, or process implementations.
 
-## 2.1 Implemented Layer 0 contracts (M1)
-
-The canonical contracts defined in M1 live in the `src` module tree as follows:
-
-```text
-runtime/identity.rs        strong IDs (ConversationId, MessageId, AgentId,
-                           AgentVersionId, AttemptId, TurnId, EventId, ToolId,
-                           InteractionId, ToolCallId, ToolExecutionId,
-                           McpServerId, SkillId, SkillVersionId, ArtifactId)
-                           and CapabilityRevision
-runtime/interaction.rs     provider-independent native Approval and bounded
-                           Questionnaire requests, typed responses/outcomes,
-                           coordinator pending registry, terminal rendezvous,
-                           and Runtime Client observation
-runtime/cancellation.rs   CancellationSignal: the one runtime-owned
-                           cancellation primitive shared by model adapters,
-                           compaction, foreground tool execution, and
-                           background work; ExecutionCancellation observes
-                           its owner and derives one-way child signals
-runtime/types.rs           TokenMeasurement, TokenMeasurementSource,
-                           CancellationReason, RuntimeError, RuntimeClock
-runtime/inbound.rs         ConversationInboundMailbox (per-conversation
-                           process-local coordination contract over the
-                           durable Pending Inbound Inbox): InboundSequence,
-                           InboundItem, InboundBatch, MailboxError
-durable/store.rs           ConversationStore: the one durable authority of a
-                           conversation, the union of the domain Store
-                           contracts (InboxStore, CanonicalStore,
-                           RequestStore, JournalStore, PublicationStore,
-                           ProjectionStore, ObservationStore,
-                           AuxiliaryStore) declared in
-                           durable/inbox.rs and durable/store/*.rs beside
-                           their vocabulary; RequestStore owns the fused
-                           `commit_model_turn_start` contract (canonical User
-                           context + RequestSnapshot with frozen Effective
-                           System Prompt + ModelRequestStarted in one
-                           transaction)
-durable/inbox.rs           InboxStore + Pending Inbound/Goal types (InboundDraft,
-                           AcceptedInbound, PendingInboundItem, PendingBatch),
-                           ConversationStoreBinding and the narrow inbound and
-                           interaction-audit capabilities
-durable/sqlite.rs          SqliteConversationStore: the M8 SQLite backend and
-                           its single connection/transaction owner; each
-                           domain contract is implemented in durable/sqlite/
-                           (schema, inbox, canonical, request, journal,
-                           publication, projection, observation, auxiliary)
-                           by helpers
-                           that run inside the caller's transaction
-runtime/continuation.rs   ProviderContinuationState boundary (OpenAI Responses
-                           stored/stateless, Anthropic opaque state)
-message/content.rs         TextBlock, ImageReference, FileReference
-message/types.rs           MessageBlock (User/Assistant/Tool), provenance
-                           (UserSource, InboundKind),
-                           UserMessageBlock.timestamp (persisted inbound
-                           instant; absent for derived compaction summaries),
-                           ContentBlockIndex, content enums per role
-                           input schema, ToolDefinition with independent
-                           execution/concurrency/approval axes,
-                           ToolReplayPolicy, ToolOrigin), ModelToolDefinition
-                           (the compiled model-facing definition), ToolCall,
-                           ToolCallStart, ToolInvocation (stripped/validated
-                           caller-neutral invocation with ToolInvocationId), ToolExecutionResult,
-                           ToolExecutionStatus, ToolProgress, TruncationState
-agent/lifecycle.rs          required PreToolPolicy / PreToolView seam and
-                           AttemptLifecycle interaction rendezvous binding
-tools/executor.rs          ToolExecutor boundary, ToolExecutionContext,
-                           ProgressReporter, ToolRegistry (validating
-                           definition/executor registry), PreflightOutcome
-                           (both variants carry the registry-resolved ToolId
-                           and ToolOrigin)
-tools/schema.rs            JSON Schema validation and model-facing projection
-tools/workspace.rs         Workspace: the canonical runtime-owned workspace
-                           boundary (canonicalized root)
-tools/locator.rs           runtime-owned read locator authority for advertised
-                           managed-output paths and unrelated runtime
-                           invariants: absolute locators, explicit authorized
-                           roots, lexical owning-root determination before
-                           canonicalization, same-root canonical-target
-                           authority, no symlink escape or cross-root
-                           authority transfer
-tools/managed_output.rs    Managed output ownership, Client publication and
-                           retention diagnostics for previews and live logs
-tools/artifacts.rs         ArtifactStore: conversation-owned opaque monotonic
-                           artifact ids with streaming spooling (genuine
-                           semantic artifacts only — never textual overflow)
-tools/environment.rs       ToolEnvironment: excluded executors use a fixed
-                           PATH and workspace HOME; native Bash carries a
-                           frozen host-derived command environment
-tools/execution_environment.rs
-                           Captures the launched host once and composes native
-                           Agent, Workflow, and Subagent Bash
-tools/workspace_python.rs  One Workspace `.venv`: reuse a valid environment,
-                           or create it with uv >= 0.10.0 without blocking
-                           registration or model turns; process/host drain owns
-                           cancellation and joins; original root identity and
-                           input generation fence execution and Ready
-                           In child processes, this drain precedes control
-                           dispatcher shutdown so settled probe anchors can
-                           still release through the reliable parent channel.
-                           UI Workspace registration persists metadata only
-                           and never schedules Python through `HOME`; the
-                           Server consumes no `HOME` preparation handoffs.
-tools/background.rs        ConversationBackgroundRegistry: conversation-owned
-                           background executions (lifecycle state machine,
-                           dispatch ownership commit, cancel-vs-complete
-                           linearization, terminal inbound publication,
-                           bounded progress snapshots)
-runtime/subagent/          SubagentRegistry (durable child Agent identities
-                           and finite activations: two-stage prepare/commit, driver
-                           task as sole process owner, cancel/escalation,
-                           exactly-once terminal publication), the bounded
-                           framed control IPC, and process supervision
-tools/todo.rs              ConversationTodoList: complete ordered replacements,
-                           staged per batch and rebuilt from committed snapshots
-tools/runtime.rs           ConversationToolRuntime: the per-conversation
-                           bundle of workspace, artifacts, environment,
-                           background registry, and — when the Todo Agent
-                           Extension is composed — task list, handed to
-                           AgentExecution
-tools/native/             the native tool plane: one module per native
-                           capability (read/, write/, edit/, find/, ls/, grep/,
-                           bash/, execution/), each owning its name,
-                           description, typed input contract, generated
-                           schema, executor, and private helpers;
-                           registration.rs owns the NativeToolRegistration
-                           and schema generation, input.rs the typed
-                           input boundary, support.rs the shared failed/
-                           success results and the one atomic file commit,
-                           and mod.rs only composes the known native tools
-tools/native/search_failure.rs
-                           the shared Server-side projection of the
-                           Client's stable physical-search error codes —
-                           never a traversal, and never a second universe
-tools/native/bash/        the Bash subsystem: registration (mod.rs), the
-                           invocation lifecycle executor (executor.rs), the
-                           output capture half (capture.rs), and the
-                           per-invocation process supervisor
-                           (supervisor.rs) — the supervisor is not a
-                           separate tool
-tools/mcp/                MCP adapter: protocol-revision negotiation,
-                           configured server runtime, paginated discovery,
-                           list-change invalidation, canonical calls,
-                           progress, cancellation, stdio
-                           protocol-corruption observation (`framing.rs`).
-                           One owner (`McpServerRuntime`, `runtime.rs`)
-                           extended by focused modules: `connect.rs`
-                           (generation construction), `invalidation.rs`
-                           (the one tools/list_changed sink both revision
-                           entry points feed), `generation.rs` (resource
-                           generations, leases, retirement), `invocation.rs`
-                           (MRTR orchestration), `request.rs`
-                           (`dispatch_owned_request`), `outcome.rs`,
-                           `task_driver.rs` (SEP-2663), `progress.rs`
-                           (router, leases, subscriptions), `result.rs`
-                           (materialization), `executor.rs`
-tools/python.rs           managed FastMCP package selection and synthesis of
-                           generic MCP server bindings (`python:<folder>`). The
-                           Execution Client owns discovery and uv preparation.
-model/types.rs             ModelRequest, ModelUsage, ModelProtocol, and the
-                           provider-neutral request boundary. Model-visible
-                           runtime context is canonical UserMessageBlock
-                           history plus the frozen Effective System Prompt;
-                           no semantic context attachment type crosses this
-                           layer.
-model/catalog.rs           the validated rustx.toml catalog: explicit
-                           provider endpoints and credential sources,
-                           redacted credentials, model definitions,
-                           capabilities, Model Profiles, bounded compat
-model/invocation.rs        opaque requestParams and their shallow-overlay
-                           contract, per-protocol protected wire keys,
-                           effective-capability intersection,
-                           ResolvedModelInvocation, ModelBindingRegistry
-model/session.rs           SessionModelConfig (the session's authoritative
-                           mutable model state), the summary policy, and the
-                           immutable AttemptModelSnapshot
-model/fixture.rs           fixture construction for tests over the public
-                           catalog path (no runtime behaviour of its own)
-local_runtime/             the local conversation runtime process: bounded
-                           current runtime configuration, the one composition owner,
-                           the startup argument contract, and the stdio
-                           serving lifecycle
-toml_authoring.rs           the one TOML reader behind rustx.toml and
-                           rustx.toml: strict typed TOML, no
-                           other relaxation, and no schema of its own
-model/finish.rs            ModelFinishReason
-model/error.rs             ModelError, ModelErrorKind
-model/event.rs             ModelEvent (canonical arm of the adapter stream)
-events/types.rs            RuntimeEventEnvelope, RuntimeEvent, AttemptOutcome,
-                           AttemptFailure
-protocol/manifest.rs       RuntimeManifest and capability/context/limit sections
-model/adapter/traits.rs    ModelAdapter runtime-owned interface, ModelStream,
-                           ModelStreamItem, and ephemeral ModelStreamProgress
-(cancellation lives in runtime/cancellation.rs; model adapters receive
-                           the shared CancellationSignal)
-model/adapter/validation.rs    deterministic local capability validation
-model/adapter/block_index.rs   provider-key to ContentBlockIndex allocator
-model/adapter/openai/     OpenAI Chat Completions and Responses adapters
-                           (borrowed wire views, single-attempt HTTP transport)
-model/adapter/anthropic/  Anthropic Messages adapter (direct HTTP/SSE,
-                           no Anthropic SDK)
-```
-
-Dependency direction between the modules points inward toward the shared
-runtime-owned types:
-
-```text
-protocol → model, runtime
-events   → message, model, tools, runtime
-model    → message, tools, runtime
-message  → tools, runtime
-tools    → runtime (and the tool plane reuses runtime-owned coordination)
-```
-
-Serialization conventions for persistence-facing types:
-
-- Enums use explicit discriminators with stable snake_case values
-  (`"role"` for `MessageBlock`, `"type"` for events and content blocks).
-- Strong IDs serialize as transparent JSON strings; `CapabilityRevision`
-  serializes as a plain JSON number.
-- Timestamps are UTC RFC 3339 strings (`chrono::DateTime<Utc>`).
-- Durations are integer milliseconds (`duration_ms`, `retry_after_ms`).
-- `serde_json::Value` is used only for genuinely arbitrary JSON: JSON
-  Schema, tool-call arguments, structured tool output, and opaque provider
-  continuation payloads.
-- Persistence-facing structures never use `HashMap`; ordering is explicit.
-
-The three execution layers each consume these contracts: the agent kernel
-operates on them, the context engine assembles them into provider context,
-and the model plane translates them to and from provider protocols.
-
-#### M1 contract corrections discovered by later milestones
+### 2.1 Model contracts
 
 `ModelRequest.max_output_tokens` is a required `u32`, not an
 `Option<u32>`. Real Anthropic integration proved that an adapter cannot
@@ -2221,13 +1692,13 @@ the event and message boundary only.
 
 ### 2.5 Message content single source of truth
 
-The durable Message Ledger (M8) is the only authoritative store for canonical
+The durable Message Ledger is the only authoritative store for canonical
 message content. `AssistantMessageCommitted` and `ToolMessageCommitted` are
 execution facts that reference the committed message by its stable
 `MessageId` and never embed the message body, so the Event Journal never
 holds a competing copy.
 
-A committed-message event is inserted in the same `ConversationStore`
+A committed-message event is inserted in the same `rustx_session::Session`
 transaction as the Ledger body it references. The same rule applies to
 `CompactionCompleted` (typed checkpoint and activation) and
 `ModelRequestStarted` (exact frozen snapshot and dependency cut). This makes
@@ -2259,13 +1730,13 @@ Message Ledger            = adopted canonical conversational facts
 Conversation Surface      = bounded canonical working-set cache
 Projection Checkpoints    = durable historical model selection
 Context compiler          = typed model-visible ordering/projection
-ConversationRuntime       = admission + safe-boundary adoption owner
+SessionDriver       = admission + safe-boundary adoption owner
 Event Journal             = execution facts
 ```
 
 Two linearization points are defined exactly:
 
-1. **Acceptance** ([`ConversationStore::accept_inbound`]): the durable
+1. **Acceptance** ([`rustx_session::Session::accept_inbound`]): the durable
    per-conversation sequence allocation, the pending record, and any
    producer correlation/idempotency state commit in **one** transaction.
    Producer success is returned only after that commit. The process-local
@@ -2276,7 +1747,7 @@ Two linearization points are defined exactly:
    the durable acceptance, so shutdown linearizes either entirely before the
    acceptance (the acceptance then fails with `Shutdown` and commits nothing)
    or entirely after it.
-2. **Adoption** ([`ConversationStore::adopt_pending_batch`]): the selected
+2. **Adoption** ([`rustx_session::Session::adopt_pending_batch`]): the selected
    finite watermark batch is appended to the durable canonical Message
    Ledger, advanced through Surface Append operations, updates the current
    checkpoint, and removes its pending records in **one** transaction. Crash
@@ -2303,57 +1774,28 @@ itself: the background runner drives the production settlement continuation
 retry under the same deterministic correlation (exactly-once even when
 attempt #1 committed durably but observed an error). When that bounded
 budget is exhausted, the candidate stays retained and the failure is
-reported to the owning `ConversationRuntime` through the narrow
+reported to the owning `SessionDriver` through the narrow
 `BackgroundDurabilityFailureSink` seam, which places the owning runtime
 into its explicit `DurabilityFailed` state; no runtime-owned execution can
 leave its production settlement path without a guaranteed terminal
 publication or that explicit degraded outcome. A standalone never-claimed
 registry may retain an observable `PublishingTerminal` candidate when its
-bounded budget is exhausted because it has no owning `ConversationRuntime`
+bounded budget is exhausted because it has no owning `SessionDriver`
 durability-health sink.
 
-A durable Ledger append is **not** by itself a resumable runtime safe
-boundary. The durable store's complete Ledger ordering is the canonical
-truth of committed message facts; normal live runtime resumption additionally
-requires a structurally complete current Surface boundary. The conversation
-domain's `recovery_safety` predicate answers that question fail-closed for an
-incomplete tool turn (an `Assistant` tool call without its committed
-`ToolResult` sibling). A compaction checkpoint becomes visible atomically with its activation, head, actual local completion and receipt. Canonical tool facts remain immutable.
+An incomplete tool turn can have an Assistant proposal without a
+committed tool result. Recovery checks admission evidence before resuming
+or repairing the batch. The [working set](../crates/rustx-session/src/working_set.rs)
+checks `recovery_safety` before ordinary execution can continue.
+See the [recovery model](#7-recovery-model).
 
-M9a supersedes the M8 restart *gate* with a restart *contract*: an incomplete
-tool turn is now repaired from durable evidence rather than refused, and
-`recovery_safety` becomes the checked **post-condition** of reconciliation
-instead of a construction-time veto. It remains the live admission guard, so a
-failed tool-result batch during normal execution still fails closed. See
-[Recovery model](#7-recovery-model).
+### Layer 1: Agent execution
 
-### Layer 1: Agent kernel
-
-The kernel owns deterministic execution semantics:
-
-- Attempt state machine
-- Turn lifecycle
-- Model -> tool -> model loop
-- Tool batch ordering
-- Turn-boundary inbound message draining
-- Attempt termination rules
-- Retry and compaction decision points
-- Typed lifecycle interception coordination (`PreStepPolicy`,
-  `ToolResultObserver`), the deferred context buffer, and the split between
-  lifecycle *timing* and semantic *ownership*
-
-The kernel operates only on rustX canonical types and interfaces.
-
-The runtime inbound boundary (`src/runtime/inbound.rs`, Layer 0) is
-coordination only. Since Issue #63 the [`ConversationInboundMailbox`] is the
-narrow acceptance/publisher seam over the **durable Pending Inbound Inbox**
-(`src/durable`): it validates eligibility and lifecycle, durably accepts
-through the [`ConversationStore`], then publishes the process-local wake and
-observation. It owns **no** sequence allocator and **no** payload queue. The
-kernel's `AgentExecution` selects and adopts exactly one finite batch per
-safe turn boundary. Canonical history is the durable Message Ledger and the
-Event Journal records execution facts; the mailbox is not a scheduler,
-supervisor, or persistent service layer.
+`AgentExecution` owns turn order, model and tool calls, retry decisions,
+lifecycle interception and attempt settlement. It applies decisions from
+`rustx-kernel` to the current attempt. The inbound mailbox publishes a wake
+after durable acceptance. At a safe turn boundary the agent adopts a finite
+batch from the Session's pending inbox.
 
 #### M3 implementation (agent loop)
 
@@ -2460,12 +1902,12 @@ The third is the one that decides what "conformance" means. It is an
 external Python 3.12 process (managed by uv, never a production runtime
 dependency) that speaks the real HTTP/SSE provider protocols, and the
 `conformance` integration target (`tests/conformance/`) composes the real
-`LocalConversationRuntime` against it:
+`LocalSessionDriver` against it:
 
 ```text
 test driver -> real catalog, binding, adapter, HTTP client, stream parser,
                Agent Loop, context engine, tool runtime, capability plane,
-               Runtime Client projection
+               session view projection
             -> real HTTP + SSE
             -> the scripted external provider
 ```
@@ -2528,7 +1970,7 @@ The default policy derives its threshold and recent target from frozen model
 capacities. Sequential, validated rolling JSON summaries render to deterministic
 Markdown with trusted cumulative file metadata from canonical tool facts.
 Manual, proactive and overflow compaction share one capture/generate/install pipeline.
-ConversationRuntime supervises one Session-owned proactive operation independently
+SessionDriver supervises one Session-owned proactive operation independently
 of triggering and waiting Attempts. Generation cannot install; the Agent's
 pre-staging consumption cut or serialized idle maintenance obtains current
 authority. Compatible prefix coverage orders competitors, and the Store verifies
@@ -2883,8 +2325,8 @@ and context activation; unchanged context resumes stay quiet, while a
 compaction without a subsequent request start leaves the reminder pending.
 
 One conversation owns one `ConversationToolRuntime`, constructed exactly
-once from a bounded `ConversationRuntimeConfig` that binds one
-`ConversationStoreBinding` (the mailbox capability is derived from it),
+once from a bounded `ToolRuntimeConfig` that binds one
+`Arc<Session>` (the mailbox capability is derived from it),
 the clock, the event sink, the environment, the workspace, and the
 artifact store; after construction the conversation background registry
 identity and its execution records are stable and can never be replaced
@@ -2939,7 +2381,7 @@ attempt-cancellation observation happens at that same protected boundary.
 Cancellation observable there rolls the prepared dispatch back completely
 (no published record, no accepted result, the runner never begins);
 ownership wins commits exactly once and a later attempt cancellation can
-never reclaim the detached execution. Since M9a the commit also writes the
+never reclaim the detached execution. The commit also writes the
 durable `BackgroundExecutionCommitted` fact — the execution identity, its
 owning `ToolCall`/tool, and the frozen tool name — **before** releasing the
 runner's start gate, so no detached external side effect can begin without
@@ -3083,7 +2525,7 @@ choose independent oversized-result policies. The shared Tool Plane seam in
 `src/tools/output.rs` owns capture, deterministic previews, UTF-8 handling,
 managed-output retention, and typed `TruncationState`/
 `ManagedOutputContinuation` publication. The canonical result projection in
-`src/tools/types.rs` owns the model-facing status/content/continuation
+`crates/rustx-transcript/src/tools/types.rs` owns the model-facing status/content/continuation
 composition and the one aggregate byte bound. The origin adapters remain
 protocol translators: MCP translates `CallToolResult`, and Python tool
 packages are served through that same MCP adapter, so they inherit the MCP
@@ -3282,7 +2724,7 @@ explicit acceptance point:
 ```text
 provider/model stream
     -> provider-specific proposal assembly   (adapter, protocol-aware)
-    -> proposal identity resolution          (src/model/adapter/proposal.rs)
+    -> proposal identity resolution          (crates/rustx-host/src/adapter/proposal.rs)
         -> ModelEvent::ToolCallStarted, argument streaming
     -> complete argument parsing             (same module)
     -> ToolCall ACCEPTANCE  <- the one linearization point
@@ -3335,7 +2777,7 @@ System Prompt.
 
 Reserved-markup recognition is the only Qwen-shaped protocol knowledge in the
 runtime, and it lives in the Chat Completions adapter beside every other
-dialect difference (`src/model/adapter/openai/qwen_xml.rs`). It is opt-in and
+dialect difference (`crates/rustx-provider/src/openai/qwen_xml.rs`). It is opt-in and
 narrow: the model must declare the dialect through `compat.chatToolProtocol`,
 tools must actually have been exposed in that request, the generation must
 have produced no structured call, the provider must have terminated as a
@@ -3416,7 +2858,7 @@ conflating them is what lets a generation run forever:
 
 ```text
 transport liveness      !=   generation budget      !=   generation integrity
-src/model/deadline.rs        src/model/generation.rs     src/model/generation.rs
+deadline.rs                  generation.rs               generation.rs
 "is the provider still        "has this generation        "is this still a
  producing anything?"          produced too much?"         generation at all?"
 ```
@@ -3426,7 +2868,7 @@ cannot bound it. A stream stuck in a repetition loop is live and inside its
 budget for a long time, so the budget cannot diagnose it. Each contract needs
 its own mechanism, and none of them is provider-specific.
 
-`src/model/generation.rs` owns the last two as one request-local
+`crates/rustx-model/src/generation.rs` owns the last two as one request-local
 `GenerationGuard`, which is execution state exactly like
 `ModelRequestDeadline`: it observes the *normalized* `ModelStreamItem` stream,
 never provider wire data; it never inspects a provider name, a model name, a
@@ -3436,17 +2878,13 @@ Agent Loop for a primary request, the context-plane summarizer for a summary
 request — owns discarding the generation, cancellation arbitration, the
 recovery budget, and the canonical commit decision.
 
-The separation is in the type system, not only in this prose. Ownership is:
+The model crate owns the request-local contracts.
 
 ```text
-src/model/deadline.rs      transport liveness: the timeout policy, the
-                           request-local phase machine, and ModelTimeoutPhase
-src/model/generation.rs    generation budget + generation integrity: the
-                           GenerationSafetyPolicy contract, the byte
-                           accounting, and the degeneration detector
-src/model/invocation.rs    the policy-resolution seam: what the runtime's
-                           safety bounds actually are for one invocation
-src/model/error.rs         normalized ModelError aggregation
+deadline.rs                transport timeout policy and ModelTimeoutPhase
+generation.rs              GenerationSafetyPolicy, accounting and degeneration detection
+error.rs                   normalized ModelError aggregation
+src/model/invocation.rs    runtime policy resolution in the root package
 Agent Loop                 semantic recovery, cancellation, commit/discard
 ```
 
@@ -3637,9 +3075,9 @@ summary is the dangerous case, because compaction *replaces* retired history.
 
 The Agent Loop owns one logical primary model step, which begins with one
 Context Assembly/admission generation and may contain several actual provider
-requests. Every actual request crosses the ordinary stage/finalize,
-cancellation/start-arbitration, durable `RequestSnapshot` +
-`ModelRequestStarted`, reconstruction, and adapter frontier. It has its own
+requests. Each new primary request crosses cancellation arbitration and
+commits its `RequestSnapshot` and `ModelRequestStarted` before dispatch.
+A live transient retry reuses the prepared input. Each request has its own
 request and publication identities, outcome, and settlement. The shared
 `RequestIdentity.retry_number` is the single actual-request ordinal across
 transient recovery and context-overflow recovery; it is not an event-position
@@ -3656,7 +3094,7 @@ partial output is durable noncanonical audit evidence and cannot authorize Tool
 Plane execution; only a successful actual request can commit the canonical
 Assistant.
 
-The transient budget is three retries, the overflow budget is one, and the
+The default transient budget is three retries, the overflow budget is one, and the
 **semantic corrective-generation** budget is one corrective *generation* for
 the whole logical step, for an additive maximum of six primary provider
 requests per logical step. A corrective generation may itself be realized by
@@ -3665,8 +3103,7 @@ bounded corrective context it owns is carried by all of them and is cleared
 only when that generation resolves. The three budgets are keyed on disjoint
 error classes, so none of them resets or multiplies another. The semantic
 budget is one budget for *all* generation defects — a malformed tool proposal
-(Issue #201), a degenerate channel, an exhausted generation budget (Issue
-#203) — rather than one per class, so no ordering of those anomalies can
+(Issue #201), a degenerate channel, an exhausted generation budget (Issue #203) — rather than one per class, so no ordering of those anomalies can
 produce a third semantic generation for the same step. Backoff
 uses the runtime-owned monotonic clock: 2, 4, and 8 seconds, overridden by an
 adapter-normalized `retry_after_ms` hint capped at 60 seconds. Provider
@@ -3677,23 +3114,9 @@ scheduling, and execution, and never derives it from provider strings or HTTP
 prose. `ModelRequestFailed.usage` retains only the latest trustworthy
 cumulative pre-failure evidence for that request, or `None`.
 
-Issue #137 adds one fixed request-only input item to this boundary. After a
-logical step is terminally unresolved, live settlement and startup recovery
-derive the last durably started `RequestIdentity`, walk its ordinals from the
-highest through zero, and keyed-load only the identities derived from each
-candidate. The shared selector chooses at most one meaningful `Incomplete` or
-`Unaccepted` Publication Audit; it does not scan, concatenate, or choose a
-conversation-wide latest audit. An eventually successful internal retry makes
-all earlier retry audits internal generations and installs no pending source.
-
-The durable producer transition commits the attempt terminal and the
-replacement/clear of `pending_unresolved_output_stream_id` together. The
-first eligible primary start is the consumer: its start transaction freezes
-the selected bounded rendering and `RequestOnlyInsertionAnchor` in the
-Request Snapshot and clears the pointer in the same commit. A cancellation
-before that commit preserves the pointer. Transient retries reuse the frozen
-snapshot semantics; overflow only moves the request-only value down its
-full → reduced → metadata-only → omitted ladder.
+A retry reuses the frozen input for its logical step. Each physical
+request has its own identity and outcome. The request snapshot also
+records any request-only context and its insertion point.
 
 #### Request preparation across turns
 
@@ -3769,7 +3192,7 @@ the current Messages API. The Anthropic adapter therefore talks to
 - no SDK type leakage (there is no Anthropic SDK dependency at all).
 
 The Anthropic wire representation is private to
-`src/model/adapter/anthropic/wire.rs`; no alternative canonical Anthropic
+`crates/rustx-provider/src/anthropic/wire.rs`; no alternative canonical Anthropic
 model exists.
 
 Canonical deltas are provisional adapter output: M2 reports what the provider
@@ -4586,7 +4009,7 @@ a human typed something the declared answer shape refuses
 
 **MCP-originated prompts name their server.** The Questionnaire's
 `InteractionRequester` is built from the registry-resolved invocation and this
-runtime's own `McpServerId`, so a Runtime Client renders
+runtime's own `McpServerId`, so a session view renders
 `Requested by MCP server: <id>` / `Tool: <name>` from canonical facts. A
 native `ask_user_question` prompt carries `ToolOrigin::Builtin` and is never labelled
 as MCP. The routed source (primary or subagent) remains a separate field.
@@ -4795,16 +4218,14 @@ This layer owns execution infrastructure:
 - Cancellation hierarchy
 - Runtime event writer
 - Message store interface
-- ConversationStore integration for Ledger, Surface, Request Snapshot, and
+- `rustx_session::Session` integration for Ledger, Surface, Request Snapshot, and
   Event Journal durability (the in-memory model is only a bounded hot read
   model)
 - Capability revision management
 - Capability mutation guard
 - Process supervision
 - Background shell session management
-- Durable recovery evidence, the (M9a) startup recovery pipeline that
-  classifies and reconciles it, the M9b model-start arbitration, and the M9c
-  runtime supervision/quiescence drain contract
+- Open-work recovery, model request admission, supervision and shutdown
 
 #### M6 implementation (capability coordination)
 
@@ -4899,111 +4320,38 @@ environment, finite timeout, bounded diagnostics, and no generic
 
 ### Layer 7: Interfaces and projections
 
-The outermost layer exposes the runtime to humans and other systems:
+[App Server v109](../src/app_server/protocol.rs) is the product protocol.
+The local TUI uses JSONL over stdio. Web and remote TUI use WebSocket.
+[ViewHost](../src/session_view/host.rs) provides native controls and
+observations in the server process. It has no separate client handshake
+or product wire version.
 
-- App Server protocol (versioned, transport-neutral public client boundary)
-- Local interactive CLI
-- Runtime command interface
-- Runtime projection/event streaming
+#### Checkpoints and subscriptions
 
-See [App Server protocol](app-server-protocol.md) for the method vocabulary,
-generated client schemas, connection multiplexing, weak attachment lifetime and
-headless interaction ownership. #36 binds the same endpoint to stdio JSONL for a
-local TUI-owned child and WebSocket for browser/remote/existing-server clients;
-it does not introduce another semantic endpoint. #290 consumes those bindings:
-`rustx-tui` is now an App Server client in both modes, and the ordinary local
-mode uses stdio JSONL to a TUI-owned child rather than a loopback WebSocket. See
-[TUI App Server client](tui-app-server.md). No REST or AG-UI frontend protocol is
-implemented.
+1. On each attachment, the client obtains an authorized `session/checkpoint`.
+   Its cursor identifies the published view. Collection pages and content
+   reads use the checkpoint's cut and references.
+2. The client calls `session/subscribe` with the target and `after_cursor`.
+   The server holds delivery until it accepts the subscription receipt.
+   The client installs the registration ID and enables controls.
+3. The [subscription](../src/session_view/host/subscription.rs) tracks a
+   consumed version and a wakeup. If the writer falls behind, its next poll
+   takes the latest view. Intermediate display versions can be skipped.
+   Durable transcript and journal positions remain separate.
+4. Replacement retires the old registration. Clients discard deliveries
+   from unknown registrations. A reconnect starts with a new checkpoint.
 
-#### Runtime Client protocol implementation (Issue #37, revised by Issues #131, #130, #136, #140, and #144)
-
-Issue #37 established the native projection machinery in `src/runtime_client`.
-Issue #288 reuses it beneath the one public App Server protocol:
-
-```text
-canonical runtime state / internal RuntimeEvent
-                |
-                v
- deterministic Runtime Client projection
-                |
-                v
- RuntimeClientCheckpoint / RuntimeClientSnapshot
-                |
-                v
-       App Server protocol v87
-```
-
-The governing invariant is that all authoritative execution and
-conversation state originates from rustX Runtime; external clients observe
-deterministic projections and never become a second authority. The
-internal `RuntimeEvent` vocabulary is an execution-fact vocabulary, **not**
-the wire contract. `RuntimeClientCheckpoint` and `RuntimeClientSnapshot` are
-explicit runtime-owned projection types. Their public wire contract is versioned
-by `APP_SERVER_PROTOCOL_VERSION`, independently of journal, manifest, crate and
-the internal Runtime Client envelope version. Snapshot/cursor/attachment authority
-stays in the host; App Server does not copy its projection database. Both stdio
-JSONL and WebSocket in #36 bind App Server, including its standalone process entry
-point. Neither binding owns domain semantics. The existing `src/protocol` boundary remains the compiled
-`RuntimeManifest` protocol; it is not a frontend protocol.
-
-The current internal envelope is Runtime Client v101. Full Model catalog views
-carry optional Model-owned reasoning Profile order; selection ordinals and frozen
-invocation snapshots are unchanged. It also distinguishes incomplete historical
-Workflow nodes from proven current activity. It retains Workflow
-data-node observation kinds and the removal of speculative cached-Connecting
-source state; App Server v108 records first-submission intent
-before MCP-dependent loading and attachment. Successful adopted-source runtime
-readiness publishes under native admission ownership, independently of authored
-configuration adoption.
-
-The following version history describes the Runtime Client envelope contract.
-Since #428 no process exposes it as a client protocol: `rustx-tui` and the Web
-console speak App Server v108, the only external product control protocol, and
-`src/runtime_client` is the internal projection foundation App Server reuses.
-The envelopes remain the typed request surface of one native host and the wire
-of a running child's read-only live inspection socket. App Server clients never
-negotiate or nest it. Its version is `RUNTIME_CLIENT_PROTOCOL_VERSION`.
-
-Runtime Client protocol 34 removed the obsolete global `SessionSummaryView.active`
-field. Version 55 removed every Session catalog request, result and view and the
-Session failure/restart errors: their only implementer was the retired
-standalone launch client, and App Server owns Session control through
-`SessionController`. Version 56 adds explicit typed Session-file delivery facts and rejects all older peers.
-
-Version 24 added the typed question
-vocabulary, its canonical scalar domains — a finite-binary64 `Number` carried
-as canonical binary64 text and an `Integer` carried as canonical decimal text,
-neither of them as a JSON number a JavaScript client would re-spell — and
-canonical Questionnaire requester identity (Issue #242) on top of version 23, which added
-the former source-state/unprepared projections. Version 22 added the
-[native Workflow projection and cursor handoff](workflow-run-projection.md).
-Version 21 adds Review and
-Questionnaire invocation correlation. Version 20 adds borrowed
-Workflow run identity to child workspace facts. Version 19 adds typed deadline
-interruption of approval waits. Version 18 distinguishes
-Agent and Workflow approval invocation identity. Version 17 preserves
-`denied` in background lifecycle projections. Version 16 introduced the
-Tool outcome certainty vocabulary. It carries Issue #202's
-explicit tool outcome certainty: the canonical `ToolExecutionStatus`
-replaces `interrupted` with `outcome_unknown` (a bounded producer-owned
-`detail` accompanies it and is never parsed for semantics), the background
-terminal state `interrupted` becomes `outcome_unknown`, `timed_out` now
-claims proven terminal settlement rather than mere deadline expiry, the
-background lifecycle's terminal vocabulary is the honest `succeeded`,
-`failed`, `denied`, `cancelled`, `timed_out`, and `outcome_unknown` — an unknown
-outcome is never collapsed into `failed` — and
-every terminal non-success status carries bounded model-facing feedback
-through the canonical projection. Version 15 added the explicit
-retained-workspace disposal resource lifecycle, including the
-`PreservedUnresolved` state and pending partial-settlement outcome.
+Projection reads capture a published seed under the projection lock. Source
+reads run after releasing the lock. Reading a page does not drain pending
+observations or advance the cursor. Detach releases the client's resources.
+Shutdown drains execution. See the [registration contract](app-server-protocol.md#current-views).
 
 #### Shared Session workspace binding (Issue #462)
 
 Every Agent and Workflow child runs in the Session's frozen execution binding.
 `SubagentOwnershipCommitted` records that binding as one absolute `workspace`
 path, which every later activation of the same Agent must repeat exactly. The
-Runtime Client projects it as `RuntimeClientAgent.workspace`, a plain path.
+session view projects it as `ViewAgent.workspace`, a plain path.
 There is no isolated worktree, retained resource state, handoff, disposal
 request or disposal state machine; the earlier isolation/resource vocabulary
 is refused at every boundary. A missing or unusable binding fails activation
@@ -5017,400 +4365,26 @@ activation keeps its Agent unavailable and its Session undeletable. See
 [the shared-workspace contract](agent-workflow-shared-workspace.md) for the
 ownership map, format inventory and regression map.
 
-Version 14 adds the Agent Status
-contextual annotation projection (Issue #194): the snapshot's latest-only
-`status` is replaced by the bounded composition window `statuses`, each status
-opportunity carries the durable identity it was established against, and
-`agent_status_composed` carries one complete window transition — the admitted
-composition plus the eviction that admission caused — rather than only the new
-composition. Placement is therefore a runtime-published fact — the composed
-status identity, the eligible opportunities, and the durable position each of
-them froze — while how a client draws a status at that place stays
-presentation. Version 13 introduced the Issue #187 subagent workspace
-representation that separates logical child project authority from physical
-Git worktree ownership: the subagent workspace projection carries
-`logical_workspace` plus a tagged `isolation` (`shared` or `git_worktree` with
-the source repository root, repository-relative workspace, physical worktree
-root, base commit, branch, and parent dirty fact), and a retained handoff
-exposes `logical_workspace` and `physical_worktree_root`; Runtime Client 67
-(Issue #462) retired that representation for the plain Session binding path. Version 12 added
-routed interaction projection for the root human surface. Version 11
-added the
-subagent live-activity projection; version 10 added subagent workspace facts
-and preserved-worktree handoff metadata; and version 9 added `interrupted` to the
-closed `SubagentState` vocabulary: `RuntimeClientAgent` now carries the
-child's latest-value `observation` (revision, activity, timestamp,
-counters), the redacted `execution_profile` (wire key `execution_profile`;
-the bare `profile` key stays retired), and `started_at`. Rust snapshots and
-the maintained TUI mirror agree that an unexpected child process/control-plane
-loss has an unknown outcome, and that the activity projection is
-diagnostics-only. Runtime Client v48 separates durable `AgentState` from finite
-activation `SubagentState`; neither lifecycle is inferred from activity.
-Agent status, checkpoint collection/identity pages and selected values read the
-native registry at the captured collection cut. Projection retains the finite
-working/published Agent snapshot and replay, without a second Agent detail
-entry in its generic domain-source maps. A deferred publication never makes
-the older published view an owner for a new working-state activity update.
-Superseded
-Runtime Client versions are rejected explicitly;
-there is no compatibility decoder.
-
-Version 12 carries a set of pending Approval and Questionnaire projections
-from the primary conversation and every live child. Each projection has an
-InteractionRef containing the conversation_id and conversation-local
-interaction_id, plus source metadata, so a response never relies on TUI
-focus or on a bare local identifier.
-
-Module ownership:
-
-```text
-runtime/                      the semantic conversation runtime
-conversation_runtime.rs       ConversationRuntime: the conversation
-                              coordinator (Issue #61) — session model
-                              authority, attempt-id allocation, the
-                              current-attempt slot, attempt admission,
-                              between-attempt ConversationState,
-                              RequestHistory, the mailbox/admission
-                              relationship, the lifecycle/drain authority,
-                              settlement handoff, the
-                              inactive/running/draining/quiescent lifecycle
-                              boundary, and the adapter
-                              bootstrap handshake; publishes semantic
-                              observations. One owner and one coordinator
-                              lock; its inherent impls live in child
-                              modules by responsibility: bootstrap,
-                              admission, attempt, child, compaction,
-                              drain, durability, configuration,
-                              model_selection, controls, history,
-                              observer and probe (test hooks), each with
-                              its domain tests (<domain>/tests.rs)
-runtime/configuration_commit.rs
-                              native automatic configuration commit:
-                              PreparedConfiguration, the staged candidate
-                              and its DesiredApplication fence, the
-                              AdmittedConfiguration an Attempt freezes,
-                              ConfigurationCut, and the bounded
-                              ConfigurationChange fact
-runtime/resources.rs          immutable RuntimeResourceSnapshot
-                              generations; RuntimeConfiguration (execution
-                              bindings plus an inert AuthoredConfiguration)
-                              and ContextBinding
-runtime/observation.rs        the runtime-owned semantic observation
-                              contract (Issue #61): ConversationObservation
-                              (semantic source types only), the primary
-                              PendingObservations queue, and a bounded
-                              pre-activation fan-out for existing local
-                              observers. The runtime keeps no second durable
-                              or Runtime Client fold: the Runtime Client
-                              projection is the one full client fold
-runtime/request_history.rs    append-only in-memory owner of frozen
-                              settled RequestSnapshots and reconstruction
-                              lookup (owned by ConversationRuntime);
-                              never a message transcript
-runtime/inbound.rs            ConversationInboundMailbox: inbound ordering
-                              and finite batching authority, with the
-                              shared admission wake handle
-runtime_client/types.rs        protocol version, cursor, attachment/request
-                               ids, the typed request/response/view
-                               envelope, method results, typed errors
-runtime_client/event.rs        RuntimeClientOutcome (attempt settlement)
-runtime_client/snapshot.rs     RuntimeClientSnapshot read model
-observation/                   native bounded observation contracts:
-                               bounded value encoding, content locators,
-                               read cuts/frontiers, descriptor capture,
-                               source-prepared descriptors (transcript,
-                               Tool, interaction, status, Trace values and
-                               request source encoding) and the
-                               capability/resource/workflow read sources;
-                               runtime and storage depend only on these
-runtime_client/projection.rs   RuntimeClientProjection: the client read
-  (+ projection/)              model linearization owner (fold, cursor
-                               allocation, current view, subscribers),
-                               children: lifecycle, observe/fold/journal/
-                               canonical, publication, subscription,
-                               read/read_domains/checkpoint_seed, views
-runtime_client/host.rs         RuntimeClientHost: the projection + control
-  (+ host/)                    + attachment adapter over ConversationRuntime
-                               — attachment admission, snapshot/cursor
-                               reads, view subscriptions, protocol
-                               adaptation; it owns no canonical
-                               conversation/session/admission state;
-                               children: construction/bootstrap/worker,
-                               sources/publication, read/checkpoint/
-                               history/agents, subscription, control
-runtime_client/attachment.rs   RuntimeAttachment: one control attachment
-                               plus read-only inspection attachments,
-                               RAII/explicit detach, request dispatch,
-                               view subscription delivery
-runtime_client/endpoint.rs     RuntimeClientEndpoint: the transport-neutral
-                               semantic entry point that dispatches every
-                               Runtime Client request, `initialize` included
-runtime_client/transport/      byte-stream adapters beneath the semantic
-                               layer (Issue #38); `stdio.rs` is the strict
-                               JSONL framing for child read-only inspection
-```
-
-Issue #61 extracted the conversation runtime coordinator from this
-boundary. The layering is:
-
-```text
-ConversationRuntime semantic facts
-        |
-        v
-ConversationObservation (runtime-owned vocabulary)
-        |
-        v
-runtime observation fan-out
-        |
-        +--> primary PendingObservations
-        |       -> RuntimeClientProjection
-        +--> bounded local observation subscribers
-                (existing bounded activity surfaces only)
-
-RuntimeClientProjection (fold, current view, version, subscribers)
-        |
-        v
-RuntimeClientHost (attachment / control adapter)
-        |
-        v
-RuntimeClientEndpoint -> AppServerConnection -> stdio JSONL / WebSocket -> clients
-```
-
-The runtime never emits Runtime Client projection types: the observation
-vocabulary carries runtime-owned source types, and the projection owns the
-translation into `RuntimeClientCheckpoint` and `RuntimeClientSnapshot`.
-
-A conversation runs the exact same admission/execution path with zero
-Runtime Client attachments: the coordinator is the semantic owner, and the
-Runtime Client is a projection/control/attachment adapter over it.
-
-- **The semantic endpoint owns `initialize`.** `RuntimeClientEndpoint` is
-  the boundary a transport wraps. It starts unattached and accepts every
-  Runtime Client request; `initialize` performs version negotiation,
-  control/read-only attachment admission, `AttachmentId` allocation, and the linearized initial
-  snapshot, storing the resulting attachment. Non-`initialize` requests
-  before that are `not_attached`; a successful `detach` (or dropping the
-  endpoint) returns it to the unattached state. `RuntimeClientHost::attach`
-  remains an internal primitive that the endpoint invokes — it is not the
-  protocol entry point. Issue #38 therefore reduces to framing:
-
-  ```text
-  JSONL line -> RuntimeClientRequest -> endpoint.handle_request
-             -> RuntimeClientResponse -> JSONL line
-  endpoint.next_event -> RuntimeClientProtocolEvent -> JSONL line
-  ```
-
-  No transport implements negotiation, admission, identity creation, or
-  replacement/rejection semantics, and none needs an out-of-band attach
-  operation.
-
-- **Two synchronization boundaries, one per authority.** The conversation
-  coordinator guards its admission state (session model, between-attempt
-  canonical state, current-attempt slot, lifecycle/drain authority, inbound/attempt
-  identity counters) with one lock; the Runtime Client host guards its
-  projection state (snapshot read model, cursor allocation, bounded
-  replay, subscribers, attachment admission/detach) with a second lock.
-  The coordinator publishes every semantic transition as a
-  runtime-owned `ConversationObservation` into the shared leaf queue,
-  and every host lock acquisition drains that queue first, so the
-  projection folds observations in the coordinator's commit order.
-  Snapshot/cursor, cancel-current, terminal settlement, and admission
-  therefore still linearize by synchronization, never by timing — the
-  coordinator's admission linearization is one documented point, and the
-  projection's snapshot/cursor linearization is another.
-- **Native interactions use the same semantic boundary.** A pending Approval
-  or Questionnaire is folded from `ConversationObservation::InteractionPending`
-  into `RuntimeClientSnapshot.pending_interactions`; its terminal outcome
-  folds through `InteractionSettled` and removes only that live entry.
-  The originating conversation's `InteractionCoordinator` remains the
-  semantic owner. The root Runtime Client is only the human-facing surface:
-  it aggregates primary and live-child projections and forwards a response
-  addressed by the full `InteractionRef`. It never creates a parent
-  interaction, wakes the parent model, settles a child, or writes child
-  content into primary history. A stale, duplicate, pre-crash, or
-  post-quiescent response is the typed `interaction_not_pending` error
-  and has no semantic effect.
-- **Attachment availability is bounded and non-semantic.** The one control
-  attachment represents the 0.1 interaction provider; read-only inspection
-  attachments never do. Publication admission is checked by the root host
-  under the same `ClientState` mutex that installs/removes that attachment.
-  The child must receive an ephemeral permit for its exact `InteractionRef`
-  before its coordinator commits `InteractionRequested`; therefore a detach
-  that wins the host mutex rejects publication as `Unavailable` without a
-  requested audit, while a permit that wins remains valid for that one
-  originating publication. The propagated availability watch is an early
-  fail-closed hint only, not this authority. Detaching after publication only
-  closes admission for future requests: it does not answer or cancel a live
-  interaction, and a reattached client repairs from the runtime snapshot and
-  cursor rather than from local prompt state.
-- **Interaction routing is reliable semantic control.** Child
-  publication-admission requests/results, InteractionRequested,
-  InteractionSettled, and response acknowledgements use the reliable
-  bidirectional child control protocol. They do not use the disposable
-  activity/observation lane, whose latest-value loss and backpressure remain
-  irrelevant to execution control.
-- **Human-provider availability is separate from capability selection.** A
-  root control attachment makes the root human surface available to live
-  children; detaching after publication leaves the originating waiter
-  pending, and reconnect rebuilds presentation from live authoritative state.
-  This route does not grant ask_user_question: only a frozen subagent definition that
-  explicitly selects that capability receives it. Process recovery never
-  recreates a waiter or treats historical approval as execution authority.
-- **The Runtime Client host binds before activation.** A conversation
-  runtime has four lifecycle states and one explicit admission/drain
-  authority:
-  them:
-
-  ```text
-  ConversationRuntime::new(..)         -> runtime-owned / inactive
-      [optional] RuntimeClientHost::new(..)     bind the client adapter
-  ConversationRuntime::activate()      -> Running: execution may begin
-  ConversationRuntime::shutdown()      -> Draining -> Quiescent
-  ```
-
-  An **inactive** runtime is inert, and this is enforced, not merely
-  documented: its mailbox refuses `enqueue` with
-  `MailboxError::ConversationInactive`, `submit_inbound` fails with
-  `InboundAdmissionError::Inactive`, `model_set` fails with the typed
-  `ModelUpdateError::Inactive`, `shutdown` fails with the typed
-  `ShutdownError::Inactive`, the background registry refuses
-  `commit_dispatch` with `BackgroundDispatchError::ConversationInactive`,
-  and the capability coordinator refuses a runtime-owned ordinary `commit`
-  with `CapabilityCommitError::RuntimePublicationRequired`; live capability
-  mutation must use the native configuration publication owner. No admission worker
-  exists, `admit_next_attempt` is a no-op, and an inactive runtime
-  therefore publishes no observation at all.
-
-  Capability candidate preparation is a composition/readiness operation and
-  may run while inactive. It is counted through activation and drain, while
-  the revision swap remains refused until a live commit observes `Running`.
-
-  There is exactly **one authoritative lifecycle state**: the shared
-  `ConversationLifecycle` token composed by the runtime and read by every
-  runtime-owned semantic boundary. The mailbox keeps no lifecycle flag
-  (runtime ownership is the lifecycle handle itself), the capability
-  coordinator keeps no lifecycle flag (the handle is attached at its
-  claim), the coordinator keeps no copy, and the background registry reads
-  the same gate through its mailbox. `activate` performs the single
-  `Inactive -> Running` transition and `shutdown` performs the single
-  `Running -> Draining` transition of that one token. Activation's worker
-  spawn and initial admission kick are the one-time post-transition work of
-  its winning caller; drain's settlement and `Quiescent` publication are the
-  one shared runtime-owned completion. Because there is no subsystem-specific
-  intermediate lifecycle state, background and capability commits can never
-  observe contradictory lifecycle states in one real-time history.
-
-  Binding a client host is a **composition decision, not a hot
-  operation**. A bind after activation is refused with the typed
-  `HostConstructionError::RuntimeAlreadyActivated`; rustX does not
-  promise that a first host installed after semantic execution has begun
-  would reconstruct the read state a continuously attached client would
-  have. A headless runtime (Issue #60 subagents, every zero-client
-  regression) simply never constructs a host.
-
-Runtime Client **attachments** stay fully dynamic after activation —
-attach, detach mid-attempt, reattach — because attachment lifetime and
-host-binding lifetime are different axes.
+The coordinator installs the observation bridge before activation. The
+initial view has version zero. Committed events and live activity update the
+projection through the runtime observation queue. The host owns attachment
+bookkeeping. Admission, cancellation, interaction settlement and background
+work stay with their runtime owners.
 
 #### Conversation attachment and inspection (Issue #179)
 
-Runtime Client attachment is a generic conversation-identity capability, not
-a subagent transcript API. One known identity resolves to the best available
-normal Runtime Client read path:
+The [inspection socket](../src/session_view/inspection/socket.rs) gives
+a live child's read-only projection to an authorized inspector. If the
+socket cannot be reached while the child holds its liveness lease, the
+inspector reports that the live view is unavailable. Once the lease is
+gone, `ViewHost::new_durable` reads the child's conversation from storage.
+This read requires no model, mailbox or running child. The disposable
+process directory can disappear without deleting the conversation.
 
-```text
-child_conversation_id
-        |
-        +-- child runtime owns its live endpoint
-        |       -> read-only attachment to the child's actual projection
-        |
-        +-- child runtime owns a live liveness lease, but endpoint setup failed
-        |       -> explicit live-inspection-unavailable diagnostic
-        |
-        +-- no live liveness lease
-                -> RuntimeClientHost::new_durable over the stable store
-```
-
-`child_conversation_id` resolves to the child's live Runtime Client read
-projection while the runtime exists and falls back to the same conversation's
-durable authorities after the live runtime is gone. The local runtime first
-probes the identity-derived child-owned Unix socket (whose short
-collision-resistant filename keeps the local endpoint within platform socket
-pathname limits). A successful connection is process-routing state only; the
-child remains the owner of the semantic Runtime Client endpoint and projection.
-If the probe cannot connect, the local runtime checks the child's disposable
-identity-derived liveness lease. A held lease means that the child is still
-live but its optional inspection transport is unavailable, so inspection
-returns an explicit bounded diagnostic rather than presenting a durable
-snapshot as the live projection. Only when no live lease is held does the
-local runtime open the stable child store and `RuntimeClientHost::new_durable`
-build the ordinary projection from that conversation's durable Surface,
-Message Ledger, Request Snapshots, transcript ordering spine, and Event
-Journal. The lease is an OS-lifetime routing marker, not a registry or
-conversation fact; the child removes it normally, and its lock disappears on
-abnormal death. The wire protocol remains the normal `initialize`,
-`checkpoint_get`, `transcript_page_get`, and subscription shapes. There is no
-transcript identifier, inspection identifier, child-specific payload, or
-protocol compatibility mode.
-
-The child's own conversation is the durable authority for its transcript and
-execution history. A child spawn keeps its stable `conversation.sqlite` under
-the launch runtime root's identity-derived semantic child directory while its
-physical incarnation/artifact root remains disposable. Settlement removes
-only the physical execution root, so a completed, failed, cancelled, or
-interrupted child can be reopened by the same `child_conversation_id` after
-its runtime process is gone. The parent subagent surface keeps identity,
-lifecycle, terminal metadata, and bounded live observation; it never stores
-the child's canonical messages or execution facts.
-
-The live child endpoint admits an explicitly read-only Runtime Client
-attachment to the same projection the child owns. It can observe assistant
-output, current model/attempt state, foreground tool execution and progress,
-interactions, compaction, and terminal transitions, including state that has
-not yet reached durable settlement. It cannot submit inbound, cancel, answer
-interactions, execute tools, mutate models or Session state, settle lifecycle,
-or shut down the child. The host's one control attachment remains separate
-from read-only subscribers; a child inspector never takes execution or
-interaction ownership.
-
-App Server exposes the root control-capable Runtime Client projection as the
-human-facing interaction surface for the supervised tree. A child still owns every
-Approval and Questionnaire through its own InteractionCoordinator; the root only projects
-the child's live request, adds Subagent source metadata, and forwards the
-response using InteractionRef. This is a presentation route, not parent
-mediation: no parent interaction, model prompt/result, canonical-history
-entry, or replacement invocation is created. Child death removes its pending
-projections without synthesizing a terminal answer, while pending authority
-in another live conversation is unchanged.
-
-The durable host has no `ConversationRuntime`, mailbox, subagent registry,
-provider adapter, or lifecycle handle. Its attachment linearizes at the
-durable bootstrap reads used to construct the projection. Durable Event
-Journal facts are folded into that read model without allocating a live
-Runtime Client cursor or publishing an event. `checkpoint_get` and a fresh
-attachment rebuild from the durable authorities, so a skipped projection or
-reconnect repairs from authoritative state rather than client-owned history.
-The durable fallback does not replace or reconstruct #181's disposable live
-observation state; running-child inspection reads the live conversation
-projection directly. Detaching is only subscriber/client lifecycle: it cannot
-cancel, settle, retry, execute tools, change Event Journal ordering, or affect
-the parent.
-
-Live inspection resolution linearizes at a successful local socket connection.
-At T0, that connection selects the child's live read projection. If the child
-begins terminal settlement at T1, the attachment remains valid through the
-terminal transition. At T2, when the child runtime/process closes the
-endpoint, the inspector transport closes cleanly; the terminal durable
-settlement is the authority used for reopening. At T3, or on any later open,
-the same `child_conversation_id` probes again and resolves the durable store.
-If the socket is unavailable at T0, the liveness lease is the second
-linearization check. A held lease returns the explicit degraded-observation
-diagnostic; an absent or unlocked lease selects durable bootstrap. Thus a
-running child with a failed endpoint never masquerades as a durable live view,
-while a stale lease/socket cannot become a permanent dependency. Once the
-child is reaped and its live lease is gone, the same `child_conversation_id`
-resolves to the durable store; a removed physical incarnation does not change
-the conversation identity.
+The parent displays a child's pending interaction and routes a response
+by `InteractionRef`. The child's coordinator validates and settles it.
+Opening an inspection grants no authority to submit, cancel or answer.
+Historical interaction records cannot authorize a new action.
 
 The TUI keeps parent/child frames, the selected row, and the current
 conversation label as presentation state only. `Ctrl+Up`/`Ctrl+Down` selects
@@ -5422,405 +4396,31 @@ the next parent provider request. The #178/#181 observation plane is reused
 only as bounded parent-side live observation; it is disposable and is not a
 transcript or execution-history authority.
 
-- **Adapter bootstrap is one global cut.**
-  `ConversationRuntime::install_observation_bridge` is the one fallible
-  step after the binding claim. It runs entirely under the one
-  coordinator lock — the same lock `activate` takes, which is what makes
-  the lifecycle rejection atomic — and captures the seed in this order:
+#### Runtime ownership
 
-  ```text
-  T0  coordinator lock; reject if activated; install the observation queue;
-      capture shutting_down / canonical messages / session model
-  T1  background registry: install observer + capture snapshots
-  T2  mailbox:             install observer + capture pending
-  R   capability:          install observer + capture snapshot   <- the cut
-      coordinator lock released
-  ```
+The foreground slot tracks which operation holds the `WorkingSet`.
+Attempts, manual compaction and scheduled work acquire it through the
+coordinator. If an operation exits without returning the working set,
+the slot is poisoned. `ExternalAuxiliary` handles classification, BTW
+and title generation. `ScheduledExecutor` handles scheduled workflows.
+The local runtime publishes the Session title.
 
-  > **Invariant.** The bootstrap cut `R` is a real global state of the
-  > runtime: the initial snapshot contains every projected runtime fact
-  > committed through `R`, every projected transition after `R` is
-  > delivered exactly once through the live observation stream in
-  > semantic publication order, and no transition before `R` is
-  > published as a post-`R` event.
-
-  This is a proof, not four independent cuts glued together. Every
-  captured value is still its authority's live value at `R`:
-
-  - coordinator facts cannot move — every mutator (`model_set`,
-    `shutdown`, `submit_inbound`, admission, settlement) takes the
-    coordinator lock, held across `[T0, R]`;
-  - the background plane is pristine by construction — the
-    `ConversationToolRuntime -> ConversationRuntime` ownership transfer
-    requires no prepared dispatch and no committed record, and the
-    registry then refuses `commit_dispatch` while its mailbox is bound
-    inactive — so no background record exists across `[T0, R]` and none
-    can be created;
-  - the mailbox refuses `enqueue` while its bound runtime is inactive,
-    so the pending queue is frozen across `[T0, R]`;
-  - the capability coordinator refuses a runtime-owned ordinary `commit`
-    before activation, and the capability snapshot is captured *at* `R`.
-
-  And because each authority installs its observer in the same lock
-  section that captures its seed, no transition can be both seeded and
-  queued, and none can be neither.
-
-  **Bootstrap state never fabricates a live event.** The projection
-  installs every seeded fact — canonical history, session model,
-  capability snapshot, and pending inbound — as snapshot state through
-  `RuntimeClientProjection::bootstrap`. Nothing is routed through
-  `apply`. The initial view at `R` has cursor zero,
-  and the first cursor belongs to a real post-activation transition (the
-  background seed is provably empty by the ownership-transfer invariant).
-  The bootstrap cut `R` **precedes** the activation transition: the
-  handshake completes over the inert runtime and the shared
-  `ConversationLifecycle` `Inactive -> Running` CAS happens afterwards.
-  Because the runtime remains semantically inert from `R` until that
-  transition — mailbox, background, capability, and coordinator mutations
-  are all inactive-gated — no projected semantic fact can appear in the
-  interval `[R, activation)`, so the live stream carries every
-  observation the runtime ever emits.
-
-  There is deliberately **no** runtime-side mirror of the client attempt
-  view. The runtime does not fold `ConversationObservation` a second
-  time; the client projection is the single fold.
-- **One conversation runtime per identity, one host per runtime.** One
-  `ConversationToolRuntime` identity is bound to at most one
-  `ConversationRuntime` and at most one `RuntimeClientHost` for that
-  identity's lifetime. `ConversationRuntime::new` performs one
-  **tool-runtime ownership transfer** and claims the capability
-  coordinator binding; `RuntimeClientHost::new` claims a second, client
-  binding on the same handles; both are `Clone` and every clone shares one
-  binding, so a cloned runtime bundle is not a second bindable identity. A
-  second coordinator is rejected with
-  `ConversationRuntimeError::RuntimeAlreadyBound` and a second host with
-  `HostConstructionError::RuntimeClientAlreadyBound`.
-
-  The ownership transfer is one real synchronization contract, not three
-  independent steps. Under the background registry lock — the same
-  boundary the dispatch ownership commit linearizes at — it requires a
-  pristine background plane (no prepared dispatch, no committed record),
-  claims the coordinator binding, and binds the canonical mailbox
-  runtime-owned with a fresh `Inactive` shared lifecycle, all at one
-  point:
-
-  ```text
-  standalone ConversationToolRuntime
-      |
-      |  ownership transfer (one registry critical section)
-      |    1. require pristine background (no prepared, no committed)
-      |    2. claim the coordinator binding
-      |    3. bind the mailbox runtime-owned + shared Inactive lifecycle
-      v
-  ConversationRuntime-owned / inactive
-      |
-      |  background commit -> BackgroundDispatchError::ConversationInactive
-      v
-  ConversationRuntime::activate()   (the shared lifecycle Inactive -> Running)
-  ```
-
-  Either a standalone background commit wins the section first — the
-  transfer is refused typed with
-  `ConversationRuntimeError::ToolRuntimeNotQuiescent` and consumes
-  nothing — or the transfer wins first and every later background commit
-  fails `ConversationInactive`. A `ConversationRuntime` can therefore
-  never be constructed over a tool runtime that already contains staged
-  or committed background work, and the inactive phase can never inherit
-  a detached semantic transition that would later advance the Runtime
-  Client cursor before activation. Construction is transactional: if the
-  capability claim fails after the transfer, the mailbox is unbound and
-  the coordinator claim released again, restoring the exact previous
-  standalone state.
-
-  The ownership transfer (`standalone -> runtime-owned/inactive`) and
-  activation (`Inactive -> Running`) is a distinct commit point after the
-  transfer establishes runtime ownership plus the `Inactive` lifecycle
-  relationship, and `activate` later performs the one lifecycle
-  transition.
-
-  This is a runtime ownership invariant, not a caller convention. Two
-  coordinators over one authoritative runtime would each admit attempts
-  from the same mailbox over competing canonical state, and each
-  subsystem carries exactly one observer slot, so the second construction
-  would silently unhook the first. The headless conversation runtime
-  (zero hosts) is fully supported: it installs no observation seams and
-  admits asynchronous inbound through the mailbox's shared wake handle.
-
-  Every fallible validation runs before the claim, the binding claim is
-  the ownership-commit boundary, and the only fallible step after it is
-  the bridge handshake — on whose failure the claim is released again. A
-  rejected construction therefore has no semantic side effect: no
-  observer is replaced, no worker starts, no mailbox, background, or
-  capability state moves, and no claimed-but-invalid binding remains.
-- **Conversation runtime activation is explicit.** `ConversationRuntime::new`
-  requires a Tokio execution runtime and rejects construction outside
-  one with the typed `ConversationRuntimeError::NoExecutionRuntime`
-  error, so `activate` can always spawn the admission worker. Activation
-  is the composition's own explicit step — never a side effect of
-  constructing a Runtime Client host — so the admission worker exists at
-  exactly the same lifecycle point for a headless runtime and an
-  interactive one, and native producers never depend on a Runtime Client
-  call to activate admission.
-- **One conversation authority.** The `ConversationToolRuntime` owns the
-  `ConversationId`, the canonical mailbox, the authoritative background
-  registry, and both binding identities; the conversation runtime
-  *derives* its identity from it, and the Runtime Client host derives
-  everything it reports from the conversation runtime.
-  `RuntimeConversationConfig` and `RuntimeClientHostConfig` therefore
-  carry no conversation id field of their own — a second configured
-  identity could disagree with the runtime, and a coordinator that runs
-  one runtime while naming another conversation would issue
-  `AgentExecutionRequest`s the runtime rejects, after having already
-  admitted the attempt. Structural absence removes that state instead of
-  checking for it. The capability coordinator remains a separate
-  authoritative identity, so it is still validated explicitly against the
-  runtime before the coordinator binding claim.
-
-  **Host lifetime is not attachment lifetime.** Reconnect replaces the
-  attachment on the same host (detach, then a fresh `RuntimeClientEndpoint`
-  `initialize` yielding a new `AttachmentId`); it never reconstructs the
-  host. The binding is deliberately not released when the bound host is
-  dropped: rebinding a surviving runtime bundle would require a recovery
-  model for canonical history, pending mailbox projection, and cursor
-  continuity that the Runtime Client projection does not own. Recreating a host over the same
-  runtime bundle is **not** supported by the current recovery contract — a new host requires a
-  new `ConversationToolRuntime` identity. Observer installation on the
-  mailbox, background registry, and capability coordinator is crate-private
-  for the same reason: it is a runtime coordination seam, not a public
-  extension point.
-- **Ownership: observation edges are non-owning.** The graph is:
-
-  ```text
-  semantic owner ─────────► Arc<RuntimeInner>
-  (ConversationRuntime and clones, the host adapter, a running attempt
-   task — the task is a bounded owner that releases at settlement)
-
-  RuntimeInner ──► authoritative subsystems (tool runtime, mailbox,
-                   capability coordinator)
-  RuntimeInner ──► observation fan-out ──► primary PendingObservations
-                                   └──────► bounded local subscribers
-  RuntimeInner ──► current ModelTimeoutPolicy + shared MonotonicClock
-
-  attempt/manual admission ──► frozen policy/clock copies
-                              ├─► AgentExecution
-                              └─► ContextRuntime ──► ModelBackedSummarizer
-
-  RuntimeClientHost ──► Arc<ClientInner>
-  ClientInner ──► Option<ConversationRuntime> (live control + bootstrap reads)
-             ──► projection state
-             ──► primary Arc<PendingObservations>
-
-  authoritative subsystem ──► Arc<RuntimeObserver>
-  RuntimeObserver ─────────► Weak<RuntimeInner>
-
-  admission worker ────────► Weak<RuntimeInner> + Arc<WakeGate>
-  projection worker ───────► Weak<ClientInner> + Arc<PendingObservations>
-  ```
-
-  The low-level construction seams are crate-private and require those
-  explicit admitted values. Neither `AgentExecution` nor `ContextRuntime`
-  creates a fallback timeout policy or an independent monotonic clock, so a
-  provider-backed primary request and summary request cannot silently enter
-  different elapsed-time semantics.
-
-  Subsystem observer slots keep owning `Arc<dyn InboundObserver>` and
-  friends; the concrete `RuntimeObserver` is non-owning, so installing a
-  seam cannot create the cycle
-  `RuntimeInner -> subsystem -> Arc<RuntimeObserver> -> RuntimeInner`. Each
-  callback upgrades the weak handle and returns without publishing when the
-  upgrade fails — the conversation runtime no longer exists, which is never
-  an error for the subsystem. The admission worker holds only a weak
-  runtime handle plus the wake gate it waits on, and the projection worker
-  holds only a weak client handle plus the queue it waits on; neither holds
-  a strong handle across an await.
-
-  `RuntimeInner` is therefore destroyed when its last semantic owner is
-  released, not at process exit. `RuntimeInner::drop` closes the wake gate
-  (the admission worker's terminal condition) and the observation fan-out;
-  `ClientInner::drop` closes its presentation reader and primary queue; these
-  signal closure but do not join physical work. Explicit composition shutdown
-  settles the semantic runtime, closes reads, and joins the Projection worker
-  plus any outstanding Store read before ownership release. Join handles stay
-  in their supervised slots across cancellation of a shutdown waiter. Synchronous
-  Drop never claims this proof and publishes no semantic outcome. A running attempt task is a
-  deliberate *bounded* strong owner — an admitted attempt must reach
-  settlement, and the task releases the runtime when it does. Attachment
-  detach remains unrelated to runtime or host lifetime.
-- **Lock order.** The graph is acyclic by construction:
-
-  ```text
-  CoordinatorState ──► ConversationInboundMailbox ──► ObservationFanout
-  CoordinatorState ──► ObservationFanout
-  ClientState ──────► primary PendingObservations
-  ConversationBackgroundRegistry ───► ObservationFanout
-  SubagentRegistry ────────────────► ObservationFanout (observer only)
-  CapabilityCoordinator ───────────► ObservationFanout
-  AgentExecution (attempt task, holds no lock) ──► ObservationFanout
-
-  bootstrap (one section, coordinator lock held throughout):
-    CoordinatorState ──► ConversationBackgroundRegistry
-                    ──► ConversationInboundMailbox
-                    ──► CapabilityCoordinator
-
-  mailbox wake / WakeGate ─────────► (leaf Notify only)
-  ```
-
-  `ObservationFanout` is the runtime-owned leaf: one primary
-  `PendingObservations` queue plus weak, bounded subscriber queues. Every
-  authoritative subsystem fires its observer *while holding its own lock*,
-  and every such observer does exactly one thing: append an immutable
-  observation to the fan-out. The primary queue is the Runtime Client's one
-  fold; local subscribers are disposable observation surfaces, never a second
-  history or Runtime Client fold. No subsystem ever acquires
-  `CoordinatorState` or `ClientState`. Since Issue #61's revision there is no
-  runtime semantic record in the graph at all — the runtime performs no fold,
-  so there is no second intermediate lock.
-
-  The subagent terminal-durability sink is a separate rule: the registry
-  copies the sink while its mutex is held, releases that mutex, and only then
-  calls the owning `ConversationRuntime`, which may acquire `CoordinatorState`
-  and publish `DurabilityFailed`. Thus the normal ownership direction is
-  `CoordinatorState -> SubagentRegistry`; there is no held-lock reverse edge.
-  The registry never waits for a process or performs async work while its
-  mutex is held. Runtime Client projection callbacks remain leaf queue
-  writes, and the driver task owns the process handle independently of both
-  logical locks.
-
-  All downward edges out of `CoordinatorState` point the same way. The
-  `CoordinatorState -> mailbox` edge exists in `admit_next_attempt`,
-  which drains under the coordinator lock so the drain fact, the history
-  commits, and the attempt publication linearize together. The bootstrap
-  handshake adds `CoordinatorState -> {background, mailbox, capability}`
-  in that same direction, held as one section, which is what makes the
-  bootstrap cut global. No reverse edge exists, so the graph stays
-  acyclic.
-
-  The mailbox's shared wake handle notifies the admission worker at every
-  enqueue publication — a leaf signal, never a lock — so idle
-  asynchronous inbound is admitted without any client request.
-  Consequently an authoritative commit never waits on the client lock,
-  and subscriber notification can never block authoritative runtime
-  state. The `AgentExecutionObserver` callbacks append to the leaf queue;
-  that adds no incoming edge because `AgentExecution` is owned by its
-  attempt task and holds no lock when it observes. Every client lock
-  acquisition drains the pending queue first, so queued observations fold
-  in the coordinator's commit order.
-- **Foreground execution ownership (Issue #606).** Every fact about which
-  operation owns the conversation's single mutable `ConversationState` lives
-  in `CoordinatorState.foreground`: the typed `ForegroundSlot`
-  (`Idle`/`Attempt`/`ManualCompaction`/`Scheduled`/`Poisoned`) plus the
-  `ManualTailState` physical-reclamation state. The slot is the only source
-  of truth for the lent conversation state; `Poisoned` is the absorbing
-  terminal a poison guard installs when a lending task dies without
-  returning it. Regrouping narrowed the ownership surface — it did not add a
-  second linearization domain, so all of it stays under the one coordinator
-  lock and the lock graph above is unchanged. Business logic that does not
-  own foreground execution moved out of `ConversationRuntime`/`RuntimeInner`:
-  classification/BTW/title auxiliary execution lives in `ExternalAuxiliary`
-  (one atomic `admit_auxiliary_work` bundle), scheduled workflow execution
-  in `ScheduledExecutor` (one atomic `claim_scheduled_start` bundle), and
-  session-title publication in `SessionTitle` at the local-runtime layer.
-  `ConversationRole` makes Root vs SubagentChild explicit at construction,
-  and child physical settlement is reachable only through
-  `runtime.child_control()` on child-role runtimes.
-- **Current view.** `checkpoint_get` captures the latest published state at
-  version C. A seed shares immutable heads and deferred content references
-  across subscribers. `ViewSources` identifies the relevant branch, durable
-  positions and local collection versions for subsequent reads. The
-  projection never runs the Agent Loop to serve a read. Bootstrap installs
-  version zero at the runtime ownership boundary.
-- **RuntimeEvent mapping policy.** Every internal event is classified
-  PROJECT / FOLD INTO CLIENT STATE ONLY / INTERNAL in the projection
-  owner: attempt lifecycle/settlement, streaming output, tool-call
-  assembly, and foreground/background tool lifecycle project; turn
-  counting and final usage fold; model request mechanics stay internal;
-  compaction start, failure, and committed completion project with optional
-  attempt attribution and update the shared context read model. Internal
-  `RuntimeEvent` evolution therefore cannot silently break the Runtime Client
-  protocol.
-- **Stream handoff.** Live text fragments advance a readable prefix within
-  one publication stream. A retry gets a new identity. Both completed and
-  interrupted Assistant messages retire the matching live occurrence when
-  committed. Durable history remains available independently of viewers.
-- **Subscription.** Registering after C and selecting the latest seed use
-  the same lock as publication. Every subscriber owns one consumed version
-  and a wakeup. A slow writer can hold one delivery while the projection
-  advances. Its next poll captures the latest version. Each view is usable
-  on its own. The [wire contract](app-server-protocol.md#current-views)
-  defines registration, source failure and physical acceptance.
-- **Explicit projection failure.** Cursor allocation uses a checked add:
-  overflow sets an exhausted flag rather than wrapping, publication
-  stops, and every read (`checkpoint_get`, `capability_get`, `initialize`,
-  subscribe, and subscription polls) then fails with
-  `projection_exhausted`. A read never hands back a model that silently
-  stopped folding authoritative transitions.
-- **Attachment lifecycle.** A live Runtime Client host admits one control
-  attachment and any number of explicitly read-only observation attachments.
-  A second control attach fails with `attachment_in_use` and never evicts the
-  first; read-only inspection attaches to the same projection without
-  acquiring control authority. Detach (explicit or RAII drop) releases only
-  that attachment, reconnects receive a fresh attachment identity, and
-  request ids are attachment-scoped. Detach changes only attachment state:
-  it never cancels the attempt, never cancels conversation-owned background
-  work, never drains the mailbox, and never mutates canonical history or
-  capability state.
-- **Current-attempt coordination.** The conversation runtime owns the
-  current-attempt slot and the exact `AgentCancellation` the attempt task
-  runs against. The Host asks `cancel_active_attempt` to select and cancel the
-  native current Attempt under one coordinator guard, including existing Goal
-  pause handling. It does not select a target from the published projection or
-  wait for observation preparation. Native identity-targeted cancellation still
-  rejects a superseded identity; no signal transfers to a successor. The acceptance response is never
-  terminal settlement (the
-  Agent Loop owns settlement, observed asynchronously). Neither the
-  coordinator nor the host owns a second attempt state machine.
-- **Manual compaction receipts.** The native maintenance operation returns its
-  exact generation, checkpoint, activation and before/after token measurements.
-  Runtime Client maps that outcome directly, without reading the published
-  context. A delayed receipt still describes its own operation after a valid
-  successor commits; observation unavailability never authorizes replay.
-- **ConversationState: one owner at a time.** Ownership transfers by move; it
-  is never cloned or shared as a second mutable authority:
-
-  ```text
-  idle        ConversationRuntime owns ConversationState
-  admission   ConversationState moves into AgentExecution, which is the
-              sole authority while the attempt runs
-  running     the runtime never mutates a competing copy; asynchronous
-              inbound stays mailbox-owned until the loop commits it, and
-              RuntimeClientSnapshot.messages is projection only
-  settlement  AgentExecutionResult moves ConversationState back to the
-              ConversationRuntime for the next idle/admission boundary
-  ```
-
-  The settlement-path equivalence between the projection mirror and the
-  authoritative ledger is covered deterministically by regression tests;
-  there is only ever one mutable authority.
-
-  This move-based runtime ↔ AgentExecution boundary is the bounded #54
-  design; Issue #61 extracted the enclosing `ConversationRuntime`.
-- **Admission: one authority.** `ConversationRuntime` is the one
-  next-attempt admission owner. Every ordinary inbound producer — the
-  Runtime Client human submit path, runtime/agent inbound, background
-  terminal notifications, future subagent/fleet/external producers —
-  publishes into the authoritative mailbox; the mailbox's shared wake
-  handle notifies the coordinator's admission worker; and
-  `admit_next_attempt` observes idle + gate, performs one finite
-  watermark-bounded drain, commits the drained messages into canonical
-  history, allocates the attempt id, freezes the model snapshot, and
-  publishes the current attempt — all under the one coordinator lock.
-  While an attempt is running, enqueued messages wait for the loop's
-  safe-boundary drain inside the same attempt, and the settlement handoff
-  admits the next attempt exactly once. Success of `submit_inbound` means
-  accepted/published, never assistant-finished. No producer ever starts an
-  `AgentExecution` itself.
+- **Admission and dispatch.** The Host holds the coordinator lock across
+  model selection and admission. The [session writer](session-kernel.md)
+  commits a runnable task with the adopted messages when the foreground
+  is available. The Host passes that task to `launch_task`. Otherwise the
+  writer accepts the input into the durable queue. A mailbox wake or
+  activation calls `dispatch_next` to select work. On restart the task
+  carries the attempt identity and the next operation. The same
+  `launch_task` runs it. A submission receipt confirms acceptance. The
+  assistant can still be working when the caller receives it.
 - **Mailbox diagnostics.** The projection mirrors enqueue/drain facts
   (pending items in `InboundSequence` order, latest drain watermark and
   count) from an observation seam fired at the mailbox linearization
   points; the conversation runtime's observer queues observations (the
   coordinator drains the mailbox under its own lock) and a worker task
   plus every projection lock acquisition applies them in total order.
-  `RuntimeClientCursor` remains a distinct domain from `InboundSequence`;
+  `ViewCursor` remains a distinct domain from `InboundSequence`;
   clients can never drain or mutate the mailbox. Background terminal
   notifications enqueue through the same semantic path as every other
   mailbox state.
@@ -5850,7 +4450,7 @@ transcript or execution-history authority.
   captures one immutable snapshot and evaluates it once; the accepted typed
   sections feed both `render_agent_status` for the canonical Runtime context
   UserMessageBlock and, after successful model-turn-start commit,
-  `observe_status` for the Runtime Client projection. Overflow retry reuses the
+  `observe_status` for the session view projection. Overflow retry reuses the
   generation, and the client path never recomposes or parses rendered context
   text. A module failure is quarantined for the current attempt and does not
   fail preparation. The optional `opportunities.post_tool_batch` field carries
@@ -5880,7 +4480,7 @@ transcript or execution-history authority.
   Inbound acceptance is an independent durable boundary and may legally commit
   anywhere in that window. The batch's own position is therefore frozen with
   the opportunity, at the batch commit, and travels through the composition
-  into the published view; the Runtime Client projects that fact and never
+  into the published view; the session view projects that fact and never
   reads a current maximum transcript cursor to reconstruct it. A projection
   that sampled the frontier when it folded the status observation would place
   a `PostToolBatch` status after an unrelated inbound turn that merely
@@ -5889,115 +4489,6 @@ transcript or execution-history authority.
   The native projection applies `AGENT_STATUS_WINDOW` once and includes
   the resulting window in every view. Client installation replaces the
   complete status window.
-- **Protocol envelope.** The internal client sends typed requests with
-  attachment-scoped IDs. Each response carries the ID and either a typed
-  result or an error. `subscribe_view` enables unsolicited current views.
-  A Child inspection can use `observe_view` for a single bounded wait.
-  Provider SDK errors and synchronization failures stay internal.
-- **Shutdown vs detach.** `shutdown` starts the one runtime drain, cancels
-  the current attempt and conversation-owned work, and resolves only after
-  quiescence. It is not detach. Detach and transport loss leave semantic
-  runtime work running.
-
-#### Internal Runtime Client JSONL framing
-
-App Server stdio/JSONL and WebSocket are the external product transports.
-The TUI talks to App Server, which directly reuses native Runtime Client
-host/attachment operations for conversation projection and control. Session
-catalog/graph control belongs to `SessionController`; residency, composition,
-and configuration adoption belong to `SessionRuntimeManager`.
-
-Runtime Client envelopes are an internal typed request surface, not a public
-product protocol. No ordinary `rustx` process exposes Runtime Client JSONL over
-its stdio. `runtime_client::transport::stdio::serve_stdio_jsonl_with_io` is
-retained only for the child-owned read-only inspection socket and framing tests:
-
-```text
-ConversationRuntime -> RuntimeClientHost
-                           |
-                           +--> App Server -> stdio / WebSocket -> TUI / Web / SDK
-                           |
-                           +--> RuntimeClientEndpoint::new_read_only
-                                    -> child inspection Unix socket (JSONL)
-```
-
-The following describes that internal framing adapter.
-
-- **The endpoint remains the semantic owner.** A transport calls
-  `RuntimeClientEndpoint::handle_request` and forwards
-  `ViewSubscription` deliveries. It implements no protocol-version
-  negotiation, no attachment admission, no `AttachmentId` allocation, and
-  no snapshot, cancellation, replay, or shutdown semantics. The governing
-  transport invariant is that only a complete, valid, in-bound-size
-  framed request may cross into `handle_request`.
-- **One session owns framing and I/O.** `serve_stdio_jsonl_with_io` is
-  one async loop owning the endpoint, the bounded reader, the writer, and
-  the framing state over any async byte stream (the child inspection socket
-  serves each accepted Unix stream through it). There are no transport
-  tasks, no channels, and no ownership cycle back into the host. Dropping
-  the endpoint on return is the RAII detach.
-- **Record limit.** `STDIO_JSONL_MAX_RECORD_BYTES` is 8 MiB and applies
-  in both directions. It bounds one record's JSON payload: the
-  terminating LF is not counted, and a trailing CR is counted when CRLF
-  was used on input. Inbound records are accumulated out of a fixed
-  `STDIO_JSONL_READ_CHUNK_BYTES` chunk with the bound checked before
-  every append; outbound records are serialized into a size-limited sink
-  so an oversized record is refused mid-serialization rather than built
-  and then measured. The bound is on logical record retention: each
-  transport buffer holds at most one record's bytes and no reservation
-  above the limit is ever requested. Allocator rounding of such a
-  request is outside this contract, so `Vec::capacity()` itself is not
-  claimed to be bounded by the limit.
-- **LF, and accepted CRLF.** LF is the sole record delimiter. One
-  physical LF terminates one record, so an escaped `\n` inside a JSON
-  string stays in one record and multiline pretty-printed JSON is not
-  supported. CRLF input is accepted by removing exactly one `\r` before
-  the terminating LF; no other whitespace is touched.
-- **Malformed and oversized input is transport-fatal.** The Runtime Client protocol has
-  no uncorrelated error envelope, and a malformed frame may not even
-  carry a request id, so the transport invents none. Any complete
-  in-bound-size record that does not deserialize to the exact Runtime Client request
-  type — malformed JSON, unknown method, unknown field, wrong parameter
-  type, empty or whitespace-only record — ends the session with a
-  framing error, applies nothing, and writes no protocol record. An
-  oversized record is session-fatal immediately: no further buffering, no
-  discard/recovery state machine, and never a partially applied request.
-- **One write at a time.** A blocked JSONL write parks that transport.
-  Publication and execution continue without waiting for the writer.
-  When the write finishes, the next poll can skip to the latest view.
-  Source unavailability or exhaustion ends the subscription explicitly.
-- **EOF and broken pipe detach only.** Clean EOF at a record boundary and
-  an output `BrokenPipe` are normal session ends; a partial record at EOF
-  is a typed truncation error. All of them drop the endpoint and detach,
-  and none cancels the current attempt, settles anything, drains the
-  mailbox, mutates canonical history, or shuts the runtime down. A failed
-  write is never retried, because it may have partially reached the peer.
-- **Semantic shutdown does not close the transport.** A successful
-  `shutdown` is answered like any other request and the session keeps
-  serving: reads still work, further inbound gets the typed
-  `runtime_shutdown` error, and only a later EOF or detach ends the byte
-  stream.
-- **Transport errors are not protocol errors.** `StdioTransportError` and
-  `StdioSessionEnd` are local to the transport; nothing transport-shaped
-  enters `RuntimeClientError`, and the transport writes no human or
-  operator logging to its output sink — failures are returned to the
-  caller for a process-composition layer to report.
-- **Conformance is transport-independent.** The Issue #38 scenario suite
-  (`tests/support/runtime_client_conformance.rs`) drives one set of
-  semantic scenarios through a direct-endpoint driver and the stdio
-  driver for the old Runtime Client contract. The new App Server parity scenario
-  is `tests/support/app_server_conformance.rs`: #36 supplies stdio and WebSocket
-  drivers for that shared semantic scenario, not the old protocol's scenarios.
-  Byte-level framing tests stay transport-specific.
-
-#### Runtime Client configuration projection
-
-App Server v35 projects authored sources, effective configuration and composable
-per-unit application state. Save transfers work to native reconciliation, which
-commits prepared context at the Session's safe boundary; clients only render the
-application state and committed changes. Scope/version
-notifications and authoritative rereads repair reconnect without mutation replay.
-
 
 ### Layer 8: CFG3 composition and durable Sessions
 
@@ -6022,15 +4513,15 @@ Session bindings survive runtime unload/load within the process. See
 Session persistence owns cwd and explicit model intent. Runtime recreation restores the process-local adopted binding; a new process
 resolves current sources while preserving the durable selected model. `SessionRuntimeManager` owns
 residency, not a second configuration generation. The runtime root is startup-only
-`~/rustx/runtime` (or explicit binding). Sessions own Conversation directories,
-each with one SQLite store and managed Tool output. Typed UUIDv7 identities are
+`~/rustx/runtime` (or explicit binding). A Session shares one SQLite database across conversations. Each
+conversation has a private allocation for managed tool output. Typed UUIDv7 identities are
 independent of explicit ordering metadata. No effective configuration is persisted
 as future authority.
 
 
 ### Layer 9: TUI and Web
 
-Both are thin App Server v35 clients. TUI `/settings` authors User/Workspace
+Both are thin App Server clients. TUI `/settings` authors User/Workspace
 sources, `/session settings` inspects Session state, and `/model` changes Session
 intent. Save automatically transfers work to the native coordinator, which
 commits at the Session's safe boundary; the focused Session header and the TUI
@@ -6239,32 +4730,10 @@ across files or Blocks. See [Workflow file authoring](workflow-authoring.md) and
 
 ## 3. Dependency rule
 
-Dependencies point inward.
-
-```text
-Interfaces / projections
-        |
-Runtime services
-        |
-Model / Tool / Skill implementations
-        |
-Context engine
-        |
-Agent kernel
-        |
-Domain and protocol types
-```
-
-Forbidden dependencies include:
-
-```text
-Agent kernel -> OpenAI SDK
-Agent kernel -> Anthropic SDK
-Agent kernel -> rmcp
-Agent kernel -> database client
-Agent kernel -> HTTP framework
-Agent kernel -> control-plane schema
-```
+The kernel takes values and returns decisions. It has no database, provider,
+transport or UI dependency. The Session crate owns transactions. The host
+executes operations. The root package supplies runtime policy and connects
+those owners to the product interfaces.
 
 ## 4. Message model
 
@@ -6340,786 +4809,94 @@ into canonical history: the agent kernel assembles one `AssistantMessageBlock`
 from canonical events, while progress is consumed only by request-local
 deadline state.
 
-Partial model deltas are **not** Event Journal facts. They belong to the
-durable publication plane described in section 6.1, which owns the user-facing
-release contract and its own bounded write policy. The Event Journal keeps the
-low-frequency recovery-significant semantic facts only, so its size is
-O(execution facts) rather than O(provider deltas).
+The journal records request starts, outcomes, tool intent and settlement.
+A committed event becomes visible to observers after its transaction
+succeeds. A failed terminal append leaves the attempt without that terminal
+fact. Live model deltas follow a separate rule.
 
-Normally exactly one terminal runtime event settles an attempt (see section
-2.2). If its required append fails, the attempt has a typed settlement
-candidate but no terminal Journal fact. Committed-message events reference
-the message by identity only: canonical message content exists solely in the
-Message Ledger, and the Event Journal records the commit fact (see section
-2.5).
+## 6.1 Live output and durable publication
 
-Persist-before-publish is the frozen event-publication invariant:
+The [coalescer](../crates/rustx-host/src/coalescer.rs) groups deltas for
+live delivery. A viewer can see text that is still in memory. The
+[Session writer](../crates/rustx-session/src/sqlite/publication.rs) checkpoints
+a prefix to `output_chunks` on a timer. A process crash can lose the tail
+after the last checkpoint.
 
-```text
-generate RuntimeEvent
-→ durably append / commit sequence
-→ publish externally
-```
+[Ordinary final settlement](../crates/rustx-session/src/sqlite/final_settlement.rs)
+commits the request outcome and accepted Assistant message together and
+retires the pending output. For an answer without tool calls, settlement
+also closes the turn and adopts the selected pending batch or completes
+the attempt. Tool execution has its own intent and result transactions.
 
-It applies to every externally published runtime fact. Facts that reference a
-Ledger body, Surface revision, or Request Snapshot use the shared
-ConversationStore transaction so publication never outruns its authority.
-Successful publication does not add the committed event to an attempt-local
-trace: the observer is a live projection seam, while the durable Event
-Journal remains the historical authority.
+If a request ends without a complete answer, interruption settlement can
+preserve the available partial as an aborted Assistant message. After a
+crash, only committed chunks are available. An aborted proposal grants no
+permission to run a tool. A later retry has its own request identity.
 
-## 6.1 Durable user-facing publication (FND-03 / Issue #108)
+### Request-pinned resource generation
 
-Publication durability is a **separate plane** from provider outcome and from
-canonical conversation acceptance. It exists to hold one user-facing contract:
-
-> No semantic output is released to a user-facing Runtime Client before rustX
-> has durably committed that publication.
-
-### 6.1.1 Atomic ordinary final settlement
-
-Provider outcome (P), final publication frames and terminal marker (U), and
-canonical Assistant acceptance (C) remain distinct typed facts. Ordinary accepted
-model output commits all three in one native SQLite transaction. For a no-tool
-answer it also commits TurnCompleted and either adoption of the finite selected
-inbox batch or AttemptCompleted when that inbox is empty. Tool output commits
-P/U/C before Tool Plane intent or effects; tool execution/result settlement stays
-with its existing owner.
-
-The durable implication remains `C => U => P`. A crash inside any part of ordinary
-final settlement rolls back all final facts, leaving only previously committed
-partial frames. After commit, all accepted final facts survive healthy-OS process
-termination, even if the observer has received none of them. Provider, canonical, turn and terminal/adoption notifications follow commit
-in that order. The complete accepted output is published by its canonical
-receipt. Final staging frames are consumed inside this commit and their live
-prefix receipts are not released after their backing disappears. Previously
-published partial frames retain the normal live-to-canonical transition.
-No whole-request or external-effect atomicity is claimed.
-
-The existing mailbox publication mutex fences selection, native adoption or
-empty-inbox completion, and ordered notifications. A later acceptance cannot
-overtake publication of the committed terminal. Selected inbound identities,
-order, transcript cursors and revisions retain their native authorities. An
-unexpected nonempty inbox at an empty boundary refuses the whole transaction.
-
-Native validation still checks the exact frozen request, its started envelope,
-stream generation, provider completion owner, provisional Assistant identity,
-canonical event and tool proposal ownership. Repeated settlement and foreign
-terminal envelopes fail before commit. Append-validation certificates are seated
-only after the outer commit succeeds; optional inspection remains fail-open.
-
-Workflow output retains its cross-owner preparation protocol: provider and
-publication facts precede the Workflow owner's submission. Ordinary output
-rejected before canonical acceptance also retains provider/publication/audit
-settlement; it cannot enter the accepted-output transaction or authorize tools.
-These are explicit ownership paths, not old-layout readers or compatibility
-fallbacks. Their P-only and U-only recovery cuts remain tested with a rejected
-unknown-tool proposal. The Session format gate performs no migration and leaves the event wire
-format and persistence queue unchanged.
-
-### 6.1.2 Pipeline
-
-Provider chunk size is not the publication unit:
-
-```text
-Provider ModelStreamItem::Event canonical delta
-  -> in-memory assembler            (canonical message assembly)
-  -> bounded publication coalescer  (pressure / latency / terminal)
-  -> typed publication frame
-  -> durable publication staging
-  -> user-facing release
-```
-
-The coalescer (`src/publication/coalescer.rs`) flushes on a bounded
-deterministic policy: a 100 ms oldest-payload timer, 64 KiB of conservative
-payload weight, 128 nonmergeable frames, or the stream terminal. Structural
-tool transitions retain separate ordered frames but do not force a transaction.
-Tool identities and completed arguments count toward pressure; argument counting
-stops at the byte budget without allocating an encoded copy. A single oversized
-provider payload can exceed the limit and flushes immediately. These pressure
-flushes are an explicit difference from Pi Durable's timer-only cadence. When the
-first payload enters an empty buffer, it owns one absolute monotonic deadline
-`oldest_pending_time + max_latency`; later canonical provider events never reset it. The
-coalescer owns that deadline and asks the runtime monotonic clock for the
-wake-up future, so a quiet provider still flushes at the deadline and the
-Agent Loop never starts a fresh full-duration debounce timer. Deterministic
-tests install a manually advanced clock; no wall-clock sleep decides a flush.
-
-### 6.1.3 The U transaction
-
-There is deliberately no "write the final frame, publish, then mark the stream
-complete" sequence to crash inside. The remaining publication payload and terminal marker commit together. For
-ordinary accepted output this is the final settlement transaction described
-above; the prepared Workflow/rejected-output path requires its provider fact
-first. Ordinary accepted output releases the complete canonical receipt after
-commit; its final staging references have been consumed and are not published.
-Prepared Workflow/rejected output releases its committed staging receipts. When
-no payload remains, a terminal-only frame still carries the native terminal
-transition.
-
-### 6.1.4 Three mutually exclusive settlements
-
-One publication stream settles exactly once:
-
-```text
-Canonical                   U reached, C reached — the Ledger is the authority
-UnacceptedPublicationAudit  U reached, C never   — complete output, never accepted
-IncompletePublicationAudit  U never reached      — publication has no durable terminal
-```
-
-Incomplete is defined on the **publication** boundary, never the provider
-boundary:
-
-> Incomplete Publication means user-facing publication did not reach its own
-> durable terminal boundary. It does not imply that the provider necessarily
-> failed to reach transport termination.
-
-So a stream whose `ModelRequestCompleted` is durable but whose U never
-committed is Incomplete, and a structural `assembler.finish()` rejection after
-frames were already released is Incomplete (no P exists at all).
-
-Once either audit commits, canonical Assistant acceptance of that stream is
-permanently forbidden, and once canonical acceptance commits, no audit may be
-created for it. The canonical transition validates that the exact stream is
-publication-complete, appends the Ledger fact, advances the Surface, records
-`AssistantMessageCommitted`, and clears the stream's publication staging — all
-in one transaction.
-
-The first `open_publication_stream` transition applies the same proof before
-inserting anything. A missing or malformed Request Snapshot, foreign request,
-attempt, turn, message, or derived stream identity is rejected. Identical
-reopens remain idempotent only after that proof succeeds.
-
-### 6.1.5 Durable lifecycle staging versus immutable audit
-
-While a stream is in flight, its frames are **transient lifecycle staging**.
-Settlement removes that staging in both directions: canonical acceptance
-deletes it, and audit terminalization consolidates it into one bounded
-immutable audit object. A stream that staged ten thousand frames therefore
-leaves either nothing or one bounded record, never O(number-of-frames)
-permanent history.
-
-### 6.1.6 Proposal staging state machine
-
-`publication_proposals` is the store-owned proposal state machine; the
-assembler and Agent Loop may reject the same malformed sequence earlier, but
-they are not the authority. A `ProposedToolCallStarted` frame creates exactly
-one `(stream_id, call_id)` owner and freezes its block index, tool ID, and
-name. An arguments suffix requires that same stream-local owner, the frozen
-block index, and the `started` state. A completion requires the same owner,
-block index, tool ID, and name, and changes `started` to `completed` exactly
-once. Duplicate starts, duplicate completions, completion without start,
-foreign stream ownership, and suffixes after completion are typed durable
-violations. The complete frame batch is preflighted before any frame, owner,
-sequence, or terminal marker is changed, and the same validator is used by
-ordinary staging and U terminal staging.
-
-Audit consolidation may only materialize a proposal that has this durable
-owner and matching state. C performs the reverse check as well: every
-canonical Assistant `ToolCall` must match a frozen stream-local owner and a
-durable `completed` state, every current-stream `completed` owner must appear
-exactly once in that Assistant, and no `started`-only owner may remain. The
-comparison covers `call_id`, block index, tool ID, and name before the compound
-C transaction begins. Thus a provider may reuse a raw call ID in a later
-publication, but ownership can never be silently reassigned to an earlier
-stream or silently omitted at canonicalization.
-
-### 6.1.7 Audit semantics
-
-A publication audit records the semantic output rustX durably committed **for
-release**. It is an upper bound on what may have been displayed and never
-proof of perception; rustX adds no Runtime Client ACK protocol.
-
-### 6.1.7a One-shot unresolved-output carryover (Issue #137)
-
-Publication Audit remains the sole body authority. A terminally unresolved
-audit may be selected once as a bounded `UnresolvedOutputCarryover` for the
-first later eligible primary model start, but that projection is explicitly
-request-only. The durable root stores only
-`pending_unresolved_output_stream_id`; the bounded rendering is frozen by
-value in the consuming Request Snapshot. No canonical Assistant or User
-message, Ledger row, Surface identity, fabricated `MessageId`, lineage seed,
-transcript entry, Runtime Client field, or carryover event is created.
-
-The provider-neutral request type is:
-
-```rust
-enum ModelInputMessage {
-    Canonical(MessageBlock),
-    RequestOnly(RequestOnlyModelContext),
-}
-
-enum RequestOnlyModelContext {
-    UnresolvedOutputCarryover(RenderedUnresolvedOutputCarryover),
-}
-
-struct RenderedUnresolvedOutputCarryover {
-    source_stream_id: PublicationStreamId,
-    source_settlement: UnresolvedOutputSettlement,
-    records: Vec<RenderedCarryoverRecord>,
-    omitted_blocks: CarryoverOmissionCounts,
-}
-
-enum UnresolvedOutputSettlement {
-    Incomplete,
-    Unaccepted,
-}
-```
-
-Canonical identities remain real Ledger identities; the request-only variant
-has no canonical identity. The Agent Loop assembles the order before adapter
-translation. For FreshInbound it inserts the carryover immediately before the
-first canonical message of the pending fresh turn. For a Continuation with no
-fresh inbound it inserts it after the existing canonical projection and before
-newly staged current context. This anchor and the exact admitted bounded
-representation are frozen in the Request Snapshot, so reconstruction does not
-consult the current pointer, audit, Surface head, or runtime.
-
-The publication boundary converts `PublicationAuditKind::Incomplete` or
-`PublicationAuditKind::Unaccepted` once into the model-input-owned
-`UnresolvedOutputSettlement`. The frozen representation preserves that
-settlement and renders `source_settlement=incomplete` or
-`source_settlement=unaccepted` in Full, Reduced, and MetadataOnly forms.
-Historical reconstruction copies the frozen value without another audit load;
-only Omitted removes the request-only item.
-
-The shared selector takes the last durably started `RequestIdentity` and
-checks retry ordinals `N, N-1, ..., 0`, deriving each request, provisional
-message, and publication-stream identity before a keyed audit load. It accepts
-only `Incomplete`/`Unaccepted` audits with meaningful renderable content,
-falls back from an empty latest audit, and never scans or concatenates audits.
-Live settlement and crash recovery call this same implementation. An internal
-retry that eventually reaches canonical Assistant acceptance installs no
-carryover from its earlier failed generations.
-
-Producer and consumer boundaries are separate durable linearization points:
-
-```text
-durable publication evidence
-  → shared selector
-  → one transaction: attempt terminal + replace/clear pending source
-
-eligible primary start
-  → one transaction: freeze snapshot representation/anchor
-                  + commit ModelRequestStarted semantics
-                  + clear pending source
-```
-
-If the producer transaction does not commit, neither terminal nor pointer
-change is visible. Cancellation before the consumer start commit preserves the
-pointer; a committed start consumes it exactly once. Actual-request retries
-reuse frozen logical-step semantics and never reread the pointer or audit.
-Overflow fit may only degrade carryover from full to reduced, metadata-only,
-or omitted. It is auxiliary best-effort context: it cannot force compaction,
-cause `CannotFit`, evict protected fresh inbound, or move back toward detail.
-
-Rendering uses a 4096-byte final UTF-8 bound, 2048-byte per-text-block tail
-bound, and 512-byte whole-tool-argument bound. Whole records are admitted
-newest-first and restored to source order with structural omission metadata.
-Reasoning is runtime-authored narration, never provider-thinking continuation;
-tool proposals remain explicitly complete/incomplete, unaccepted, and not
-executed. Payload is escaped as data inside deterministic non-closable records.
-Carryover is excluded structurally from `ModelBackedSummarizer` input and from
-`LineageSeed`; it has no relationship to Agent Status or provider continuation
-state. The Issue #137 durable-state change added carryover facts without
-changing the Runtime Client protocol, because carryover has no wire field or
-consumption event.
-
-### 6.1.8 Model-proposed tool calls versus Tool Plane execution
-
-A tool call appearing in a publication frame or audit is only a **model
-proposal**. The vocabulary names it so (`ProposedToolCallStarted`,
-`ProposedToolCallArgumentsSuffix`, `ProposedToolCallCompleted`), and the
-durable store enforces the hard invariant:
-
-> No tool proposal from an Incomplete or Unaccepted publication may have a
-> dependent `ToolExecutionStarted`, `ToolResult`, or side-effect
-> authorization.
-
-This is one store-layer owner, reused for foreground execution start,
-progress, completion and failure, single and batch canonical ToolResult
-commits, recovery ToolResult repair, background authorization, and subagent
-ownership. Whenever a transition carries a tool ID, the owner compares that
-ID with the proposal or canonical Assistant owner frozen for the call; a
-matching bare `call_id` is not enough. The proposal table owns
-`(stream_id, ToolCallId)` rather than a conversation-global bare call ID; a
-provider reuse in another publication is a distinct proposal, never a silent
-reassignment. Canonical C retains the accepted ownership row and marks it
-canonical so later Tool Plane transitions resolve the exact accepted proposal.
-Audited rows remain permanently barred.
-
-Transcript and UI consumers therefore distinguish a released proposal from a
-real Tool Plane invocation fact by which plane it came from.
-
-### 6.1.9 Request-pinned resource generation
-
-A publication stream is pinned to the exact attempt, turn, request, and
-provisional message identity that opened it. FND-01 (Issue #106) owns resource
-loading; native configuration coordination now owns application:
-
-- external edits to project instructions, Skills, or extension Tool
-  configuration during streaming cannot alter the in-flight provider request,
-  the model Tool schemas, preflight authority, publication classification, or
-  the later canonical Assistant of that stream;
-- a prepared configuration stays staged while an Attempt owns the Session and
-  commits at its safe boundary;
-- independent policy can publish for new Attempts while old execution continues;
-- recovery classifies P/U/C and tool-proposal state from rustX-owned durable
-  evidence, never by re-reading current resources or the current Tool registry.
-
-A process death followed by a cold reopen may load current resources for
-future requests, but the old stream's publication settlement stays tied to its
-frozen historical request.
-
-### 6.1.10 Intentional tail-latency tradeoff
-
-Any user-facing payload still buffered when provider completion is accepted
-waits for P to commit and then for U to commit before it is released. If no
-payload remains, a terminal-only U frame still commits but no visible text is
-delayed. This tail latency is the cost of correct ordering and honest audit
-classification, and it is intentional.
+Each stream belongs to one attempt, turn, request and provisional message.
+Changes to instructions, Skills or tool definitions cannot rewrite the
+frozen request. Recovery uses its historical input and checks current
+permission separately before replaying a tool.
 
 ## 7. Recovery model
 
-Runtime process memory is disposable.
+[OpenWork](../crates/rustx-session/src/work.rs) describes the unfinished
+work for one conversation. The [SQLite reader](../crates/rustx-session/src/sqlite/work.rs)
+loads the active slots and the records they reference. Idle recovery does
+not replay the transcript. Recovery reads more evidence for pending calls,
+jobs, child processes and requests as needed.
 
-> **Durability says what happened. Recovery classification says what can
-> safely happen next.**
+[Recovery](../crates/rustx-session/src/recovery.rs) reconciles durable
+evidence before the driver activates. If reconciliation fails, construction
+fails. A view subscription is never a recovery input. Only a live root
+owner can resume the original foreground tool batch or retry a generation.
+[Native waits](../crates/rustx-session/src/sqlite/wait.rs) identify the
+parked invocation separately from its interaction audit.
 
-M8 answered *what durably happened*. M9a (Issue #12) answers *given exactly
-what durably happened, what state is this conversation in after restart, and
-what is safe to do next*. The governing invariant is:
-
-> Recovery reconstructs what durably happened; it never invents success, never
-> silently replays an ambiguous external side effect, and never regenerates
-> historical request/context from current configuration.
-
-and, three times over:
-
-```text
-exact historical reconstruction  !=  safe replay permission
-started + outcome unknown        !=  safe retry
-started + outcome known          !=  never externally started
-```
-
-The recovery evidence model keeps the **external execution lifecycle** and
-the **canonical structure lifecycle** on separate axes. Only an attempt with
-zero durable external-start evidence — no `ModelRequestStarted`, no
-`ToolExecutionStarted`, ever — may be classified as the safe Class-B
-continuation case; a crash/restart/recovery cycle never turns historical
-external-start evidence into a later claim that no external work started.
-
-### 7.1 Owner
-
-Recovery **policy** is owned by `ConversationRuntime` (`src/runtime/recovery.rs`,
-driven from `ConversationRuntime::new`) and consumes `ConversationStore`
-evidence. The store exposes durable facts and semantic transactions; it never
-decides whether an ambiguous request is replayable. No recovery policy lives in
-the SQLite backend, the Runtime Client, a provider adapter, the mailbox, the
-TUI, or a background producer.
-
-Recovery runs **after** the tool-runtime ownership transfer and **before** the
-runtime object exists. Both halves matter: a construction that loses the
-ownership race must leave no trace, so it must never have reconciled anything;
-and the claim's pristine-background-plane precondition is what proves a
-durably-owned-but-unpublished background execution has no live in-process
-record. Because no coordinator exists yet, no recovery SQLite work can ever run
-under the admission mutex, and activation/admission cannot race an unfinished
-reconciliation.
-
-### 7.2 The four phases
-
-```text
-durable facts
-    -> reconstruct   RecoveryEvidence::reconstruct  (read only)
-    -> classify      RecoveryPlan::classify         (pure)
-    -> reconcile     RecoveryPlan::reconcile        (atomic durable commits)
-    -> recovered runtime state
-    -> resume        ResumeDisposition              (a permission, not a replay)
-```
-
-- **Reconstruct** reads the durable Surface head and its active bodies,
-  Pending Inbound, and the store-root recovery frontier. It commits nothing,
-  invokes no provider or tool, fabricates no observation, and executes no
-  context contributor. The frontier is `rustx_store.recovery_frontier`, a JSON
-  blob advanced in the same transaction as the Journal fact it covers. NULL is
-  the empty frontier. Unknown fields are refused. Reopen folds only Journal
-  rows after the frontier's `through` sequence; it does not rescan history to
-  rediscover the latest primary request or the continuation task. Two optional
-  pointers name one Journal row each, and recovery authenticates that row
-  before use. `primary` holds `{id, at}` for the latest Agent
-  `ModelRequestStarted`: its exact request identity and Journal sequence.
-  Recovery compares both with the named row and its Agent request owner.
-  `task` is the unresolved adoption task, `{id, kind, at}`:
-  `kind` is `human` or `delegated`, and `at` is the `InboundTurnAdopted`
-  sequence. The latest Human in the adopted batch wins. The first delegated
-  input is kept only while no task is selected. A notice-only batch does not
-  clear it. The pointer is cleared only when the obligation is consumed.
-  Recovery also checks the named canonical message provenance. A pointer
-  outside the authenticated fold, or a named row that is not the expected fact,
-  fails closed. This is not a second history. The store has no format
-  version, so there is no reader for an older frontier.
-  Permission recovery reads the latest primary request's authenticated frozen
-  metadata and the current projection checkpoint. It does not materialize the
-  selected manifest or projected conversation merely to compare activation IDs.
-  Full request/history consumers retain their own complete read validation.
-- **Classify** is a pure function of that evidence. It never depends on
-  wall-clock timing, current provider availability, current plugin/config
-  state, whether a Runtime Client is attached, or a random retry decision.
-- **Reconcile** commits the new recovery facts, each atomically.
-- **Resume** is a typed permission the runtime consumes at activation.
-
-### 7.3 Evidence sources
-
-Startup may consume only rustX-owned durable authority:
-
-| Source | Used for |
+| Committed state | Recovery action |
 | --- | --- |
-| Conversation Surface head + checkpoint metadata | the recovered active working set |
-| Message Ledger (keyed reads) | active message bodies, canonical structure |
-| Pending Inbound Inbox | accepted-but-unadopted work |
-| Request Snapshots | exact historical request reconstruction |
-| Event Journal | authority for every frontier pointer and for facts after `through` |
-| `rustx_store.recovery_frontier` | bounded open-work fold, `primary`, and `task` |
-| Publication streams (unsettled rows + staged frames) | publication settlement classification (FND-03) |
+| Pending input | Admit it through the ordinary inbox path on activation. |
+| Adopted turn still owed an answer | Continue the recorded turn without adopting its messages again. A trailing user message alone cannot establish this obligation. |
+| Interrupted model request | Check the active request identity, stop state, unresolved tools and frozen retry budget. An eligible request records failure and a retry deadline. |
+| Waiting for a retry | Keep the absolute deadline. A live timer can send when due. A restart can reserve a due retry before dispatch. |
+| Completed tool call | Reuse its committed result. |
+| Tool intent without a result | Check the saved invocation, current tool definition and current permission. Report an unknown outcome when an effect could have occurred and replay is unsafe. |
+| Durable wait or Stop boundary | Resume the recorded owner and phase. A historical audit cannot recreate an outstanding request. |
 
-Historical truth is never reconstructed from a Runtime Client snapshot or
-cache, TUI cards, current DSH state, current Skill discovery, current Agent
-Status, current filesystem state, current `rustx.toml`, a live
-`ContextContributor` run, regenerated dynamic context, or old process-memory
-registry contents. Current configuration configures **future** work only.
+[Generation recovery](../src/agent/execution/recovery.rs) restores the frozen
+input. The default transient retry budget permits three retries after the
+initial request. Scheduling a retry starts a fresh sleep checkpoint.
+Waiting alone consumes no claim. A lost claim retains its count and deadline.
+The fifth due claim may run. After five failed claims, recovery stops.
+A new request start clears the claim count and advances the request ordinal.
+The retry budget survives that reset. Before dispatch, the Agent Loop
+checks the saved provider, invocation configuration and permission mode
+against the current binding. A mismatch ends the attempt. For a deferred
+answer, recovery polls the saved handle without submitting another job.
+After an interrupted fetch exhausts its retries, the loop can attempt
+best-effort cancellation through the adapter.
 
-### 7.4 Classification matrix
+[Tool recovery](../src/agent/execution/tools.rs) permits replay of a saved
+read only if the prepared invocation still matches, the built-in remains
+idempotent and policy permits immediate execution. Missing replay policy
+defaults to `Never`. An interrupted running phase stops on its fifth
+consecutive interruption. Script journals and parked questions rejoin
+their own owners.
 
-| Class | Durable evidence | Recovery action | Resume |
-| --- | --- | --- | --- |
-| **A — not started** | no attempt fact at all | none | ordinary Pending Inbound admission |
-| **B — admitted, no external start** | `AttemptStarted`, **no `ModelRequestStarted` ever**, **no `ToolExecutionStarted` ever** | one interrupted attempt terminal | ordinary Pending Inbound admission |
-| **C — external start committed, outcome unknown** | `ModelRequestStarted` with no durable outcome, and/or `ToolExecutionStarted` with no durable outcome | canonical tool-turn repair, then one interrupted attempt terminal | blocked: recovery starts nothing |
-| **D — durable terminal exists** | one terminal attempt fact | none (absorbing) | ordinary Pending Inbound admission |
-| **E — external start committed, outcome durably known, settlement incomplete** | a `ModelRequestStarted` followed by `ModelRequestCompleted`/`ModelRequestFailed`, and/or `ToolExecutionStarted` followed by a durable outcome — with no attempt terminal | canonical tool-turn repair (exact durable result), then one interrupted attempt terminal | ordinary Pending Inbound admission; **no** automatic resend or replay |
-
-The attempt class answers "what happened to the external plane", and nothing
-else. **Whether a turn is still owed an answer is a separate durable
-question**, answered by the answer obligation below, so every class except C
-can continue an unanswered turn and none of them continues an answered one.
-
-A settled ToolResult batch without a new `InboundTurnAdopted` fact does not
-open another answer obligation. This is the deliberate post-tool recovery
-contract: the earlier `ToolExecutionStarted` evidence proves that external
-work crossed its start boundary, so a dead attempt is terminalized with
-`PendingInboundOnly` rather than replaying a continuation model request. The
-attempt-local `PostToolBatch` marker is never recovered and recovery never
-creates a model step merely to consume it. A fresh inbound batch adopted at a
-safe boundary still follows the separate durable answer-obligation contract.
-
-Class B is the **only** state whose meaning is "no external work started" *for
-an attempt that exists*: it requires durable proof that **zero** external-start
-commits ever occurred for this attempt. A resolved outcome is not "never started" — the two facts live
-on separate axes and never collapse:
-
-```text
-started + outcome known   !=  never started
-canonical ToolResult committed  !=  historical ToolExecutionStarted erased
-```
-
-Per plane:
-
-- **Model.** The request lifecycle is monotonic: `NeverStarted` →
-  `StartedOutcomeUnknown` → `StartedOutcomeKnown`. `ModelRequestCompleted` or
-  `ModelRequestFailed` never moves an attempt back to "no request started".
-  `ModelRequestStarted` + no outcome means the provider may have received and
-  executed the request: recovery reconstructs the exact provider-neutral
-  request for diagnosis, classification, and audit — and performs **zero**
-  automatic resend. A durably known request outcome (Class E) is preserved as
-  a durable fact: the attempt settles honestly, but the canonical Assistant
-  message never committed, so **no response body is fabricated** from
-  `ModelRequestCompleted`, and **nothing is resent**. A durably **failed**
-  request is never converted into a silent retry: M9a has no generic retry
-  engine, and the historical failure stays durable. Request ambiguity and
-  attempt settlement are different facts: the request outcome stays unknown
-  while the attempt settles.
-- **Foreground tools.** External execution history and canonical repair
-  evidence are separate axes with separate owners. Each unanswered call on
-  the current Surface is answered from durable evidence only: a durably
-  known outcome is used verbatim; a started call with no outcome becomes
-  `ToolExecutionStatus::OutcomeUnknown`; a call with no start evidence at all
-  becomes `ToolExecutionStatus::Cancelled { reason: ParentCancelled,
-  phase: BeforeStart }` because nothing external happened.
-  A committed canonical `ToolResult` releases the call's detailed per-call
-  repair evidence; the owning attempt's **bounded external summary**
-  independently keeps proving the historical `ToolExecutionStarted`, so a
-  crash between the repair commit and the attempt terminal can never
-  reclassify an indeterminate attempt as Class B. Tool repair evidence is
-  keyed by owning attempt **and** call id: the durable authority does not
-  guarantee `ToolCallId` uniqueness across the conversation lifetime
-  (providers mint call ids; each provider response rejects duplicates), so
-  historical attempts can never alias the current unresolved call. No tool
-  is re-executed. The missing siblings of one Assistant turn commit as one
-  atomic batch in canonical model-call order, so no durable prefix of a
-  sibling batch is ever observable.
-- **Background.** A committed async background execution survives the starting
-  *attempt*, not the *process*. A durably owned, never-published execution is
-  terminalized as `BackgroundTerminalState::OutcomeUnknown` — never `Failed`,
-  never relaunched — and its model-visible notification is published through
-  the one Pending Inbound authority in the same atomic transition as the
-  `BackgroundTerminalPublished` fact.
-
-### 7.5 Recovery-generated durable transitions
-
-| Transition | Before the commit | After the commit |
-| --- | --- | --- |
-| `append_canonical_batch_with_events` (tool-turn repair) | the turn is structurally incomplete; no recovered result exists | every issued call owns exactly one committed `ToolResult`; the turn can form a valid later model request |
-| `append_event(AttemptFailed { RestartInterrupted })` | the attempt is durably non-terminal | the attempt is absorbing; a second reconciliation is refused by the durable lifecycle |
-| `accept_inbound_with_event(terminal notification, BackgroundTerminalPublished)` | no model-visible terminal exists; recovery owns publication | the notification and the terminal fact both exist, exactly once |
-| `accept_subagent_terminal(interruption message, SubagentTerminalPublished)` | an owned normal subagent child never settled; recovery owns the interruption publication | the runtime-authored interruption message and the terminal fact both exist, exactly once, through the same transition the live path uses (Issue #192) |
-| `terminalize_publication_audit` | a publication stream is unsettled staging | the stream holds one bounded immutable audit, its staging rows are gone, and canonical acceptance of it is permanently forbidden |
-
-Recovery-generated canonical facts carry **no** attempt or turn identity: they
-are facts of the startup recovery phase, never retroactive claims about what
-the dead attempt did. The one exception is the attempt terminal itself, which
-must name the attempt whose lifecycle it closes.
-
-If a reconciliation transaction fails, recovery fails closed: no fabricated
-success is published, no runtime is constructed, and nothing is admitted as
-though recovery had completed. The same applies to a durable authority that
-holds two concurrently non-terminal attempts: that contradicts the
-one-active-attempt admission invariant, so recovery reports it instead of
-settling whichever attempt sorted first and silently leaving the other
-unresolved.
-
-### 7.5.1 Publication settlement classification (FND-03 / Issue #108)
-
-Recovery reconciles publication staging without consulting the current
-provider or workspace. The classification is entirely durable:
-
-```text
-staging + no U   -> IncompletePublicationAudit
-U + no C         -> UnacceptedPublicationAudit
-C                -> canonical authority; staging must not survive
-```
-
-The audit kind is derived by the durable store from the P/U evidence alone, so
-no control-flow path — live settlement or recovery — can mislabel an
-Incomplete publication as Unaccepted or the reverse. Terminalization
-consolidates the transient frames into one bounded immutable audit and removes
-the staging rows, so a stream that staged thousands of frames leaves one
-bounded object behind.
-
-Publication settlement runs **before** tool-turn repair and the attempt
-terminal, so a crash inside the remaining reconciliation still leaves a state
-the next startup classifies exactly as truthfully (see section 7.11).
-
-An audit is never a canonical Assistant message: recovery produces no Ledger
-row, no Surface advance, and no canonical model-visible context from it. Any
-tool proposal it records may never acquire a dependent Tool Plane execution
-fact. The narrow Issue #137 exception is the later request-only carryover
-projection described below; it is runtime-authored context, not the audit
-body becoming canonical or provider continuation.
-
-For Issue #137, an unresolved logical model step may also leave one pending
-carryover source. After publication streams are terminalized, recovery loads
-the Request Snapshot of the last durably started request and invokes the same
-keyed descending-ordinal selector used by live settlement. If a later retry
-already committed the canonical Assistant, recovery selects no older audit;
-otherwise it selects the highest meaningful `Incomplete`/`Unaccepted` audit,
-falling back deterministically from an empty latest generation. The source is
-never selected by a conversation-wide audit query or by hot memory alone.
-
-The selected source (including the explicit `None` result) is passed to one
-durable semantic terminal transition that commits the recovery attempt
-terminal and replaces/clears `pending_unresolved_output_stream_id` together.
-If recovery crashes before that commit, the audits and Request Snapshot facts
-remain durable but no half-transition is exposed. A second recovery derives
-the same request identity, loads the same keyed audits, selects the same
-source, and can commit the same terminal/pointer transition. Every committed
-recovery prefix is therefore a valid input to the next recovery.
-
-### 7.6 Terminal uniqueness and repeated-restart idempotence
-
-Terminal uniqueness is owned by the durable `lifecycle_state` table, never by
-an in-memory flag. `attempt:{id}` and `background:{execution_id}` accept
-exactly one terminal fact; a second is a typed `TerminalViolation`. After the
-first successful recovery the classification is Class D with no unpublished
-background work, so every later restart commits nothing and durable state stops
-changing.
-
-### 7.7 Identity recovery
-
-Two process-local ordinals could otherwise collide with durable history after a
-restart:
-
-- `AttemptId` — allocated by `ConversationRuntime` as
-  `AttemptId::for_conversation(conversation, n)`, an explicit bijection with a
-  conversation-scoped ordinal. Recovery folds durable attempt facts back
-  through `AttemptId::conversation_ordinal` and reseeds the allocator past
-  every ordinal in durable authority. Independently, the Event Journal refuses
-  a second `AttemptStarted` for one identity.
-- `ToolExecutionId` (`exec_N`) — reseeded from the durable
-  `BackgroundExecutionCommitted` facts before the runtime activates, while the
-  background plane is provably pristine.
-
-### 7.8 Pending Inbound across a restart
-
-Still-pending stays pending with its exact `InboundSequence`, `MessageId`,
-provenance, content, timestamp, and correlation. Already-adopted is a canonical
-Ledger fact, is not pending, and is never re-adopted — identity, not content
-equality, is the idempotency key. Finite watermark semantics are unchanged.
-There is deliberately no separate "recovery queue": the durable Pending Inbound
-Inbox *is* the queue of accepted-but-unadopted work, and an idle recovered
-runtime admits it at activation with **zero** Runtime Client attachments.
-
-### 7.9 Durability health after recovery
-
-A successful recovery starts a fresh admission cycle. A previous process's
-crash never poisons a runtime whose classification and reconciliation
-succeeded, and an unresolved durable inconsistency is never silently converted
-into a healthy state: it fails construction instead. Recovery failure and the
-bounded live admission retry are distinct concepts; neither is overloaded into
-the other.
-
-### 7.9.0 The durable answer obligation
-
-Recovery must continue exactly the turns a live runtime would still owe an
-answer for — no more, no fewer. That question is **not** derivable from
-canonical shape (a trailing human message looks identical whether it was
-answered, cancelled, supplied as a fork seed, or accepted one millisecond ago)
-and it is not derivable from the attempt class either. It is therefore its own
-durable fact.
-
-`RuntimeEvent::InboundTurnAdopted` is committed **inside the canonical adoption
-transaction**, naming exactly the messages that transaction adopts. It is the
-one durable statement that says "rustX accepted this work", and the durable
-authority rejects an adoption whose obligation names anything else, so a
-canonical `UserMessage` and the obligation to answer it can never disagree.
-
-The obligation is **consumed** — never re-derived — by the first of two later
-facts:
-
-```text
-adoption ──▶ obligation open
-                │
-                ├─ ModelRequestStarted ──▶ consumed: the turn reached the
-                │                          provider; the external-outcome
-                │                          plane owns it from here
-                └─ attempt terminal ─────▶ consumed: the runtime concluded the
-                                           turn (completed, cancelled, failed,
-                                           timed out, limited)
-```
-
-This is what makes the ownership chain explicit across the three transitions
-that can strand a turn:
-
-- adoption commits **before** `AttemptStarted`, so a process that dies in that
-  window leaves an adopted turn with *zero* attempt evidence;
-- adoption also happens **mid-attempt**, at the Agent Loop's safe boundary,
-  where the attempt's own request plane still reports the *previous* request's
-  outcome;
-- a conversation's second and later turns are adopted while the journal already
-  holds complete, settled attempts.
-
-Recovery resumes `ContinueAdoptedTurn` exactly when an obligation is open and
-no external outcome is indeterminate; indeterminacy dominates. Supplied
-bootstrap history — a fork seed, a tree node, a persona lineage —
-enters through `initialize`, which is not an adoption and commits no
-obligation, so a reopened seeded lineage answers nothing it never accepted.
-Recovery reads nothing but the obligation's own yes/no answer, so the evidence
-stays O(1) however large the lineage or the adopted batch is.
-
-### 7.9.1 Real process-death conformance (FND-06 / Issue #111)
-
-The recovery contract above is proved against an actual `SIGKILL` of an actual
-process running the actual runtime stack, not against a dropped store handle:
-
-```text
-parent test process
-  -> spawns a child running the real runtime stack over a real durable file
-  -> child reaches one named durable boundary and freezes there
-  -> parent SIGKILLs the child's whole process group
-  -> parent reopens the durable authority and runs real recovery
-```
-
-A boundary is a durable linearization point, never a wall-clock moment. The
-`cfg(test)`-only seam `crate::runtime::process_death` parks a child before or
-after one durable transition *while it holds the store's connection mutex*, so
-a parked process is incapable of committing anything else from any thread. The
-second rendezvous kind is a control socket the parent uses to edit resources
-underneath a live runtime, or to kill a process while a compaction summary side
-request is in flight. Ordering claims are read from the Event Journal by
-sequence; nothing sleeps or polls to reach a state.
-
-The complete boundary matrix — durable facts before the kill, allowed and
-forbidden post-reopen state, recovery action, and, for the resource cases, the
-loaded generation and the exact old/new model API context — is
-`docs/process-death-conformance.md`.
-
-### 7.10 Bounded working set
-
-The evidence fold pages the Event Journal and retains only the *unresolved*
-state. Reads are O(history); hot memory is O(unresolved work):
-
-```text
-recovery hot memory =
-    O(nonterminal attempt summaries)      (at most one by the admission invariant)
-  + O(canonical tool repairs outstanding) (only while a ToolResult is missing)
-  + O(unpublished background executions)  (bounded by background policy)
-  + O(active Surface attribution)         (bounded by the active working set)
-```
-
-A resolved entry is dropped the moment its resolving fact is read, so
-complete Event Journal, Request Snapshot, and Ledger history are never
-materialized as recovery state.
-
-The tool plane is split across two owners on purpose:
-
-- **Attempt-level external summary.** `AttemptEvidence` owns a bounded
-  summary of the attempt's foreground-tool external history — did external
-  execution happen, is any external outcome unknown, is any known. It
-  survives the release of every detailed entry and is removed only by the
-  attempt's own terminal.
-- **Per-call repair evidence.** The repair map holds the exact
-  `ToolExecutionResult` (or the honest unknown) needed to rebuild a missing
-  canonical `ToolResult`, and only while that repair is outstanding. A
-  committed `ToolMessageCommitted` releases the entry **whatever the owning
-  attempt's terminal state**; absence from the map means "this call needs no
-  further canonical repair". An attempt terminal alone never destroys a
-  still-needed entry: the terminal-before-repair shape (Class D) keeps its
-  per-call evidence until the canonical result commits.
-
-So the retention rule is: detailed per-tool recovery evidence exists only
-while that tool call may still require canonical repair; durable historical
-external-start knowledge needed for attempt classification is represented
-independently in bounded attempt-level state. A long attempt with 10,000
-previously settled/canonicalized foreground tools retains zero detailed tool
-results while its one bounded summary keeps classifying honestly.
-
-### 7.11 Recovery-prefix invariant
-
-> Every successfully committed prefix of recovery reconciliation is itself a
-> valid, truth-preserving input to a subsequent recovery.
-
-Reconciliation commits tool-turn repair, the attempt recovery terminal, and
-background terminal publication as **separate** atomic transitions on
-purpose; each is a useful semantic commit point. A crash between any two of
-them must leave a durable state that the next startup classifies exactly as
-truthfully as the first did. In particular, a `ToolMessageCommitted`
-committed by a repair — with the attempt terminal still absent — keeps the
-attempt's external-start evidence intact, so the next recovery still sees an
-indeterminate (or known-outcome) attempt and never reclassifies it as
-Class B.
-
-### 7.12 Replay policy
-
-`ToolReplayPolicy::Idempotent` remains metadata. M9a implements no replay
-engine, no retry framework, no configurable recovery strategy, and no
-user-selectable replay mode. The rule is unconditional in this slice: an
-ambiguous tool/process side effect is never automatically replayed. The safe
-default is to commit an `OutcomeUnknown` tool result and let the model
-decide what to do next.
+The [process-death tests](../tests/boundary/durable/process_death/conformance.rs)
+kill a child at named commit boundaries and reopen its store. The
+[kernel checks](../crates/rustx-kernel/README.md) cover decisions over
+supplied facts. They assume the host supplies the right facts and activates
+due work.
 
 ## 8. Compatibility policy
 
-Before 1.0, rustX intentionally does not preserve compatibility with previous runtimes or flawed abstractions. Breaking changes are preferred when they materially improve correctness, separation of concerns, or long-term maintainability.
+Web and TUI use the same [App Server protocol](app-server-protocol.md).
+The server requires a matching protocol version. Session format checks
+run independently when the database opens.
+
 ## Workflow workspace ownership (Issue #462)
 
 Workflows have no Candidate, run-scoped worktree, validation borrow or
@@ -7137,9 +4914,8 @@ Review takes no filesystem lease. Native Tool(ask_user_question) uses the existi
 the invocation driver's cancellation scope. Approval remains permission for a
 prepared invocation; FullAccess changes only that permission gate.
 
-Runtime Client 21 and child IPC 19 carry the coherent human-step vocabulary.
-Loop facts live beside the Interaction audit payloads. No pending recovery or
-compatibility protocol is introduced.
+App Server and child IPC carry the same human-step vocabulary.
+Loop facts live beside the interaction audit payloads.
 
 WF-04 A Human Input's chosen action is the exit the run takes, and its value is
 `{action, content}`; a choice grants no Tool authority and certifies no file
@@ -7155,11 +4931,12 @@ Provider replacement never inherits a lower credential. See [configuration](conf
 
 ### Crash-safe Session deletion control
 
-Protocol 28 introduced finite deletion preview, revision-bound execution and explicit
-recovery; App Server routes them through `SessionController` and the runtime manager. The catalog owns both live membership
-and pending frozen deletion records in one generation-checked atomic publication.
+App Server routes revision-bound deletion previews, execution and recovery
+through `SessionController` and the runtime manager. The catalog owns live
+membership and frozen pending deletion records.
+
 Completed cleanup records are durably removed; native high-water marks prevent
-identity reuse independently. `runtime_client::session_deletion` owns the bounded
+identity reuse independently. `app_server::session_deletion` owns the bounded
 deletion DTOs and their explicit native projection. Confirmed parent-directory
 durability precedes blocking cleanup outside the catalog mutex; explicit
 `session/recoverDeletion` reconciles pending work. ConversationAccess consults
@@ -7189,7 +4966,7 @@ units and admission contracts in [configuration](configuration.md).
 
 ### Read-only Trace presentation
 
-[`runtime_client::trace::TraceProjection`](trace.md) joins bounded native facts for
+[`session_view::trace::TraceProjection`](trace.md) joins bounded native facts for
 client presentation. It owns no durable data and is never read by execution,
 settlement, cancellation or recovery. Its dedicated Trace cursor and newest
 snapshot window remain separate from canonical messages, transcript paging and
@@ -7206,8 +4983,8 @@ See [Shared workspace uploads](session-uploads.md) for receipt admission, model 
 
 ### Pending inbound mutation and committed claim receipts
 
-The exact pending controls described in [App Server protocol v35](app-server-protocol.md#exact-pending-inbound-controls-web-06)
-remain native `ConversationStore` transitions. Sequence + MessageId identify one
+The exact pending controls described in [App Server protocol](app-server-protocol.md#exact-pending-inbound-controls-web-06)
+remain native `rustx_session::Session` transitions. Sequence + MessageId identify one
 occurrence, and a monotonic pending revision prevents lost updates. The durable
 mutation transaction and canonical adoption transaction are the only ownership
 frontier: neither App Server request order nor a browser state machine decides
@@ -7268,7 +5045,7 @@ validate exact occurrence relationships and cannot retain only one side of a pai
 
 The parent's addressed runtime resolves an exact AgentId through its native
 registry to the owned child Conversation. Existing allocation access and an
-identity-validated read-only store feed the shared Runtime Client durable
+identity-validated read-only store feed the shared session view durable
 transcript projector and completed-response decorator. App Server
 `agent/turns` supplies a bounded page of the complete child Attempt directory
 across activations. `agent/transcript` locates a Turn at its child-owned read cut
@@ -7283,7 +5060,7 @@ facts do not manufacture transcript completion facts.
 The TUI has one disposable child page, fenced by parent attachment epoch and
 child selection/read generation. Reconnect reconstructs from current authority;
 Esc closes presentation without runtime mutation. Child HITL remains routed to
-the existing root interaction owner. See [the protocol](app-server-protocol.md#read-only-native-agent-observation-v52).
+the existing root interaction owner. See [the protocol](app-server-protocol.md#read-only-native-agent-observation).
 
 ## Image Tool and Bash presentation (#412)
 
@@ -7299,7 +5076,7 @@ and image context cost are shared; adapters own only encoding and placement.
 Model declarations remain explicit. Endpoint incompatibility is a provider error,
 without placement capability splits, provider-name checks or synthetic User fallback.
 
-### Child Agent meters (Runtime Client 61 / App Server 39)
+### Child Agent meters
 
 `agent/statistics` resolves a stable Agent identity exclusively through its
 parent registry and opens the existing child store read-only. It returns the
@@ -7463,13 +5240,13 @@ and dispatch claims for one user. An edit and a due dispatch compete at the
 conditional claim commit. The winner fixes the occurrence, target, and payload.
 Target admission is a separate transaction. Recovery consults the same receipt
 before retrying admission. It never repeats business work to repair an
-acknowledgement. ConversationRuntime owns ordinary prompt processing. The
+acknowledgement. SessionDriver owns ordinary prompt processing. The
 Workflow owner binds a pinned definition to each resolved Session and claims
 its start. See [Scheduler](scheduler.md).
 
 ## External auxiliary consumers
 
-Classification and BTW use the existing native auxiliary executor with a bounded ephemeral result owner. Named Runtime Client and App Server boundaries transfer admission before returning a receipt. See [consumer ownership, commit points and capacity](auxiliary-consumers.md); App Server scopes do not own inference, and ephemeral stream records do not advance the native cursor.
+Classification and BTW use the existing native auxiliary executor with a bounded ephemeral result owner. Named session view and App Server boundaries transfer admission before returning a receipt. See [consumer ownership, commit points and capacity](auxiliary-consumers.md); App Server scopes do not own inference, and ephemeral stream records do not advance the native cursor.
 
 ## Workflow Model nodes (Issue #496)
 
@@ -7482,7 +5259,7 @@ dependency analysis remain credential-free; Session-follow readiness explicitly
 requires a live Attempt.
 
 Attempt admission supplies a narrow Workflow Model capability retaining the
-ConversationRuntime's existing Auxiliary Executor. Model resolution reads only
+SessionDriver's existing Auxiliary Executor. Model resolution reads only
 the Attempt's frozen primary, registry and execution policy. Workflow owns
 binding evaluation, capacity waiting, graph state and local commit. Auxiliary
 owns one logical Call per node visit, retry identity, physical streams and
@@ -7624,7 +5401,7 @@ a smaller 512 KiB byte ceiling. Graph, value, presentation and run protections
 remain separate. Counting/bounded serialization stops before oversized encoded
 buffers grow; an expanded-JSON-footprint preflight protects typed YAML allocation.
 
-App Server v108 carries references to Workflow documents.
+App Server v109 carries references to Workflow documents.
 Connection-owned anonymous scratch receives/serves 64 KiB chunks and verifies
 length, SHA-256 and the native document before use. Content uses the same
 lossless numeric/unique-field codec; a 32 MiB encoded allowance preserves the
@@ -7709,7 +5486,7 @@ children do not implicitly inherit Host capabilities. Restart recovers uncertain
 external work through native recovery without automatically replaying it.
 
 Thread runtime status is a disposable App Server projection of the native
-SessionRuntimeManager residency slots, ConversationRuntime execution/physical
+SessionRuntimeManager residency slots, SessionDriver execution/physical
 tails, native human Interaction coordinators and fault/recovery owners. Catalog
 metadata and journals gain no execution flags. Status watches retain scalars and
 weak owners; addressed reads capture bounded native facts outside the residency
@@ -7729,7 +5506,7 @@ When a native Workflow run starts, `JournalStore::publish_workflow_start` commit
 `RuntimeEvent::WorkflowStarted`, the content-addressed `workflow-definition` document
 (up to 16 MiB), and the `workflow-run` binding at the start event's journal position
 in one SQLite transaction. The App Server slices the verified document into transport chunks.
-Best-effort start observability failures never change execution outcomes. Reads flow through authorized v87 `conversation/workflowRunSnapshotHeader|Chunk`
+Best-effort start observability failures never change execution outcomes. Reads flow through authorized `conversation/workflowRunSnapshotHeader|Chunk`
 (`Family::Runtime`) and cold `session/workflowRunSnapshotHeader|Chunk`
 (`Family::History`, enforcing `ObservationReadCut` and conversation binding).
 
@@ -7875,7 +5652,7 @@ leaves the physical outcome unknown. See the [execution-protocol ADR](execution-
   `SessionRuntimeManager::load` composes each Session's conversation
   with a non-owning `SessionExecutionScope` (a `SessionId` plus a
   `Weak<SessionExecutionRegistry>` resolved at dispatch, never a claim)
-  carried on `ConversationRuntimeConfig` into the `Workspace` the
+  carried on `ToolRuntimeConfig` into the `Workspace` the
   `ToolExecutionContext` reaches. The tool classifies the interpreted
   path through the shared protocol classifier and issues its
   `ReadLines`/`ReadDocument` exchange through the endpoint's bounded
@@ -7901,7 +5678,7 @@ leaves the physical outcome unknown. See the [execution-protocol ADR](execution-
 Bound workspace configuration watching splits ownership across four layers so native watcher types never enter runtime contracts or the agent kernel.
 
 - **Execution Client (`ConfigWatcher`).** `Machine` owns one shared `ConfigWatcher` (`crates/execution-client/src/watch/config.rs`) backed by a single native `notify::RecommendedWatcher`. A zero-lock pre-filter inside the `notify` callback drops non-mutating events before acquiring registry locks, forwarding only `EventKind::Create`, `EventKind::Modify`, `EventKind::Remove`, `need_rescan`, and backend errors. Subscriptions match incoming paths against both requested and canonical spellings. When a requested configuration root does not exist yet, `ConfigWatcher` attaches to the nearest existing ancestor inside the workspace and promotes the watch component by component as missing directories appear. Eligible sessions on the same machine pair share native registrations through reference counts keyed by `(AuthorizationScope, actual_path)` and effective `RecursiveMode`, while distinct workspaces stay isolated.
-- **Execution Protocol (v24).** `crates/execution-protocol/src/watch.rs` and `crates/execution-protocol/src/lib.rs` carry bounded `ConfigWatchRequest::{Sync, Drain}` and `ConfigWatchReply::{Synced, Drained, Refused}` (including `ConfigWatchBatch.coverage_lost` for native watch repair) on the data lane, `ControlPoll.ready_watches` for context-scoped wakeups on the control lane, and `ControlRequest::CancelConfigWatch` paired with `ControlReply::ConfigWatchCancelled` for teardown cancellation.
+- **Execution Protocol.** `crates/execution-protocol/src/watch.rs` and `crates/execution-protocol/src/lib.rs` carry bounded `ConfigWatchRequest::{Sync, Drain}` and `ConfigWatchReply::{Synced, Drained, Refused}` (including `ConfigWatchBatch.coverage_lost` for native watch repair) on the data lane, `ControlPoll.ready_watches` for context-scoped wakeups on the control lane, and `ControlRequest::CancelConfigWatch` paired with `ControlReply::ConfigWatchCancelled` for teardown cancellation.
 - **Execution Server (`rustx-execution-server`).** The Server handles transport dispatch, wire-bound validation (`MAX_CONFIG_WATCH_SPECS`, `MAX_CONFIG_WATCH_PATHS`, `MAX_CONFIG_WATCH_BYTES`, and `MAX_READY_CONFIG_WATCHES`), disconnect cleanup, and `ControlHandle` wakeup subscriptions (`ConfigWatchWakeGuard`) without blocking the control lane.
 - **`SessionRuntimeManager` (`source_watch/bound.rs`).** The manager owns refresh policy, source-grouped coalescing keyed by `(pair_id, workspace)`, bounded burst debouncing (`40 ms` coalescing window), selective cache retention that preserves unrelated workspaces and managed-Python caches when non-Python families change, and teardown cancellation. When native coverage is complete, no periodic polling timer runs.
 
@@ -7925,7 +5702,7 @@ Each runtime root stores one rebuildable SQLite FTS5 index at
 database file uses mode `0600`. `SessionController::search_index` constructs the
 coordinator on demand without accessing the filesystem or opening Session stores.
 
-- `crates/rustx-durable` owns canonical message text, physical row scanning,
+- `crates/rustx-session` owns canonical message text, physical row scanning,
   recursive fork cutoffs, and compaction retirement membership. It contains no
   FTS tables, ranking logic, or model budgets.
 - `SessionCatalog` and its `CatalogLiveIndex` snapshot own Session identity,
@@ -7963,7 +5740,7 @@ sets `APPLICATION_ID` to `0x5258_5349` and `USER_VERSION` to `1`, and writes
   callers detect rebuilds and concurrent writes.
 
 `arm_search_indexing` subscribes to
-`ConversationRuntime::session_observation_metadata` and calls
+`SessionDriver::session_observation_metadata` and calls
 `ConversationSearchIndex::notify_committed` asynchronously without running
 SQLite I/O on the observation path. `ConversationSearchIndex::search`,
 `count_term_message_frequencies`, and `resolve_source_hit` use a cached
@@ -8016,9 +5793,9 @@ sidecars.
 
 Recall uses the shared index for search and reads messages from the canonical store.
 
-- `crates/rustx-durable` owns lineage scope clipping
+- `crates/rustx-session` owns lineage scope clipping
   (`ConversationHistoryScope::clip_readable_end_ordinal`), ordinal resolution
-  (`CanonicalStore::resolve_history_ordinals`), and `VerifiedPrefixCoverage`
+  (`SessionReader::resolve_history_ordinals`), and `VerifiedPrefixCoverage`
   proof sealing. Ledger reads clip physical segments once per head and visit
   their ordinal indexes in lineage order. A fork verifies the maximum
   inherited ordinal against the last physical message at each parent cut.

@@ -126,7 +126,7 @@ pub(crate) struct CleanupWork {
     root: ProductRoot,
     pub(crate) search_index: Option<Arc<crate::local_runtime::search::ConversationSearchIndex>>,
     #[cfg(test)]
-    pub(crate) cleanup_gate: Option<Arc<crate::runtime::conversation_runtime::Gate>>,
+    pub(crate) cleanup_gate: Option<Arc<crate::runtime::driver::Gate>>,
     pub(crate) record: DeletionRecord,
     _controller: Option<Arc<crate::runtime::local_storage::ProductController>>,
 }
@@ -563,9 +563,19 @@ impl SessionCatalog {
         root: &ProductRoot,
         allocation: &Path,
     ) -> std::io::Result<()> {
-        let Some(catalog) = Self::read_under_guard(root).map_err(std::io::Error::other)? else {
-            return Ok(());
+        #[derive(Deserialize)]
+        struct Reservations {
+            retired: super::RetiredIdentities,
+            deletions: std::collections::BTreeMap<SessionId, DeletionRecord>,
+        }
+        let path = root.confined(&root.root().join("sessions/catalog.json"))?;
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
         };
+        let reservations: Reservations =
+            serde_json::from_slice(&bytes).map_err(std::io::Error::other)?;
         let components: Vec<_> = allocation
             .strip_prefix(root.root())
             .map_err(std::io::Error::other)?
@@ -580,33 +590,20 @@ impl SessionCatalog {
             _ => (None, None),
         };
         let retired_session = session
-            .and_then(|value| value.to_str())
-            .is_some_and(|value| {
-                catalog
-                    .document
-                    .retired
-                    .sessions
-                    .iter()
-                    .any(|id| id.as_str() == value)
-            });
-        let retired_conversation =
-            conversation
-                .and_then(|value| value.to_str())
-                .is_some_and(|value| {
-                    catalog
-                        .document
-                        .retired
-                        .conversations
-                        .iter()
-                        .any(|id| id.as_str() == value)
-                });
+            .and_then(|v| v.to_str())
+            .and_then(|v| SessionId::parse(v).ok())
+            .is_some_and(|id| reservations.retired.sessions.contains(&id));
+        let retired_conversation = conversation
+            .and_then(|v| v.to_str())
+            .and_then(|v| ConversationId::parse(v).ok())
+            .is_some_and(|id| reservations.retired.conversations.contains(&id));
         if retired_session || retired_conversation {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
                 "native allocation is no longer live",
             ));
         }
-        for record in catalog.document.deletions.values() {
+        for record in reservations.deletions.values() {
             for scope in &record.scopes {
                 if session == Some(std::ffi::OsStr::new(record.session_id.as_str()))
                     || conversation == Some(std::ffi::OsStr::new(scope.conversation().as_str()))
@@ -698,7 +695,7 @@ pub(super) fn validate_records(document: &CatalogDocument) -> Result<(), Session
         }
     }
     for session in document.sessions.values() {
-        for node in session.nodes.values() {
+        for node in session.tree.nodes.values() {
             if nodes.contains(&node.id) || conversations.contains(&node.conversation_id) {
                 return Err(invalid());
             }

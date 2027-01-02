@@ -1,5 +1,5 @@
-import type { MessageSearchHit, ConversationWindowAt } from '../../../protocol/app-server/v108';
-import { HISTORY_PAGE_SIZE, installTranscriptWindow, readTranscriptPages, sameReadCut, transcriptHydrated, prependTranscript, replaceTranscript, type TranscriptCache } from './transcript';
+import type { MessageSearchHit, ConversationWindowAt } from '../../../protocol/app-server/v109';
+import { HISTORY_PAGE_SIZE, historySources, installTranscriptWindow, readTranscriptPages, sameReadCut, transcriptHydrated, prependTranscript, replaceTranscript, type TranscriptCache } from './transcript';
 import type { ClientView, ConnectionRequest, OperationAdmission, SessionView } from './contracts';
 import type { SessionReads } from './session-reads';
 
@@ -57,7 +57,7 @@ export class ColdReads {
 
   /** One observation scope for all cold durable reads. The Conversation is
    * exact native Node evidence, never inferred from whichever response arrives first. */
-  scope(id: string, admitted: () => boolean = () => true) {
+  scope(id: string, admitted: () => boolean = () => true, opening?: Promise<unknown>) {
     const view = this.port.state().views[id];
     if (!view?.nodeId || !view.nodeConversationId) return;
     const node = view.nodeId, conversation = view.nodeConversationId;
@@ -65,16 +65,35 @@ export class ColdReads {
     const current = () => {
       const latest = this.port.state().views[id];
       return admitted() && this.port.current(generation) && this.port.epoch(id) === epoch
-        && isDurableColdRead(latest)
+        // Resume can acknowledge before the first checkpoint. Only the opening
+        // preview may bridge that gap, never a separate trace or paging reader.
+        && (isDurableColdRead(latest) || !!opening && latest?.attachmentIntent === 'wanted'
+          && latest.attachment === 'attached' && latest.target?.conversation_id === conversation
+          && latest.observationState === 'checkpointLoading' && !latest.snapshot)
         && (latest.attachmentIntentRevision ?? 0) === revision
         && latest.nodeId === node && latest.nodeConversationId === conversation;
     };
     return { node, conversation, current };
   }
+  async previewOpening(id: string, opening: Promise<unknown> | undefined, unloaded: boolean) {
+    if (!unloaded && opening) {
+      const scope = this.scope(id, undefined, opening);
+      if (!scope) return;
+      // Status can disappear during resync while the Host remains resident.
+      // Give its checkpoint the same head start during that gap.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const slow = new Promise<void>(resolve => { timer = setTimeout(resolve, 100); });
+      await Promise.race([opening.catch(() => {}), slow]);
+      clearTimeout(timer);
+      if (!scope.current()) return;
+    }
+    if (!this.port.state().views[id]?.readingBookmark?.message) void this.readHistoryPreview(id, opening);
+    if (isDurableColdRead(this.port.state().views[id])) void this.readMetadata(id, () => true);
+  }
   async readHistoryPreview(id: string, opening?: Promise<unknown>, previousJournal?: string) {
     const original = this.port.state().views[id]?.preview;
     let epoch = original?.history.epoch;
-    const scope = this.scope(id, () => this.port.state().views[id]?.preview?.history.epoch === epoch);
+    const scope = this.scope(id, () => this.port.state().views[id]?.preview?.history.epoch === epoch, opening);
     if (!scope?.current()) return;
     const { node, conversation, current } = scope;
     let admission: OperationAdmission | undefined;
@@ -103,12 +122,19 @@ export class ColdReads {
         const bookmark = this.port.state().views[id]?.readingBookmark;
         const at: ConversationWindowAt = bookmark?.conversationId === conversation && bookmark.message
           ? { type: 'message', id: bookmark.message, cut: null } : { type: 'latest' };
-        const result = await this.port.request({ method: 'session/history', params: { session_id: id, node_id: node, at, limit: HISTORY_PAGE_SIZE } }, 'session_history', undefined, admission ?? current);
+        const totals = this.port.state().views[id]?.passiveHistory === 'observing';
+        const result = await this.port.request({ method: 'session/history', params: {
+          session_id: id, node_id: node, at, limit: HISTORY_PAGE_SIZE, ...(totals && { statistics: true }),
+        } }, 'session_history', undefined, admission ?? current);
         if (!allowed()) return;
         if (result.conversation_id !== conversation || result.window.cut.conversation_id !== conversation) throw new Error('Invalid history page.');
         statuses = result.window.statuses;
-        if (this.port.state().views[id]?.passiveHistory === 'observing' && result.window.page.source_cut?.inherited_through === '0') {
-          void this.readMetadata(id, allowed);
+        const { source_cut, statistics } = result.window.page;
+        if (totals && source_cut?.inherited_through === '0') {
+          if (statistics && sameReadCut(source_cut.read, result.window.cut)) this.port.setSession(id, {
+            statisticsPreview: { conversationId: conversation, nodeId: node, cut: historySources(source_cut), statistics, occupancy: result.window.occupancy },
+          });
+          void this.readSettings(id, allowed).catch(() => {});
         }
         if (at.type === 'message') {
           publish(installTranscriptWindow(result.window, preview?.history));
@@ -150,14 +176,17 @@ export class ColdReads {
       }
     }
   }
+  private async readSettings(id: string, current: () => boolean) {
+    const result = await this.port.readSettings(id, current);
+    if (current()) this.port.setSession(id, { settings: result.settings });
+  }
   async readMetadata(id: string, admitted: () => boolean) {
     const scope = this.scope(id, admitted); if (!scope) return;
     const { node, conversation, current } = scope;
     await Promise.allSettled([
       this.port.request({ method: 'session/statistics', params: { session_id: id, node_id: node } }, 'session_statistics', undefined, current)
         .then(result => { if (current() && result.conversation_id === conversation && result.read_cut.conversation_id === conversation) this.port.setSession(id, { statisticsPreview: { conversationId: result.conversation_id, nodeId: node, cut: result.read_cut, statistics: result.statistics, occupancy: result.occupancy } }); }),
-      this.port.readSettings(id, current)
-        .then(result => { if (current()) this.port.setSession(id, { settings: result.settings }); }),
+      this.readSettings(id, current),
     ]);
   }
   async loadStatistics(id: string) {

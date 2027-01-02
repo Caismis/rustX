@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
-import type { CheckpointPage, RuntimeClientGoalSnapshot } from '../../protocol/app-server/v108';
+import type { CheckpointPage, ViewGoalSnapshot } from '../../protocol/app-server/v109';
 import { useComposerContent } from '../src/app/agent/useComposerContent';
 import { TodoDock } from '../src/app/composer/TodoDock';
 import { GoalDock } from '../src/app/composer/GoalDock';
@@ -21,7 +21,7 @@ function Goal({ view }: { view: SessionView }) {
 it('keeps a complete Goal and its matching CAS reference while a newer Goal revision hydrates', async () => {
  server = new Server();
  server.handlers.set('session/trace', request => ({ type: 'trace', refreshed: traceRefreshed(request), page: { read_cut: checkpoint(server.snapshots.get('A')!, String(server.cursor)).read_cut, records: [], next_cursor: null } }));
- const goal: RuntimeClientGoalSnapshot = { reference: { id: 'goal-1', revision: '3' }, objective: 'Complete Goal objective', objective_deferred: false, phase: 'active', activation: 'armed', blocked_reason_deferred: false, autonomous_round_budget: 4, autonomous_rounds_consumed: 1, origin: { kind: 'runtime_control' }, last_round_message_id_deferred: false, fields: [] };
+ const goal: ViewGoalSnapshot = { reference: { id: 'goal-1', revision: '3' }, objective: 'Complete Goal objective', objective_deferred: false, phase: 'active', activation: 'armed', blocked_reason_deferred: false, autonomous_round_budget: 4, autonomous_rounds_consumed: 1, origin: { kind: 'runtime_control' }, last_round_message_id_deferred: false, fields: [] };
  server.snapshots.set('A', { ...snapshot(), goal: { current: goal } }); await server.attached('A');
  const view = server.client.getSnapshot().views.A;
  const ui = renderHook(({ view }) => useComposerContent(server.client, view), { initialProps: { view } });
@@ -44,7 +44,7 @@ it('keeps a complete Goal and its matching CAS reference while a newer Goal revi
 });
 it('keeps an unsaved hydrated Goal objective draft while a Todo-only update waits for its own read', async () => {
  server = new Server();
- const goal: RuntimeClientGoalSnapshot = { reference: { id: 'goal-1', revision: '3' }, objective: 'preview', objective_deferred: true, phase: 'active', activation: 'armed', blocked_reason_deferred: false, autonomous_round_budget: 4, autonomous_rounds_consumed: 1, origin: { kind: 'runtime_control' }, last_round_message_id_deferred: false, fields: [] };
+ const goal: ViewGoalSnapshot = { reference: { id: 'goal-1', revision: '3' }, objective: 'preview', objective_deferred: true, phase: 'active', activation: 'armed', blocked_reason_deferred: false, autonomous_round_budget: 4, autonomous_rounds_consumed: 1, origin: { kind: 'runtime_control' }, last_round_message_id_deferred: false, fields: [] };
  server.snapshots.set('A', { ...snapshot(), todos: { todos: [], counts: { pending: 3, inProgress: 0, completed: 0 } }, goal: { current: goal } }); await server.attached('A');
  const view = server.client.getSnapshot().views.A, cut = view.checkpoint!.read_cut;
  const objective = 'Hydrated authoritative Goal objective';
@@ -80,7 +80,7 @@ async function hydratedDock(expanded = true) {
 it('keeps expanded hydrated Todo rows intact while an independent Goal refresh waits for its content', async () => {
  const { ui, view, rows } = await hydratedDock();
  server.held.add('conversation/checkpointPage'); server.held.add('conversation/checkpointValueRead');
- const goal: RuntimeClientGoalSnapshot = { reference: { id: 'goal-1', revision: '4' }, objective: 'Goal changed independently', objective_deferred: false, phase: 'blocked', activation: 'disarmed', blocked_reason: 'preview', blocked_reason_deferred: true, autonomous_round_budget: 4, autonomous_rounds_consumed: 1, origin: { kind: 'runtime_control' }, last_round_message_id_deferred: false, fields: [] };
+ const goal: ViewGoalSnapshot = { reference: { id: 'goal-1', revision: '4' }, objective: 'Goal changed independently', objective_deferred: false, phase: 'blocked', activation: 'disarmed', blocked_reason: 'preview', blocked_reason_deferred: true, autonomous_round_budget: 4, autonomous_rounds_consumed: 1, origin: { kind: 'runtime_control' }, last_round_message_id_deferred: false, fields: [] };
  ui.rerender(<Dock view={{ ...view, snapshot: { ...view.snapshot!, goal: { current: goal } } }}/>);
  expect([...ui.container.querySelectorAll('[data-todo-state] li')]).toEqual(rows);
  for (const row of rows) expect(row.isConnected).toBe(true);
@@ -151,7 +151,7 @@ it('retains a complete inline Todo list when an unrelated capture budget defers 
 });
 it('fills bounded Todo and Goal headers in the existing docks without changing native state', async () => {
  server = new Server();
- const goal: RuntimeClientGoalSnapshot = { reference: { id: 'goal-1', revision: '3' }, objective: 'preview', objective_deferred: true, phase: 'blocked', activation: 'disarmed', blocked_reason: 'preview', blocked_reason_deferred: true, autonomous_round_budget: 4, autonomous_rounds_consumed: 1, origin: { kind: 'runtime_control' }, last_round_message_id_deferred: false, fields: [] };
+ const goal: ViewGoalSnapshot = { reference: { id: 'goal-1', revision: '3' }, objective: 'preview', objective_deferred: true, phase: 'blocked', activation: 'disarmed', blocked_reason: 'preview', blocked_reason_deferred: true, autonomous_round_budget: 4, autonomous_rounds_consumed: 1, origin: { kind: 'runtime_control' }, last_round_message_id_deferred: false, fields: [] };
  server.snapshots.set('A', { ...snapshot(), todos: { todos: tasks.slice(0, 1), counts: { pending: 3, inProgress: 0, completed: 0 } }, goal: { current: goal } });
  await server.attached('A'); const view = server.client.getSnapshot().views.A, cut = view.checkpoint!.read_cut;
  view.checkpoint!.collections.push({ domain: 'todos.todos', total: '3', loaded: '1', revision: '1', next_offset: '1' });

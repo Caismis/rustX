@@ -6,15 +6,26 @@
 //! claim about "what reaches the provider" is never inferred from an
 //! intermediate Rust value.
 
-use rustx::model::catalog::{ChatMaxTokensField, ChatStreamUsage, Modality, ResponsesStorageMode};
-use rustx::model::invocation::{
-    RequestParamsLayer, adapter_capabilities, effective_capabilities, finalize_provider_request,
-    overlay_shallow, validate_request_params_layer,
+use rustx_model::capabilities::{
+    ChatMaxTokensField, ChatStreamUsage, Modality, ResponsesStorageMode,
 };
-use rustx::model::{
-    AnthropicAdapterConfig, AnthropicMessagesAdapter, ModelAdapter, ModelCapabilities, ModelCompat,
-    ModelErrorKind, ModelEvent, ModelProtocol, ModelRequest, OpenAiAdapterConfig,
-    OpenAiChatCompletionsAdapter, OpenAiResponsesAdapter, RequestParams,
+use {
+    rustx::model::invocation::{adapter_capabilities, effective_capabilities},
+    rustx_declarations::model::request_params::{RequestParamsLayer, overlay_shallow},
+    rustx_host::request::{finalize_provider_request, validate_request_params_layer},
+};
+use {
+    rustx_declarations::model::protocol::ModelProtocol,
+    rustx_declarations::model::request_params::RequestParams,
+    rustx_host::adapter::ModelAdapter,
+    rustx_host::adapter::anthropic::AnthropicMessagesAdapter,
+    rustx_host::adapter::openai::{OpenAiChatCompletionsAdapter, OpenAiResponsesAdapter},
+    rustx_model::capabilities::{ModelCapabilities, ModelCompat},
+    rustx_model::error::ModelErrorKind,
+    rustx_model::event::ModelEvent,
+    rustx_model::types::ModelRequest,
+    rustx_provider::anthropic::config::AnthropicAdapterConfig,
+    rustx_provider::openai::config::OpenAiAdapterConfig,
 };
 
 enum Protocol {
@@ -374,20 +385,20 @@ fn effective_capabilities_intersect_the_raw_claim() {
 
 #[tokio::test]
 async fn unsupported_input_is_rejected_before_any_provider_request() {
-    use rustx::message::types::{
+    use rustx::runtime::identity::MessageId;
+    use rustx_transcript::message::types::{
         InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
     };
-    use rustx::runtime::identity::MessageId;
 
     for protocol in Protocol::ALL {
         let server = protocol.server().await;
         let mut request =
             crate::common::simple_request(protocol.model_protocol(), "wire-test", "hi");
-        request.messages = vec![rustx::model::ModelInputMessage::Canonical(
+        request.messages = vec![rustx_model::input::ModelInputMessage::Canonical(
             MessageBlock::User(UserMessageBlock {
                 id: MessageId::new("msg-image-1"),
                 content: vec![UserContentBlock::Image(
-                    rustx::message::content::ImageReference {
+                    rustx_transcript::message::content::ImageReference {
                         artifact_id: rustx::runtime::identity::ArtifactId::new("artifact-1"),
                         alt: None,
                     },
@@ -463,7 +474,7 @@ async fn tools_are_sent_by_default_when_present() {
 
 #[test]
 fn the_invocation_configuration_is_credential_free_and_serializable() {
-    let invocation = rustx::model::ModelInvocationConfig {
+    let invocation = rustx_model::invocation_config::ModelInvocationConfig {
         replay_binding: Some("test-binding".into()),
         model: "wire-test".to_owned(),
         protocol: ModelProtocol::AnthropicMessages,
@@ -474,18 +485,18 @@ fn the_invocation_configuration_is_credential_free_and_serializable() {
     };
     let json = serde_json::to_string(&invocation).expect("serialize");
     assert!(!json.contains("api_key") && !json.contains("apiKey"));
-    let decoded: rustx::model::ModelInvocationConfig =
+    let decoded: rustx_model::invocation_config::ModelInvocationConfig =
         serde_json::from_str(&json).expect("deserialize");
     assert_eq!(decoded, invocation);
 
     let request = ModelRequest {
-        prompt_fallback_authorization: rustx::model::types::PromptFallbackAuthorization::default(),
+        prompt_fallback_authorization: rustx_model::types::PromptFallbackAuthorization::default(),
         response_schema: None,
         response_byte_limit: None,
         continuation_source: None,
         images: std::collections::BTreeMap::new(),
         invocation,
-        messages: rustx::model::SelectedModelInput::default(),
+        messages: rustx_model::selected_input::SelectedModelInput::default(),
         tools: Vec::new(),
         effective_system_prompt: String::new(),
         continuation: None,
@@ -505,8 +516,14 @@ fn the_invocation_configuration_is_credential_free_and_serializable() {
 /// adapter in its protocol's own field.
 #[tokio::test]
 async fn profile_presets_authored_as_json_strings_reach_exact_wire_bodies() {
-    use rustx::model::catalog::{MapCredentialEnvironment, ModelCatalog, ModelRef};
-    use rustx::model::invocation::{ModelBindingRegistry, ModelSelection};
+    use {
+        rustx::model::catalog::{MapCredentialEnvironment, ModelCatalog},
+        rustx_declarations::model::catalog::ModelRef,
+    };
+    use {
+        rustx::model::invocation::ModelBindingRegistry,
+        rustx_declarations::model::session::ModelSelection,
+    };
     for protocol in Protocol::ALL {
         let server = protocol.server().await;
         let (base_url, name, budget_field) = match protocol {
@@ -633,7 +650,7 @@ request_params = '{{"temperature":0.2}}'
                 "model",
                 "stream",
             ] {
-                let protected = rustx::model::invocation::protected_keys(protocol.model_protocol());
+                let protected = rustx_host::request::protected_keys(protocol.model_protocol());
                 if !protected.contains(&key) {
                     continue;
                 }

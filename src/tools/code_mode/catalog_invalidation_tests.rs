@@ -7,21 +7,27 @@ use rmcp::transport::streamable_http_server::session::local::LocalSessionManager
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use serde_json::{Value, json};
 
-use crate::capabilities::selection::{SourceExposure, SourcePolicyDocument, SourceToolSelection};
 use crate::capabilities::source::ToolSourceDemand;
-use crate::capabilities::{
-    CapabilityCoordinator, CapabilityCoordinatorConfig, McpStartupDeadline, ToolSourceId,
-};
-use crate::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
 use crate::runtime::identity::{AttemptId, ConversationId, McpServerId, MessageId};
-use crate::runtime::types::CancellationReason;
-use crate::runtime::{CancellationSignal, ExecutionCancellation};
-use crate::tools::executor::{ProgressReporter, ToolExecutionContext, ToolExecutor, ToolRegistry};
 use crate::tools::mcp::fixture::FixtureServer;
 use crate::tools::mcp::{McpServerBinding, McpTransportConfig, RESOURCE_TOOL_NAMES};
-use crate::tools::types::{
+use rustx_declarations::capabilities::selection::{
+    SourceExposure, SourcePolicyDocument, SourceToolSelection,
+};
+use rustx_transcript::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
+use rustx_transcript::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
+use rustx_transcript::runtime::types::CancellationReason;
+use rustx_transcript::tools::types::{
     ToolDefinition, ToolExecutionStatus, ToolInvocation, ToolInvocationId, ToolInvocationMode,
     ToolProgress,
+};
+use {
+    crate::capabilities::{CapabilityCoordinator, CapabilityCoordinatorConfig, McpStartupDeadline},
+    rustx_declarations::capabilities::source::ToolSourceId,
+};
+use {
+    crate::tools::executor::{ToolExecutionContext, ToolExecutor, ToolRegistry},
+    rustx_host::tools::ProgressReporter,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -249,7 +255,7 @@ fn coordinator(
                     endpoint: endpoint.to_owned(),
                     headers: std::collections::BTreeMap::new(),
                 },
-                policy: crate::tools::types::ToolInvocationPolicy::default(),
+                policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
                 permissions: None,
                 selection: None,
                 resources: true,
@@ -273,7 +279,7 @@ fn direct_names(snapshot: &crate::capabilities::CapabilitySnapshot) -> Vec<&str>
         .filter(|tool| {
             matches!(
                 tool.definition.origin,
-                crate::tools::types::ToolOrigin::Mcp { .. }
+                rustx_transcript::tools::types::ToolOrigin::Mcp { .. }
             )
         })
         .map(|tool| tool.definition.source_local_name())

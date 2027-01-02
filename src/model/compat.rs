@@ -1,4 +1,4 @@
-use super::catalog::{ChatMaxTokensField, ResponsesStorageMode};
+use rustx_model::capabilities::{ChatMaxTokensField, ResponsesStorageMode};
 
 fn endpoint(base_url: &str) -> Option<url::Url> {
     url::Url::parse(base_url).ok().filter(|url| {

@@ -35,7 +35,7 @@ pub(super) fn envelope(output: Option<&Value>) -> Value {
 }
 
 pub(crate) fn structured_output(
-    definition: &crate::tools::types::ToolDefinition,
+    definition: &rustx_transcript::tools::types::ToolDefinition,
 ) -> Option<&Value> {
     definition.origin.source()?;
     let schema = definition
@@ -57,7 +57,7 @@ pub(super) fn resource_contents() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::schema::build_validator;
+    use rustx_tool_schema::schema::build_validator;
 
     #[test]
     fn embedded_resources_resolve_pointers_without_touching_literal_data() {

@@ -75,7 +75,7 @@ pub struct UserConfigSources {
 pub struct UserConfigManager {
     pub(super) sources: UserConfigSources,
     runtime_root_origin: Origin,
-    pub(super) resource_io: crate::runtime::CancellationSignal,
+    pub(super) resource_io: rustx_transcript::runtime::cancellation::CancellationSignal,
     repairs: repair::RepairLedger,
     workflow_cache: super::workflow_resources::WorkflowCache,
     pub(super) plugin_index: std::sync::Arc<crate::plugins::PluginIndex>,
@@ -214,15 +214,17 @@ pub struct ProspectiveSessionConfig {
     pub(crate) workflows: std::sync::Arc<crate::runtime::workflow::WorkflowCatalog>,
     pub(crate) subagents: crate::runtime::subagent::AgentCatalog,
     pub(crate) agent_root: PathBuf,
-    pub(crate) role_sources:
-        BTreeMap<crate::runtime::subagent::SubagentName, super::agent_resources::AgentSource>,
+    pub(crate) role_sources: BTreeMap<
+        rustx_events::runtime::subagent::SubagentName,
+        super::agent_resources::AgentSource,
+    >,
     pub(crate) locations: SessionLocations,
     pub(crate) workspace_resources: WorkspaceResourceAuthority,
     pub(crate) config: std::sync::Arc<CurrentRuntimeConfig>,
     pub(crate) models: ModelCatalog,
     pub(crate) provenance: BTreeMap<String, Origin>,
     pub(crate) identity: String,
-    pub(crate) skill_sources: Vec<crate::skills::AutomaticSkillRoot>,
+    pub(crate) skill_sources: Vec<rustx_packages::skills::source::AutomaticSkillRoot>,
 }
 
 #[derive(Clone)]

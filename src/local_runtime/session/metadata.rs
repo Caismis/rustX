@@ -6,12 +6,12 @@ use super::SessionSnapshot;
 use super::catalog_commit::normalize_name;
 use super::invalidations::SessionSummaryInvalidations;
 use super::projection::activity_at;
-use crate::durable::CanonicalStore;
-use crate::durable::preview::preview_of;
+
 use crate::runtime::identity::SessionId;
 use crate::runtime::identity::SessionNodeId;
 use chrono::DateTime;
 use chrono::Utc;
+use rustx_session::preview::preview_of;
 use std::sync::Arc;
 
 impl SessionCatalog {
@@ -75,13 +75,8 @@ impl SessionCatalog {
         if timestamp <= activity_at(session) {
             return Ok(false);
         }
-        let mut next = self.document.clone();
-        next.sessions[id].last_prompt_at = Some(timestamp);
-        let committed = self.commit(next);
-        if committed.is_ok() || committed.as_ref().is_err_and(SessionError::committed) {
-            self.summary_invalidations.record_change(id, true);
-        }
-        committed?;
+        self.document.sessions[id].last_prompt_at = Some(timestamp);
+        self.summary_invalidations.record_change(id, true);
         Ok(true)
     }
 
@@ -97,7 +92,7 @@ impl SessionCatalog {
                     session_id: id.clone(),
                 })?;
         let mut latest = None;
-        for node in session.nodes.values() {
+        for node in session.tree.nodes.values() {
             let store = self
                 .inspect_store(id, node.conversation_id.clone())
                 .map_err(SessionError::Store)?;
@@ -124,6 +119,7 @@ impl SessionCatalog {
                     session_id: session_id.clone(),
                 })?;
         let root = session
+            .tree
             .nodes
             .values()
             .find(|node| node.parent.is_none())
@@ -196,6 +192,7 @@ impl SessionCatalog {
             .ok_or_else(|| SessionError::Catalog {
                 detail: "Session settings revision exhausted".into(),
             })?;
+        settings.validate()?;
         session.settings_revision = revision;
         session.state = settings;
         session.updated_at = Utc::now();
@@ -209,8 +206,16 @@ impl SessionCatalog {
         node_id: Option<&SessionNodeId>,
     ) -> Result<SessionSnapshot, SessionError> {
         self.require_unbound(session_id)?;
+        if node_id.is_none_or(|node| {
+            self.document
+                .sessions
+                .get(session_id)
+                .is_some_and(|s| s.tree.active_node == *node)
+        }) {
+            return self.snapshot(session_id);
+        }
         let next = self.build_current_node_document(session_id, node_id)?;
-        self.commit(next)?;
+        self.save_selection(session_id, next, None)?;
         self.snapshot(session_id)
     }
 }

@@ -17,7 +17,7 @@ use super::units::copy_unit_provenance;
 use super::{IndependentPolicy, Origin, ProspectiveSessionConfig};
 use crate::model::invocation::ModelBindingRegistry;
 use crate::runtime::capability_inspection::{ResourceDiagnosticSubject, ResourceFamily};
-use crate::runtime::conversation_runtime::ConversationRuntime;
+use crate::runtime::driver::SessionDriver;
 use crate::runtime::resources::{ContextBinding, RuntimeConfiguration};
 
 /// The authored half of a generation's configuration: source revisions,
@@ -213,7 +213,7 @@ impl EffectiveConfiguration {
     /// Reads configuration, Session intent and admitted work of a live
     /// runtime in one coherent native cut.
     #[must_use]
-    pub fn adopted(runtime: &ConversationRuntime) -> Option<Self> {
+    pub fn adopted(runtime: &SessionDriver) -> Option<Self> {
         let cut = runtime.configuration_cut();
         let resources = &cut.resources;
         let generation = resources.configuration()?;

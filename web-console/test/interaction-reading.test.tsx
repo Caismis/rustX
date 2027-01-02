@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
-import type { InteractionKind, MethodResult, RuntimeClientInteractionHeader } from '../../protocol/app-server/v108';
+import type { InteractionKind, MethodResult, ViewInteractionHeader } from '../../protocol/app-server/v109';
 import { InteractionBodies, interactionBody, interactionRange } from '../../protocol/app-server/interaction';
 import { Interactions } from '../src/app/agent/Interactions';
 import { Server, checkpoint, interaction, snapshot } from './fixture';
@@ -123,7 +123,7 @@ for (const bounded of [false, true]) it.each(approvalTools)('approval renders th
       definition: { workflow_id: 'delivery', blocks: ['loop'] }, invocations: [0, 3],
       run: { conversation_id: original.interaction.conversation_id, invocation: '4', origin: { type: 'tool' as const, attempt_id: 'attempt' } },
     } } } };
-  const header: RuntimeClientInteractionHeader = bounded
+  const header: ViewInteractionHeader = bounded
     ? { ...original, body: null, body_complete: false, approval: { tool_id: tool.tool_id, tool_name: tool.tool_name, reason: kind.reason, mode: kind.mode, approval_mode: kind.approval_mode, deferred_fields: [['arguments']] } }
     : { ...original, body: { ...original.body, kind } };
   current.snapshots.get('A')!.pending_interactions = [header];
@@ -179,7 +179,7 @@ it('a deferred approval with no canonical tool identity preserves all arguments'
 
 it('keeps the current approval command visible when the pending collection refreshes', async () => {
   const current = server = new Server();
-  const header: RuntimeClientInteractionHeader = { ...interaction('approval'), body: null, body_complete: false,
+  const header: ViewInteractionHeader = { ...interaction('approval'), body: null, body_complete: false,
     approval: { tool_id: 'tool-bash', tool_name: 'bash', reason: 'Developer approval required', mode: 'foreground', approval_mode: 'plan', deferred_fields: [['arguments']] } };
   current.snapshots.get('A')!.pending_interactions = [header];
   current.handlers.set('session/checkpoint', () => ({ type: 'checkpoint', checkpoint: { ...checkpoint(current.snapshots.get('A')!), read_cut: { ...checkpoint(current.snapshots.get('A')!).read_cut, domain_revisions: { pending_interactions: '1' } } } }));

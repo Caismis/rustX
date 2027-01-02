@@ -1,32 +1,40 @@
 use super::AgentExecution;
+use super::step::ToolPlan;
 use super::terminal::{CanonicalCommitError, Terminal};
 use crate::agent::lifecycle::{ObservedToolInvocation, PreToolView, ToolResultObservation};
-use crate::agent::observer::AgentExecutionObserver;
-use crate::context::{
-    DeferredContextProposal, MAX_DEFERRED_CONTEXT_PROPOSALS, MAX_PROPOSALS_PER_CONTRIBUTOR,
-    PostToolBatchOpportunity, validate_user_message_proposal,
-};
-use crate::durable::TranscriptCursor;
-use crate::events::types::{AttemptFailure, RuntimeEvent};
-use crate::message::types::{MessageBlock, ToolMessageBlock};
 use crate::runtime::identity::{AttemptId, MessageId, ToolCallId, ToolId};
-use crate::runtime::interaction::InteractionFailure;
-use crate::runtime::types::{CancellationReason, RuntimeError};
 #[cfg(test)]
 use crate::tools::background::BackgroundDispatchOutcome;
 use crate::tools::code_mode::store as code_store;
 use crate::tools::environment::ToolEnvironment;
-use crate::tools::executor::{
-    PreflightOutcome, PreparedInvocation, ProgressReporter, ToolExecutionContext, ToolExecutor,
-    ToolRegistry,
+use crate::tools::invocation::{
+    AgentBash, Approval, ApprovalOwner, Authorization, Review, is_native_bash,
 };
-use crate::tools::invocation::{AgentBash, Authorization, Review, is_native_bash};
-use crate::tools::types::{
+use futures_util::StreamExt;
+use rustx_declarations::capabilities::selection::SourceExposure;
+use rustx_events::runtime::interaction::InteractionFailure;
+use rustx_events::types::{AttemptFailure, RuntimeEvent};
+use rustx_transcript::durable::canonical::TranscriptCursor;
+use rustx_transcript::message::types::{MessageBlock, ToolMessageBlock};
+use rustx_transcript::runtime::types::{CancellationReason, RuntimeError};
+use rustx_transcript::tools::types::{
     ToolCall, ToolCancellationPhase, ToolExecutionResult, ToolExecutionStatus, ToolInvocation,
     ToolInvocationMode, ToolOrigin, ToolProgress,
 };
-use futures_util::StreamExt;
 use std::sync::Arc;
+use {
+    crate::context::{
+        DeferredContextProposal, MAX_DEFERRED_CONTEXT_PROPOSALS, MAX_PROPOSALS_PER_CONTRIBUTOR,
+        validate_user_message_proposal,
+    },
+    rustx_model::context::contribution::PostToolBatchOpportunity,
+};
+use {
+    crate::tools::executor::{
+        PreflightOutcome, PreparedInvocation, ToolExecutionContext, ToolExecutor, ToolRegistry,
+    },
+    rustx_host::tools::ProgressReporter,
+};
 
 pub(super) struct PendingPostToolBatch {
     pub(super) opportunity: PostToolBatchOpportunity,
@@ -44,24 +52,98 @@ pub(super) struct CallSlot {
     tool_id: ToolId,
     origin: Option<ToolOrigin>,
     prepared: Option<PreparedInvocation>,
-    result: Option<ToolExecutionResult>,
-    executor_started: bool,
-    completion_facts: Vec<RuntimeEvent>,
-    completion_committed: bool,
+    result: Option<Arc<ToolExecutionResult>>,
+    approval: Option<Arc<rustx_session::wait::ApprovalWait>>,
+    completion: Option<Vec<RuntimeEvent>>,
+}
+
+fn direct_wait(prepared: &PreparedInvocation) -> bool {
+    prepared.origin == ToolOrigin::Builtin
+        && matches!(
+            prepared.invocation.tool_name.as_str(),
+            "ask_user_question" | "agent__spawn" | "agent__send" | "job_output" | "job_kill"
+        )
+}
+
+fn resumable(prepared: &PreparedInvocation) -> bool {
+    prepared.script_options.is_some() || direct_wait(prepared)
 }
 
 impl CallSlot {
     pub(super) fn resume(
         &mut self,
-        completed: &std::collections::BTreeMap<ToolCallId, ToolExecutionResult>,
+        agent: &AgentExecution<'_>,
+        index: usize,
+        recovered: rustx_session::claim::Call,
     ) {
-        self.executor_started = true;
-        if let Some(result) = completed.get(&self.call.id) {
-            self.prepared = None;
-            self.result = Some(result.clone());
-            self.completion_committed = true;
+        use rustx_kernel::{ToolAction, tool_recovery};
+        use rustx_session::claim::Call;
+        self.completion = Some(Vec::new());
+        let (known, read) = match recovered {
+            Call::NotStarted => {
+                self.completion = None;
+                self.prepared = None;
+                self.result.get_or_insert_with(|| {
+                    Arc::new(cancelled_result(CancellationReason::ParentCancelled))
+                });
+                return;
+            }
+            Call::Approval(wait) => {
+                self.completion = None;
+                self.approval = Some(wait);
+                return;
+            }
+            Call::Completed(result) => (Some(result), None),
+            Call::Interrupted => (None, None),
+            Call::Read(original) => (None, Some(original)),
+            Call::Rejoin(original) => {
+                if self.prepared.as_ref().is_some_and(|now| {
+                    now.invocation == original.tool.invocation
+                        && agent
+                            .script_binding()
+                            .is_ok_and(|current| current == original.binding)
+                }) {
+                    return;
+                }
+                self.prepared = None;
+                self.result = Some(Arc::new(failed_result(
+                    "The admitted tool or its execution environment changed. Recovery stopped before dispatch.",
+                )));
+                return;
+            }
+        };
+        let valid = read.as_ref().is_some_and(|original| {
+            self.prepared
+                .as_ref()
+                .is_some_and(|now| &now.invocation == original)
+                && agent.tool_registry().repeatable_read(&self.tool_id)
+        });
+        let permitted = valid
+            && agent
+                .lifecycle
+                .pre_tool_policy()
+                .allows_immediately(&ParallelAuthFacts::from_execution(index, agent, self).view());
+        match tool_recovery(known.is_some(), read.is_some(), valid, permitted) {
+            ToolAction::Reuse => {
+                self.prepared = None;
+                self.result = known;
+            }
+            ToolAction::Replay => {}
+            ToolAction::Interrupt => {
+                self.prepared = None;
+                self.result = Some(Arc::new(rustx_session::recovery::unknown_outcome_result(
+                    &self.tool_id,
+                )));
+            }
         }
     }
+}
+
+pub(super) struct ToolResults {
+    pub(super) post: Option<rustx_session::hooks::HookOccurrence>,
+    pub(super) settled: Vec<SettledCall>,
+    pub(super) anchor: Option<TranscriptCursor>,
+    pub(super) error: Option<CanonicalCommitError>,
 }
 
 pub(super) struct SettledCall {
@@ -179,7 +261,7 @@ impl ForegroundProgressBuffer {
 
 impl ProgressReporter for ForegroundProgressBuffer {
     fn report(&self, progress: ToolProgress) {
-        let bounded = crate::tools::limits::bound_tool_progress(progress);
+        let bounded = rustx_transcript::tools::limits::bound_tool_progress(progress);
         let event = RuntimeEvent::ToolExecutionProgress {
             tool_call_id: self.call_id.clone(),
             tool_id: self.tool_id.clone(),
@@ -187,7 +269,7 @@ impl ProgressReporter for ForegroundProgressBuffer {
             progress: bounded,
         };
         let mut events = self.events.lock().expect("progress buffer lock");
-        if events.len() < crate::tools::limits::MAX_PROGRESS_EVENTS_PER_FOREGROUND_CALL {
+        if events.len() < rustx_transcript::tools::limits::MAX_PROGRESS_EVENTS_PER_FOREGROUND_CALL {
             events.push(event);
         } else {
             *events
@@ -214,15 +296,24 @@ impl ProgressReporter for ForegroundProgressBuffer {
 /// `ToolExecutionContext` signature changes.
 struct ForegroundProgressFanout<'a> {
     buffer: &'a ForegroundProgressBuffer,
-    observer: Option<&'a dyn AgentExecutionObserver>,
+    delivery: super::Delivery<'a>,
     attempt_id: &'a AttemptId,
 }
 
 impl ProgressReporter for ForegroundProgressFanout<'_> {
     fn report(&self, progress: ToolProgress) {
-        let bounded = crate::tools::limits::bound_tool_progress(progress);
+        let bounded = rustx_transcript::tools::limits::bound_tool_progress(progress);
         self.buffer.report(bounded.clone());
-        if let Some(observer) = self.observer {
+        if let Some(observer) = self.delivery.live {
+            observer.observe_tool_progress(
+                self.attempt_id,
+                &self.buffer.call_id,
+                &self.buffer.tool_id,
+                &bounded,
+            );
+        }
+        #[cfg(test)]
+        if let Some(observer) = self.delivery.capture {
             observer.observe_tool_progress(
                 self.attempt_id,
                 &self.buffer.call_id,
@@ -233,81 +324,44 @@ impl ProgressReporter for ForegroundProgressFanout<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Guidance {
+    read: SourceExposure,
+    bash: SourceExposure,
+    conversation_read: SourceExposure,
+    conversation_search: SourceExposure,
+}
+
 struct CallResources<'a> {
+    guidance: Guidance,
     todos: Option<crate::tools::todo::TodoWriter>,
     store: Option<code_store::Invocation<'a>>,
-    post: Option<&'a crate::durable::hooks::HookOccurrence>,
 }
 
 #[derive(Default)]
 pub(super) struct FrozenToolHooks {
     receipts: Vec<(
-        crate::durable::hooks::HookFence,
-        rustx_types::hooks::HookDisposition,
+        rustx_session::hooks::HookFence,
+        rustx_transcript::hooks::HookDisposition,
     )>,
-    pub(super) pre: Option<crate::durable::hooks::HookOccurrence>,
-    pub(super) post: Option<crate::durable::hooks::HookOccurrence>,
+    pub(super) pre: Option<rustx_session::hooks::HookOccurrence>,
+    pub(super) post: Option<rustx_session::hooks::HookOccurrence>,
 }
 
 impl AgentExecution<'_> {
-    pub(super) fn history_guidance_for_tools(
+    fn guidance_route(
         &self,
-        tools: &[crate::tools::types::ModelToolDefinition],
-    ) -> crate::capabilities::selection::SourceExposure {
-        use crate::capabilities::selection::SourceExposure::{CodeMode, Direct, Disabled};
-        let snapshot = self.capability.snapshot();
-        let has_code_mode = tools
-            .iter()
-            .any(|tool| tool.name == crate::tools::code_mode::NAME);
-        let route_for = |name: &str| {
-            let route = snapshot.native_route(name);
-            if route == CodeMode {
-                return if has_code_mode { CodeMode } else { Disabled };
-            }
-            if route != Direct {
-                return route;
-            }
-            if tools.iter().any(|tool| tool.name == name) {
-                Direct
-            } else if has_code_mode
-                && snapshot.script_registry().definition_refs().any(|tool| {
-                    tool.name == name && tool.origin == crate::tools::types::ToolOrigin::Builtin
-                })
-            {
-                CodeMode
-            } else {
-                Disabled
-            }
-        };
-        crate::runtime::resources::history_guidance_exposure(
-            route_for("conversation_read"),
-            route_for("conversation_search"),
-        )
-    }
-
-    fn guidance_route(&self, name: &str) -> crate::capabilities::selection::SourceExposure {
-        use crate::capabilities::selection::SourceExposure::{CodeMode, Direct, Disabled};
+        name: &str,
+        tools: &[rustx_transcript::tools::types::ModelToolDefinition],
+    ) -> SourceExposure {
+        use SourceExposure::{CodeMode, Direct, Disabled};
         let snapshot = self.capability.snapshot();
         let route = snapshot.native_route(name);
-        if route != Direct {
+        if route != Direct || tools.iter().any(|tool| tool.name == name) {
             return route;
         }
-        let declared = |tools: &[crate::tools::types::ModelToolDefinition]| {
-            tools.iter().any(|tool| tool.name == name)
-        };
-        if self.logical_step.current_input.as_ref().map_or_else(
-            || {
-                self.store
-                    .direct_declarations()
-                    .ok()
-                    .flatten()
-                    .is_some_and(|boundary| declared(&boundary.tools))
-            },
-            |input| declared(&input.request.input().tools),
-        ) {
-            Direct
-        } else if snapshot.script_registry().definition_refs().any(|tool| {
-            tool.name == name && tool.origin == crate::tools::types::ToolOrigin::Builtin
+        if snapshot.script_registry().definition_refs().any(|tool| {
+            tool.name == name && tool.origin == rustx_transcript::tools::types::ToolOrigin::Builtin
         }) {
             CodeMode
         } else {
@@ -315,14 +369,33 @@ impl AgentExecution<'_> {
         }
     }
 
+    pub(super) fn history_guidance_for_tools(
+        &self,
+        tools: &[rustx_transcript::tools::types::ModelToolDefinition],
+    ) -> SourceExposure {
+        let exposure = crate::runtime::resources::history_guidance_exposure(
+            self.guidance_route("conversation_read", tools),
+            self.guidance_route("conversation_search", tools),
+        );
+        if exposure == SourceExposure::CodeMode
+            && !tools
+                .iter()
+                .any(|tool| tool.name == crate::tools::code_mode::NAME)
+        {
+            SourceExposure::Disabled
+        } else {
+            exposure
+        }
+    }
+
     pub(super) async fn run_post_hooks(
         &self,
-        post: Option<&crate::durable::hooks::HookOccurrence>,
-    ) -> Result<(), crate::durable::ConversationStoreError> {
+        post: Option<&rustx_session::hooks::HookOccurrence>,
+    ) -> Result<(), rustx_session::StoreError> {
         if let (Some(runtime), Some(plan)) = (&self.tool_runtime.hooks, post) {
             runtime
                 .chain(
-                    &*self.store,
+                    &self.store,
                     plan,
                     None,
                     std::time::Instant::now(),
@@ -335,14 +408,15 @@ impl AgentExecution<'_> {
 
     pub(super) fn recover_tool_hooks(
         &self,
-        assistant: &MessageId,
-        post: Option<Box<crate::durable::hooks::HookOccurrence>>,
-    ) -> Result<FrozenToolHooks, crate::durable::ConversationStoreError> {
-        use crate::durable::hooks::HookRunState;
-        use rustx_types::hooks::{HookDecision, HookDisposition, HookOutcome};
-        let pre = self
-            .store
-            .read_hook_occurrence(&format!("{assistant}:pre"))?;
+        pre: Option<&str>,
+        post: Option<Box<rustx_session::hooks::HookOccurrence>>,
+    ) -> Result<FrozenToolHooks, rustx_session::StoreError> {
+        use rustx_session::hooks::HookRunState;
+        use rustx_transcript::hooks::{HookDecision, HookDisposition, HookOutcome};
+        let pre = pre
+            .map(|key| self.store.read_hook_occurrence(key))
+            .transpose()?
+            .flatten();
         let mut receipts = Vec::new();
         if let Some(plan) = &pre {
             for row in self.store.read_hook_runs(&plan.key)? {
@@ -356,7 +430,7 @@ impl AgentExecution<'_> {
                 {
                     receipts.push((fence, HookDisposition::Applied));
                 } else if row.state != HookRunState::Settled {
-                    return Err(crate::durable::ConversationStoreError::TransactionInvalid(
+                    return Err(rustx_session::StoreError::TransactionInvalid(
                         "Missing confirmed pre-tool admission receipt".into(),
                     ));
                 }
@@ -375,13 +449,14 @@ impl AgentExecution<'_> {
         preflight: &[PreflightOutcome],
     ) -> FrozenToolHooks {
         use crate::runtime::hooks::lifecycle::{PhaseIdentity, PhaseInput};
-        use rustx_types::hooks::HookPhase;
+        use rustx_transcript::hooks::HookPhase;
         let empty = FrozenToolHooks::default();
         let Some(runtime) = self.tool_runtime.hooks.as_ref() else {
             return empty;
         };
         let policy = runtime.policy();
-        if preflight.is_empty() || policy.hooks.is_empty() || self.workflow_output.is_some() {
+        if preflight.is_empty() || policy.hooks.is_empty() || self.role.workflow_output().is_some()
+        {
             return empty;
         }
         let inputs = preflight
@@ -443,13 +518,22 @@ impl AgentExecution<'_> {
     pub(super) fn preflight_tool_calls(
         &self,
         calls: &[ToolCall],
-        recovery: Option<&[crate::message::types::ToolCallOccurrenceRef]>,
-        finish_reason: &crate::model::finish::ModelFinishReason,
-    ) -> Result<Vec<PreflightOutcome>, RuntimeError> {
-        let truncated = *finish_reason == crate::model::finish::ModelFinishReason::Length;
+        recovery: Option<&rustx_session::ToolOrder>,
+        finish_reason: &rustx_transcript::model::finish::ModelFinishReason,
+    ) -> Result<(Vec<PreflightOutcome>, Guidance), RuntimeError> {
+        let truncated =
+            *finish_reason == rustx_transcript::model::finish::ModelFinishReason::Length;
         let mut outcomes = Vec::with_capacity(calls.len());
         if calls.is_empty() {
-            return Ok(outcomes);
+            return Ok((
+                outcomes,
+                Guidance {
+                    read: SourceExposure::Disabled,
+                    bash: SourceExposure::Disabled,
+                    conversation_read: SourceExposure::Disabled,
+                    conversation_search: SourceExposure::Disabled,
+                },
+            ));
         }
         let resumed;
         let declared = if let Some(input) = &self.logical_step.current_input {
@@ -471,7 +555,9 @@ impl AgentExecution<'_> {
             }) {
                 let correction = declared
                     .iter()
-                    .any(|tool| tool.id.as_str() == crate::tools::code_mode::TOOL_ID)
+                    .any(|tool| {
+                        tool.id.as_str() == rustx_transcript::tools::types::CODE_MODE_TOOL_ID
+                    })
                     .then(|| self.capability.code_directory().correction(&call.name))
                     .flatten();
                 outcomes.push(match correction {
@@ -504,7 +590,7 @@ impl AgentExecution<'_> {
                             self.store.clone(),
                             self.request.attempt_id.clone(),
                             prepared.invocation.id.clone(),
-                            &occurrences[slot],
+                            occurrences.occurrence(slot),
                         )
                     }),
                     self.subagent_context.as_ref(),
@@ -521,7 +607,15 @@ impl AgentExecution<'_> {
             }
             outcomes.push(outcome);
         }
-        Ok(outcomes)
+        Ok((
+            outcomes,
+            Guidance {
+                read: self.guidance_route("read", declared),
+                bash: self.guidance_route("bash", declared),
+                conversation_read: self.guidance_route("conversation_read", declared),
+                conversation_search: self.guidance_route("conversation_search", declared),
+            },
+        ))
     }
 
     pub(super) fn tool_registry(&self) -> &ToolRegistry {
@@ -588,9 +682,8 @@ impl AgentExecution<'_> {
                     origin: Some(prepared.origin.clone()),
                     prepared: Some(prepared),
                     result: None,
-                    completion_facts: Vec::new(),
-                    executor_started: false,
-                    completion_committed: false,
+                    completion: None,
+                    approval: None,
                 },
                 PreflightOutcome::Rejected {
                     tool_id,
@@ -601,20 +694,18 @@ impl AgentExecution<'_> {
                     tool_id,
                     origin: Some(origin),
                     prepared: None,
-                    result: Some(failed_result(&error)),
-                    completion_facts: Vec::new(),
-                    executor_started: false,
-                    completion_committed: false,
+                    result: Some(Arc::new(failed_result(&error))),
+                    completion: None,
+                    approval: None,
                 },
                 PreflightOutcome::Undeclared { error } => CallSlot {
                     tool_id: call.tool_id.clone(),
                     call,
                     origin: None,
                     prepared: None,
-                    result: Some(failed_result(&error)),
-                    completion_facts: Vec::new(),
-                    executor_started: false,
-                    completion_committed: false,
+                    result: Some(Arc::new(failed_result(&error))),
+                    completion: None,
+                    approval: None,
                 },
             })
             .collect()
@@ -624,13 +715,14 @@ impl AgentExecution<'_> {
         &self,
         slots: &mut [CallSlot],
         hooks: &FrozenToolHooks,
-    ) -> Vec<ToolCallId> {
+    ) -> Vec<rustx_session::work::ToolStart> {
         let mut started = Vec::new();
         for (index, slot) in slots.iter_mut().enumerate() {
             let Some(prepared) = &slot.prepared else {
                 continue;
             };
-            if self.workflow_output.is_some()
+            if self.role.workflow_output().is_some()
+                || resumable(prepared)
                 || self.cancellation.is_cancelled()
                 || (matches!(prepared.origin, ToolOrigin::Builtin)
                     && matches!(prepared.invocation.tool_name.as_str(), "write" | "edit"))
@@ -648,8 +740,23 @@ impl AgentExecution<'_> {
                 .pre_tool_policy()
                 .allows_immediately(&facts.view())
             {
-                slot.executor_started = true;
-                started.push(slot.call.id.clone());
+                slot.completion = Some(Vec::new());
+                let read = self
+                    .tool_registry()
+                    .repeatable_read(&slot.tool_id)
+                    .then(|| {
+                        Box::new(rustx_session::work::ToolResume::Read(
+                            rustx_session::work::ToolIntent {
+                                principal: self.request.agent_id.clone(),
+                                turn: self.turn,
+                                invocation: prepared.invocation.clone(),
+                            },
+                        ))
+                    });
+                started.push(rustx_session::work::ToolStart {
+                    id: slot.call.id.clone(),
+                    resume: read,
+                });
             }
         }
         started
@@ -657,22 +764,9 @@ impl AgentExecution<'_> {
 
     pub(super) async fn execute_tools(
         &mut self,
-        slots: Vec<CallSlot>,
-        occurrences: Vec<crate::message::types::ToolCallOccurrenceRef>,
-        hooks: FrozenToolHooks,
-    ) -> Result<Vec<SettledCall>, CanonicalCommitError> {
-        if self.workflow_output.is_some() {
-            for slot in &slots {
-                let call = &slot.call;
-                self.emit(RuntimeEvent::ToolCallRequested {
-                    tool_call_id: call.id.clone(),
-                    tool_id: call.tool_id.clone(),
-                });
-                if let Some(error) = self.durable_failure_commit_error() {
-                    return Err(error);
-                }
-            }
-        }
+        plan: ToolPlan,
+        order: rustx_session::ToolOrder,
+    ) -> Result<ToolResults, CanonicalCommitError> {
         if let Some(changes) = &self.workspace_changes {
             tokio::select! {
                 biased;
@@ -690,45 +784,12 @@ impl AgentExecution<'_> {
                     .is_some_and(|profile| profile.extensions.todo().is_some())
             })
             .and_then(crate::tools::todo::ConversationTodoList::open_batch);
-        self.execute_tools_staged(slots, occurrences, batch, hooks)
-            .await
-    }
-
-    fn tool_completion(
-        &self,
-        slot: &CallSlot,
-        facts: Vec<RuntimeEvent>,
-        result: Arc<ToolExecutionResult>,
-    ) -> crate::durable::ToolCompletion {
-        crate::durable::ToolCompletion {
-            facts: facts
-                .into_iter()
-                .map(|fact| self.event_envelope(fact))
-                .collect(),
-            completed: self.event_envelope(RuntimeEvent::ToolExecutionCompleted {
-                tool_call_id: slot.call.id.clone(),
-                tool_id: slot.tool_id.clone(),
-                result,
-            }),
-        }
-    }
-
-    fn commit_sibling_completion(
-        &self,
-        completion: crate::durable::ToolCompletion,
-    ) -> Result<(), CanonicalCommitError> {
-        for event in self
-            .store
-            .commit_tool_completion(completion)
-            .map_err(CanonicalCommitError::Durable)?
-        {
-            self.record_persisted_event(event);
-        }
-        Ok(())
+        self.execute_tools_staged(plan, order, batch).await
     }
 
     fn receive_tool_completion(
         &self,
+        order: &mut rustx_session::ToolOrder,
         slots: &mut [CallSlot],
         index: usize,
         outcome: CallOutcome,
@@ -740,20 +801,24 @@ impl AgentExecution<'_> {
         } = outcome;
         let provisional = crate::tools::code_mode::is_wrapper_id(&slots[index].tool_id)
             && matches!(result.status, ToolExecutionStatus::Success);
-        slots[index].result = Some(result);
+        let result = Arc::new(result);
+        slots[index].result = Some(result.clone());
         if let Some(reason) = control_failure {
-            slots[index].completion_facts = facts;
+            slots[index].completion = Some(facts);
             return Err(CanonicalCommitError::Durable(
-                crate::durable::ConversationStoreError::Storage(reason),
+                rustx_session::StoreError::Storage(reason),
             ));
         }
         if !provisional && slots.iter().any(|slot| slot.result.is_none()) {
-            let slot = &mut slots[index];
-            let result = Arc::new(slot.result.as_ref().expect("settled").clone());
-            self.commit_sibling_completion(self.tool_completion(slot, facts, result))?;
-            slot.completion_committed = true;
+            for event in self
+                .store
+                .complete_sibling(order, index, facts, result)
+                .map_err(CanonicalCommitError::Durable)?
+            {
+                self.record_persisted_event(&event);
+            }
         } else {
-            slots[index].completion_facts = facts;
+            slots[index].completion = Some(facts);
         }
         Ok(())
     }
@@ -761,14 +826,18 @@ impl AgentExecution<'_> {
     #[allow(clippy::too_many_lines)]
     async fn execute_tools_staged(
         &mut self,
-        mut slots: Vec<CallSlot>,
-        occurrences: Vec<crate::message::types::ToolCallOccurrenceRef>,
+        plan: ToolPlan,
+        mut order: rustx_session::ToolOrder,
         todos: Option<crate::tools::todo::TodoBatch>,
-        mut hooks: FrozenToolHooks,
-    ) -> Result<Vec<SettledCall>, CanonicalCommitError> {
+    ) -> Result<ToolResults, CanonicalCommitError> {
+        let ToolPlan {
+            mut slots,
+            mut hooks,
+            guidance,
+        } = plan;
         let phase_started = std::time::Instant::now();
         let gates = std::sync::Mutex::new(std::mem::take(&mut hooks.receipts));
-        assert_eq!(slots.len(), occurrences.len());
+        assert_eq!(slots.len(), order.call_count());
         let scripts = if slots.iter().any(|slot| {
             slot.prepared.is_some() && crate::tools::code_mode::is_wrapper_id(&slot.tool_id)
         }) {
@@ -813,16 +882,16 @@ impl AgentExecution<'_> {
                             continue;
                         }
                         if self.cancellation.is_cancelled() {
-                            slot.result = Some(if slot.executor_started {
+                            slot.result = Some(Arc::new(if slot.completion.is_some() {
                                 cancelled_after_start(self.cancellation.reason())
                             } else {
                                 cancelled_result(self.cancellation.reason())
-                            });
+                            }));
                             continue;
                         }
                         let mut facts = ParallelAuthFacts::from_execution(slot_index, self, slot);
                         let mut prepared_opt = slot.prepared.take();
-                        let already_started = slot.executor_started;
+                        let already_started = slot.completion.is_some();
                         let lifecycle = self.lifecycle.clone();
                         let (auth_trigger, cancellation) =
                             self.cancellation.execution_cancellation().child_execution();
@@ -830,9 +899,14 @@ impl AgentExecution<'_> {
                         let workspace = self.tool_runtime.workspace();
                         let tool_output = self.tool_runtime.tool_output();
                         let artifacts = self.tool_runtime.artifacts();
-                        let pre = hooks.pre.as_ref();
+                        let previous = slot.approval.take();
+                        let restoring = previous.is_some();
+                        // Recovered pre-tool effects already have confirmed receipts.
+                        let pre = hooks.pre.as_ref().filter(|_| !restoring);
+                        let principal = &self.request.agent_id;
+                        let occurrence = order.occurrence(slot_index).clone();
                         let runtime = self.tool_runtime.hooks.as_deref();
-                        let store = self.store.as_ref();
+                        let store = &self.store;
                         let gates = &gates;
                         auth_futures.push(Box::pin(async move {
                             if already_started {
@@ -868,8 +942,17 @@ impl AgentExecution<'_> {
                                     }
                                 }
                             }
-                            let outcome =
-                                authorize_owned(&lifecycle, &cancellation, &mut facts, runtime.zip(pre),store,phase_started,gates).await;
+                            let prepared = prepared_opt.as_ref().expect("preflight ready");
+                            let approval = (!crate::tools::code_mode::is_wrapper_id(&prepared.invocation.tool_id)).then_some(Approval {
+                                principal,
+                                turn: facts.turn,
+                                prepared,
+                                owner: ApprovalOwner::Direct { store, attempt: &facts.attempt_id, occurrence: &occurrence, previous },
+                            });
+                            let outcome = authorize_owned(
+                                &lifecycle, &cancellation, &facts, runtime.zip(pre).map(|(hooks, plan)| (hooks, plan, store.as_ref())),
+                                phase_started, gates, approval,
+                            ).await;
                             (facts.slot_index, prepared_opt, outcome)
                         }));
                     }
@@ -888,35 +971,32 @@ impl AgentExecution<'_> {
                                 }
                                 match outcome {
                                     Ok(Authorization::Stopped(result)) => {
-                                        slots[slot_index].result = Some(result);
+                                        slots[slot_index].result = Some(Arc::new(result));
                                     }
                                     Ok(Authorization::Granted(_)) => {
                                         if self.cancellation.is_cancelled() {
                                             let reason = self.cancellation.reason();
-                                            slots[slot_index].result = Some(if slots[slot_index].executor_started {
+                                            slots[slot_index].result = Some(Arc::new(if slots[slot_index].completion.is_some() {
                                                 cancelled_after_start(reason)
                                             } else {
                                                 cancelled_result(reason)
-                                            });
+                                            }));
                                             continue;
                                         }
-                                        let tool_call_id = slots[slot_index].call.id.clone();
-                                        let tool_id = slots[slot_index].tool_id.clone();
-                                        if !slots[slot_index].executor_started && let Err(message) =
-                                            self.emit_shared(RuntimeEvent::ToolExecutionStarted {
-                                                tool_call_id,
-                                                tool_id,
-                                            })
+                                        if slots[slot_index].completion.is_none()
+                                            && let Err(message) = self.start_call(
+                                                order.occurrence(slot_index), &slots[slot_index]
+                                            )
                                         {
                                             group_error =
                                                 Some(CanonicalCommitError::Durable(
-                                                    crate::durable::ConversationStoreError::Storage(
+                                                    rustx_session::StoreError::Storage(
                                                         message,
                                                     ),
                                                 ));
                                             continue;
                                         }
-                                        slots[slot_index].executor_started = true;
+                                        slots[slot_index].completion = Some(Vec::new());
                                         #[cfg(test)]
                                         self.park_after_tool_start();
                                         if let Some(error) = self.durable_failure_commit_error() {
@@ -930,11 +1010,11 @@ impl AgentExecution<'_> {
                                         futures.push(Box::pin(self.run_single_call(
                                             slot_index,
                                             prepared.clone(),
-                                            occurrences[slot_index].clone(),
+                                            order.occurrence(slot_index).clone(),
                                             CallResources {
-                                                todos: todos.as_ref().map(|batch| batch.writer(occurrences[slot_index].clone())),
+                                                guidance,
+                                                todos: todos.as_ref().map(|batch| batch.writer(order.occurrence(slot_index).clone())),
                                                 store: scripts.as_ref().map(|(_, batch)| batch.invocation(slot_index)),
-                                                post: hooks.post.as_ref(),
                                             },
                                         )));
                                     }
@@ -945,14 +1025,15 @@ impl AgentExecution<'_> {
                                 }
                             }
                             Some((slot_index, outcome)) = futures.next(), if !futures.is_empty() => {
-                                if let Err(error) = self.receive_tool_completion(&mut slots, slot_index, outcome) { group_error.get_or_insert(error); }
+                                if let Err(error) = self.receive_tool_completion(&mut order,&mut slots, slot_index, outcome) { group_error.get_or_insert(error); }
                             }
                         }
                     }
                     if remaining_auth > 0 {
-                        let cause = crate::tools::deadline::ToolCancellationCause::Attempt(
-                            self.cancellation.reason(),
-                        );
+                        let cause =
+                            rustx_transcript::tools::deadline::ToolCancellationCause::Attempt(
+                                self.cancellation.reason(),
+                            );
                         for trigger in auth_cancels.values() {
                             trigger.cancel(cause);
                         }
@@ -970,10 +1051,10 @@ impl AgentExecution<'_> {
                             if let Ok(Authorization::Stopped(result)) = outcome {
                                 let aborted_cancel = matches!(
                                     result.status,
-                                    crate::tools::types::ToolExecutionStatus::Cancelled { .. }
+                                    rustx_transcript::tools::types::ToolExecutionStatus::Cancelled { .. }
                                 );
                                 if !aborted_cancel {
-                                    slots[slot_index].result = Some(result);
+                                    slots[slot_index].result = Some(Arc::new(result));
                                 }
                             }
                         }
@@ -994,7 +1075,7 @@ impl AgentExecution<'_> {
                                 biased;
                                 () = self.cancellation.cancelled() => break,
                                 Some((slot_index, outcome)) = futures.next() => {
-                                    if let Err(error) = self.receive_tool_completion(&mut slots, slot_index, outcome) { group_error.get_or_insert(error); }
+                                    if let Err(error) = self.receive_tool_completion(&mut order,&mut slots, slot_index, outcome) { group_error.get_or_insert(error); }
                                     remaining -= 1;
                                     if remaining == 0 {
                                         break;
@@ -1014,14 +1095,14 @@ impl AgentExecution<'_> {
                     // awaited to completion, never dropped with external
                     // work abandoned.
                     while let Some((slot_index, outcome)) = futures.next().await {
-                        if let Err(error) =
-                            self.receive_tool_completion(&mut slots, slot_index, outcome)
+                        if let Err(error) = self
+                            .receive_tool_completion(&mut order, &mut slots, slot_index, outcome)
                         {
                             group_error.get_or_insert(error);
                         }
                     }
                     if let Some(error) = group_error {
-                        let batch_started = slots.iter().any(|slot| slot.executor_started);
+                        let batch_started = slots.iter().any(|slot| slot.completion.is_some());
                         if batch_started {
                             deferred_group_error.get_or_insert(error);
                         } else {
@@ -1029,7 +1110,7 @@ impl AgentExecution<'_> {
                         }
                     }
                     if self.cancellation.interaction_failed() {
-                        let batch_started = slots.iter().any(|slot| slot.executor_started);
+                        let batch_started = slots.iter().any(|slot| slot.completion.is_some());
                         if batch_started {
                             deferred_group_error.get_or_insert(CanonicalCommitError::Interaction(
                                 InteractionFailure::ControlLost,
@@ -1051,22 +1132,22 @@ impl AgentExecution<'_> {
             let reason = self.cancellation.reason();
             for slot in &mut slots {
                 if slot.result.is_none() {
-                    slot.result = Some(if slot.executor_started {
+                    slot.result = Some(Arc::new(if slot.completion.is_some() {
                         cancelled_after_start(reason)
                     } else {
                         cancelled_result(reason)
-                    });
+                    }));
                 }
             }
         }
         if self.cancellation.interaction_failed() {
-            let started = slots.iter().any(|slot| slot.executor_started);
+            let started = slots.iter().any(|slot| slot.completion.is_some());
             if started {
                 for slot in &mut slots {
                     if slot.result.is_none() {
-                        slot.result = Some(failed_result(
+                        slot.result = Some(Arc::new(failed_result(
                             "tool authorization aborted after sibling execution started",
-                        ));
+                        )));
                     }
                 }
                 deferred_group_error.get_or_insert(CanonicalCommitError::Interaction(
@@ -1081,9 +1162,9 @@ impl AgentExecution<'_> {
         if deferred_group_error.is_some() {
             for slot in &mut slots {
                 if slot.result.is_none() {
-                    slot.result = Some(failed_result(
+                    slot.result = Some(Arc::new(failed_result(
                         "tool authorization aborted after sibling execution started",
-                    ));
+                    )));
                 }
             }
         }
@@ -1104,37 +1185,45 @@ impl AgentExecution<'_> {
                 if !crate::tools::code_mode::is_wrapper_id(&slot.tool_id) {
                     continue;
                 }
-                let cancellation = slot.completion_facts.iter().find_map(|event| match event {
-                    RuntimeEvent::ToolExecutionCancellationRequested { cause, .. } => Some(*cause),
-                    _ => None,
-                });
+                let cancellation = slot
+                    .completion
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .find_map(|event| match event {
+                        RuntimeEvent::ToolExecutionCancellationRequested { cause, .. } => {
+                            Some(*cause)
+                        }
+                        _ => None,
+                    });
                 let result = slot.result.as_mut().expect("settled script slot");
                 let cancellation = cancellation.or_else(|| {
                     self.cancellation.is_cancelled().then(|| {
-                        crate::tools::deadline::ToolCancellationCause::Attempt(
+                        rustx_transcript::tools::deadline::ToolCancellationCause::Attempt(
                             self.cancellation.reason(),
                         )
                     })
                 });
-                if batch.settle(index, result, cancellation) {
-                    owner = Some(occurrences[index].clone());
+                if result.status == ToolExecutionStatus::Success
+                    && batch.settle(index, Arc::make_mut(result), cancellation)
+                {
+                    owner = Some(order.occurrence(index).clone());
                 }
             }
-            owner.map(|owner| crate::durable::CodeModeStoreCommit {
+            owner.map(|owner| rustx_session::CodeModeStoreCommit {
                 owner,
-                snapshot: crate::durable::CodeModeStore {
+                snapshot: rustx_session::CodeModeStore {
                     position,
                     values: batch.into_values(),
                 },
             })
         });
-        let mut completions = Vec::new();
-        let mut blocks = Vec::with_capacity(slots.len());
+        let mut outputs = Vec::with_capacity(slots.len());
         let mut settled = Vec::new();
         if let Some(plan) = &mut hooks.post {
             plan.rules.retain_mut(|rule| {
                 let Some(slot) = slots.iter().find(|slot| {
-                    Some(&slot.call.id) == rule.tool_call_id.as_ref() && slot.executor_started
+                    Some(&slot.call.id) == rule.tool_call_id.as_ref() && slot.completion.is_some()
                 }) else {
                     return false;
                 };
@@ -1143,12 +1232,10 @@ impl AgentExecution<'_> {
                 true
             });
         }
-        for (mut slot, occurrence) in slots.into_iter().zip(occurrences) {
-            let result = Arc::new(slot.result.take().expect("every call slot settles"));
-            if slot.executor_started && !slot.completion_committed {
-                let facts = std::mem::take(&mut slot.completion_facts);
-                completions.push(self.tool_completion(&slot, facts, Arc::clone(&result)));
-            }
+        for (index, slot) in slots.into_iter().enumerate() {
+            let occurrence = order.occurrence(index).clone();
+            let result = slot.result.expect("every call slot settles");
+            let completion = slot.completion;
             let id = MessageId::new(format!(
                 "{}-tool-{}-{}",
                 self.request.attempt_id,
@@ -1167,54 +1254,41 @@ impl AgentExecution<'_> {
                     origin: slot.origin,
                 });
             }
-            blocks.push(MessageBlock::Tool(ToolMessageBlock {
-                id,
-                occurrence,
-                tool_call_id: slot.call.id,
-                tool_id: slot.tool_id,
-                result,
-            }));
+            outputs.push(rustx_session::ToolOutput {
+                message: ToolMessageBlock {
+                    id,
+                    occurrence,
+                    tool_call_id: slot.call.id,
+                    tool_id: slot.tool_id,
+                    result,
+                },
+                completion,
+            });
         }
         let gates = gates.into_inner().expect("hook gate receipts");
         let post = hooks.post.as_ref().filter(|p| !p.rules.is_empty());
-        let effects = crate::durable::hooks::ToolBatchHooks::Live {
+        let effects = rustx_session::hooks::ToolBatchHooks::Live {
             pre: hooks.pre.clone().map(Box::new),
             gates,
             observations: post.cloned().map(Box::new),
             cancelled: self.cancellation.is_cancelled(),
             now: chrono::Utc::now(),
         };
-        let next_turn = (!self.cancellation.is_cancelled()
-            && deferred_group_error.is_none()
-            && !self.cancellation.interaction_failed())
-        .then(|| {
-            let mut event = self.event_envelope(RuntimeEvent::TurnStarted);
-            event.turn_id = Some(crate::runtime::identity::TurnId::new(
-                (self.turn + 1).to_string(),
-            ));
-            event
-        });
-        self.next_turn_started = next_turn.is_some();
-        let round = crate::durable::ToolRoundHandover {
-            completions,
+        let round = rustx_session::ToolRound {
+            order,
+            outputs,
             code_mode_store,
-            turn_completed: self.event_envelope(RuntimeEvent::TurnCompleted),
-            next_turn,
+            advance: !self.cancellation.is_cancelled()
+                && deferred_group_error.is_none()
+                && !self.cancellation.interaction_failed(),
         };
-        let batch_anchor = self.commit_tool_result_batch(blocks, todos, effects, round)?;
-        self.run_post_hooks(post)
-            .await
-            .map_err(CanonicalCommitError::Durable)?;
-        self.pending_post_tool_batch = Some(PendingPostToolBatch {
-            opportunity: PostToolBatchOpportunity {},
-            transcript_anchor: batch_anchor,
-        });
-        crate::runtime::process_death::reach("after:post_tool_batch_marker");
-
-        if let Some(error) = deferred_group_error {
-            return Err(error);
-        }
-        Ok(settled)
+        let batch_anchor = self.publish_tools(round, todos, effects)?;
+        Ok(ToolResults {
+            post: hooks.post,
+            settled,
+            anchor: batch_anchor,
+            error: deferred_group_error,
+        })
     }
 
     pub(super) async fn run_tool_result_observations(
@@ -1263,8 +1337,7 @@ impl AgentExecution<'_> {
         let already_staged = self.deferred_context.len();
         let mut staged: Vec<DeferredContextProposal> = Vec::new();
         for (batch_position, call) in settled.iter().enumerate() {
-            let Some(MessageBlock::Tool(committed)) =
-                self.conversation.ledger().get(&call.message_id)
+            let Some(MessageBlock::Tool(committed)) = self.conversation.get(&call.message_id)
             else {
                 unreachable!("observation batch identifies an installed tool result");
             };
@@ -1352,7 +1425,7 @@ impl AgentExecution<'_> {
         &self,
         call_index: usize,
         prepared: PreparedInvocation,
-        occurrence: crate::message::types::ToolCallOccurrenceRef,
+        occurrence: rustx_transcript::message::types::ToolCallOccurrenceRef,
         resources: CallResources<'_>,
     ) -> (usize, CallOutcome) {
         let environment = self.capability.snapshot().effective_environment().clone();
@@ -1377,9 +1450,7 @@ impl AgentExecution<'_> {
                 control_failure: None,
             },
         };
-        outcome
-            .result
-            .add_output_guidance(self.guidance_route("read"));
+        outcome.result.add_output_guidance(resources.guidance.read);
         if let Some(writer) = resources.todos {
             writer.finish(&mut outcome.result);
         } else {
@@ -1457,52 +1528,52 @@ impl AgentExecution<'_> {
         ))
     }
 
-    fn admit_resumable(
+    fn start_call(
         &self,
-        owner: &crate::message::types::ToolCallOccurrenceRef,
-        invocation: &crate::tools::types::ToolInvocation,
-        post: Option<&crate::durable::hooks::HookOccurrence>,
-    ) -> Result<bool, String> {
-        use crate::durable::script::Admission;
-        let admission = Admission {
-            attempt: self.request.attempt_id.clone(),
-            principal: self.request.agent_id.clone(),
-            turn: self.turn,
-            invocation: invocation.clone(),
-            binding: self.script_binding()?,
-            post: post.cloned().map(Box::new),
-        };
-        if let Some(body) = self
-            .store
-            .script_transition(owner, 1)
-            .map_err(|e| e.to_string())?
-        {
-            let original: Admission = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-            return Ok(original == admission);
+        owner: &rustx_transcript::message::types::ToolCallOccurrenceRef,
+        slot: &CallSlot,
+    ) -> Result<(), String> {
+        let prepared = slot.prepared.as_ref().expect("authorized invocation");
+        if !resumable(prepared) {
+            return self.start_tool_effect(rustx_session::TurnStep::StartTool {
+                tool_call_id: slot.call.id.clone(),
+                tool_id: slot.tool_id.clone(),
+            });
         }
-        crate::runtime::process_death::reach("before:script_admission");
-        self.store
-            .commit_script_transition(
-                owner,
-                0,
-                vec![serde_json::to_string(&admission).map_err(|e| e.to_string())?],
-                None,
-            )
+        if let Some(error) = &self.durable_failure {
+            return Err(error.clone());
+        }
+        let admission = rustx_session::script::Admission {
+            attempt: self.request.attempt_id.clone(),
+            tool: rustx_session::work::ToolIntent {
+                principal: self.request.agent_id.clone(),
+                turn: self.turn,
+                invocation: prepared.invocation.clone(),
+            },
+            binding: self.script_binding()?,
+        };
+        let started = self
+            .store
+            .start_resumable_tool(owner, admission)
             .map_err(|e| e.to_string())?;
-        crate::runtime::process_death::reach("after:script_admission");
-        Ok(true)
+        self.record_persisted_event(&started);
+        Ok(())
     }
 
     #[allow(clippy::too_many_lines)]
     async fn run_foreground(
         &self,
         prepared: &PreparedInvocation,
-        occurrence: &crate::message::types::ToolCallOccurrenceRef,
+        occurrence: &rustx_transcript::message::types::ToolCallOccurrenceRef,
         environment: ToolEnvironment,
         resources: CallResources<'_>,
     ) -> CallOutcome {
-        use crate::tools::invocation::InvocationFact;
-        let CallResources { todos, store, post } = resources;
+        use rustx_transcript::tools::invocation::InvocationFact;
+        let CallResources {
+            todos,
+            store,
+            guidance,
+        } = resources;
         let invocation = &prepared.invocation;
         let progress_capability = prepared.progress_capability;
         let call_id = invocation
@@ -1513,7 +1584,7 @@ impl AgentExecution<'_> {
         let buffer = ForegroundProgressBuffer::new(call_id.clone(), invocation.tool_id.clone());
         let progress = ForegroundProgressFanout {
             buffer: &buffer,
-            observer: self.observer,
+            delivery: self.delivery,
             attempt_id: &self.request.attempt_id,
         };
         let execution_cancellation = self.cancellation.execution_cancellation();
@@ -1527,7 +1598,7 @@ impl AgentExecution<'_> {
             self.tool_runtime.tool_output(),
             &environment,
         );
-        context.bash_route = self.guidance_route("bash");
+        context.bash_route = guidance.bash;
         let mut excluded_message_ids: std::collections::BTreeSet<MessageId> =
             self.active_input_wave_ids.iter().cloned().collect();
         excluded_message_ids.insert(occurrence.assistant_message_id.clone());
@@ -1539,14 +1610,14 @@ impl AgentExecution<'_> {
         context.conversation_recall = Some(Arc::new(
             crate::runtime::recall::ConversationRecallExecutionContext {
                 conversation_id: self.request.conversation_id.clone(),
-                store: Arc::clone(&self.store) as Arc<dyn rustx_durable::CanonicalStore>,
+                store: Arc::clone(&self.store),
                 search_backend: self.tool_runtime.conversation_search().cloned(),
                 turn_exclusion: crate::runtime::recall::TurnHistoryExclusion {
                     excluded_message_ids,
                     current_turn_anchor_ids,
                 },
-                read_guidance_route: self.guidance_route("conversation_read"),
-                search_guidance_route: self.guidance_route("conversation_search"),
+                read_guidance_route: guidance.conversation_read,
+                search_guidance_route: guidance.conversation_search,
             },
         ));
         context.bound_mutation = prepared.mutation_target.clone();
@@ -1613,21 +1684,21 @@ impl AgentExecution<'_> {
                     runtime: self.tool_runtime.clone(),
                     clock: self.monotonic_clock.clone(),
                     leaf_policy: self.tool_deadline_policy,
-                    execution: crate::runtime::interaction::InteractionExecution::Attempt {
+                    execution: rustx_events::runtime::interaction::InteractionExecution::Attempt {
                         attempt_id: self.request.attempt_id.clone(),
                         turn: self.turn,
                     },
-                    descendants: crate::tools::invocation::NativeChildScope::default(),
+                    descendants: rustx_host::tools::NativeChildScope::default(),
                 },
             ));
         }
 
         let code_control_failure = std::sync::OnceLock::new();
         let emit_native =
-            |id: &crate::tools::types::ToolInvocationId,
+            |id: &rustx_transcript::tools::types::ToolInvocationId,
              tool_id: &crate::runtime::identity::ToolId,
-             fact: crate::tools::invocation::NativeInvocationFact| {
-                self.emit_shared(RuntimeEvent::NativeToolInvocation {
+             fact: rustx_transcript::tools::invocation::NativeInvocationFact| {
+                self.start_tool_effect(rustx_session::TurnStep::Invocation {
                     invocation_id: id.clone(),
                     tool_id: tool_id.clone(),
                     fact,
@@ -1635,37 +1706,13 @@ impl AgentExecution<'_> {
                 .map_err(crate::tools::invocation::InvocationControlFailure::Authority)
             };
         let is_code_mode = prepared.script_options.is_some();
-        let direct_wait = prepared.origin == ToolOrigin::Builtin
-            && matches!(
-                invocation.tool_name.as_str(),
-                "ask_user_question" | "agent__spawn" | "agent__send" | "job_output" | "job_kill"
-            );
-        if is_code_mode || direct_wait {
-            match self.admit_resumable(occurrence, invocation, post) {
-                Ok(true) => {}
-                Ok(false) => {
-                    return CallOutcome {
-                        result: failed_result(
-                            "The admitted tool or its execution environment changed. Recovery stopped before dispatch.",
-                        ),
-                        facts: Vec::new(),
-                        control_failure: None,
-                    };
-                }
-                Err(reason) => {
-                    return CallOutcome {
-                        result: failed_result(&reason),
-                        facts: Vec::new(),
-                        control_failure: Some(reason),
-                    };
-                }
-            }
-        }
+        let direct_wait = direct_wait(prepared);
         if invocation.tool_id.as_str() == crate::tools::code_mode::SEARCH_ID {
             context.directory = Some(self.capability.code_directory());
         }
         if let Some(options) = prepared.script_options {
             context.code_mode = Some(crate::tools::code_mode::InvocationContext {
+                principal: &self.request.agent_id,
                 options,
                 journal: &self.store,
                 turn: self.turn,
@@ -1705,7 +1752,7 @@ impl AgentExecution<'_> {
             )
         });
         let driver = crate::tools::invocation::ForegroundInvocation {
-            clock: &*self.monotonic_clock,
+            clock: self.monotonic_clock.as_ref(),
             policy: if handoff.as_ref().is_some_and(|bash| bash.handoff.is_none()) {
                 self.tool_deadline_policy
                     .for_command(crate::tools::invocation::command_budget(invocation))
@@ -1724,7 +1771,9 @@ impl AgentExecution<'_> {
             #[cfg(test)]
             completion_won: Some(&completion_won),
         };
-        let execution: &dyn ToolExecutor = handoff.as_ref().map_or(&*executor, |executor| executor);
+        let execution: &dyn ToolExecutor = handoff
+            .as_ref()
+            .map_or(executor.as_ref(), |executor| executor);
         let operation = driver.execute(
             execution,
             invocation_to_execute,
@@ -1847,7 +1896,7 @@ struct ParallelAuthFacts {
     conversation_id: crate::runtime::identity::ConversationId,
     attempt_id: AttemptId,
     turn: u32,
-    invocation_id: crate::tools::types::ToolInvocationId,
+    invocation_id: rustx_transcript::tools::types::ToolInvocationId,
     tool_id: ToolId,
     tool_name: String,
     origin: ToolOrigin,
@@ -1857,7 +1906,7 @@ struct ParallelAuthFacts {
     bash_analysis: Option<Arc<crate::runtime::permission::BashAnalysis>>,
     workspace_root: std::path::PathBuf,
     mutation_target: Option<std::path::PathBuf>,
-    resource_permission: crate::runtime::permission::ResourcePermissionValue,
+    resource_permission: rustx_declarations::runtime::permission::resource::ResourcePermissionValue,
 }
 
 impl ParallelAuthFacts {
@@ -1865,7 +1914,7 @@ impl ParallelAuthFacts {
         PreToolView {
             task: self.task.as_deref(),
             conversation_id: &self.conversation_id,
-            execution: crate::runtime::interaction::InteractionExecution::Attempt {
+            execution: rustx_events::runtime::interaction::InteractionExecution::Attempt {
                 attempt_id: self.attempt_id.clone(),
                 turn: self.turn,
             },
@@ -1919,23 +1968,24 @@ impl ParallelAuthFacts {
 
 async fn authorize_owned(
     lifecycle: &crate::agent::AttemptLifecycle,
-    cancellation: &crate::runtime::cancellation::ExecutionCancellation,
-    facts: &mut ParallelAuthFacts,
+    cancellation: &rustx_transcript::runtime::cancellation::ExecutionCancellation,
+    facts: &ParallelAuthFacts,
     hook: Option<(
         &crate::runtime::hooks::lifecycle::LifecycleHooks,
-        &crate::durable::hooks::HookOccurrence,
+        &rustx_session::hooks::HookOccurrence,
+        &rustx_session::Session,
     )>,
-    store: &dyn crate::durable::ConversationStore,
     started: std::time::Instant,
     gates: &std::sync::Mutex<
         Vec<(
-            crate::durable::hooks::HookFence,
-            rustx_types::hooks::HookDisposition,
+            rustx_session::hooks::HookFence,
+            rustx_transcript::hooks::HookDisposition,
         )>,
     >,
+    approval: Option<Approval<'_>>,
 ) -> Result<Authorization, CanonicalCommitError> {
     let view = facts.view();
-    if let Some((hooks, plan)) = hook {
+    if let Some((hooks, plan, store)) = hook {
         let call = facts
             .invocation_id
             .canonical_call_id()
@@ -1951,7 +2001,7 @@ async fn authorize_owned(
                     .retire_hook_run(
                         &plan.key,
                         ordinal,
-                        rustx_types::hooks::HookDisposition::SkippedByNativePolicy,
+                        rustx_transcript::hooks::HookDisposition::SkippedByNativePolicy,
                     )
                     .map_err(CanonicalCommitError::Durable)?;
             }
@@ -1974,17 +2024,17 @@ async fn authorize_owned(
             decision.deny
         };
         if cancellation.is_cancelled() {
-            return Ok(Authorization::Stopped(crate::tools::invocation::terminal(
+            return Ok(Authorization::Stopped(rustx_host::tools::terminal(
                 cancellation.native_status(ToolCancellationPhase::BeforeStart),
             )));
         }
         if let Some(reason) = deny {
-            return Ok(Authorization::Stopped(crate::tools::invocation::terminal(
+            return Ok(Authorization::Stopped(rustx_host::tools::terminal(
                 ToolExecutionStatus::Denied { reason },
             )));
         }
     }
-    crate::tools::invocation::authorize(lifecycle, &facts.view(), cancellation)
+    crate::tools::invocation::authorize(lifecycle, &view, cancellation, approval)
         .await
         .map_err(CanonicalCommitError::Interaction)
 }

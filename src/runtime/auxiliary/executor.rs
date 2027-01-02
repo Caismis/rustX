@@ -4,20 +4,25 @@ use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 use tokio::sync::{Notify, oneshot};
 
 use crate::context::compaction_budget::CompactionBudget;
-use crate::context::{ContextError, ContextErrorKind};
-use crate::durable::{ConversationStore, auxiliary::AuxiliarySettlementCommit};
-use crate::model::{AuxiliaryCallStart, ModelRequest, ModelTimeoutPolicy, ResolvedModelInvocation};
-use crate::runtime::cancellation::CancellationSignal;
 use crate::runtime::identity::{AuxiliaryCallId, RequestId};
-use crate::runtime::monotonic::MonotonicClock;
-use crate::runtime::types::{
+use rustx_model::context::error::{ContextError, ContextErrorKind};
+use rustx_session::auxiliary::AuxiliarySettlementCommit;
+use rustx_transcript::runtime::cancellation::CancellationSignal;
+use rustx_transcript::runtime::monotonic::MonotonicClock;
+use rustx_transcript::runtime::types::{
     ConversationLifecycle, DurabilityFailureCommit, DurabilityGate, DurableOperation,
     LifecycleAdmission, RuntimeClock,
 };
+use {
+    crate::model::ResolvedModelInvocation, rustx_model::auxiliary::AuxiliaryCallStart,
+    rustx_model::deadline::ModelTimeoutPolicy, rustx_model::types::ModelRequest,
+};
 
-use super::capacity::{CallPermit, ConversationCapacity, PROCESS_CALL_LIMIT};
-use super::stream::SealedExecution;
 use super::writer::JoinedAuxiliaryWriter;
+use rustx_host::auxiliary::SealedExecution;
+use rustx_transcript::runtime::auxiliary::capacity::{
+    CallPermit, ConversationCapacity, PROCESS_CALL_LIMIT,
+};
 
 #[derive(Clone)]
 pub(crate) struct AuxiliaryExecutor(Arc<ExecutorInner>);
@@ -39,7 +44,7 @@ pub(super) struct ExecutorInner {
 }
 
 pub(super) struct ExecutionResources {
-    pub store: Arc<dyn ConversationStore>,
+    pub store: Arc<rustx_session::Session>,
     pub clock: Arc<dyn RuntimeClock>,
     pub monotonic: Arc<dyn MonotonicClock>,
     pub lifecycle: ConversationLifecycle,
@@ -57,7 +62,7 @@ struct RegistryState {
 struct ExitedObligation {
     _intent: Arc<super::writer::RequiredWrite>,
     _evidence: Option<super::writer::WriteEvidence>,
-    _failure: crate::runtime::types::DurabilityFailure,
+    _failure: rustx_transcript::runtime::types::DurabilityFailure,
 }
 
 pub(crate) struct AuxiliaryScope {
@@ -112,13 +117,13 @@ pub(super) struct CallRecord {
     writer: Mutex<Option<super::writer::AuxiliaryWriter>>,
 }
 
-pub(crate) trait AuxiliaryConsumer: Send + Sync {
+pub(crate) trait AuxiliaryConsumer: rustx_host::auxiliary::TextConsumer {
     fn registered(&self);
     fn output_limit(&self) -> usize;
     fn generation_limit(&self) -> u64;
     fn stopped(&self);
     fn attempt(&self, request: &RequestId, ordinal: u32);
-    fn text(&self, request: &RequestId, text: &str);
+
     fn settled(&self, result: &Result<ConfirmedExecution, ContextError>);
     fn retired(&self, result: &Result<ConfirmedExecution, ContextError>);
 }
@@ -135,8 +140,8 @@ pub(crate) struct FrozenCall {
     pub timeout: ModelTimeoutPolicy,
     pub resource_revision: u64,
     pub dispatch_check: Option<Arc<dyn AuxiliaryDispatchCheck>>,
-    pub title_source: Option<crate::durable::auxiliary::AuxiliaryTitleSourceBinding>,
-    pub summary_ranges: Arc<[crate::model::auxiliary::AuxiliarySourceRange]>,
+    pub title_source: Option<rustx_session::auxiliary::AuxiliaryTitleSourceBinding>,
+    pub summary_ranges: Arc<[rustx_model::auxiliary::AuxiliarySourceRange]>,
 }
 
 pub(crate) trait AuxiliaryDispatchCheck: Send + Sync {
@@ -144,20 +149,20 @@ pub(crate) trait AuxiliaryDispatchCheck: Send + Sync {
 }
 
 pub(crate) fn invocation_fingerprint(
-    invocation: &crate::model::ModelInvocationConfig,
+    invocation: &rustx_model::invocation_config::ModelInvocationConfig,
     resource_revision: u64,
-) -> Result<crate::model::AuxiliaryFingerprint, ContextError> {
+) -> Result<rustx_model::auxiliary::AuxiliaryFingerprint, ContextError> {
     use sha2::{Digest, Sha256};
     let bytes = serde_json::to_vec(&(invocation, resource_revision)).map_err(|error| {
         ContextError::new(ContextErrorKind::AuxiliaryNotStarted, error.to_string())
     })?;
-    crate::model::AuxiliaryFingerprint::new(format!("{:x}", Sha256::digest(bytes)))
+    rustx_model::auxiliary::AuxiliaryFingerprint::new(format!("{:x}", Sha256::digest(bytes)))
         .map_err(|error| ContextError::new(ContextErrorKind::AuxiliaryNotStarted, error))
 }
 
 #[derive(Debug)]
 pub(crate) struct ConfirmedExecution {
-    pub output: Result<super::output::AuxiliaryOutput, crate::model::ModelError>,
+    pub output: Result<super::output::AuxiliaryOutput, rustx_model::error::ModelError>,
     /// The output's visible reasoning text; empty when none was streamed.
     pub reasoning: String,
     pub settlement: Box<AuxiliarySettlementCommit>,
@@ -252,22 +257,22 @@ impl AuxiliaryExecutor {
 
     #[cfg(test)]
     pub(crate) fn for_test(
-        store: Arc<dyn ConversationStore>,
+        store: Arc<rustx_session::Session>,
         monotonic: Arc<dyn MonotonicClock>,
     ) -> Result<Self, ContextError> {
         let lifecycle = ConversationLifecycle::new();
         assert!(lifecycle.activate());
         Self::new(
             store,
-            Arc::new(crate::runtime::types::SystemClock),
+            Arc::new(rustx_transcript::runtime::types::SystemClock),
             monotonic,
             lifecycle,
             Arc::new(DurabilityGate::new()),
-            super::capacity::ProcessCapacity::new().conversation(),
+            rustx_transcript::runtime::auxiliary::capacity::ProcessCapacity::new().conversation(),
         )
     }
     pub(crate) fn new(
-        store: Arc<dyn ConversationStore>,
+        store: Arc<rustx_session::Session>,
         clock: Arc<dyn RuntimeClock>,
         monotonic: Arc<dyn MonotonicClock>,
         lifecycle: ConversationLifecycle,
@@ -443,7 +448,7 @@ impl AuxiliaryExecutor {
                             .ok_or_else(closed)?
                     })
                     .map_err(|refused| match refused {
-                        crate::runtime::types::NativeAdmissionRefusal::Busy => {
+                        rustx_transcript::runtime::types::NativeAdmissionRefusal::Busy => {
                             let mut error = admission_busy(
                                 scope,
                                 "native lifecycle ownership boundary is busy".to_owned(),
@@ -453,7 +458,7 @@ impl AuxiliaryExecutor {
                             }
                             error
                         }
-                        crate::runtime::types::NativeAdmissionRefusal::Closed(state) => {
+                        rustx_transcript::runtime::types::NativeAdmissionRefusal::Closed(state) => {
                             ContextError::new(
                                 ContextErrorKind::Cancelled,
                                 format!("runtime native admission is {state:?}"),
@@ -502,7 +507,7 @@ impl AuxiliaryScope {
     pub(crate) fn authorize_commit(
         &self,
         budget: &CompactionBudget,
-    ) -> Result<crate::runtime::cancellation::CompactionCommitGrant, ContextError> {
+    ) -> Result<rustx_transcript::runtime::cancellation::CompactionCommitGrant, ContextError> {
         self.cancellation
             .authorize_compaction_commit_with(budget.operation_id().clone(), || {
                 let state = lock(&self.state);
@@ -728,7 +733,7 @@ impl CallRecord {
 
     pub(super) fn seal_success(
         &self,
-        fold: super::stream::AuxiliaryStreamFold,
+        fold: rustx_host::auxiliary::AuxiliaryStreamFold,
         clock: &dyn MonotonicClock,
     ) -> (SealedExecution, Option<ContextError>) {
         let mut fold = Some(fold);

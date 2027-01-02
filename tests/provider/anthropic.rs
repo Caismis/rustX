@@ -7,14 +7,18 @@ use crate::common::{
     assert_compiled_bash_schema, collect_events, compiled_bash, describe_events, error_fixture,
     model_tool, simple_request, sse_fixture,
 };
-use rustx::message::types::{ContentBlockIndex, MessageBlock};
-use rustx::model::finish::ModelFinishReason;
-use rustx::model::{
-    AnthropicAdapterConfig, AnthropicMessagesAdapter, ModelErrorKind, ModelEvent, ModelProtocol,
-    ModelRequest, ModelRetryDisposition, ModelUsage,
-};
-use rustx::runtime::continuation::{AnthropicContinuation, ProviderContinuationState};
 use rustx::runtime::identity::ToolCallId;
+use rustx_transcript::message::types::{ContentBlockIndex, MessageBlock};
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::runtime::continuation::{AnthropicContinuation, ProviderContinuationState};
+use {
+    rustx_declarations::model::protocol::ModelProtocol,
+    rustx_host::adapter::anthropic::AnthropicMessagesAdapter,
+    rustx_model::error::{ModelErrorKind, ModelRetryDisposition},
+    rustx_model::event::ModelEvent,
+    rustx_model::types::{ModelRequest, ModelUsage},
+    rustx_provider::anthropic::config::AnthropicAdapterConfig,
+};
 
 fn adapter(server: &crate::common::FixtureServer) -> AnthropicMessagesAdapter {
     AnthropicMessagesAdapter::new(AnthropicAdapterConfig::new("test-key", server.url("")))
@@ -122,7 +126,7 @@ async fn text_stream_normalizes() {
                 input_tokens: Some(30),
                 output_tokens: Some(15),
                 total_tokens: Some(45),
-                details: Some(rustx::model::UsageDetails {
+                details: Some(rustx_model::types::UsageDetails {
                     reasoning_tokens: None,
                     cached_input_tokens: Some(5),
                     cache_write_input_tokens: Some(0),
@@ -1051,7 +1055,7 @@ async fn unknown_tool_name_becomes_an_undeclared_call() {
     assert_eq!(call.name, "no_such_tool");
     assert_eq!(
         call.tool_id.as_str(),
-        rustx::tools::types::UNDECLARED_TOOL_ID
+        rustx_transcript::tools::types::UNDECLARED_TOOL_ID
     );
     let completed = events
         .iter()
@@ -1063,7 +1067,7 @@ async fn unknown_tool_name_becomes_an_undeclared_call() {
     assert_eq!(call.name, "no_such_tool");
     assert_eq!(
         call.tool_id.as_str(),
-        rustx::tools::types::UNDECLARED_TOOL_ID
+        rustx_transcript::tools::types::UNDECLARED_TOOL_ID
     );
     assert_eq!(call.arguments, serde_json::json!({}));
     assert_eq!(call.arguments_error, None);
@@ -1084,33 +1088,35 @@ const ARGUMENTS_ERROR: &str =
     "EOF while parsing a value at line 1 column 9\n\nReceived arguments:\n{\"path\":";
 
 fn failed_argument_call_history(prompt: &str) -> ModelRequest {
-    use rustx::message::types::{AssistantMessageBlock, ToolCallOccurrenceRef, ToolMessageBlock};
     use rustx::runtime::identity::{MessageId, ToolId};
-    use rustx::tools::types::{ToolCall, ToolExecutionResult, ToolExecutionStatus};
+    use rustx_transcript::message::types::{
+        AssistantMessageBlock, ToolCallOccurrenceRef, ToolMessageBlock,
+    };
+    use rustx_transcript::tools::types::{ToolCall, ToolExecutionResult, ToolExecutionStatus};
 
     let mut request = request_with_tools(prompt);
     let assistant_id = MessageId::new("msg-bad-arguments");
     request.messages.insert(
         0,
-        rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
+        rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Assistant(
             AssistantMessageBlock {
                 aborted: false,
                 id: assistant_id.clone(),
-                content: vec![rustx::message::types::AssistantContentBlock::ToolCall(
-                    ToolCall {
+                content: vec![
+                    rustx_transcript::message::types::AssistantContentBlock::ToolCall(ToolCall {
                         id: ToolCallId::new("call_bad_arguments"),
                         tool_id: ToolId::new("tool-read"),
                         name: "read_file".to_owned(),
                         arguments: serde_json::json!({}),
                         arguments_error: Some(ARGUMENTS_ERROR.to_owned()),
-                    },
-                )],
+                    }),
+                ],
             },
         )),
     );
     request.messages.insert(
         1,
-        rustx::model::ModelInputMessage::Canonical(MessageBlock::Tool(ToolMessageBlock {
+        rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Tool(ToolMessageBlock {
             occurrence: ToolCallOccurrenceRef::new(assistant_id, ContentBlockIndex::new(0)),
             id: MessageId::new("msg-bad-arguments-result"),
             tool_call_id: ToolCallId::new("call_bad_arguments"),
@@ -1374,23 +1380,27 @@ async fn previous_thinking_replays_from_opaque_state() {
     });
     request.messages.insert(
         0,
-        rustx::model::ModelInputMessage::Canonical(rustx::message::types::MessageBlock::Assistant(
-            rustx::message::types::AssistantMessageBlock {
-                aborted: false,
-                id: rustx::runtime::identity::MessageId::new("msg-prev"),
-                content: vec![rustx::message::types::AssistantContentBlock::Reasoning(
-                    rustx::message::types::ReasoningBlock {
-                        origin: request.invocation.replay_origin(),
-                        text: Some("Previous chain.".to_owned()),
-                        provider_state: Some(ProviderContinuationState::Anthropic(
-                            AnthropicContinuation {
-                                opaque: opaque.clone().into(),
+        rustx_model::input::ModelInputMessage::Canonical(
+            rustx_transcript::message::types::MessageBlock::Assistant(
+                rustx_transcript::message::types::AssistantMessageBlock {
+                    aborted: false,
+                    id: rustx::runtime::identity::MessageId::new("msg-prev"),
+                    content: vec![
+                        rustx_transcript::message::types::AssistantContentBlock::Reasoning(
+                            rustx_transcript::message::types::ReasoningBlock {
+                                origin: request.invocation.replay_origin(),
+                                text: Some("Previous chain.".to_owned()),
+                                provider_state: Some(ProviderContinuationState::Anthropic(
+                                    AnthropicContinuation {
+                                        opaque: opaque.clone().into(),
+                                    },
+                                )),
                             },
-                        )),
-                    },
-                )],
-            },
-        )),
+                        ),
+                    ],
+                },
+            ),
+        ),
     );
     let events = collect_events(&adapter(&server), request).await;
     assert!(matches!(events.last(), Some(ModelEvent::Completed { .. })));
@@ -1413,19 +1423,23 @@ async fn stateless_previous_thinking_fails_explicitly() {
     let mut request = simple_request(ModelProtocol::AnthropicMessages, "claude-test", "hi");
     request.messages.insert(
         0,
-        rustx::model::ModelInputMessage::Canonical(rustx::message::types::MessageBlock::Assistant(
-            rustx::message::types::AssistantMessageBlock {
-                aborted: false,
-                id: rustx::runtime::identity::MessageId::new("msg-prev"),
-                content: vec![rustx::message::types::AssistantContentBlock::Reasoning(
-                    rustx::message::types::ReasoningBlock {
-                        origin: request.invocation.replay_origin(),
-                        text: Some("Unsigned chain.".to_owned()),
-                        provider_state: None,
-                    },
-                )],
-            },
-        )),
+        rustx_model::input::ModelInputMessage::Canonical(
+            rustx_transcript::message::types::MessageBlock::Assistant(
+                rustx_transcript::message::types::AssistantMessageBlock {
+                    aborted: false,
+                    id: rustx::runtime::identity::MessageId::new("msg-prev"),
+                    content: vec![
+                        rustx_transcript::message::types::AssistantContentBlock::Reasoning(
+                            rustx_transcript::message::types::ReasoningBlock {
+                                origin: request.invocation.replay_origin(),
+                                text: Some("Unsigned chain.".to_owned()),
+                                provider_state: None,
+                            },
+                        ),
+                    ],
+                },
+            ),
+        ),
     );
     let events = collect_events(&adapter(&server), request).await;
     assert_eq!(events.len(), 1, "rejected before the network");
@@ -1440,41 +1454,43 @@ async fn tool_results_merge_into_one_user_message() {
             .await;
     let mut request = simple_request(ModelProtocol::AnthropicMessages, "claude-test", "hi");
     let make_tool_message = |id: &str| {
-        rustx::message::types::MessageBlock::Tool(rustx::message::types::ToolMessageBlock {
-            occurrence: rustx::message::types::ToolCallOccurrenceRef::new(
-                rustx::runtime::identity::MessageId::new("assistant"),
-                rustx::message::types::ContentBlockIndex::new(0),
-            ),
-            id: rustx::runtime::identity::MessageId::new(format!("msg-{id}")),
-            tool_call_id: ToolCallId::new(id),
-            tool_id: rustx::runtime::identity::ToolId::new("tool-list"),
-            result: rustx::tools::types::ToolExecutionResult {
-                todo_effects: Vec::new(),
-                deliveries: Vec::new(),
-                status: rustx::tools::types::ToolExecutionStatus::Success,
-                content: vec![rustx::tools::types::ToolResultContent::Text(
-                    rustx::message::content::TextBlock {
-                        text: format!("result-{id}"),
-                    },
-                )],
-                duration_ms: 1,
-                exit_code: Some(0),
-                artifacts: Vec::new(),
-                truncation: None,
-                workflow: None,
-                managed_output: None,
-            }
-            .into(),
-        })
+        rustx_transcript::message::types::MessageBlock::Tool(
+            rustx_transcript::message::types::ToolMessageBlock {
+                occurrence: rustx_transcript::message::types::ToolCallOccurrenceRef::new(
+                    rustx::runtime::identity::MessageId::new("assistant"),
+                    rustx_transcript::message::types::ContentBlockIndex::new(0),
+                ),
+                id: rustx::runtime::identity::MessageId::new(format!("msg-{id}")),
+                tool_call_id: ToolCallId::new(id),
+                tool_id: rustx::runtime::identity::ToolId::new("tool-list"),
+                result: rustx_transcript::tools::types::ToolExecutionResult {
+                    todo_effects: Vec::new(),
+                    deliveries: Vec::new(),
+                    status: rustx_transcript::tools::types::ToolExecutionStatus::Success,
+                    content: vec![rustx_transcript::tools::types::ToolResultContent::Text(
+                        rustx_transcript::message::content::TextBlock {
+                            text: format!("result-{id}"),
+                        },
+                    )],
+                    duration_ms: 1,
+                    exit_code: Some(0),
+                    artifacts: Vec::new(),
+                    truncation: None,
+                    workflow: None,
+                    managed_output: None,
+                }
+                .into(),
+            },
+        )
     };
     request
         .messages
-        .push(rustx::model::ModelInputMessage::Canonical(
+        .push(rustx_model::input::ModelInputMessage::Canonical(
             make_tool_message("call_a"),
         ));
     request
         .messages
-        .push(rustx::model::ModelInputMessage::Canonical(
+        .push(rustx_model::input::ModelInputMessage::Canonical(
             make_tool_message("call_b"),
         ));
     let events = collect_events(&adapter(&server), request).await;
@@ -1506,23 +1522,27 @@ async fn continuation_contradiction_with_boundary_is_rejected() {
     let mut request = simple_request(ModelProtocol::AnthropicMessages, "claude-test", "hi");
     request.messages.insert(
         0,
-        rustx::model::ModelInputMessage::Canonical(rustx::message::types::MessageBlock::Assistant(
-            rustx::message::types::AssistantMessageBlock {
-                aborted: false,
-                id: rustx::runtime::identity::MessageId::new("msg-prev"),
-                content: vec![rustx::message::types::AssistantContentBlock::Reasoning(
-                    rustx::message::types::ReasoningBlock {
-                        origin: request.invocation.replay_origin(),
-                        text: None,
-                        provider_state: Some(ProviderContinuationState::Anthropic(
-                            AnthropicContinuation {
-                                opaque: serde_json::json!({"signature": "sig-a"}).into(),
+        rustx_model::input::ModelInputMessage::Canonical(
+            rustx_transcript::message::types::MessageBlock::Assistant(
+                rustx_transcript::message::types::AssistantMessageBlock {
+                    aborted: false,
+                    id: rustx::runtime::identity::MessageId::new("msg-prev"),
+                    content: vec![
+                        rustx_transcript::message::types::AssistantContentBlock::Reasoning(
+                            rustx_transcript::message::types::ReasoningBlock {
+                                origin: request.invocation.replay_origin(),
+                                text: None,
+                                provider_state: Some(ProviderContinuationState::Anthropic(
+                                    AnthropicContinuation {
+                                        opaque: serde_json::json!({"signature": "sig-a"}).into(),
+                                    },
+                                )),
                             },
-                        )),
-                    },
-                )],
-            },
-        )),
+                        ),
+                    ],
+                },
+            ),
+        ),
     );
     request.continuation = Some(ProviderContinuationState::Anthropic(
         AnthropicContinuation {
@@ -1537,10 +1557,10 @@ async fn continuation_contradiction_with_boundary_is_rejected() {
 
 #[tokio::test]
 async fn incomplete_or_changed_native_thinking_never_dispatches() {
-    use rustx::message::types::{
+    use rustx::runtime::identity::MessageId;
+    use rustx_transcript::message::types::{
         AssistantContentBlock, AssistantMessageBlock, MessageBlock, ReasoningBlock,
     };
-    use rustx::runtime::identity::MessageId;
     let server =
         crate::common::FixtureServer::start(|_, _| sse_fixture("anthropic", "text.sse")).await;
     for opaque in [
@@ -1552,7 +1572,7 @@ async fn incomplete_or_changed_native_thinking_never_dispatches() {
             simple_request(ModelProtocol::AnthropicMessages, "claude-test", "Continue");
         request.messages.insert(
             0,
-            rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
+            rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Assistant(
                 AssistantMessageBlock {
                     aborted: false,
                     id: MessageId::new("accepted-thinking"),
@@ -1647,23 +1667,27 @@ async fn redacted_thinking_replays_losslessly() {
     });
     request.messages.insert(
         0,
-        rustx::model::ModelInputMessage::Canonical(rustx::message::types::MessageBlock::Assistant(
-            rustx::message::types::AssistantMessageBlock {
-                aborted: false,
-                id: rustx::runtime::identity::MessageId::new("msg-redacted"),
-                content: vec![rustx::message::types::AssistantContentBlock::Reasoning(
-                    rustx::message::types::ReasoningBlock {
-                        origin: request.invocation.replay_origin(),
-                        text: None,
-                        provider_state: Some(ProviderContinuationState::Anthropic(
-                            AnthropicContinuation {
-                                opaque: opaque.clone().into(),
+        rustx_model::input::ModelInputMessage::Canonical(
+            rustx_transcript::message::types::MessageBlock::Assistant(
+                rustx_transcript::message::types::AssistantMessageBlock {
+                    aborted: false,
+                    id: rustx::runtime::identity::MessageId::new("msg-redacted"),
+                    content: vec![
+                        rustx_transcript::message::types::AssistantContentBlock::Reasoning(
+                            rustx_transcript::message::types::ReasoningBlock {
+                                origin: request.invocation.replay_origin(),
+                                text: None,
+                                provider_state: Some(ProviderContinuationState::Anthropic(
+                                    AnthropicContinuation {
+                                        opaque: opaque.clone().into(),
+                                    },
+                                )),
                             },
-                        )),
-                    },
-                )],
-            },
-        )),
+                        ),
+                    ],
+                },
+            ),
+        ),
     );
     let events = collect_events(&adapter(&server), request).await;
     assert!(matches!(events.last(), Some(ModelEvent::Completed { .. })));
@@ -1830,16 +1854,20 @@ async fn unsigned_thinking_round_trips_without_fabricating_a_signature() {
         );
         request.messages.insert(
             0,
-            MessageBlock::Assistant(rustx::message::types::AssistantMessageBlock {
+            MessageBlock::Assistant(rustx_transcript::message::types::AssistantMessageBlock {
                 aborted: false,
                 id: rustx::runtime::identity::MessageId::new("unsigned-thinking"),
-                content: vec![rustx::message::types::AssistantContentBlock::Reasoning(
-                    rustx::message::types::ReasoningBlock {
-                        origin: request.invocation.replay_origin(),
-                        text: Some("Think.".into()),
-                        provider_state: Some(ProviderContinuationState::Anthropic(state.clone())),
-                    },
-                )],
+                content: vec![
+                    rustx_transcript::message::types::AssistantContentBlock::Reasoning(
+                        rustx_transcript::message::types::ReasoningBlock {
+                            origin: request.invocation.replay_origin(),
+                            text: Some("Think.".into()),
+                            provider_state: Some(ProviderContinuationState::Anthropic(
+                                state.clone(),
+                            )),
+                        },
+                    ),
+                ],
             })
             .into(),
         );
@@ -1874,8 +1902,10 @@ async fn signature_fragments_are_concatenated() {
 
 #[tokio::test]
 async fn tool_then_consecutive_inbound_users_translate_in_order() {
-    use rustx::message::types::{AssistantMessageBlock, ToolMessageBlock, UserMessageBlock};
     use rustx::runtime::identity::MessageId;
+    use rustx_transcript::message::types::{
+        AssistantMessageBlock, ToolMessageBlock, UserMessageBlock,
+    };
     let server =
         crate::common::FixtureServer::start(|_attempt, _head| sse_fixture("anthropic", "text.sse"))
             .await;
@@ -1883,46 +1913,48 @@ async fn tool_then_consecutive_inbound_users_translate_in_order() {
     let user = |id: &str, text: &str| {
         MessageBlock::User(UserMessageBlock {
             id: MessageId::new(id),
-            content: vec![rustx::message::types::UserContentBlock::Text(
-                rustx::message::content::TextBlock {
+            content: vec![rustx_transcript::message::types::UserContentBlock::Text(
+                rustx_transcript::message::content::TextBlock {
                     text: text.to_owned(),
                 },
             )],
-            source: rustx::message::types::UserSource::Human,
-            kind: rustx::message::types::InboundKind::Message,
+            source: rustx_transcript::message::types::UserSource::Human,
+            kind: rustx_transcript::message::types::InboundKind::Message,
             timestamp: None,
         })
     };
     request.messages = vec![
-        rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
+        rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Assistant(
             AssistantMessageBlock {
                 aborted: false,
                 id: MessageId::new("msg-a1"),
-                content: vec![rustx::message::types::AssistantContentBlock::ToolCall(
-                    rustx::tools::types::ToolCall {
-                        id: ToolCallId::new("call_1"),
-                        tool_id: rustx::runtime::identity::ToolId::new("tool-list"),
-                        name: "list_directory".to_owned(),
-                        arguments: serde_json::json!({"path": "."}),
-                        arguments_error: None,
-                    },
-                )],
+                content: vec![
+                    rustx_transcript::message::types::AssistantContentBlock::ToolCall(
+                        rustx_transcript::tools::types::ToolCall {
+                            id: ToolCallId::new("call_1"),
+                            tool_id: rustx::runtime::identity::ToolId::new("tool-list"),
+                            name: "list_directory".to_owned(),
+                            arguments: serde_json::json!({"path": "."}),
+                            arguments_error: None,
+                        },
+                    ),
+                ],
             },
         )),
-        rustx::model::ModelInputMessage::Canonical(MessageBlock::Tool(ToolMessageBlock {
-            occurrence: rustx::message::types::ToolCallOccurrenceRef::new(
+        rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Tool(ToolMessageBlock {
+            occurrence: rustx_transcript::message::types::ToolCallOccurrenceRef::new(
                 rustx::runtime::identity::MessageId::new("assistant"),
-                rustx::message::types::ContentBlockIndex::new(0),
+                rustx_transcript::message::types::ContentBlockIndex::new(0),
             ),
             id: MessageId::new("msg-t1"),
             tool_call_id: ToolCallId::new("call_1"),
             tool_id: rustx::runtime::identity::ToolId::new("tool-list"),
-            result: rustx::tools::types::ToolExecutionResult {
+            result: rustx_transcript::tools::types::ToolExecutionResult {
                 todo_effects: Vec::new(),
                 deliveries: Vec::new(),
-                status: rustx::tools::types::ToolExecutionStatus::Success,
-                content: vec![rustx::tools::types::ToolResultContent::Text(
-                    rustx::message::content::TextBlock {
+                status: rustx_transcript::tools::types::ToolExecutionStatus::Success,
+                content: vec![rustx_transcript::tools::types::ToolResultContent::Text(
+                    rustx_transcript::message::content::TextBlock {
                         text: "listed".to_owned(),
                     },
                 )],
@@ -1935,8 +1967,8 @@ async fn tool_then_consecutive_inbound_users_translate_in_order() {
             }
             .into(),
         })),
-        rustx::model::ModelInputMessage::Canonical(user("msg-a", "A")),
-        rustx::model::ModelInputMessage::Canonical(user("msg-b", "B")),
+        rustx_model::input::ModelInputMessage::Canonical(user("msg-a", "A")),
+        rustx_model::input::ModelInputMessage::Canonical(user("msg-b", "B")),
     ]
     .into();
     let events = collect_events(&adapter(&server), request).await;

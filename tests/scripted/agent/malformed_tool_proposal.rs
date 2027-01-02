@@ -41,32 +41,36 @@ use support::context_runtime as runtime;
 
 use std::sync::Arc;
 
-use rustx::agent::{AgentCancellation, AgentExecution, AgentExecutionRequest};
-use rustx::context::{
-    AgentStatusEngine, CompactionBudgets, ContextConfig, ContextEngine, ContextRuntime,
+use rustx::runtime::identity::{AgentId, AttemptId, ConversationId, MessageId, ToolCallId, ToolId};
+use rustx::tools::executor::ToolRegistry;
+use rustx_events::types::{AttemptFailure, AttemptOutcome, RuntimeEvent};
+use rustx_model::error::ContextOverflowReport;
+use rustx_model::error::{
+    MalformedToolProposalSource, ModelError, ModelErrorKind, ModelRetryDisposition,
 };
-use rustx::events::types::{AttemptFailure, AttemptOutcome, RuntimeEvent};
-use rustx::message::content::TextBlock;
-use rustx::message::types::{
+use rustx_model::event::ModelEvent;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
     ContentBlockIndex, MessageBlock, ToolMessageBlock, UserContentBlock, UserMessageBlock,
     UserSource,
 };
-use rustx::model::error::ContextOverflowReport;
-use rustx::model::event::ModelEvent;
-use rustx::model::finish::ModelFinishReason;
-use rustx::model::{
-    MalformedToolProposalSource, ModelError, ModelErrorKind, ModelRetryDisposition,
-};
-use rustx::runtime::identity::{AgentId, AttemptId, ConversationId, MessageId, ToolCallId, ToolId};
-use rustx::runtime::types::{CancellationReason, RuntimeError};
-use rustx::tools::executor::ToolRegistry;
-use rustx::tools::types::{
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::runtime::types::{CancellationReason, RuntimeError};
+use rustx_transcript::tools::types::{
     ToolCall, ToolCallStart, ToolExecutionPolicy, ToolExecutionStatus, UNDECLARED_TOOL_ID,
 };
 use support::audit::{assert_outcome, assert_single_terminal};
 use support::context::{FakeContextSummarizer, FakeSummaryStep, ScriptedEstimator};
 use support::fake::{
     FakeModel, FakeStep, FakeTool, ScriptedCall, fake_model, success_result, tool_call_events,
+};
+use {
+    rustx::agent::{AgentExecution, AgentExecutionRequest},
+    rustx_host::cancellation::AgentCancellation,
+};
+use {
+    rustx::context::{AgentStatusEngine, ContextEngine, ContextRuntime},
+    rustx_model::context::engine::{CompactionBudgets, ContextConfig},
 };
 
 const CONVERSATION: &str = "conv_2478d054-bec9-70c5-a4d2-7571989fe1a7";
@@ -77,14 +81,14 @@ fn request(model: &Arc<FakeModel>) -> AgentExecutionRequest {
         agent_id: AgentId::new("agent-201"),
         conversation_id: ConversationId::new(CONVERSATION),
         attempt_id: AttemptId::new("attempt-201"),
-        conversation: rustx::conversation::ConversationState::from_messages(vec![
+        conversation: rustx_session::working_set::WorkingSet::from_messages(vec![
             MessageBlock::User(UserMessageBlock {
                 id: MessageId::new("msg-user-1"),
                 content: vec![UserContentBlock::Text(TextBlock {
                     text: "write the note".to_owned(),
                 })],
                 source: UserSource::Human,
-                kind: rustx::message::types::InboundKind::Message,
+                kind: rustx_transcript::message::types::InboundKind::Message,
                 timestamp: None,
             }),
         ])
@@ -321,7 +325,7 @@ fn malformed_arguments_call(id: &'static str, raw: &str) -> ToolCall {
         tool_id: ToolId::new("tool-write"),
         name: "write_file".to_owned(),
     };
-    rustx::model::adapter::proposal::accept_tool_call_arguments(&start, raw)
+    rustx_host::adapter::proposal::accept_tool_call_arguments(&start, raw)
 }
 
 fn undeclared_call(id: &'static str, name: &'static str) -> ScriptedCall {
@@ -342,7 +346,7 @@ fn write_call(arguments: serde_json::Value) -> ScriptedCall {
     }
 }
 
-fn write_tool_definition() -> rustx::tools::types::ToolDefinition {
+fn write_tool_definition() -> rustx_transcript::tools::types::ToolDefinition {
     common::tool_policies(
         "write_file",
         "tool-write",
@@ -1007,13 +1011,11 @@ async fn bad_json_arguments_settle_failed_and_replay_the_placeholder() {
     assert!(failures[0].contains(&reason), "{}", failures[0]);
 
     let request = &model.requests()[1];
-    let validated =
-        rustx::model::adapter::validation::validate_request(request, request.protocol())
-            .expect("the replay request validates");
-    let wire =
-        rustx::model::adapter::openai::chat_completions::translate_request(request, &validated)
-            .expect("the replay request translates");
-    let wire = serde_json::to_value(&wire).expect("the wire request serializes");
+    let prepared =
+        rustx_host::adapter::validation::prepare_request(request.clone(), request.protocol())
+            .expect("the replay request validates and translates");
+    let wire: serde_json::Value =
+        serde_json::from_slice(prepared.encoded_body()).expect("the prepared body is JSON");
     let calls = wire["messages"]
         .as_array()
         .expect("wire messages")

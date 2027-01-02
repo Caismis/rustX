@@ -2,11 +2,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::runtime::CancellationSignal;
 use crate::runtime::identity::McpServerId;
 use crate::tools::mcp::fixture::{self, FixtureServer};
 use crate::tools::mcp::test_context::{NoProgress, context, runtime};
 use crate::tools::mcp::{McpInvalidationState, McpServerBinding, McpTransportConfig};
+use rustx_transcript::runtime::cancellation::CancellationSignal;
 
 use super::*;
 
@@ -65,7 +65,7 @@ impl HttpPeer {
             shutdown,
             binding: McpServerBinding {
                 credentials: crate::credentials::SourceCredentials::default(),
-                policy: crate::tools::types::ToolInvocationPolicy::default(),
+                policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
                 permissions: None,
                 selection: None,
                 resources: true,
@@ -354,9 +354,9 @@ async fn resource_cancellation_before_and_after_http_dispatch_settles_ownership_
     let progress = NoProgress;
     let mut context = context(&tools, None, &progress);
     let signal = CancellationSignal::new();
-    context.cancellation = crate::runtime::ExecutionCancellation::detached(
+    context.cancellation = rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
         signal.clone(),
-        crate::runtime::types::CancellationReason::UserRequested,
+        rustx_transcript::runtime::types::CancellationReason::UserRequested,
     );
     signal.cancel();
     let cancelled = connection
@@ -373,9 +373,9 @@ async fn resource_cancellation_before_and_after_http_dispatch_settles_ownership_
     ));
     assert_eq!(peer.fixture.resource_state.reads.load(Ordering::SeqCst), 0);
     let signal = CancellationSignal::new();
-    context.cancellation = crate::runtime::ExecutionCancellation::detached(
+    context.cancellation = rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
         signal.clone(),
-        crate::runtime::types::CancellationReason::UserRequested,
+        rustx_transcript::runtime::types::CancellationReason::UserRequested,
     );
     let pending = connection.resource_request(
         McpResourceOperation::Read {
@@ -487,7 +487,7 @@ async fn resource_only_stdio_negotiates_modern_and_legacy_without_tools_list() {
         }
         let binding = McpServerBinding {
             credentials: crate::credentials::SourceCredentials::default(),
-            policy: crate::tools::types::ToolInvocationPolicy::default(),
+            policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
             selection: None,
             resources: true,
@@ -622,7 +622,7 @@ fn resource_decoding_limits_apply_without_losing_metadata_or_late_blocks() {
 
 #[test]
 fn programmatic_resources_keep_native_json_including_binary_and_metadata() {
-    use crate::tools::invocation::ProgrammaticResultContent;
+    use rustx_transcript::tools::invocation::ProgrammaticResultContent;
     let page = rmcp::model::ReadResourceResult::new(vec![
         ResourceContents::text("x".repeat(128 * 1024), "fixture://text"),
         ResourceContents::blob("YQ==", "fixture://blob"),
@@ -677,7 +677,7 @@ fn list_page_spill_preserves_all_descriptors_and_the_server_cursor() {
     assert!(result.truncation.as_ref().unwrap().truncated);
     assert!(
         result.model_facing_projection().byte_len()
-            <= crate::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES
+            <= rustx_transcript::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES
     );
     let bytes = tools
         .artifacts()
@@ -703,7 +703,7 @@ async fn invoke_helper(
     arguments: serde_json::Value,
     context: ToolExecutionContext<'_>,
 ) -> ToolExecutionResult {
-    use crate::tools::types::{ToolInvocation, ToolInvocationId, ToolInvocationMode};
+    use rustx_transcript::tools::types::{ToolInvocation, ToolInvocationId, ToolInvocationMode};
     entry
         .executor
         .start(
@@ -724,7 +724,7 @@ async fn invoke_helper(
 
 fn publish_fixture<'a>(
     context: &'a ToolExecutionContext<'_>,
-    file: &'a crate::message::content::FileReference,
+    file: &'a rustx_transcript::message::content::FileReference,
 ) -> futures_util::future::BoxFuture<'a, Result<std::path::PathBuf, String>> {
     Box::pin(async move {
         use std::io::Write as _;
@@ -752,13 +752,13 @@ fn publish_fixture<'a>(
     reason = "one frozen group checks lazy connections, grants, and client publication"
 )]
 async fn resource_helpers_connect_only_the_selected_authorized_server() {
-    use crate::capabilities::ToolSourceId;
-    use crate::capabilities::selection::{
-        CodeMode, RouteStatus, SourceExposure, ToolOwner, ToolRoute,
-    };
     use crate::tools::mcp::{
         McpResourceBinding, McpRuntimeGeneration, McpRuntimeRetirementRegistry,
     };
+    use rustx_declarations::capabilities::selection::{
+        CodeMode, RouteStatus, SourceExposure, ToolOwner, ToolRoute,
+    };
+    use rustx_declarations::capabilities::source::ToolSourceId;
     let (_directory, tools) = runtime("conv_70c3904d-66d8-7921-b642-648830cff4af");
     let retirement = McpRuntimeRetirementRegistry::new();
     let mut peers = Vec::new();
@@ -893,7 +893,7 @@ async fn resource_helpers_connect_only_the_selected_authorized_server() {
         &tools,
     )
     .await;
-    let Some(crate::tools::types::ManagedOutputContinuation::Complete { locator }) =
+    let Some(rustx_transcript::tools::types::ManagedOutputContinuation::Complete { locator }) =
         large.managed_output.as_deref()
     else {
         panic!("missing published page")
@@ -939,8 +939,8 @@ async fn resource_helpers_connect_only_the_selected_authorized_server() {
 #[tokio::test]
 async fn resource_progress_is_owned_and_forwarded_through_the_normal_tool_lifecycle() {
     struct Progress(std::sync::atomic::AtomicUsize);
-    impl crate::tools::executor::ProgressReporter for Progress {
-        fn report(&self, _: crate::tools::types::ToolProgress) {
+    impl rustx_host::tools::ProgressReporter for Progress {
+        fn report(&self, _: rustx_transcript::tools::types::ToolProgress) {
             self.0.fetch_add(1, Ordering::SeqCst);
         }
     }
@@ -1033,7 +1033,7 @@ async fn opaque_http_diagnostics_never_replay_debug_escaped_response_headers() {
                     endpoint: endpoint.clone(),
                     headers,
                 },
-                policy: crate::tools::types::ToolInvocationPolicy::default(),
+                policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
                 permissions: None,
                 selection: None,
                 resources: true,
@@ -1043,7 +1043,7 @@ async fn opaque_http_diagnostics_never_replay_debug_escaped_response_headers() {
             },
             tools.workspace().clone(),
             Arc::default(),
-            crate::runtime::CancellationSignal::new(),
+            rustx_transcript::runtime::cancellation::CancellationSignal::new(),
         );
         let error = tokio::time::timeout(
             std::time::Duration::from_secs(10),
@@ -1075,10 +1075,10 @@ async fn opaque_http_diagnostics_never_replay_debug_escaped_response_headers() {
 
 #[tokio::test]
 async fn repeated_redaction_keeps_tool_and_resource_final_diagnostics_bounded() {
-    use crate::capabilities::ToolSourceId;
     use crate::tools::mcp::{
         McpResourceBinding, McpRuntimeGeneration, McpRuntimeRetirementRegistry,
     };
+    use rustx_declarations::capabilities::source::ToolSourceId;
     let (_directory, tools) = runtime("conv_35b88810-b47f-733a-8000-000000000533");
     let secret = "FINAL_DIAGNOSTIC_\"SENTINEL\\533";
     let error = rmcp::ErrorData::invalid_params(
@@ -1192,7 +1192,7 @@ fn assert_redacted(result: &ToolExecutionResult, secret: &str) {
             "JSON-escaped credential leaked in tool result"
         );
     }
-    if let Some(crate::tools::types::ManagedOutputContinuation::Complete { locator }) =
+    if let Some(rustx_transcript::tools::types::ManagedOutputContinuation::Complete { locator }) =
         result.managed_output.as_deref()
     {
         let output = std::fs::read_to_string(locator).unwrap();
@@ -1237,7 +1237,10 @@ fn resource_error_redacts_nested_keys_values_and_diagnostics_before_bounding() {
 
     let secret = "SENTINEL_CREDENTIAL_MUST_NEVER_SPLIT";
     let source_credentials = credentials(secret);
-    for cutoff in [1024, crate::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES] {
+    for cutoff in [
+        1024,
+        rustx_transcript::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES,
+    ] {
         for prefix in [cutoff - 12, cutoff / 2 - 48] {
             let result = translate_resource_error(
                 rmcp::ErrorData::invalid_params(
@@ -1255,10 +1258,10 @@ fn resource_error_redacts_nested_keys_values_and_diagnostics_before_bounding() {
 
 #[tokio::test]
 async fn resource_error_redaction_survives_named_helpers() {
-    use crate::capabilities::ToolSourceId;
     use crate::tools::mcp::{
         McpResourceBinding, McpRuntimeGeneration, McpRuntimeRetirementRegistry,
     };
+    use rustx_declarations::capabilities::source::ToolSourceId;
     let (_directory, tools) = runtime("conv_35b88810-b47f-733a-8000-000000000002");
     let secret = "RESOURCE_ERROR_SENTINEL_72c516d3";
     let retirement = McpRuntimeRetirementRegistry::new();

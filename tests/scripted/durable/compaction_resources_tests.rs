@@ -1,26 +1,21 @@
 mod tests {
     use crate::context::resources::CompactionResources;
-    use crate::durable::ConversationStoreError;
-    use crate::durable::context_resources::*;
-    use crate::durable::{CanonicalStore, JournalStore};
-    use crate::durable::{ConversationStore, SqliteConversationStore};
+    use rustx_model::context::resources::LedgerFrontier;
+    use rustx_session::StoreError;
+    use rustx_session::context_resources::*;
+
+    use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
     use rustx_identity::ConversationId;
     use rustx_identity::MessageId;
-    use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
-    use rustx_types::message::types::MessageBlock;
-    use rustx_types::message::types::{
+    use rustx_identity::{ArtifactId, AttemptId, EventId, ToolCallId, ToolId, TurnId};
+    use rustx_session::Session;
+    use rustx_transcript::message::types::MessageBlock;
+    use rustx_transcript::message::types::{
         AssistantContentBlock, AssistantMessageBlock, ContentBlockIndex, InboundKind,
         UserContentBlock, UserMessageBlock, UserSource,
     };
-    use rustx_types::runtime::identity::{
-        ArtifactId, AttemptId, EventId, ToolCallId, ToolId, TurnId,
-    };
-    use rustx_types::tools::types::ToolCall;
-    fn fact(
-        store: &SqliteConversationStore,
-        id: &str,
-        event: RuntimeEvent,
-    ) -> RuntimeEventEnvelope {
+    use rustx_transcript::tools::types::ToolCall;
+    fn fact(store: &Session, id: &str, event: RuntimeEvent) -> RuntimeEventEnvelope {
         RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
@@ -35,7 +30,7 @@ mod tests {
     }
     #[test]
     fn detached_trajectory_reads_physical_occurrence_and_lifecycle_only_as_of_cut() {
-        let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+        let store = Session::in_memory(ConversationId::generate()).unwrap();
         let message = MessageBlock::Assistant(AssistantMessageBlock {
             aborted: false,
             id: MessageId::new("assistant"),
@@ -61,7 +56,7 @@ mod tests {
             )
             .unwrap();
         store
-            .append_event(fact(
+            .append_fixture_event(fact(
                 &store,
                 "started",
                 RuntimeEvent::ToolExecutionStarted {
@@ -73,7 +68,7 @@ mod tests {
         let mut resources =
             CompactionResources::capture(&store, ResourceLimits::default()).unwrap();
         store
-            .append_event(fact(
+            .append_fixture_event(fact(
                 &store,
                 "future",
                 RuntimeEvent::ToolExecutionFailed {
@@ -93,7 +88,7 @@ mod tests {
         );
         assert_eq!(
             row.tools[0].occurrence,
-            rustx_types::message::types::ToolCallOccurrenceRef::new(
+            rustx_transcript::message::types::ToolCallOccurrenceRef::new(
                 message.id().clone(),
                 ContentBlockIndex::new(0)
             )
@@ -119,8 +114,8 @@ mod tests {
     fn artifact_read_requires_frozen_source_authority_settlement_and_byte_admission() {
         use std::io::Write as _;
         let directory = tempfile::tempdir().unwrap();
-        let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
-        let artifacts = crate::durable::artifacts::ArtifactStore::new(
+        let store = Session::in_memory(ConversationId::generate()).unwrap();
+        let artifacts = rustx_session::artifacts::ArtifactStore::new(
             store.conversation_id().clone(),
             directory.path(),
         )
@@ -134,7 +129,7 @@ mod tests {
         let message = MessageBlock::User(UserMessageBlock {
             id: MessageId::new("image-source"),
             content: vec![UserContentBlock::Image(
-                rustx_types::message::content::ImageReference {
+                rustx_transcript::message::content::ImageReference {
                     artifact_id: id.clone(),
                     alt: None,
                 },
@@ -154,7 +149,7 @@ mod tests {
         .unwrap();
         assert!(matches!(
             bounded.artifact(&artifacts, message.id(), &id),
-            Err(ConversationStoreError::ResourceBoundExceeded(_))
+            Err(StoreError::ResourceBoundExceeded(_))
         ));
         let mut allowed = CompactionResources::capture(&store, ResourceLimits::default()).unwrap();
         assert_eq!(

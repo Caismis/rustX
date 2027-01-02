@@ -1,13 +1,7 @@
 use std::sync::Arc;
 
 use super::{LocalConversationCore, LocalRuntimeDependencies};
-use crate::events::types::{AttemptOutcome, RuntimeEvent};
 use crate::launch_fixture::LaunchFixture;
-use crate::message::content::TextBlock;
-use crate::message::types::{AssistantContentBlock, MessageBlock, UserContentBlock};
-use crate::model::event::ModelEvent;
-use crate::model::finish::ModelFinishReason;
-use crate::model::types::{ModelProtocol, ModelRequest};
 use crate::runtime::identity::{ToolCallId, ToolId};
 use crate::scripted_suites::support::fake::{FakeModel, FakeStep, fake_model};
 use crate::scripted_suites::support::model::{
@@ -17,14 +11,20 @@ use crate::tools::mcp::fixture::{
     ECHO_CALL_COUNT_FILE_ENV, FIXTURE_MODE_ENV, FixtureServer, TOOL_PREFIX_ENV, fixture_spawn_args,
     serve_if_fixture_mode,
 };
-use crate::tools::types::{ToolCall, ToolCallStart, ToolExecutionStatus};
+use rustx_events::types::{AttemptOutcome, RuntimeEvent};
+use rustx_model::event::ModelEvent;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{AssistantContentBlock, MessageBlock, UserContentBlock};
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::tools::types::{ToolCall, ToolCallStart, ToolExecutionStatus};
+use {rustx_declarations::model::protocol::ModelProtocol, rustx_model::types::ModelRequest};
 
 const SERVER_NAME: &str = "fixture";
 const TOOL_NAME: &str = "fixture_echo";
 
 struct ComposedFixture {
     _root: tempfile::TempDir,
-    runtime: crate::local_runtime::HeadlessConversationRuntime,
+    runtime: crate::local_runtime::HeadlessSessionDriver,
     model: Arc<FakeModel>,
     echo_call_count_file: std::path::PathBuf,
     tool_id: ToolId,
@@ -48,7 +48,7 @@ fn mcp_call_script(tool_id: &ToolId, arguments: &serde_json::Value) -> Vec<FakeS
     vec![
         FakeStep::Emit(ModelEvent::Started),
         FakeStep::Emit(ModelEvent::ToolCallStarted {
-            block_index: crate::message::types::ContentBlockIndex::new(0),
+            block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
             call: ToolCallStart {
                 id: call_id.clone(),
                 tool_id: tool_id.clone(),
@@ -56,7 +56,7 @@ fn mcp_call_script(tool_id: &ToolId, arguments: &serde_json::Value) -> Vec<FakeS
             },
         }),
         FakeStep::Emit(ModelEvent::ToolCallCompleted {
-            block_index: crate::message::types::ContentBlockIndex::new(0),
+            block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
             call: ToolCall {
                 id: call_id,
                 tool_id: tool_id.clone(),
@@ -76,7 +76,7 @@ fn final_answer_script() -> Vec<FakeStep> {
     vec![
         FakeStep::Emit(ModelEvent::Started),
         FakeStep::Emit(ModelEvent::TextDelta {
-            block_index: crate::message::types::ContentBlockIndex::new(0),
+            block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
             text: "done".to_owned(),
         }),
         FakeStep::Emit(ModelEvent::Completed {
@@ -112,7 +112,7 @@ async fn compose_fixture_observed(
     let root = tempfile::tempdir().expect("fixture root");
     let workspace = root.path().join("workspace");
     std::fs::create_dir_all(workspace.join(".agents")).unwrap();
-    let tool_id = ToolId::new(crate::tools::code_mode::TOOL_ID);
+    let tool_id = ToolId::new(rustx_transcript::tools::types::CODE_MODE_TOOL_ID);
     let model = fake_model(
         scripts
             .unwrap_or_else(|| vec![mcp_call_script(&tool_id, &arguments), final_answer_script()]),
@@ -120,7 +120,7 @@ async fn compose_fixture_observed(
     if let Some(observed) = observed_model {
         let _ = observed.send(model.clone());
     }
-    let adapter: Arc<dyn crate::model::adapter::ModelAdapter> = model.clone();
+    let adapter: Arc<dyn rustx_host::adapter::ModelAdapter> = model.clone();
     let fixture_model =
         FixtureModel::text("scripted/scripted", ModelProtocol::OpenAiChatCompletions);
     let factory = ScriptedAdapterFactory::new(adapter);
@@ -325,7 +325,7 @@ async fn named_subagent_and_mcp_share_one_frozen_parent_generation() {
     );
     assert!(requests[1].messages.iter().any(|message| matches!(
         message,
-        crate::model::input::ModelInputMessage::Canonical(MessageBlock::Tool(tool))
+        rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Tool(tool))
             if tool.tool_call_id == expected_call.id
     )));
 
@@ -413,7 +413,7 @@ async fn malformed_mcp_arguments_remain_a_normal_preflight_rejection() {
     assert_eq!(requests.len(), 2, "the normal failed result continues");
     assert!(requests[1].messages.iter().any(|message| matches!(
         message,
-        crate::model::input::ModelInputMessage::Canonical(MessageBlock::Tool(tool))
+        rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Tool(tool))
             if tool.tool_call_id == expected_call_id
     )));
     let events = journal(&fixture);
@@ -606,7 +606,7 @@ async fn headless_first_submission_keeps_mcp_cold() {
     );
     let launch = paths(root.path(), workspace).resolve();
     let loading = tokio::spawn(async move {
-        crate::local_runtime::HeadlessConversationRuntime::compose_and_submit(
+        crate::local_runtime::HeadlessSessionDriver::compose_and_submit(
             &launch,
             &LocalRuntimeDependencies::default(),
             vec![UserContentBlock::Text(TextBlock {

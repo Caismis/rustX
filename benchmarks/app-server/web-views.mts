@@ -33,6 +33,7 @@ try {
     const sessions: string[] = [seed.sessionId];
     while (sessions.length < size) {
       const fork = await host.client.call('thread/fork', {
+        numbered_title: false, correlation: crypto.randomUUID(),
         session_id: seed.sessionId, boundary: closing.closing_locator, side: 'after',
         surface_revision: closing.surface_revision,
       }, 'session_transition');

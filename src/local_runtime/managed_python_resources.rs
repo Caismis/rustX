@@ -1,9 +1,9 @@
 //! Canonical Python identities and metadata. Only activation retains frozen source bytes.
-use crate::capabilities::ToolSourceId;
 use crate::runtime::resources::SourceScope;
 use crate::runtime::resources::{
     ManagedPythonCatalog, RuntimeResourceLoadError, validate_project_resource_path,
 };
+use rustx_declarations::capabilities::source::ToolSourceId;
 use rustx_execution_protocol::mcp::{
     PythonSourceReply as Reply, PythonSourceRequest as Request, PythonSourceScope,
 };
@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 #[doc(hidden)]
 pub fn discover_bound(
     endpoint: &std::sync::Arc<super::session_runtime_manager::LocalExecutionEndpoint>,
-    cancellation: &crate::runtime::CancellationSignal,
+    cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
 ) -> Result<ManagedPythonCatalog, RuntimeResourceLoadError> {
     discover_bound_for(endpoint, true, cancellation)
 }
@@ -26,7 +26,7 @@ pub fn discover_bound(
 pub(super) fn discover_bound_for(
     endpoint: &std::sync::Arc<super::session_runtime_manager::LocalExecutionEndpoint>,
     include_workspace: bool,
-    cancellation: &crate::runtime::CancellationSignal,
+    cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
 ) -> Result<ManagedPythonCatalog, RuntimeResourceLoadError> {
     use crate::runtime::resources::ResourceLocation;
 
@@ -96,7 +96,9 @@ pub(super) fn discover_bound_for(
         if cancellation.is_cancelled()
             || matches!(
                 result,
-                Err(crate::tools::python::PythonToolError::Storage(_))
+                Err(rustx_declarations::tools::python::PythonToolError::Storage(
+                    _
+                ))
             )
         {
             return Err(RuntimeResourceLoadError::new(
@@ -124,7 +126,7 @@ fn list_bound_scope(
     endpoint: &super::session_runtime_manager::LocalExecutionEndpoint,
     scope: PythonSourceScope,
     root: &Path,
-    cancellation: &crate::runtime::CancellationSignal,
+    cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
     mut visit: impl FnMut(String),
 ) -> Result<Option<Generation>, RuntimeResourceLoadError> {
     use rustx_execution_protocol::MAX_DIRECTORY_PAGE_ENTRIES;
@@ -172,7 +174,7 @@ fn list_bound_scope(
         let complete = names.len() < MAX_DIRECTORY_PAGE_ENTRIES;
         for name in names {
             if name.len() > 128
-                || crate::tools::python::validate_identifier(&name).is_err()
+                || rustx_declarations::tools::python::validate_identifier(&name).is_err()
                 || after.as_ref().is_some_and(|key| key >= &name)
             {
                 return Err(incomplete());
@@ -191,7 +193,7 @@ fn verify_bound_generation(
     scope: PythonSourceScope,
     root: &Path,
     generation: Generation,
-    cancellation: &crate::runtime::CancellationSignal,
+    cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
 ) -> Result<(), RuntimeResourceLoadError> {
     let request = Request::List {
         scope,
@@ -222,7 +224,7 @@ pub(super) fn recapture_bound_subset(
     endpoint: &std::sync::Arc<super::session_runtime_manager::LocalExecutionEndpoint>,
     retained: &ManagedPythonCatalog,
     targets: &std::collections::BTreeSet<ToolSourceId>,
-    cancellation: &crate::runtime::CancellationSignal,
+    cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
 ) -> Option<ManagedPythonCatalog> {
     let mut updated = None;
     for source in targets {
@@ -244,7 +246,12 @@ pub(super) fn recapture_bound_subset(
             cancellation,
         );
         if cancellation.is_cancelled()
-            || matches!(next, Err(crate::tools::python::PythonToolError::Storage(_)))
+            || matches!(
+                next,
+                Err(rustx_declarations::tools::python::PythonToolError::Storage(
+                    _
+                ))
+            )
         {
             return None;
         }
@@ -270,8 +277,11 @@ fn inspect_bound_package(
     name: String,
     path: std::path::PathBuf,
     deadline: std::time::Instant,
-    cancellation: &crate::runtime::CancellationSignal,
-) -> Result<crate::tools::python::PythonToolPackage, crate::tools::python::PythonToolError> {
+    cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
+) -> Result<
+    crate::tools::python::PythonToolPackage,
+    rustx_declarations::tools::python::PythonToolError,
+> {
     use crate::tools::python::ClientSource;
     let inspection = ClientSource::new(endpoint, scope)?;
     let mut package = read_bound_package(inspection, name, path, deadline, cancellation, true)?;
@@ -284,11 +294,16 @@ pub(crate) fn read_bound_package(
     name: String,
     path: std::path::PathBuf,
     deadline: std::time::Instant,
-    cancellation: &crate::runtime::CancellationSignal,
+    cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
     inspect: bool,
-) -> Result<crate::tools::python::PythonToolPackage, crate::tools::python::PythonToolError> {
-    use crate::tools::python::{PythonToolError, PythonToolPackage};
+) -> Result<
+    crate::tools::python::PythonToolPackage,
+    rustx_declarations::tools::python::PythonToolError,
+> {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use {
+        crate::tools::python::PythonToolPackage, rustx_declarations::tools::python::PythonToolError,
+    };
     let unavailable =
         || PythonToolError::Storage("the admitted Client could not capture the package".into());
     let key = owner.key.clone();
@@ -409,7 +424,7 @@ pub fn discover(
     workspace: Option<&Path>,
     user_root: &Path,
 ) -> Result<ManagedPythonCatalog, RuntimeResourceLoadError> {
-    let cancellation = crate::runtime::CancellationSignal::new();
+    let cancellation = rustx_transcript::runtime::cancellation::CancellationSignal::new();
     #[cfg(any(test, feature = "test-support"))]
     return discover_authoring(workspace, user_root, &cancellation, |path, name| {
         crate::tools::python::discover_package(path, name, &cancellation)
@@ -421,7 +436,7 @@ pub fn discover(
 pub(crate) fn discover_controlled(
     workspace: Option<&Path>,
     user_root: &Path,
-    cancellation: &crate::runtime::CancellationSignal,
+    cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
 ) -> Result<ManagedPythonCatalog, RuntimeResourceLoadError> {
     #[cfg(test)]
     let read =
@@ -434,16 +449,16 @@ pub(crate) fn discover_controlled(
 fn discover_authoring(
     workspace: Option<&Path>,
     user_root: &Path,
-    cancellation: &crate::runtime::CancellationSignal,
+    cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
     read_package: impl Fn(
         &Path,
         &str,
     ) -> Result<
         crate::tools::python::PythonToolPackage,
-        crate::tools::python::PythonToolError,
+        rustx_declarations::tools::python::PythonToolError,
     >,
 ) -> Result<ManagedPythonCatalog, RuntimeResourceLoadError> {
-    crate::package_io::check_cancelled(cancellation)
+    rustx_packages::package_io::check_cancelled(cancellation)
         .map_err(|error| RuntimeResourceLoadError::new(error.to_string()).at(user_root, "tools"))?;
     let mut candidates = BTreeMap::new();
     let mut locations = BTreeMap::new();
@@ -461,7 +476,8 @@ fn discover_authoring(
     {
         let paths = match super::resource_directory::matching_entries(boundary, &root, |name| {
             name.to_str().is_none_or(|name| {
-                name.len() <= 128 && crate::tools::python::validate_identifier(name).is_ok()
+                name.len() <= 128
+                    && rustx_declarations::tools::python::validate_identifier(name).is_ok()
             })
         }) {
             Ok(paths) => paths,
@@ -508,7 +524,9 @@ fn discover_authoring(
         .map(|(name, (path, boundary))| {
             let package = validate_project_resource_path(&boundary, &path)
                 .map_err(|error| {
-                    crate::tools::python::PythonToolError::InvalidPackage(error.to_string())
+                    rustx_declarations::tools::python::PythonToolError::InvalidPackage(
+                        error.to_string(),
+                    )
                 })
                 .and_then(|()| read_package(&path, &name));
             (ToolSourceId::ManagedPython(name), package)
@@ -517,7 +535,7 @@ fn discover_authoring(
     let mut catalog = ManagedPythonCatalog::new(packages);
     catalog.locations = locations;
     catalog.discovery_diagnostics = diagnostics;
-    crate::package_io::check_cancelled(cancellation)
+    rustx_packages::package_io::check_cancelled(cancellation)
         .map_err(|error| RuntimeResourceLoadError::new(error.to_string()).at(user_root, "tools"))?;
     Ok(catalog)
 }
@@ -559,7 +577,7 @@ mod tests {
         std::fs::create_dir_all(root.join(".agents/tools/workspace-package")).unwrap();
         crate::tools::python::PACKAGE_PARSE_COUNT.with(|count| count.set(0));
         let (catalog, effects) =
-            super::super::static_effects::measure(|| discover(None, &user).unwrap());
+            rustx_transcript::static_effects::measure(|| discover(None, &user).unwrap());
         assert_eq!(
             catalog
                 .packages()
@@ -603,7 +621,7 @@ mod tests {
         }
         std::fs::write(root.join("README.md"), "incidental").unwrap();
         crate::tools::python::PACKAGE_PARSE_COUNT.with(|count| count.set(0));
-        let (catalog, effects) = crate::local_runtime::static_effects::measure(|| {
+        let (catalog, effects) = rustx_transcript::static_effects::measure(|| {
             discover(Some(&workspace), &workspace.join("user/.agents")).unwrap()
         });
         assert_eq!(effects, [0; 11]);
@@ -650,7 +668,7 @@ mod tests {
             assert!(
                 matches!(
                     &catalog.packages()[&ToolSourceId::ManagedPython(source.into())],
-                    Err(crate::tools::python::PythonToolError::InvalidPackage(message))
+                    Err(rustx_declarations::tools::python::PythonToolError::InvalidPackage(message))
                         if message.contains("managed by rustX")
                 ),
                 "{source} applies the same normalized managed-dependency policy"

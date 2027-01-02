@@ -2,15 +2,18 @@ use std::collections::BTreeMap;
 
 use super::tests::{catalog, frozen_spec, role_with};
 use super::{FrozenAgentComposition, ResolvedSubagentSpec};
-use crate::capabilities::selection::{
-    CodeMode, RouteStatus, SourceExposure, SourcePolicyDocument, SourceToolSelection,
-    ToolSelectionDocument,
-};
-use crate::capabilities::{CapabilitySourceState, ToolSourceId};
 use crate::runtime::agent_profile::{AgentProfileAuthority, AgentScope, resolve_agent_profile};
 use crate::runtime::identity::McpServerId;
 use crate::tools::mcp::{McpServerBinding, McpTransportConfig, source_server_id};
-use crate::tools::types::{ToolExecutionPolicy, ToolInvocationPolicy};
+use rustx_declarations::capabilities::selection::{
+    CodeMode, RouteStatus, SourceExposure, SourcePolicyDocument, SourceToolSelection,
+    ToolSelectionDocument,
+};
+use rustx_transcript::tools::types::{ToolExecutionPolicy, ToolInvocationPolicy};
+use {
+    rustx_declarations::capabilities::availability::CapabilitySourceState,
+    rustx_declarations::capabilities::source::ToolSourceId,
+};
 
 fn sources() -> [ToolSourceId; 2] {
     [
@@ -149,7 +152,9 @@ fn pending_bindings_follow_only_the_admitted_script_grant() {
 
 #[test]
 fn lazy_profile_identifies_only_applicable_permissions_and_execution_policy() {
-    use crate::runtime::permission::{ResourcePermissionSet, ResourcePermissionValue};
+    use rustx_declarations::runtime::permission::resource::{
+        ResourcePermissionSet, ResourcePermissionValue,
+    };
     let [source, _] = sources();
     let deny = ResourcePermissionSet {
         plan: ResourcePermissionValue::Deny,

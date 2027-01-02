@@ -191,21 +191,20 @@ fn generated_text_and_current_catalog_shape_are_bounded_and_strict() {
 
 #[tokio::test]
 async fn historical_fork_copies_saved_metadata_independently() {
-    use crate::durable::CanonicalStore;
     let (directory, mut catalog, id, conversation) = fixture();
     let path = catalog.database_path(&id);
-    let store = crate::durable::SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+    let store = rustx_session::Session::open(conversation.clone(), &path).unwrap();
     store
-        .append_canonical(&crate::message::types::MessageBlock::User(
-            crate::message::types::UserMessageBlock {
+        .append_canonical(&rustx_transcript::message::types::MessageBlock::User(
+            rustx_transcript::message::types::UserMessageBlock {
                 id: MessageId::new("first-human"),
-                content: vec![crate::message::types::UserContentBlock::Text(
-                    crate::message::content::TextBlock {
+                content: vec![rustx_transcript::message::types::UserContentBlock::Text(
+                    rustx_transcript::message::content::TextBlock {
                         text: "Original input".into(),
                     },
                 )],
-                source: crate::message::types::UserSource::Human,
-                kind: crate::message::types::InboundKind::Message,
+                source: rustx_transcript::message::types::UserSource::Human,
+                kind: rustx_transcript::message::types::InboundKind::Message,
                 timestamp: None,
             },
         ))
@@ -218,7 +217,13 @@ async fn historical_fork_copies_saved_metadata_independently() {
         crate::local_runtime::session_controller::SessionController::open(directory.path())
             .unwrap();
     let fork = controller
-        .fork_session(&id, None, revision, &MessageId::new("first-human"))
+        .fork_session(
+            uuid::Uuid::new_v4(),
+            &id,
+            None,
+            revision,
+            &MessageId::new("first-human"),
+        )
         .await
         .unwrap()
         .session;
@@ -237,7 +242,7 @@ async fn historical_fork_copies_saved_metadata_independently() {
         assert!(target.name.is_none());
     }
     let access = controller.acquire_session(&fork.id, None).await.unwrap();
-    let fork_store = crate::durable::SqliteConversationStore::open_existing(
+    let fork_store = rustx_session::Session::open_existing(
         access.node.conversation_id.clone(),
         &access.database_path,
     )
@@ -261,7 +266,13 @@ async fn historical_fork_copies_saved_metadata_independently() {
         fork.generated_title
     );
     let manual = controller
-        .fork_session(&id, None, revision, &MessageId::new("first-human"))
+        .fork_session(
+            uuid::Uuid::new_v4(),
+            &id,
+            None,
+            revision,
+            &MessageId::new("first-human"),
+        )
         .await
         .unwrap()
         .session;

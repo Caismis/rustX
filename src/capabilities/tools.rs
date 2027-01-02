@@ -1,9 +1,12 @@
-use super::selection::{RouteStatus, ToolRouteProjection, definition_route};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use {
+    super::selection::definition_route,
+    rustx_declarations::capabilities::selection::{RouteStatus, ToolRouteProjection},
+};
 
 use crate::tools::executor::{ToolRegistration, ToolRegistry, ValidatedToolRegistration};
-use crate::tools::types::ToolDefinition;
+use rustx_transcript::tools::types::ToolDefinition;
 
 /// Startup activation controls supplied by current runtime/project settings
 /// and CLI options. They are never Session-persisted.
@@ -13,9 +16,11 @@ pub struct AgentActivation {
     pub profile: crate::local_runtime::config::AgentProfileDocument,
     pub running_jobs: bool,
     pub running_delegates: bool,
-    pub admitted_agents: BTreeSet<crate::runtime::subagent::SubagentName>,
-    pub admitted_workflows:
-        BTreeMap<crate::runtime::workflow::WorkflowId, super::selection::ToolExposure>,
+    pub admitted_agents: BTreeSet<rustx_events::runtime::subagent::SubagentName>,
+    pub admitted_workflows: BTreeMap<
+        rustx_transcript::runtime::workflow::WorkflowId,
+        rustx_declarations::capabilities::selection::ToolExposure,
+    >,
     /// Skill selections of admitted Named Agents/Workflow nodes for capture
     /// comparison. Each Agent prepares its own selected dependency environment.
     pub delegated_skills: Vec<crate::runtime::agent_profile::AgentSkillSelection>,
@@ -94,7 +99,7 @@ pub struct AvailableToolCatalog {
     tools: Vec<AvailableTool>,
     registrations: Vec<ToolRegistration>,
     pub(super) script_registry: Arc<ToolRegistry>,
-    resource_sources: BTreeSet<super::ToolSourceId>,
+    resource_sources: BTreeSet<rustx_declarations::capabilities::source::ToolSourceId>,
 }
 
 impl PartialEq for AvailableToolCatalog {
@@ -141,14 +146,19 @@ impl AvailableToolCatalog {
         }
     }
 
-    pub(crate) fn with_resource_sources(mut self, sources: BTreeSet<super::ToolSourceId>) -> Self {
+    pub(crate) fn with_resource_sources(
+        mut self,
+        sources: BTreeSet<rustx_declarations::capabilities::source::ToolSourceId>,
+    ) -> Self {
         self.resource_sources = sources;
         self
     }
 
     /// Sources with validated execution bindings eligible for a Resources grant.
     #[must_use]
-    pub fn resource_sources(&self) -> &BTreeSet<super::ToolSourceId> {
+    pub fn resource_sources(
+        &self,
+    ) -> &BTreeSet<rustx_declarations::capabilities::source::ToolSourceId> {
         &self.resource_sources
     }
 
@@ -205,8 +215,11 @@ fn validate_root_selection(
                 reason: SourceResolutionFailure::Unavailable { .. },
                 ..
             }) => {
-                !matches!(source, super::ToolSourceId::ManagedPython(_))
-                    && profile.tool_selection.demand(source) != super::selection::SourceDemand::Lazy
+                !matches!(
+                    source,
+                    rustx_declarations::capabilities::source::ToolSourceId::ManagedPython(_)
+                ) && profile.tool_selection.demand(source)
+                    != rustx_declarations::capabilities::selection::SourceDemand::Lazy
             }
             _ => true,
         })
@@ -231,10 +244,13 @@ fn validate_root_selection(
 pub(crate) fn select_tools(
     available: &[ToolRegistration],
     extensions: &[ToolRegistration],
-    resource_bindings: &BTreeMap<super::ToolSourceId, crate::tools::mcp::McpResourceBinding>,
+    resource_bindings: &BTreeMap<
+        rustx_declarations::capabilities::source::ToolSourceId,
+        crate::tools::mcp::McpResourceBinding,
+    >,
     policy: &AgentActivation,
     skills: &crate::skills::SkillSnapshot,
-    availability: &super::CapabilityAvailability,
+    availability: &rustx_declarations::capabilities::availability::CapabilityAvailability,
 ) -> Result<
     (
         AvailableToolCatalog,
@@ -259,25 +275,31 @@ pub(crate) fn select_tools(
 pub(super) fn capture_tools(
     available: &[ToolRegistration],
     extensions: &[ToolRegistration],
-    resource_bindings: &BTreeMap<super::ToolSourceId, crate::tools::mcp::McpResourceBinding>,
+    resource_bindings: &BTreeMap<
+        rustx_declarations::capabilities::source::ToolSourceId,
+        crate::tools::mcp::McpResourceBinding,
+    >,
 ) -> Result<(AvailableToolCatalog, Vec<ToolRegistration>), String> {
     let mut captured = Vec::with_capacity(available.len() + extensions.len());
     for registration in available.iter().chain(extensions) {
-        if let crate::tools::ToolOrigin::Host { namespace, name } = &registration.definition.origin
+        if let rustx_transcript::tools::types::ToolOrigin::Host { namespace, name } =
+            &registration.definition.origin
         {
             for other in available.iter().chain(extensions) {
                 if other.definition.id == registration.definition.id {
                     continue;
                 }
                 let (other_namespace, other_name) = match &other.definition.origin {
-                    crate::tools::ToolOrigin::Builtin => (None, other.definition.name.as_str()),
-                    crate::tools::ToolOrigin::Mcp { server_id, .. } => {
+                    rustx_transcript::tools::types::ToolOrigin::Builtin => {
+                        (None, other.definition.name.as_str())
+                    }
+                    rustx_transcript::tools::types::ToolOrigin::Mcp { server_id, .. } => {
                         (Some(server_id.as_str()), other.definition.name.as_str())
                     }
-                    crate::tools::ToolOrigin::ManagedPython { package } => {
+                    rustx_transcript::tools::types::ToolOrigin::ManagedPython { package } => {
                         (Some(package.as_str()), other.definition.name.as_str())
                     }
-                    crate::tools::ToolOrigin::Host { namespace, name } => {
+                    rustx_transcript::tools::types::ToolOrigin::Host { namespace, name } => {
                         (namespace.as_deref(), name.as_str())
                     }
                 };
@@ -314,9 +336,12 @@ pub(super) fn capture_tools(
 pub(super) fn routed_registries(
     catalog: &mut AvailableToolCatalog,
     registrations: Vec<ToolRegistration>,
-    resource_bindings: &BTreeMap<super::ToolSourceId, crate::tools::mcp::McpResourceBinding>,
+    resource_bindings: &BTreeMap<
+        rustx_declarations::capabilities::source::ToolSourceId,
+        crate::tools::mcp::McpResourceBinding,
+    >,
     routes: &ToolRouteProjection,
-    terminal: crate::tools::types::TerminalPolicy,
+    terminal: rustx_transcript::tools::types::TerminalPolicy,
 ) -> Result<ToolRegistry, String> {
     let grants = resource_bindings
         .iter()
@@ -380,7 +405,7 @@ pub(crate) fn inspect_profile(
     available: &[&ToolDefinition],
     policy: &AgentActivation,
     skills: &crate::skills::SkillSnapshot,
-    availability: &super::CapabilityAvailability,
+    availability: &rustx_declarations::capabilities::availability::CapabilityAvailability,
 ) -> Result<crate::runtime::agent_profile::ResolvedAgentProfile, String> {
     let catalog = AvailableToolCatalog::metadata(available.iter().map(|tool| (*tool).clone()));
     resolve_profile(&catalog, policy, skills, availability)
@@ -391,7 +416,7 @@ pub(crate) fn select_definitions<'a>(
     available: &[&'a ToolDefinition],
     policy: &AgentActivation,
     skills: &crate::skills::SkillSnapshot,
-    availability: &super::CapabilityAvailability,
+    availability: &rustx_declarations::capabilities::availability::CapabilityAvailability,
 ) -> Result<Vec<&'a ToolDefinition>, String> {
     let profile = inspect_profile(available, policy, skills, availability)?;
     Ok(available
@@ -407,7 +432,7 @@ fn resolve_profile(
     available: &AvailableToolCatalog,
     policy: &AgentActivation,
     skills: &crate::skills::SkillSnapshot,
-    availability: &super::CapabilityAvailability,
+    availability: &rustx_declarations::capabilities::availability::CapabilityAvailability,
 ) -> Result<crate::runtime::agent_profile::ResolvedAgentProfile, String> {
     use crate::runtime::agent_profile::{AgentProfileAuthority, AgentScope, resolve_agent_profile};
     policy.validate()?;
@@ -430,8 +455,8 @@ mod tests {
     use std::sync::Arc;
 
     use super::AgentActivation;
-    use crate::capabilities::selection::{CodeMode, SourceExposure};
     use crate::tools::code_mode::NAME as WRAPPER;
+    use rustx_declarations::capabilities::selection::{CodeMode, SourceExposure};
     fn select_tools(
         available: &[ToolRegistration],
         extensions: &[ToolRegistration],
@@ -440,7 +465,12 @@ mod tests {
         let availability = available
             .iter()
             .filter_map(|entry| entry.definition.origin.source())
-            .map(|id| (id, crate::capabilities::CapabilitySourceState::Ready))
+            .map(|id| {
+                (
+                    id,
+                    rustx_declarations::capabilities::availability::CapabilitySourceState::Ready,
+                )
+            })
             .collect();
         super::select_tools(
             available,
@@ -453,13 +483,16 @@ mod tests {
         .map(|(catalog, registry, _)| (catalog, registry))
     }
     use crate::runtime::identity::ToolId;
-    use crate::tools::deadline::ToolProgressCapability;
-    use crate::tools::executor::{
-        ToolExecutionContext, ToolExecutionHandle, ToolExecutor, ToolRegistration, ToolRegistry,
-    };
-    use crate::tools::types::{
+    use rustx_transcript::tools::deadline::ToolProgressCapability;
+    use rustx_transcript::tools::types::{
         ToolDefinition, ToolExecutionResult, ToolExecutionStatus, ToolInvocation, ToolOrigin,
         ToolReplayPolicy,
+    };
+    use {
+        crate::tools::executor::{
+            ToolExecutionContext, ToolExecutor, ToolRegistration, ToolRegistry,
+        },
+        rustx_host::tools::ToolExecutionHandle,
     };
 
     struct NoopTool;
@@ -505,7 +538,7 @@ mod tests {
                 "additionalProperties": false
             })
             .into(),
-            execution_policy: crate::tools::types::ToolExecutionPolicy::ForegroundOnly,
+            execution_policy: rustx_transcript::tools::types::ToolExecutionPolicy::ForegroundOnly,
             replay_policy: ToolReplayPolicy::Never,
             origin,
         }
@@ -588,8 +621,8 @@ mod tests {
 
     #[test]
     fn workflow_exposure_respects_agent_mode_and_never_falls_back_to_direct() {
-        use crate::capabilities::selection::ToolExposure;
-        let id = crate::runtime::workflow::WorkflowId::parse("review").unwrap();
+        use rustx_declarations::capabilities::selection::ToolExposure;
+        let id = rustx_transcript::runtime::workflow::WorkflowId::parse("review").unwrap();
         let mut workflow = definition("review", ToolOrigin::Builtin);
         workflow.id = crate::tools::native::workflow_tool_id(&id);
         let available = [ToolRegistration::plain(workflow, Arc::new(NoopTool))];
@@ -631,7 +664,7 @@ mod tests {
 
     #[test]
     fn only_exposes_admitted_host_and_workflow_executors_to_scripts() {
-        let id = crate::runtime::workflow::WorkflowId::parse("review").unwrap();
+        let id = rustx_transcript::runtime::workflow::WorkflowId::parse("review").unwrap();
         let mut workflow = definition("review", ToolOrigin::Builtin);
         workflow.id = crate::tools::native::workflow_tool_id(&id);
         let host = definition(
@@ -647,9 +680,10 @@ mod tests {
         intent.profile.tools.mode = CodeMode::CodeOnly;
         let (pending, _) = select_tools(&available, &[], &intent).unwrap();
         assert_eq!(names(&pending.script_registry), ["lookup"]);
-        intent
-            .admitted_workflows
-            .insert(id, crate::capabilities::selection::ToolExposure::Direct);
+        intent.admitted_workflows.insert(
+            id,
+            rustx_declarations::capabilities::selection::ToolExposure::Direct,
+        );
         let (catalog, direct) = select_tools(&available, &[], &intent).unwrap();
         assert_eq!(names(&direct), ["tool_search", WRAPPER]);
         assert_eq!(names(&catalog.script_registry), ["lookup", "review"]);
@@ -675,8 +709,10 @@ mod tests {
 
     #[test]
     fn source_policy_exposes_direct_tools_or_code_mode_by_policy() {
-        use crate::capabilities::selection::{SourcePolicyDocument, SourceToolSelection};
-        let source = crate::capabilities::ToolSourceId::Mcp(
+        use rustx_declarations::capabilities::selection::{
+            SourcePolicyDocument, SourceToolSelection,
+        };
+        let source = rustx_declarations::capabilities::source::ToolSourceId::Mcp(
             crate::runtime::identity::McpServerId::new("search"),
         );
         let exact = SourceToolSelection::exact(vec!["search".into()]).unwrap();
@@ -735,7 +771,7 @@ mod tests {
     fn available_catalog_retains_captured_mcp_contract_for_workflow_fixed_calls() {
         use crate::runtime::identity::ToolCallId;
         use crate::tools::executor::PreflightOutcome;
-        use crate::tools::types::{ToolCall, ToolInvocationId};
+        use rustx_transcript::tools::types::{ToolCall, ToolInvocationId};
 
         for selected in [false, true] {
             let directory = tempfile::tempdir().unwrap();
@@ -766,8 +802,8 @@ mod tests {
             let mut intent = profile(&[]);
             if selected {
                 intent.profile.tools.sources.insert(
-                    crate::capabilities::ToolSourceId::Mcp(server_id),
-                    crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
+                    rustx_declarations::capabilities::source::ToolSourceId::Mcp(server_id),
+                    rustx_declarations::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
                 );
             }
             let uri = url::Url::from_file_path(&path).unwrap().to_string();
@@ -800,7 +836,9 @@ mod tests {
                 "arguments": 1, "business_mode": "authored business value",
             });
             let invocation_id = ToolInvocationId::Workflow {
-                node: Box::new(crate::runtime::workflow::test_instance("review", "search")),
+                node: Box::new(rustx_transcript::runtime::workflow::test_instance(
+                    "review", "search",
+                )),
                 retry: 0,
             };
             let prepared = available
@@ -898,8 +936,8 @@ mod tests {
 
     #[test]
     fn dispatch_allowlists_do_not_expose_child_or_workflow_private_tools() {
-        use crate::runtime::subagent::SubagentName;
-        use crate::runtime::workflow::WorkflowId;
+        use rustx_events::runtime::subagent::SubagentName;
+        use rustx_transcript::runtime::workflow::WorkflowId;
         let agent = SubagentName::parse("reviewer").unwrap();
         let workflow = WorkflowId::parse("review").unwrap();
         let mut run = definition("review", ToolOrigin::Builtin);
@@ -916,7 +954,7 @@ mod tests {
         assert!(select_tools(&available, &[], &intent).unwrap().1.is_empty());
         intent.admitted_workflows.insert(
             workflow,
-            crate::capabilities::selection::ToolExposure::Direct,
+            rustx_declarations::capabilities::selection::ToolExposure::Direct,
         );
         let (catalog, active) = select_tools(&available, &[], &intent).unwrap();
         assert_eq!(names(&active), ["review"]);
@@ -973,7 +1011,10 @@ mod tests {
             },
         ] {
             let registrations = [ToolRegistration::plain(
-                definition(crate::tools::executor::WORKFLOW_OUTPUT_TOOL_NAME, origin),
+                definition(
+                    rustx_transcript::runtime::workflow::WORKFLOW_OUTPUT_TOOL_NAME,
+                    origin,
+                ),
                 Arc::new(NoopTool),
             )];
             assert!(

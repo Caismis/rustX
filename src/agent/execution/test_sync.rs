@@ -320,7 +320,7 @@ impl StartBoundaryPause {
 #[derive(Default)]
 pub(super) struct ExecutionPauses {
     pub(super) compaction_admission:
-        std::sync::Mutex<Option<std::sync::Arc<crate::runtime::conversation_runtime::Gate>>>,
+        std::sync::Mutex<Option<std::sync::Arc<crate::runtime::driver::Gate>>>,
     /// Test-only control point parked at the turn-continuation boundary:
     /// after a completed turn (and all its mailbox drain/append work)
     /// returned "continue", before the generic cancellation check of the
@@ -352,7 +352,7 @@ impl AgentExecution<'_> {
     #[cfg(target_os = "linux")]
     pub(crate) fn install_compaction_admission_gate(
         &mut self,
-        gate: std::sync::Arc<crate::runtime::conversation_runtime::Gate>,
+        gate: std::sync::Arc<crate::runtime::driver::Gate>,
     ) {
         *self.pauses.compaction_admission.lock().unwrap() = Some(gate);
     }

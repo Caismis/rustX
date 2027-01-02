@@ -1,10 +1,10 @@
 use super::*;
 use crate::observation::bounded::decode_domain_value;
 use crate::observation::trace::{TraceFieldSource, TraceKind};
-use crate::runtime_client::trace::{
+use crate::session_view::ViewError;
+use crate::session_view::trace::{
     TraceInspectionContent, TraceInspectionHead, TraceToolDefinitionSelection,
 };
-use crate::runtime_client::{RuntimeClientError, RuntimeClientResult};
 use base64::Engine as _;
 
 struct ReleaseModel(tokio::sync::watch::Sender<bool>);
@@ -15,20 +15,17 @@ impl Drop for ReleaseModel {
 }
 
 async fn selected_tool_head(
-    host: &crate::runtime_client::RuntimeClientHost,
+    host: &crate::session_view::ViewHost,
     agent: &AgentId,
     activation: &SubagentId,
-    store: &dyn ConversationStore,
+    store: &rustx_session::Session,
 ) -> TraceInspectionHead {
     let before = store.observation_read_cut().unwrap();
-    let RuntimeClientResult::TracePage { page, .. } = host
+    let rustx::session_view::types::TraceRead { page, .. } = host
         .inner
         .agent_trace_via_inspection(agent, None, 32, Vec::new())
         .await
-        .unwrap()
-    else {
-        panic!("original Child Trace page")
-    };
+        .unwrap();
     let cut = page.read_cut.as_ref().unwrap();
     assert_eq!(cut.activation_id.as_ref(), Some(activation));
     let record = page
@@ -36,8 +33,7 @@ async fn selected_tool_head(
         .iter()
         .find(|record| record.kind == TraceKind::Tool)
         .unwrap();
-    let detail_domain =
-        crate::runtime_client::trace_observation::detail_domain(&record.id).unwrap();
+    let detail_domain = crate::session_view::trace_observation::detail_domain(&record.id).unwrap();
     let detail = host
         .inner
         .agent_checkpoint_page(agent, cut, &detail_domain, 0, 8)
@@ -59,7 +55,7 @@ async fn selected_tool_head(
         host.inner
             .agent_checkpoint_page(agent, &foreign, &detail_domain, 0, 8)
             .await,
-        Err(RuntimeClientError::ReadCutExpired)
+        Err(ViewError::ReadCutExpired)
     ));
     assert_eq!(
         store.observation_read_cut().unwrap(),
@@ -70,7 +66,7 @@ async fn selected_tool_head(
 }
 
 async fn assert_child_definition(
-    host: &crate::runtime_client::RuntimeClientHost,
+    host: &crate::session_view::ViewHost,
     agent: &AgentId,
     cut: &crate::observation::cut::ViewSources,
     head: &TraceInspectionHead,
@@ -110,9 +106,9 @@ async fn assert_child_definition(
     let tool_definition = common::tool_policies(
         "inspect_tool",
         "tool-inspect",
-        crate::tools::types::ToolExecutionPolicy::ForegroundOnly,
+        rustx_transcript::tools::types::ToolExecutionPolicy::ForegroundOnly,
     );
-    let expected = crate::tools::compile_model_definition(&tool_definition).unwrap();
+    let expected = rustx_tool_schema::schema::compile_model_definition(&tool_definition).unwrap();
     assert_eq!(definition["description"]["text"], expected.description);
     assert_eq!(definition["description"]["truncated"], false);
     assert_eq!(
@@ -138,7 +134,7 @@ async fn t08_t12_t18_t19_tool_inspection_uses_real_child_live_and_cold_original_
         common::tool_policies(
             "inspect_tool",
             "tool-inspect",
-            crate::tools::types::ToolExecutionPolicy::ForegroundOnly,
+            rustx_transcript::tools::types::ToolExecutionPolicy::ForegroundOnly,
         ),
         support::fake::success_result("original Child inspection result"),
     )

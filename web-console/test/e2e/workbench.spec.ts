@@ -58,7 +58,7 @@ test('Chinese new conversation can browse its workspace on a narrow screen', asy
 });
 
 test('workspace panel browses real files and runs a real PTY, including collapse and fullscreen', async ({ page }, info) => {
-  await page.goto(`${origin}/test/fixtures/workbench.html`);
+  await page.goto(`${origin}/test/fixtures/workbench.html?session=pty`);
   const toggle = page.locator('[data-preview-toggle]');
   await toggle.click();
   const panel = page.locator('[data-workbench]');
@@ -111,7 +111,7 @@ test('Chinese narrow workspace panel opens as a full-width page and closes', asy
 
 test('Harness guide geometry, single-row tabs, shell menu, split and terminal theme follow the source', async ({ page }, info) => {
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
-  await page.goto(`${origin}/test/fixtures/workbench.html`);
+  await page.goto(`${origin}/test/fixtures/workbench.html?session=shell`);
   await page.locator('[data-preview-toggle]').click();
   const panel = page.locator('[data-workbench]');
   const files = panel.getByRole('button', { name: /Workspace files/ });

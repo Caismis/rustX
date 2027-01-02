@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { useReadSnapshot } from '../useReadSnapshot';
-import type { ViewSources, TraceInspectionCompactionCall, TraceInspectionCompactionCalls, RuntimeClientProjectionHeadView } from '../../../../protocol/app-server/v108';
+import type { ViewSources, TraceInspectionCompactionCall, TraceInspectionCompactionCalls, LiveProjectionHeadView } from '../../../../protocol/app-server/v109';
 import { traceSourceKey } from '../../../../protocol/app-server/content-identity';
 import { compactionCallsPage, compactionPageOffset, compactionRequestsPage, type CompactionPhysicalRequest } from '../../client/compaction-inspection';
 import { traceReaderIdentity, traceReaderScope, type TraceFieldReader } from '../../client/trace';
@@ -14,7 +14,7 @@ interface CallView { identity: string; items: TraceInspectionCompactionCall[]; n
 
 /** One selected native operation and one frozen read family; all actions read. */
 export function CompactionInspection({ initial, checkpoint, cut, reader, accepted, onRetryDetail }: {
-  initial: TraceInspectionCompactionCalls; checkpoint?: RuntimeClientProjectionHeadView | null;
+  initial: TraceInspectionCompactionCalls; checkpoint?: LiveProjectionHeadView | null;
   cut: ViewSources; reader: TraceFieldReader; accepted?: number;
   onRetryDetail?: () => void;
 }) {

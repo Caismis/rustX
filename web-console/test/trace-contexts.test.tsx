@@ -1,6 +1,6 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { CheckpointPage, ViewSources, TraceContextPresentation } from '../../protocol/app-server/v108';
+import type { CheckpointPage, ViewSources, TraceContextPresentation } from '../../protocol/app-server/v109';
 import { useTraceContexts } from '../src/app/trajectory/useTraceContexts';
 import type { TraceCache, TraceFieldReader } from '../src/client/trace';
 import { traceRecord } from './trace-fixture';

@@ -5,19 +5,22 @@ use super::{
     InvocationContext,
     bridge::{Controller, Stop},
 };
-use crate::durable::{ConversationStore, script::ParkDependencies};
-use crate::message::{content::FileReference, types::ToolCallOccurrenceRef};
 use crate::runtime::identity::AttemptId;
-use crate::tools::types::{ToolExecutionResult, ToolInvocationId};
 use futures_util::future::BoxFuture;
 use rustx_code_mode_protocol::{
     Delivery, Environment, Frontier, Output, Reply, Request, RequestId, StoreChanges, fingerprint,
 };
+use rustx_session::script::ParkDependencies;
+use rustx_transcript::tools::types::{ToolExecutionResult, ToolInvocationId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
+use {
+    rustx_transcript::message::content::FileReference,
+    rustx_transcript::message::types::ToolCallOccurrenceRef,
+};
 
 #[derive(Serialize, Deserialize, PartialEq)]
 enum Record {
@@ -45,9 +48,9 @@ enum Record {
         receipt: Option<Value>,
         artifacts: Vec<FileReference>,
         id: RequestId,
-        status: crate::tools::types::ToolExecutionStatus,
-        todos: Vec<crate::tools::todo::TodoEffect>,
-        deliveries: Vec<crate::tools::session_files::SessionFileReference>,
+        status: rustx_transcript::tools::types::ToolExecutionStatus,
+        todos: Vec<rustx_transcript::tools::todo::TodoEffect>,
+        deliveries: Vec<rustx_transcript::tools::session_files::SessionFileReference>,
     },
     Chunk(String),
     Ready(RequestId, content::Receipt),
@@ -76,7 +79,95 @@ fn peer_observation(name: &str) -> bool {
     matches!(name, "session__list" | "session__answer")
 }
 
+#[derive(Default)]
+struct CallSummary {
+    rows: Vec<(RequestId, String, &'static str)>,
+    unknown: bool,
+    omitted: bool,
+}
+
+impl CallSummary {
+    fn record(&mut self, record: &Record) {
+        use rustx_transcript::tools::types::ToolExecutionStatus as Status;
+        match record {
+            Record::Dispatched(id, name) => {
+                if self.rows.len() < 16 {
+                    self.rows.push((*id, name.clone(), "unconfirmed"));
+                } else {
+                    self.omitted = true;
+                }
+            }
+            Record::Completed { id, status, .. } => {
+                self.unknown |= matches!(status, Status::OutcomeUnknown { .. });
+                if let Some(row) = self.rows.iter_mut().find(|r| r.0 == *id) {
+                    row.2 = match status {
+                        Status::Success => "completed",
+                        Status::Denied { .. } => "denied",
+                        Status::Failed { .. } => "failed",
+                        Status::Cancelled { .. } => "cancelled",
+                        Status::TimedOut => "timed out",
+                        Status::OutcomeUnknown { .. } => "outcome unknown",
+                    };
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn render(&self) -> String {
+        use std::fmt::Write;
+        if self.rows.is_empty() {
+            return "No tool calls were made. Fix the script and try again.\n".into();
+        }
+        let mut text =
+            String::from("Tool calls before failure (external effects were not rolled back):\n");
+        if self
+            .rows
+            .iter()
+            .any(|(_, _, status)| *status == "completed")
+        {
+            text.push_str("Reuse any results already in Output. Do not repeat completed actions. Retry only missing work.\n");
+        }
+        if self.unknown {
+            text.push_str("Verify unknown outcomes before retrying any affected call.\n");
+        }
+        for (id, name, status) in &self.rows {
+            let _ = writeln!(text, "#{id} {name:.80} {status}");
+        }
+        if self.omitted {
+            text.push_str("Additional calls omitted.\n");
+        }
+        text
+    }
+}
+
+#[derive(Default)]
+struct Page {
+    first: u64,
+    rows: Vec<String>,
+}
+
+impl Page {
+    fn get(
+        &mut self,
+        store: &rustx_session::Session,
+        owner: &ToolCallOccurrenceRef,
+        seq: u64,
+    ) -> Result<Option<&str>, Stop> {
+        if seq < self.first || seq - self.first >= self.rows.len() as u64 {
+            self.rows = store.script_transition_page(owner, seq).map_err(control)?;
+            self.first = seq;
+        }
+        Ok(self
+            .rows
+            .get(usize::try_from(seq - self.first).expect("offset within the loaded page"))
+            .map(String::as_str))
+    }
+}
+
 struct Cursor {
+    page: Page,
+    summary: CallSummary,
     observed_peer: bool,
     effects: effects::Effects,
     revision: u64,
@@ -92,6 +183,7 @@ struct Cursor {
 
 #[derive(Default)]
 struct History {
+    summary: CallSummary,
     observed_peer: bool,
     effects: effects::Effects,
     projected: u32,
@@ -107,10 +199,11 @@ impl History {
         &mut self,
         program: &super::ProgrammaticInvocationScope<'_>,
         output: &mut super::projection::Projection,
-        read: impl Fn(u64) -> Result<Option<Record>, Stop>,
+        mut read: impl FnMut(u64) -> Result<Option<Record>, Stop>,
     ) -> Result<(), Stop> {
         while let Some(record) = read(self.revision + 1)? {
             self.revision += 1;
+            self.summary.record(&record);
             match record {
                 Record::Output(value) if !self.observed_peer => {
                     output.append(value).map_err(Stop::Failed)?;
@@ -159,8 +252,8 @@ impl History {
 }
 
 pub(super) struct Replay<'a> {
-    progress: &'a dyn crate::tools::executor::ProgressReporter,
-    store: Arc<dyn ConversationStore>,
+    progress: &'a dyn rustx_host::tools::ProgressReporter,
+    store: Arc<rustx_session::Session>,
     owner: ToolCallOccurrenceRef,
     attempt: AttemptId,
     pub environment: Environment,
@@ -169,6 +262,7 @@ pub(super) struct Replay<'a> {
     unstarted: BTreeSet<RequestId>,
     interrupted: BTreeSet<RequestId>,
     ready: BTreeMap<RequestId, u64>,
+    approvals: BTreeMap<RequestId, Arc<rustx_session::wait::ApprovalWait>>,
     cursor: Mutex<Cursor>,
     waits: Arc<Mutex<BTreeSet<RequestId>>>,
     changed: Arc<Notify>,
@@ -186,15 +280,13 @@ impl<'a> Replay<'a> {
         let progress = context.progress;
         let attempt = context.attempt_id.expect("native attempt");
         let owner = context.canonical_occurrence.expect("native occurrence");
-        let read = |seq| {
-            authority
-                .journal
-                .script_transition(owner, seq)
-                .map_err(control)?
-                .map(|body| serde_json::from_str::<Record>(&body).map_err(control))
+        let mut page = Page::default();
+        let mut read = |seq| {
+            page.get(authority.journal, owner, seq)?
+                .map(|body| serde_json::from_str::<Record>(body).map_err(control))
                 .transpose()
         };
-        let prior = read(2)?;
+        let prior = read(1)?;
         let environment = match &prior {
             Some(Record::Start { environment, .. }) => *environment,
             None => Environment {
@@ -219,11 +311,11 @@ impl<'a> Replay<'a> {
             deadline,
         };
         let mut history = History {
-            revision: 2,
+            revision: 1,
             ..History::default()
         };
         if let Some(original) = prior {
-            progress.report(crate::tools::types::ToolProgress {
+            progress.report(rustx_transcript::tools::types::ToolProgress {
                 message: Some("Resuming script".into()),
                 ..Default::default()
             });
@@ -236,15 +328,16 @@ impl<'a> Replay<'a> {
         } else {
             authority
                 .journal
-                .commit_script_transition(
+                .begin_script(
                     owner,
-                    1,
-                    vec![serde_json::to_string(&start).map_err(control)?],
-                    None,
+                    attempt,
+                    context.canonical_call_id.as_ref().ok_or_else(divergence)?,
+                    serde_json::to_string(&start).map_err(control)?,
                 )
                 .map_err(control)?;
         }
         let History {
+            summary,
             observed_peer,
             effects,
             projected,
@@ -265,11 +358,14 @@ impl<'a> Replay<'a> {
             owner: owner.clone(),
             attempt: attempt.clone(),
             environment,
+            approvals: BTreeMap::new(),
             cursor: Mutex::new(Cursor {
+                page,
+                summary,
                 observed_peer,
                 effects,
                 revision,
-                position: if observed_peer { revision } else { 2 },
+                position: if observed_peer { revision } else { 1 },
                 sequence: 0,
                 time_ms: environment.start_ms,
                 pending: BTreeSet::new(),
@@ -283,11 +379,11 @@ impl<'a> Replay<'a> {
         })
     }
 
-    pub fn verify_pending(&self) -> Result<(), Stop> {
+    pub fn verify_pending(&mut self) -> Result<(), Stop> {
         for &id in &self.interrupted {
             if !self
                 .store
-                .has_native_wait(&crate::durable::wait::WaitOwner {
+                .has_native_wait(&rustx_session::wait::WaitOwner {
                     attempt: self.attempt.clone(),
                     invocation: self.child(id),
                     direct: None,
@@ -300,9 +396,16 @@ impl<'a> Replay<'a> {
             }
         }
         for &id in &self.unstarted {
-            if self
+            let owner = rustx_session::wait::WaitOwner {
+                attempt: self.attempt.clone(),
+                invocation: self.child(id),
+                direct: None,
+            };
+            if let Some(wait) = self.store.pending_approval(&owner).map_err(control)? {
+                self.approvals.insert(id, Arc::new(wait));
+            } else if self
                 .store
-                .script_approval_requested(&self.child(id))
+                .script_approval_requested(&owner.invocation)
                 .map_err(control)?
             {
                 return Err(Stop::Failed(format!(
@@ -327,7 +430,7 @@ impl<'a> Replay<'a> {
     pub fn wait(&self, id: RequestId) -> crate::runtime::wait::NativeWait {
         let waits = self.waits.clone();
         let changed = self.changed.clone();
-        crate::runtime::wait::NativeWait::new(
+        let mut wait = crate::runtime::wait::NativeWait::new(
             self.store.clone(),
             self.attempt.clone(),
             self.child(id),
@@ -340,17 +443,18 @@ impl<'a> Replay<'a> {
                 }
                 changed.notify_one();
             }),
-        )
+        );
+        wait.previous_approval = self.approvals.get(&id).cloned();
+        wait
     }
 
     fn next(&self, c: &mut Cursor) -> Result<Option<Record>, Stop> {
         while c.position < c.revision {
-            let body = self
-                .store
-                .script_transition(&self.owner, c.position + 1)
-                .map_err(control)?
+            let body = c
+                .page
+                .get(&self.store, &self.owner, c.position + 1)?
                 .ok_or_else(divergence)?;
-            let record = serde_json::from_str(&body).map_err(control)?;
+            let record = serde_json::from_str(body).map_err(control)?;
             if let Record::Ready(id, _) = &record
                 && c.receipts.insert(*id, c.position + 1).is_some()
             {
@@ -386,6 +490,7 @@ impl<'a> Replay<'a> {
                 )
                 .map_err(control)?;
             c.revision += 1;
+            c.summary.record(record);
             match record {
                 Record::Issued(..) => crate::runtime::process_death::reach("after:script_issued"),
                 Record::Dispatched(..) => {
@@ -404,8 +509,16 @@ impl<'a> Replay<'a> {
         Ok(())
     }
 
-    pub fn reattaching(&self, id: u32) -> bool {
-        self.interrupted.contains(&id)
+    pub fn already_emitted(&self, id: u32, fact: &super::NativeInvocationFact) -> bool {
+        use super::NativeInvocationFact;
+        match fact {
+            NativeInvocationFact::Prepared { .. } => {
+                self.interrupted.contains(&id) || self.approvals.contains_key(&id)
+            }
+            // A child parked at approval still owes its first dispatch record.
+            NativeInvocationFact::Started => self.interrupted.contains(&id),
+            _ => false,
+        }
     }
 
     pub fn receipt(&self, id: u32) -> Result<Option<Reply>, Stop> {
@@ -431,12 +544,14 @@ impl<'a> Replay<'a> {
             .map_err(control)?
             .ok_or_else(divergence)?;
         match serde_json::from_str(&body).map_err(control)? {
-            Record::Ready(key, receipt) if key == id => receipt.resolve(seq, |revision| {
-                self.store
-                    .script_transition(&self.owner, revision)
-                    .map_err(control)?
-                    .ok_or_else(divergence)
-            }),
+            Record::Ready(key, receipt) if key == id => {
+                let mut page = Page::default();
+                receipt.resolve(seq, |revision| {
+                    page.get(&self.store, &self.owner, revision)?
+                        .map(str::to_owned)
+                        .ok_or_else(divergence)
+                })
+            }
             _ => Err(divergence()),
         }
     }
@@ -463,7 +578,7 @@ impl<'a> Replay<'a> {
     pub fn native(
         &self,
         id: u32,
-        tool: &crate::tools::types::ToolDefinition,
+        tool: &rustx_transcript::tools::types::ToolDefinition,
         fact: &super::NativeInvocationFact,
     ) -> Result<(), crate::tools::invocation::InvocationControlFailure> {
         let record = match fact {
@@ -515,60 +630,8 @@ impl<'a> Replay<'a> {
             .attach(result);
     }
 
-    pub fn summary(&self) -> Result<String, Stop> {
-        use crate::tools::types::ToolExecutionStatus as Status;
-        use std::fmt::Write;
-        let mut rows = Vec::new();
-        let mut unknown = false;
-        let mut omitted = false;
-        for i in 3..=self.cursor.lock().expect("script cursor").revision {
-            let body = self
-                .store
-                .script_transition(&self.owner, i)
-                .map_err(control)?
-                .ok_or_else(divergence)?;
-            match serde_json::from_str::<Record>(&body).map_err(control)? {
-                Record::Dispatched(id, name) => {
-                    if rows.len() < 16 {
-                        rows.push((id, name, "unconfirmed"));
-                    } else {
-                        omitted = true;
-                    }
-                }
-                Record::Completed { id, status, .. } => {
-                    unknown |= matches!(status, Status::OutcomeUnknown { .. });
-                    if let Some(row) = rows.iter_mut().find(|r| r.0 == id) {
-                        row.2 = match status {
-                            Status::Success => "completed",
-                            Status::Denied { .. } => "denied",
-                            Status::Failed { .. } => "failed",
-                            Status::Cancelled { .. } => "cancelled",
-                            Status::TimedOut => "timed out",
-                            Status::OutcomeUnknown { .. } => "outcome unknown",
-                        };
-                    }
-                }
-                _ => {}
-            }
-        }
-        if rows.is_empty() {
-            return Ok("No tool calls were made. Fix the script and try again.\n".into());
-        }
-        let mut text =
-            String::from("Tool calls before failure (external effects were not rolled back):\n");
-        if rows.iter().any(|(_, _, status)| *status == "completed") {
-            text.push_str("Reuse any results already in Output. Do not repeat completed actions. Retry only missing work.\n");
-        }
-        if unknown {
-            text.push_str("Verify unknown outcomes before retrying any affected call.\n");
-        }
-        for (id, name, status) in rows {
-            let _ = writeln!(text, "#{id} {name:.80} {status}");
-        }
-        if omitted {
-            text.push_str("Additional calls omitted.\n");
-        }
-        Ok(text)
+    pub fn summary(&self) -> String {
+        self.cursor.lock().expect("script cursor").summary.render()
     }
 
     pub fn output(&self, value: &Output) -> Result<bool, Stop> {
@@ -718,10 +781,11 @@ impl Controller for Replay<'_> {
             c.position += 1;
             drop(waits);
             drop(c);
-            self.progress.report(crate::tools::types::ToolProgress {
-                message: Some("Waiting for a tool".into()),
-                ..Default::default()
-            });
+            self.progress
+                .report(rustx_transcript::tools::types::ToolProgress {
+                    message: Some("Waiting for a tool".into()),
+                    ..Default::default()
+                });
         }
         Ok(committed)
     }
@@ -732,7 +796,7 @@ impl Controller for Replay<'_> {
 
     fn restart(&self) -> Result<(), Stop> {
         let mut c = self.cursor.lock().expect("script cursor");
-        c.position = 2;
+        c.position = 1;
         c.time_ms = self.environment.start_ms;
         c.sequence = 0;
         c.outputs = 0;
@@ -740,10 +804,11 @@ impl Controller for Replay<'_> {
         c.pending.clear();
         c.receipts.clear();
         drop(c);
-        self.progress.report(crate::tools::types::ToolProgress {
-            message: Some("Resuming script".into()),
-            ..Default::default()
-        });
+        self.progress
+            .report(rustx_transcript::tools::types::ToolProgress {
+                message: Some("Resuming script".into()),
+                ..Default::default()
+            });
         Ok(())
     }
 }

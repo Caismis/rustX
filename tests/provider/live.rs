@@ -24,11 +24,19 @@
 //! that reaches the wire came from canonical translation and not from a
 //! configured overlay.
 
-use rustx::model::{
-    AnthropicAdapterConfig, AnthropicMessagesAdapter, ModelAdapter, ModelCapabilities, ModelCompat,
-    ModelEvent, ModelInvocationConfig, ModelProtocol, ModelRequest, ModelStreamItem,
-    OpenAiAdapterConfig, OpenAiChatCompletionsAdapter, OpenAiResponsesAdapter, RequestParams,
-    ResponsesStorageMode,
+use {
+    rustx_declarations::model::protocol::ModelProtocol,
+    rustx_declarations::model::request_params::RequestParams,
+    rustx_host::adapter::ModelAdapter,
+    rustx_host::adapter::anthropic::AnthropicMessagesAdapter,
+    rustx_host::adapter::openai::{OpenAiChatCompletionsAdapter, OpenAiResponsesAdapter},
+    rustx_model::capabilities::{ModelCapabilities, ModelCompat, ResponsesStorageMode},
+    rustx_model::event::ModelEvent,
+    rustx_model::invocation_config::ModelInvocationConfig,
+    rustx_model::stream::ModelStreamItem,
+    rustx_model::types::ModelRequest,
+    rustx_provider::anthropic::config::AnthropicAdapterConfig,
+    rustx_provider::openai::config::OpenAiAdapterConfig,
 };
 
 /// The explicit `OpenAI`-compatible endpoint of a live run.
@@ -87,19 +95,19 @@ fn live_request_with_storage(
     model: &str,
     storage: ResponsesStorageMode,
 ) -> ModelRequest {
-    use rustx::message::content::TextBlock;
-    use rustx::message::types::{
+    use rustx::runtime::identity::MessageId;
+    use rustx_transcript::message::content::TextBlock;
+    use rustx_transcript::message::types::{
         InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
     };
-    use rustx::runtime::identity::MessageId;
     ModelRequest {
-        prompt_fallback_authorization: rustx::model::types::PromptFallbackAuthorization::default(),
+        prompt_fallback_authorization: rustx_model::types::PromptFallbackAuthorization::default(),
         response_schema: None,
         response_byte_limit: None,
         continuation_source: None,
         images: std::collections::BTreeMap::new(),
         invocation: live_invocation(protocol, model, storage),
-        messages: vec![rustx::model::ModelInputMessage::Canonical(
+        messages: vec![rustx_model::input::ModelInputMessage::Canonical(
             MessageBlock::User(UserMessageBlock {
                 id: MessageId::new("msg-live-1"),
                 content: vec![UserContentBlock::Text(TextBlock {
@@ -119,7 +127,7 @@ fn live_request_with_storage(
 
 async fn run_live(adapter: &dyn ModelAdapter, request: ModelRequest) {
     use futures_util::StreamExt;
-    let cancellation = rustx::runtime::CancellationSignal::new();
+    let cancellation = rustx_transcript::runtime::cancellation::CancellationSignal::new();
     let mut stream = adapter.stream(request, cancellation);
     let mut started = false;
     let mut saw_content = false;
@@ -243,12 +251,12 @@ async fn live_anthropic_messages() {
 #[ignore = "requires OPENAI_API_KEY and network access"]
 async fn live_openai_chat_tool_call() {
     use futures_util::StreamExt;
-    use rustx::message::content::TextBlock;
-    use rustx::message::types::{
+    use rustx::runtime::identity::{MessageId, ToolId};
+    use rustx_transcript::message::content::TextBlock;
+    use rustx_transcript::message::types::{
         InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
     };
-    use rustx::runtime::identity::{MessageId, ToolId};
-    use rustx::tools::types::ModelToolDefinition;
+    use rustx_transcript::tools::types::ModelToolDefinition;
 
     let Some(key) = openai_key() else {
         eprintln!("skipping live_openai_chat_tool_call: OPENAI_API_KEY is not set");
@@ -256,7 +264,7 @@ async fn live_openai_chat_tool_call() {
     };
     let model = env_or("RUSTX_OPENAI_CHAT_MODEL", Some("gpt-5-mini")).expect("model");
     let request = ModelRequest {
-        prompt_fallback_authorization: rustx::model::types::PromptFallbackAuthorization::default(),
+        prompt_fallback_authorization: rustx_model::types::PromptFallbackAuthorization::default(),
         response_schema: None,
         response_byte_limit: None,
         continuation_source: None,
@@ -266,7 +274,7 @@ async fn live_openai_chat_tool_call() {
             &model,
             ResponsesStorageMode::Stored,
         ),
-        messages: vec![rustx::model::ModelInputMessage::Canonical(
+        messages: vec![rustx_model::input::ModelInputMessage::Canonical(
             MessageBlock::User(UserMessageBlock {
                 id: MessageId::new("msg-live-2"),
                 content: vec![UserContentBlock::Text(TextBlock {
@@ -295,7 +303,7 @@ async fn live_openai_chat_tool_call() {
     };
     let adapter =
         OpenAiChatCompletionsAdapter::new(OpenAiAdapterConfig::new(key, openai_base_url()));
-    let cancellation = rustx::runtime::CancellationSignal::new();
+    let cancellation = rustx_transcript::runtime::cancellation::CancellationSignal::new();
     let mut stream = adapter.stream(request, cancellation);
     let mut saw_tool_call = false;
     let mut terminal = None;

@@ -5,22 +5,31 @@ mod optional_writes;
 mod retries;
 #[path = "executor_tests/structured.rs"]
 mod structured;
-use crate::durable::{CanonicalStore, JournalStore};
+
 use futures_util::StreamExt as _;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use crate::durable::SqliteConversationStore;
-use crate::message::content::TextBlock;
-use crate::message::types::{
+use crate::runtime::identity::{CompactionOperationId, ConversationId, MessageId};
+use rustx_session::Session;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
     ContentBlockIndex, InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
 };
-use crate::model::{
-    AuxiliaryAttribution, AuxiliaryBusinessSource, AuxiliaryCallOutcome, AuxiliaryFingerprint,
-    AuxiliaryInputEvidence, AuxiliaryUsageCompleteness, ModelAdapter, ModelErrorKind, ModelEvent,
-    ModelFinishReason, ModelInputMessage, ModelProtocol, ModelStream, ModelStreamItem, ModelUsage,
+use rustx_transcript::runtime::monotonic::ManualMonotonicClock;
+use {
+    rustx_declarations::model::protocol::ModelProtocol,
+    rustx_host::adapter::ModelAdapter,
+    rustx_model::auxiliary::{
+        AuxiliaryAttribution, AuxiliaryBusinessSource, AuxiliaryCallOutcome, AuxiliaryFingerprint,
+        AuxiliaryInputEvidence, AuxiliaryUsageCompleteness,
+    },
+    rustx_model::error::ModelErrorKind,
+    rustx_model::event::ModelEvent,
+    rustx_model::input::ModelInputMessage,
+    rustx_model::stream::{ModelStream, ModelStreamItem},
+    rustx_model::types::ModelUsage,
+    rustx_transcript::model::finish::ModelFinishReason,
 };
-use crate::runtime::identity::{CompactionOperationId, ConversationId, MessageId};
-use crate::runtime::monotonic::ManualMonotonicClock;
 
 #[derive(Clone, Copy)]
 enum Script {
@@ -32,7 +41,7 @@ enum Script {
 }
 
 struct ConsumerAdapter {
-    store: Arc<SqliteConversationStore>,
+    store: Arc<Session>,
     call: Mutex<Option<AuxiliaryCallId>>,
     entries: AtomicUsize,
     waiting: Arc<Notify>,
@@ -93,7 +102,7 @@ impl ModelAdapter for ConsumerAdapter {
         assert!(requests[0].terminal_sequence.is_none());
         assert_eq!(
             request.tools,
-            [] as [crate::tools::types::ModelToolDefinition; 0]
+            [] as [rustx_transcript::tools::types::ModelToolDefinition; 0]
         );
         assert!(request.continuation.is_none());
         assert!(request.continuation_source.is_none());
@@ -137,7 +146,7 @@ impl ModelAdapter for ConsumerAdapter {
                     waiting.notify_one();
                     cancellation.cancelled().await;
                     event(ModelEvent::Failed {
-                        error: super::super::stream::local_error(
+                        error: rustx_host::auxiliary::local_error(
                             ModelErrorKind::Cancelled,
                             "adapter cancellation",
                         ),
@@ -178,26 +187,29 @@ struct Fixture {
     reservation: AuxiliaryReservation,
     frozen: FrozenCall,
     adapter: Arc<ConsumerAdapter>,
-    store: Arc<SqliteConversationStore>,
-    process: Arc<super::super::capacity::ProcessCapacity>,
+    store: Arc<Session>,
+    process: Arc<rustx_transcript::runtime::auxiliary::capacity::ProcessCapacity>,
     clock: Arc<ManualMonotonicClock>,
 }
 
 fn fixture(script: Script) -> Fixture {
-    fixture_in_process(script, super::super::capacity::ProcessCapacity::new())
+    fixture_in_process(
+        script,
+        rustx_transcript::runtime::auxiliary::capacity::ProcessCapacity::new(),
+    )
 }
 
 fn fixture_in_process(
     script: Script,
-    process: Arc<super::super::capacity::ProcessCapacity>,
+    process: Arc<rustx_transcript::runtime::auxiliary::capacity::ProcessCapacity>,
 ) -> Fixture {
-    let store = Arc::new(SqliteConversationStore::in_memory(ConversationId::generate()).unwrap());
+    let store = Arc::new(Session::in_memory(ConversationId::generate()).unwrap());
     let clock = Arc::new(ManualMonotonicClock::new());
     let lifecycle = ConversationLifecycle::new();
     assert!(lifecycle.activate());
     let executor = AuxiliaryExecutor::new(
         store.clone(),
-        Arc::new(crate::runtime::types::SystemClock),
+        Arc::new(rustx_transcript::runtime::types::SystemClock),
         clock.clone(),
         lifecycle,
         Arc::new(DurabilityGate::new()),
@@ -230,7 +242,7 @@ fn fixture_in_process(
     .summary_invocation()
     .clone();
     let request = ModelRequest {
-        prompt_fallback_authorization: crate::model::types::PromptFallbackAuthorization::default(),
+        prompt_fallback_authorization: rustx_model::types::PromptFallbackAuthorization::default(),
         response_schema: None,
         response_byte_limit: None,
         invocation: invocation.invocation_config(),
@@ -415,9 +427,9 @@ async fn waiter_loss_and_parent_close_leave_cleanup_under_the_native_owner() {
     fixture.executor.drain().await;
 }
 
-fn assert_completed_journal(store: &SqliteConversationStore, call_id: &AuxiliaryCallId) {
-    use crate::events::types::RuntimeEvent;
-    use crate::model::ModelRequestOwner;
+fn assert_completed_journal(store: &Session, call_id: &AuxiliaryCallId) {
+    use rustx_events::types::RuntimeEvent;
+    use rustx_model::snapshot::ModelRequestOwner;
 
     let events = store.read_events(None, 32).unwrap().events;
     assert_eq!(
@@ -471,7 +483,7 @@ fn assert_completed_journal(store: &SqliteConversationStore, call_id: &Auxiliary
     );
     assert_eq!(
         store.load_canonical().unwrap(),
-        [] as [crate::message::types::MessageBlock; 0]
+        [] as [rustx_transcript::message::types::MessageBlock; 0]
     );
 }
 
@@ -513,8 +525,8 @@ impl Drop for OwnerExitGate {
 #[tokio::test(flavor = "current_thread")]
 #[allow(clippy::too_many_lines)]
 async fn saturated_native_owner_retains_permits_through_lost_settlement_ack_and_confirmation() {
-    use super::super::capacity::CapacityDomain;
     use futures_util::FutureExt as _;
+    use rustx_transcript::runtime::auxiliary::capacity::CapacityDomain;
 
     for confirmation_panics in [false, true] {
         for drop_reply in [false, true] {
@@ -774,8 +786,8 @@ async fn rejected_frozen_authority_never_starts_a_call_or_leaks_native_reservati
 
 #[tokio::test(flavor = "current_thread")]
 async fn adapter_entry_panic_consumes_dispatch_and_preserves_unreported_remote_uncertainty() {
-    use crate::events::types::RuntimeEvent;
-    use crate::model::ModelRequestOwner;
+    use rustx_events::types::RuntimeEvent;
+    use rustx_model::snapshot::ModelRequestOwner;
 
     let fixture = fixture(Script::PanicAtEntry);
     let record = fixture.reservation.record.clone();
@@ -838,8 +850,8 @@ async fn adapter_entry_panic_consumes_dispatch_and_preserves_unreported_remote_u
 #[tokio::test(flavor = "current_thread")]
 #[allow(clippy::too_many_lines)]
 async fn an_unexited_owner_does_not_block_another_conversations_retirement() {
-    use super::super::capacity::{CapacityDomain, ProcessCapacity};
     use futures_util::FutureExt as _;
+    use rustx_transcript::runtime::auxiliary::capacity::{CapacityDomain, ProcessCapacity};
 
     let process = ProcessCapacity::new();
     let first = fixture_in_process(Script::Complete, process.clone());
@@ -1043,9 +1055,9 @@ async fn submit_with_known_failure_cancellation(
 ) -> Result<ConfirmedExecution, ContextError> {
     let record = reservation.record.clone();
     let probe = coincident_cancel.then(|| {
-        SqliteConversationStore::hold_auxiliary_start_probe_for_test(
+        Session::hold_auxiliary_start_probe_for_test(
             record.request_id.to_string(),
-            crate::durable::sqlite::AuxiliaryStartProbe::Orphan,
+            rustx_session::sqlite::AuxiliaryStartProbe::Orphan,
         )
     });
     let reply = reservation.submit(frozen).unwrap();
@@ -1124,7 +1136,7 @@ async fn required_request_start_rollback_refunds_budget_but_fails_native_durabil
                 .store
                 .read_auxiliary_call_requests(&call_id, cut, None, 32)
                 .unwrap(),
-            [] as [crate::model::auxiliary::AuxiliaryRequestAudit; 0]
+            [] as [rustx_model::auxiliary::AuxiliaryRequestAudit; 0]
         );
         let journal = fixture.store.read_events(None, 32).unwrap().events;
         assert_eq!(
@@ -1213,7 +1225,7 @@ async fn cancelled_request_start_rollback_refunds_budget_without_failing_durabil
             .store
             .read_auxiliary_call_requests(&call_id, cut, None, 32)
             .unwrap(),
-        [] as [crate::model::auxiliary::AuxiliaryRequestAudit; 0]
+        [] as [rustx_model::auxiliary::AuxiliaryRequestAudit; 0]
     );
     assert_eq!(fixture.store.read_events(None, 32).unwrap().events.len(), 2);
     let fresh = CancellationSignal::new();
@@ -1252,7 +1264,7 @@ async fn cancelled_request_start_rollback_refunds_budget_without_failing_durabil
 
 #[tokio::test(flavor = "current_thread")]
 async fn cancellation_during_shared_start_probes_refunds_budget_without_durability_failure() {
-    use crate::durable::sqlite::AuxiliaryStartProbe;
+    use rustx_session::sqlite::AuxiliaryStartProbe;
     for probe in [
         AuxiliaryStartProbe::Orphan,
         AuxiliaryStartProbe::StartEvent,
@@ -1261,10 +1273,8 @@ async fn cancellation_during_shared_start_probes_refunds_budget_without_durabili
         let fixture = fixture(Script::Complete);
         let _close = CloseScopeOnDrop(fixture.scope.clone());
         let record = fixture.reservation.record.clone();
-        let (entered, release) = SqliteConversationStore::hold_auxiliary_start_probe_for_test(
-            record.request_id.to_string(),
-            probe,
-        );
+        let (entered, release) =
+            Session::hold_auxiliary_start_probe_for_test(record.request_id.to_string(), probe);
         let reply = fixture.reservation.submit(fixture.frozen).unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(10), entered)
             .await
@@ -1300,7 +1310,7 @@ async fn cancellation_during_shared_start_probes_refunds_budget_without_durabili
                 .store
                 .read_auxiliary_call_requests(&record.call_id, cut, None, 32)
                 .unwrap(),
-            [] as [crate::model::auxiliary::AuxiliaryRequestAudit; 0]
+            [] as [rustx_model::auxiliary::AuxiliaryRequestAudit; 0]
         );
         let fresh = CancellationSignal::new();
         let allowances = (0..1)
@@ -1350,12 +1360,12 @@ fn historical_summary_input(
     fixture: &Fixture,
 ) -> (
     crate::context::summarizer::SummaryRequest,
-    crate::context::resources::ResourceReadCut,
-    crate::model::AuxiliaryAuditCut,
+    rustx_model::context::resources::ResourceReadCut,
+    rustx_model::auxiliary::AuxiliaryAuditCut,
 ) {
     use crate::context::summarizer::SummaryRequest;
-    use crate::durable::{ConversationStore, ProjectionStore};
-    use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
+
+    use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
     let message = match &fixture.frozen.request.messages[0] {
         ModelInputMessage::Canonical(message) => message.clone(),
         ModelInputMessage::Derived(_) | ModelInputMessage::RequestOnly(_) => unreachable!(),
@@ -1366,7 +1376,7 @@ fn historical_summary_input(
         .unwrap();
     fixture
         .store
-        .append_event(RuntimeEventEnvelope {
+        .append_fixture_event(RuntimeEventEnvelope {
             event_id: crate::runtime::identity::EventId::new(uuid::Uuid::now_v7().to_string()),
             sequence: 0,
             conversation_id: fixture.store.conversation_id().clone(),
@@ -1377,7 +1387,7 @@ fn historical_summary_input(
             timestamp: chrono::Utc::now(),
             event: RuntimeEvent::CompactionStarted {
                 operation_id: fixture.budget.operation_id().clone(),
-                mode: crate::context::operation::CompactionMode::Blocking,
+                mode: rustx_events::context::operation::CompactionMode::Blocking,
             },
         })
         .unwrap();
@@ -1394,13 +1404,13 @@ fn historical_summary_input(
             fragment: Some(crate::context::chunks::SummaryFragment {
                 text,
                 sources: vec![crate::context::chunks::SummarySource::User {
-                    source: crate::message::types::UserSource::Human,
+                    source: rustx_transcript::message::types::UserSource::Human,
                     kind: crate::context::chunks::SummarySourceKind::Message,
                     earlier_summary: false,
                 }],
-                ranges: vec![crate::model::auxiliary::AuxiliarySourceRange {
+                ranges: vec![rustx_model::auxiliary::AuxiliarySourceRange {
                     projection_index: 0,
-                    role: crate::model::auxiliary::AuxiliarySourceRole::User,
+                    role: rustx_model::auxiliary::AuxiliarySourceRole::User,
                     byte_start: 0,
                     byte_end,
                 }]
@@ -1418,7 +1428,7 @@ fn historical_summary_input(
 #[tokio::test(flavor = "current_thread")]
 async fn historical_summary_call_start_cancellation_preserves_native_health() {
     use crate::context::summarizer::SummaryBackend;
-    use crate::durable::sqlite::AuxiliaryStartProbe;
+    use rustx_session::sqlite::AuxiliaryStartProbe;
     for probe in [
         AuxiliaryStartProbe::HistoricalCut,
         AuxiliaryStartProbe::CompactionFrontier,
@@ -1444,10 +1454,8 @@ async fn historical_summary_call_start_cancellation_preserves_native_health() {
             .next()
             .unwrap()
             .clone();
-        let (entered, release) = SqliteConversationStore::hold_auxiliary_start_probe_for_test(
-            record.call_id.to_string(),
-            probe,
-        );
+        let (entered, release) =
+            Session::hold_auxiliary_start_probe_for_test(record.call_id.to_string(), probe);
         let reply = tokio::spawn(prepared.summarize(input, Some(cut)));
         tokio::time::timeout(std::time::Duration::from_secs(10), entered)
             .await
@@ -1557,18 +1565,17 @@ async fn lifecycle_refusal_neither_reserves_capacity_nor_loses_release_wakes() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn proactive_summary_uses_general_capacity_and_preserves_foreground_reservations() {
-    let process = super::super::capacity::ProcessCapacity::new();
+    let process = rustx_transcript::runtime::auxiliary::capacity::ProcessCapacity::new();
     let clock = Arc::new(ManualMonotonicClock::new());
     let cancellation = CancellationSignal::new();
     let executors: Vec<_> = (0..9)
         .map(|_| {
-            let store =
-                Arc::new(SqliteConversationStore::in_memory(ConversationId::generate()).unwrap());
+            let store = Arc::new(Session::in_memory(ConversationId::generate()).unwrap());
             let lifecycle = ConversationLifecycle::new();
             assert!(lifecycle.activate());
             AuxiliaryExecutor::new(
                 store,
-                Arc::new(crate::runtime::types::SystemClock),
+                Arc::new(rustx_transcript::runtime::types::SystemClock),
                 clock.clone(),
                 lifecycle,
                 Arc::new(DurabilityGate::new()),

@@ -3,8 +3,8 @@ use super::super::{
     SessionError, SessionNodeOrigin,
 };
 use super::*;
-use crate::durable::CanonicalStore;
-use crate::durable::preview::preview_of;
+
+use rustx_session::preview::preview_of;
 
 #[test]
 fn new_and_name_publish_metadata_without_mutating_old_history() {
@@ -104,6 +104,14 @@ fn activity_orders_before_paging_and_survives_metadata_edits_and_reopen() {
     let time = chrono::DateTime::parse_from_rfc3339("2100-01-01T00:00:00Z")
         .unwrap()
         .with_timezone(&Utc);
+    let MessageBlock::User(mut human) = user("activity-ordered", "prompt") else {
+        unreachable!()
+    };
+    human.timestamp = Some(time);
+    let conversation = catalog.snapshot(&oldest).unwrap().active_conversation_id;
+    let store = store_for(&catalog, &oldest, &conversation);
+    store.append_canonical(&MessageBlock::User(human)).unwrap();
+    drop(store);
     let invalidations = catalog.summary_invalidations();
     let before = invalidations.frontier();
     assert!(catalog.publish_activity(&oldest, time).unwrap());
@@ -229,7 +237,7 @@ fn exact_and_list_summary_share_every_projected_field() {
             MessageBlock::User(UserMessageBlock {
                 id: MessageId::new("file-only"),
                 content: vec![UserContentBlock::Image(
-                    crate::message::content::ImageReference {
+                    rustx_transcript::message::content::ImageReference {
                         artifact_id: crate::runtime::identity::ArtifactId::new("artifact-1"),
                         alt: None,
                     },
@@ -377,7 +385,7 @@ fn a_derived_row_line_is_bounded_and_only_ever_text() {
         &[MessageBlock::User(UserMessageBlock {
             id: MessageId::new("image-only"),
             content: vec![UserContentBlock::Image(
-                crate::message::content::ImageReference {
+                rustx_transcript::message::content::ImageReference {
                     artifact_id: crate::runtime::identity::ArtifactId::new("artifact-1"),
                     alt: None,
                 },
@@ -440,7 +448,7 @@ fn catalog_with_projected_sessions(count: usize) -> (TempDir, SessionCatalog, Ve
 }
 
 fn opens_on_this_thread() -> u64 {
-    crate::durable::conversation_store_opens_on_this_thread()
+    rustx_session::conversation_store_opens_on_this_thread()
 }
 
 #[test]
@@ -704,13 +712,30 @@ fn branching_and_switching_the_active_node_keeps_the_root_projection() {
         .parse::<u64>()
         .unwrap();
     assert!(a2 > b, "ABA must not reuse the original A generation");
+    assert!(
+        catalog
+            .check_branch_source(&session, &root_node, &a1.to_string())
+            .is_err()
+    );
+    catalog
+        .check_branch_source(&session, &root_node, &a2.to_string())
+        .unwrap();
+    catalog
+        .check_branch_source(&session, &branch_node, &a2.to_string())
+        .expect("an explicitly selected historical branch remains eligible");
     assert_eq!(
         ownership.next_ownership_after(frontier).unwrap().2,
         b,
         "coalescing retires through B, excluding A2"
     );
     let after_aba = ownership.frontier();
-    catalog.arm_write_fault_before_rename();
+    let directory_bytes = std::fs::read(&catalog.path).unwrap();
+    let db = rusqlite::Connection::open(catalog.database_path(&session)).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fail_tree_commit BEFORE UPDATE ON session_records
+        WHEN NEW.kind='tree_head' BEGIN SELECT RAISE(ABORT,'rollback selection'); END;",
+    )
+    .unwrap();
     assert!(
         catalog
             .set_current_node(&session, Some(&branch_node))
@@ -721,13 +746,11 @@ fn branching_and_switching_the_active_node_keeps_the_root_projection() {
         a2.to_string()
     );
     assert!(ownership.next_ownership_after(after_aba).is_none());
-    catalog.arm_write_fault_after_rename();
-    assert!(
-        catalog
-            .set_current_node(&session, Some(&branch_node))
-            .unwrap_err()
-            .committed()
-    );
+    db.execute_batch("DROP TRIGGER fail_tree_commit").unwrap();
+    catalog
+        .set_current_node(&session, Some(&branch_node))
+        .unwrap();
+    assert_eq!(std::fs::read(&catalog.path).unwrap(), directory_bytes);
     let b2 = catalog
         .summary(&session)
         .unwrap()
@@ -741,7 +764,7 @@ fn branching_and_switching_the_active_node_keeps_the_root_projection() {
             .unwrap()
             .ownership_generation,
         b2.to_string(),
-        "post-rename ownership is persisted even when directory durability is uncertain"
+        "selection and ownership share the same SQLite commit"
     );
     assert_eq!(ownership.next_ownership_after(after_aba).unwrap().2, a2);
     assert_eq!(

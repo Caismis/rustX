@@ -62,7 +62,7 @@ import { CommandDispatcher } from "../commands/dispatcher.ts";
 import type { ExpandTarget, PreferenceChange } from "../commands/outcome.ts";
 import type { DebugDiagnostics } from "../commands/presentation.ts";
 import { CODE_MODE_PAGE_SIZE, codeModeChild, codeModeDomain } from '../../../protocol/app-server/code-mode.ts';
-import type { ViewSources, CodeModeObservation } from '../../../protocol/app-server/v108.ts';
+import type { ViewSources, CodeModeObservation } from '../../../protocol/app-server/v109.ts';
 import { correlateTools } from "../presentation/tools.ts";
 import type { PresentationState } from "../presentation/state.ts";
 import type { AppServerHost } from "../app-server/host.ts";
@@ -97,7 +97,7 @@ import { TransientFeedbackSurface } from "./components/transient-feedback.ts";
 import { SourceRepairStatus } from "./components/source-repair-status.ts";
 import { FooterView, startupVisible } from "./components/status.ts";
 import type { ConversationContext } from "./components/status.ts";
-import type { RuntimeClientProjectionHeadView } from '../protocol/app-server.ts';
+import type { LiveProjectionHeadView } from '../protocol/app-server.ts';
 import { renderResourceBanner } from "./components/resources.ts";
 import {
   type PresentationPreferences,
@@ -147,9 +147,9 @@ export interface RustxTuiAppOptions {
 type PendingSessionConnection = ConnectingSession & {
   /** Observed native state while final repair is pending; not dispatch authority. */
   prepared?: AppServerSession;
-  queued?: { content: UserInputBlock[]; queue: boolean };
+  sending?: UserInputBlock[];
   history?: PresentationState;
-  intent?: Promise<void>;
+  submission?: Promise<void>;
 };
 
 type CodeModePageRead = {
@@ -178,7 +178,7 @@ export class RustxTuiApp {
   #compactionConversation?: string;
   #requestInput?: RequestInputView;
   #inputBoundaries: InputBoundary[] = [];
-  #compactionHeads = new Map<string, RuntimeClientProjectionHeadView>();
+  #compactionHeads = new Map<string, LiveProjectionHeadView>();
   readonly #transient = new TransientFeedbackSurface();
   /** Newly observed configuration repairs of the current App Server
    * authority; presentation only (Issue #464). */
@@ -339,9 +339,6 @@ export class RustxTuiApp {
       if (this.#host !== host || this.#quitting || this.#finished) return;
       const focused = this.#session ?? this.#connecting?.prepared;
       if (this.#connecting) {
-        const queued = this.#connecting.queued;
-        this.#connecting.queued = undefined;
-        this.#retainConnectingInput(queued?.content);
         this.#connecting = undefined; this.#view.stopWorking();
       }
       this.#deletion?.terminate();
@@ -372,7 +369,8 @@ export class RustxTuiApp {
       await oldHost.shutdown();
       replacement = await this.#reconnect();
       replacement.inheritModelSelectionUncertainty(oldHost);
-      replacement.inheritInputUncertainty(oldHost);
+      void replacement.inheritInputUncertainty(oldHost);
+      const recoveredForks = replacement.inheritForkUncertainty(oldHost);
       await replacement.client.restoreProviders(oldHost.client);
       let focus = focused;
       let observedDeletion: SessionDeleteResult | undefined;
@@ -412,7 +410,12 @@ export class RustxTuiApp {
         this.#deletion.observeCommitted(observedDeletion,
           this.#resumePresentation?.reconciliationContext() ?? { query: "", ids: [], index: 0, loaded: 0 });
       }
-      this.#showTransient("info", "reconnected from server state; no unanswered mutations were resent\nUnanswered mutation outcomes remain unknown.");
+      this.#showTransient("info", "Reconnected from server state and no unanswered mutations were resent.");
+      const lease = this.#presentationLease();
+      void recoveredForks.then(ids => {
+        if (!ids.length || !this.#isCurrentPresentationLease(lease) || this.#host !== replacement) return;
+        this.#showTransient("info", "Fork created. Open with /resume\n" + ids.join("\n"));
+      });
     } catch (error) {
       await replacement?.shutdown();
       this.#showTransient("error", `reconnect failed: ${compactDiagnostic(error)}. Ctrl+R retries; Ctrl+C exits. Unanswered mutations remain unknown.`);
@@ -552,6 +555,7 @@ export class RustxTuiApp {
     confirmedNodeChange = false,
     previous?: AppServerSession,
     retryInitialization = false,
+    knownThread?: string,
   ): Promise<void> {
     if (!this.#isCurrentPresentationLease(lease) || this.#switching) return;
     if (this.#session !== undefined && sessionId === this.#session.sessionId && editorContent === undefined &&
@@ -563,11 +567,15 @@ export class RustxTuiApp {
     const existing = this.#host.attachment(sessionId);
     const changingNode = nodeId !== undefined && existing !== undefined &&
       !existing.released && !existing.serverClosed && nodeId !== existing.nodeId;
+    if (changingNode && (isAttemptActive(existing.state) || existing.state.inbound.pending?.length || existing.state.pendingInteractions.length)) {
+      this.#showTransient("info", "Wait for the current turn and queued input to settle before switching branches.");
+      return;
+    }
     if (changingNode && !confirmedNodeChange) {
       const confirmation = new ConfirmationView({
         title: "Change conversation node", subject: `Session ${sessionId}`,
         confirmLabel: "Switch to this branch", permanent: false,
-        warning: "Switching branches settles work on the current branch before opening the selected branch. Other Sessions keep running.",
+        warning: "Switching branches opens the selected conversation in this Session. Other Sessions keep running.",
         onConfirm: () => {
           this.#closeOverlay();
           void this.#focusSession(sessionId, nodeId, editorContent, notice, lease, true);
@@ -593,6 +601,7 @@ export class RustxTuiApp {
     const beginConnecting = (nodeId: string, conversationId?: string) => {
       if (!this.#isCurrentPresentationLease(lease) || this.#host !== host) return;
       connection.nodeId = nodeId;
+      connection.conversationId = conversationId;
       this.#editor.disableSubmit = false;
       this.#renderConnecting();
       void host.client.call("session/history", { session_id: sessionId, node_id: nodeId, at: { type: "latest" }, limit: 32 }, "session_history").then(result => {
@@ -610,7 +619,8 @@ export class RustxTuiApp {
     try {
       const selection = nodeId === undefined ? await host.readSession(sessionId) : undefined;
       const selectedNode = nodeId ?? selection!.active_node;
-      const selectedThread = selection?.active_conversation_id ?? (previous?.nodeId === selectedNode ? previous.target.conversation_id : undefined);
+      const selectedThread = knownThread ?? selection?.active_conversation_id ?? (previous?.nodeId === selectedNode
+        ? previous.target.conversation_id : changingNode ? undefined : (await host.readNode(sessionId,selectedNode)).conversation_id);
       if (!this.#isCurrentPresentationLease(lease) || this.#host !== host) return;
       if (retryInitialization) {
         await host.retryInitialization(sessionId, selectedNode);
@@ -621,7 +631,7 @@ export class RustxTuiApp {
         && (selectedThread === undefined || selectedThread === existing.target.conversation_id) ? existing : undefined;
       if (!resident && !changingNode) beginConnecting(selectedNode, selectedThread);
       const next = resident ?? (changingNode
-        ? await host.openNode(sessionId, selectedNode, () => beginConnecting(selectedNode))
+        ? await host.openNode(sessionId, selectedNode, thread => beginConnecting(selectedNode,thread))
         : await host.attach(sessionId, selectedNode, previous, selectedThread));
       acquired = next;
       if (!this.#isCurrentPresentationLease(lease) || this.#host !== host) return;
@@ -630,22 +640,9 @@ export class RustxTuiApp {
       }
       connection.prepared = next;
       if (!next.controlReady) await next.resync();
-      while (connection.intent) {
-        const intent = connection.intent;
-        await intent;
-        if (connection.intent === intent) break;
-      }
       if (!this.#isCurrentPresentationLease(lease) || this.#host !== host || this.#connecting !== connection || host.client.closed !== undefined) return;
       if (next.released || next.serverClosed || host.attachment(sessionId) !== next) {
         throw new Error("The prepared Session connection closed before focus could be installed.");
-      }
-      let queued = connection.queued;
-      let refused = false;
-      if (queued !== undefined && (this.#submitting || this.#uploading || !next.controlReady)) {
-        refused = true;
-        connection.queued = undefined;
-        this.#retainConnectingInput(queued.content);
-        queued = undefined;
       }
       this.#captureDraft();
       const key = `${sessionId}:${next.target.conversation_id}`;
@@ -661,22 +658,19 @@ export class RustxTuiApp {
       }
       this.#connecting = undefined;
       this.#switching = false;
-      if (queued !== undefined) {
-        connection.queued = undefined;
-        void this.#submitInput(next, queued.content, queued.queue);
-      }
       this.#refreshDraftLabel();
-      if (refused) this.#showTransient("error", "Session is not ready to submit. Input retained; nothing sent.");
-      else this.#showTransient("info", notice ?? `showing session ${sessionId}`);
+      this.#showTransient("info", notice ?? `showing session ${sessionId}`);
       this.#renderState(next.state);
     } catch (error: unknown) {
       if (this.#finished || this.#quitting || this.#host !== host ||
           (installed === undefined ? !this.#isCurrentPresentationLease(lease) : this.#session !== installed)) return;
-      const queued = connection.queued;
-      connection.queued = undefined;
-      this.#retainConnectingInput(queued?.content);
+      if (connection.submission) await connection.submission;
+      if (this.#connecting !== connection) return;
       this.#connecting = undefined;
       this.#view.stopWorking();
+      if (changingNode && leaving === existing && !existing.released && !existing.serverClosed) {
+        this.#bindSession(existing, previousDraft);
+      }
       if (this.#session) this.#renderState(this.#session.state);
       else {
         this.#view.notice("Connection failed. Press Enter to choose a Session. Your input has been retained.");
@@ -741,7 +735,7 @@ export class RustxTuiApp {
       if (this.#initialConnection) {
         const target = this.#initialConnection;
         this.#initialConnection = undefined;
-        void this.#focusSession(target.sessionId, target.nodeId, undefined, undefined, this.#presentationLease());
+        void this.#focusSession(target.sessionId, target.nodeId, undefined, undefined, this.#presentationLease(),false,undefined,false,target.conversationId);
       } else if (this.#session === undefined) {
         this.#view.notice("Choose a Session to resume. Esc then /plugins manages Global plugins. Enter reopens the picker. Ctrl+C exits.", false);
         const page = this.#initialResumePage;
@@ -760,14 +754,6 @@ export class RustxTuiApp {
         }
         if (this.#connecting) {
           if (matchesKey(data, "ctrl+c")) { void this.quit(); return { consume: true }; }
-          if (matchesKey(data, "escape")) {
-            const queued = this.#connecting.queued;
-            this.#connecting.queued = undefined;
-            this.#retainConnectingInput(queued?.content);
-            this.#editor.disableSubmit = this.#connecting.nodeId === undefined;
-            this.#renderConnecting();
-            return { consume: true };
-          }
           return undefined;
         }
         if (this.#overlay === undefined && (matchesKey(data, "ctrl+p") || (this.#session === undefined && data === "/"))) {
@@ -892,25 +878,40 @@ export class RustxTuiApp {
       }
       if (!text.trim() && !this.#draft.blocks?.length) return;
       if (commands && text.trim().startsWith("/")) { this.#editor.setText(text); return; }
-      if (this.#connecting.queued !== undefined) { this.#editor.setText(text); return; }
+      if (this.#connecting.sending || !this.#connecting.conversationId) { this.#editor.setText(text); return; }
       if (this.#submitting || this.#uploading) { this.#editor.setText(text); return; }
       let content: UserInputBlock[];
       try { content = structuredClone(this.#draft.submission(text)); }
       catch (error) { this.#editor.setText(text); this.#showTransient("error", compactDiagnostic(error)); return; }
       const connection = this.#connecting;
       const host = this.#host;
-      connection.queued = { content, queue };
+      const target = {session_id: connection.sessionId,node_id:nodeId,conversation_id:this.#connecting.conversationId};
+      connection.sending = content;
       this.#draft.clear();
-      const intent = host.submissionIntent(connection.sessionId, nodeId).catch(error => {
-        if (connection.intent !== intent || this.#connecting !== connection || this.#host !== host || this.#finished) return;
-        const retained = connection.queued;
-        connection.queued = undefined;
-        this.#retainConnectingInput(retained?.content);
+      const params = { target, content, inputId:crypto.randomUUID() };
+      const expectedTurnId = connection.prepared && composerIntent(connection.prepared.state,queue) === 'steer'
+        ? connection.prepared.state.attempt?.attemptId : undefined;
+      this.#submitting = true;
+      const submitted = queue ? host.client.call('inbound/queue',params,'inbound_accepted')
+        : expectedTurnId ? host.client.call('turn/steer',{...params,expectedTurnId},'turn_input_accepted')
+        : host.client.call('turn/start',params,'turn_input_accepted');
+      connection.submission = submitted.then(() => {
+        const prompt = editorText(content);
+        if (prompt) this.#promptHistory.push(prompt);
+        this.#editor.addToHistory(prompt);
+      }, error => {
+        if (this.#host !== host || this.#finished || (this.#connecting !== connection &&
+          this.#session?.target.conversation_id !== target.conversation_id)) return;
+        this.#retainConnectingInput(content);
+        this.#showTransient('error', `Submission failed: ${compactDiagnostic(error)} · Input retained. Not replayed.`);
+      }).finally(() => {
+        this.#submitting = false;
+        connection.submission = undefined;
+        connection.sending = undefined;
+        if (this.#connecting !== connection || this.#host !== host || this.#finished) return;
         this.#editor.disableSubmit = false;
         this.#renderConnecting();
-        this.#showTransient('error', `could not prepare submission: ${compactDiagnostic(error)} · Input retained; nothing sent.`);
       });
-      connection.intent = intent;
       this.#editor.setText("");
       this.#refreshDraftLabel();
       this.#editor.disableSubmit = true;
@@ -1666,7 +1667,7 @@ export class RustxTuiApp {
   }
 
   #renderConnecting(): void {
-    const queued = this.#connecting?.queued?.content.map(block => block.type === "text" ? block.text : "[attachment]").join("");
+    const queued = this.#connecting?.sending?.map(block => block.type === "text" ? block.text : "[attachment]").join("");
     this.#view.renderConnecting(this.#connecting?.history, queued, this.#preferences);
     this.#tui.requestRender();
   }

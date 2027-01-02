@@ -4,7 +4,7 @@ use nix::{
     sys::signal::{Signal, kill},
     unistd::Pid,
 };
-use rustx::durable::{CanonicalStore, JournalStore};
+
 use rustx::local_runtime::configuration::observation::SourceFieldName;
 use rustx::{
     app_server::transport::MAX_MESSAGE_BYTES,
@@ -195,7 +195,7 @@ async fn expect_clean_stdio_shutdown(mut child: Child) {
     );
 }
 
-const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":108,"client":{"name":"boundary","version":"1"},"presentation":{"images":false,"questionnaires":false,"reviews":false}}}"#;
+const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":109,"client":{"name":"boundary","version":"1"},"presentation":{"images":false,"questionnaires":false,"reviews":false}}}"#;
 
 #[tokio::test]
 async fn detached_stdio_drains_when_its_owner_dies_without_signalling() {
@@ -466,9 +466,10 @@ async fn app_server_commits_a_model_turn_and_reads_cold_history_without_a_client
         assert!(child.wait().await.unwrap().success());
 
         let history = |session_id| Method::SessionHistory {
+            statistics: false,
             session_id,
             node_id: None,
-            at: rustx::durable::reading::ConversationWindowAt::Latest,
+            at: rustx_session::reading::ConversationWindowAt::Latest,
             limit: 8,
         };
         std::fs::rename(&workspace, fixture.root.path().join("retired")).unwrap();
@@ -1148,18 +1149,14 @@ async fn http_mcp_output(case: HttpMcpOutput) {
         use rmcp::transport::streamable_http_server::{
             StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
         };
-        use rustx::{
-            app_server::protocol::{Method, NotificationMethod},
-            durable::SqliteConversationStore,
-            events::types::{AttemptOutcome, RuntimeEvent},
-            message::types::MessageBlock,
-            runtime_client::RuntimeClientOutcome,
-            tools::{
-                limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES,
-                mcp::fixture::FixtureServer as McpFixture,
-                types::{ManagedOutputContinuation, ToolExecutionStatus},
-            },
-        };
+        use rustx::app_server::protocol::{Method,NotificationMethod};
+use rustx_session::Session;
+use rustx_events::types::{AttemptOutcome, RuntimeEvent};
+use rustx_transcript::message::types::MessageBlock;
+use rustx::session_view::ViewOutcome;
+use rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES;
+use rustx::tools::mcp::fixture::FixtureServer as McpFixture;
+use rustx_transcript::tools::types::{ManagedOutputContinuation, ToolExecutionStatus};
         use std::os::unix::fs::FileTypeExt as _;
 
         let fixture = Fixture::new().await;
@@ -1254,7 +1251,7 @@ async fn http_mcp_output(case: HttpMcpOutput) {
                 NotificationMethod::View { target: owner, view, .. } if owner == target => {
                     let outcome = settlement_outcome(&view, &attempt);
                     if let Some(outcome) = outcome {
-                        assert!(matches!(outcome, RuntimeClientOutcome::Completed { .. }), "{outcome:?}");
+                        assert!(matches!(outcome, ViewOutcome::Completed { .. }), "{outcome:?}");
                         break;
                     }
                 }
@@ -1319,7 +1316,7 @@ async fn http_mcp_output(case: HttpMcpOutput) {
         let runtime = fixture.root.path().join("runtime");
         let controller = SessionController::open(&runtime).unwrap();
         let access = controller.acquire_session(session, None).await.unwrap();
-        let store = SqliteConversationStore::open_existing(
+        let store = Session::open_existing(
             access.node.conversation_id.clone(),
             &access.database_path,
         )
@@ -1359,7 +1356,7 @@ async fn http_mcp_output(case: HttpMcpOutput) {
             panic!("canonical tool result");
         };
         let child = page.events.iter().find_map(|entry| match &entry.event {
-            RuntimeEvent::NativeToolInvocation {fact:rustx::tools::invocation::NativeInvocationFact::Completed{result,..},..} => result.as_deref(),
+            RuntimeEvent::NativeToolInvocation {fact:rustx_transcript::tools::invocation::NativeInvocationFact::Completed{result,..},..} => result.as_deref(),
             _=>None,
         }).expect("native MCP child receipt");
         let preview = child.model_facing_projection();
@@ -2671,7 +2668,7 @@ async fn execution_enrollment_waits_for_client_and_session_deletion_keeps_it() {
         assert!(matches!(linked.error.data,
             Some(ErrorData::EnvironmentUnauthorized | ErrorData::EnvironmentResourceNotFound)), "unexpected symlink error: {:?}", linked.error);
         assert!(matches!(
-            result(&client, Method::SessionRead { session_id: id.clone() }).await,
+            result(&client, Method::SessionRead { session_id: id.clone(), browse: false }).await,
             MethodResult::Session { .. }
         ));
         assert_eq!(diagnostics(&client).await.loaded, 0);
@@ -2692,7 +2689,7 @@ async fn execution_enrollment_waits_for_client_and_session_deletion_keeps_it() {
         assert_eq!(std::fs::read(choice.join("keep.txt")).unwrap(), b"keep after cancelling selection");
         assert!(matches!(rpc(&client, 45, browse(&workspace)).await, Response::Failure(_)));
         assert!(matches!(
-            rpc(&client, 46, Method::SessionRead { session_id: id }).await,
+            rpc(&client, 46, Method::SessionRead { session_id: id, browse: false }).await,
             Response::Failure(_)
         ));
         assert!(execution.0.try_wait().unwrap().is_none(), "deleting a Session must keep the machine Client");
@@ -3076,10 +3073,8 @@ async fn effective_tool_deadline(
 #[ignore = "requires Linux mount namespace; run test-support/prove_execution_mount_view.sh"]
 async fn explicit_composition_reads_from_client_mount_namespace() {
     bounded(async {
-        use app_server_conformance::AppServerConformanceDriver as _;
         use base64::Engine as _;
         use rustx::app_server::protocol::*;
-        use rustx::local_runtime::configuration::application::{ApplyUnit, UnitApplication};
         use std::os::unix::fs::PermissionsExt;
         assert!(
             std::env::var_os("RUSTX_MOUNT_VIEW_PROOF").is_some(),
@@ -3099,15 +3094,10 @@ async fn explicit_composition_reads_from_client_mount_namespace() {
         std::fs::write(&decoy, b"server-side only").unwrap();
         let server_document = workspace.join("rustx.toml");
         std::fs::write(&server_document, b"[server-side-invalid").unwrap();
-        let (bin_dir, rustx) = isolated_server_bin();
+        let (bin_dir, rustx) = isolated_server_pair();
         let bin = bin_dir.path();
-        let staged = staged_execution_client();
-        assert!(
-            staged.is_file(),
-            "staged Execution Client is absent: {staged:?}"
-        );
-        stage_binary(bin, "client-real", &staged);
-        stage_supervisors(bin);
+        let launcher = bin.join("rustx-execution-client");
+        std::fs::rename(&launcher, bin.join("client-real")).unwrap();
         let physical = bin.join("physical");
         std::fs::create_dir(&physical).unwrap();
         let marker = b"mount-view proof marker";
@@ -3118,7 +3108,6 @@ async fn explicit_composition_reads_from_client_mount_namespace() {
         // required: the owner-only snapshot check needs POSIX permissions.
         let scratch = bin.join("tmp");
         std::fs::create_dir(&scratch).unwrap();
-        let launcher = bin.join("rustx-execution-client");
         std::os::unix::fs::symlink(&workspace, bin.join("workspace")).unwrap();
         std::fs::write(
             &launcher,
@@ -3307,6 +3296,8 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --bind "$bin/phys
             b"[tool_deadline_policy]\nhard_deadline_seconds = 34.567\n",
         ).unwrap();
         let target = attach(&client, f.sessions[0].clone(), 25).await;
+        // Let the Client finish capturing this document before replacing it.
+        let initial = applied_configuration(&client, &target.session_id).await;
         assert_eq!(effective_tool_deadline(&client, target.clone()).await, 34_567);
         std::fs::write(
             physical.join("rustx.toml"),
@@ -3324,28 +3315,18 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --bind "$bin/phys
             .await,
             MethodResult::ConfigurationReceipt { .. }
         ));
-        assert!(matches!(
-            result(
-                &client,
-                Method::SessionConfiguration { session_id: f.sessions[0].clone() },
-            )
-            .await,
-            MethodResult::SessionConfiguration { projection: Some(projection) }
-                if projection.inline.as_ref().is_some_and(|application| application.desired.input_revision.is_some())
-        ));
-        loop {
-            let notification = client.next_notification().await;
-            if let NotificationMethod::ConfigurationChanged { application } = notification.notification
-                && application.scope == target.session_id.to_string()
-            {
-                let application = application.inline.expect("bounded Session application");
-                match &application.units[&ApplyUnit::ExecutionPolicy] {
-                    UnitApplication::Preparing | UnitApplication::Ready => {}
-                    UnitApplication::Applied => break,
-                    outcome => panic!("the Client's deadline policy did not settle: {outcome:?}"),
-                }
-            }
-        }
+        let applied = applied_configuration(&client, &target.session_id).await;
+        assert_ne!(initial.input_revision, applied.input_revision);
+        let MethodResult::SessionConfiguration { projection: Some(reconciled) } = result(
+            &client,
+            Method::SessionConfiguration { session_id: f.sessions[0].clone() },
+        ).await else {
+            panic!("the bound Session must have a configuration application");
+        };
+        let reconciled = reconciled.inline.expect("bounded Session application");
+        assert_eq!(reconciled.scope, target.session_id.as_str());
+        assert!(reconciled.desired.input_revision.is_some());
+        assert_eq!(reconciled.desired, applied);
         assert_eq!(effective_tool_deadline(&client, target).await, 45_678);
         assert_eq!(std::fs::read(server_document).unwrap(), b"[server-side-invalid");
 
@@ -3602,7 +3583,6 @@ async fn installed_stdio_lists_local_workspace_skills_without_the_web_picker() {
         let MethodResult::SessionTransition { .. } = result(&client, Method::SessionCreate {
             settings: SessionPersistentState::from_input(&SessionConfigInput::new(workspace.clone())),
             input_references: None,
-            submission: false,
             dynamic_tools: rustx::app_server::protocol::DynamicTools::default(),
         }).await else { panic!("installed stdio created its local Session") };
         let pending = fixture.root.path().join("runtime/execution-pending");
@@ -3663,7 +3643,6 @@ async fn installed_stdio_tolerates_slow_local_domain_authority_sync() {
                     workspace.clone(),
                 )),
                 input_references: None,
-                submission: false,
                 dynamic_tools: rustx::app_server::protocol::DynamicTools::default(),
             },
         )
@@ -3894,7 +3873,7 @@ async fn installed_machine_workspaces_keep_configuration_and_contexts_separate()
             assert!(settings["Ok"]["workspace_mcp"]["authored"].get(marker).is_some(), "{settings}");
             let MethodResult::SessionTransition { session, .. } = result(&client, Method::SessionCreate {
                 settings: SessionPersistentState::from_input(&SessionConfigInput::new(workspace.clone())),
-                input_references: None, submission: false, dynamic_tools: rustx::app_server::protocol::DynamicTools::default(),
+                input_references: None, dynamic_tools: rustx::app_server::protocol::DynamicTools::default(),
             }).await else { panic!("create a Session on the registered workspace") };
             let MethodResult::Skills { page, authority } = result(&client, Method::SkillsList {
                 target: SourceTarget::Workspace { directory: workspace.clone() }, execution_session: Some(session.id.clone()),
@@ -3908,7 +3887,7 @@ async fn installed_machine_workspaces_keep_configuration_and_contexts_separate()
         }
         let MethodResult::SessionTransition { session: spare, .. } = result(&client, Method::SessionCreate {
             settings: SessionPersistentState::from_input(&SessionConfigInput::new(a.clone())),
-            input_references: None, submission: false, dynamic_tools: rustx::app_server::protocol::DynamicTools::default(),
+            input_references: None, dynamic_tools: rustx::app_server::protocol::DynamicTools::default(),
         }).await else { panic!("another context on the same Client") };
         let MethodResult::Deletion { result: SessionDeletionResult::Preview { preview } } = result(&client,
             Method::SessionDeletePreview { session_id: spare.id.clone() }
@@ -3923,7 +3902,7 @@ async fn installed_machine_workspaces_keep_configuration_and_contexts_separate()
         assert!(a.join("rustx.toml").is_file());
         assert!(matches!(result(&client, read(sessions[1].clone(), &b)).await, MethodResult::FileChunk { .. }));
         assert!(matches!(rpc(&client, 53, read(sessions[0].clone(), &a)).await, Response::Failure(_)));
-        assert!(matches!(result(&client, Method::SessionRead { session_id: sessions[0].clone() }).await, MethodResult::Session { .. }));
+        assert!(matches!(result(&client, Method::SessionRead { session_id: sessions[0].clone(), browse: false }).await, MethodResult::Session { .. }));
         assert!(matches!(result(&client, Method::ConfigurationReconcile { target: SourceTarget::User }).await, MethodResult::ConfigurationReceipt { .. }));
         let rows = request(json!({"operation": "list-workspaces"})).await;
         assert_eq!(rows["Ok"], json!([b_row["Ok"]]));
@@ -4087,11 +4066,12 @@ async fn installed_machine_workspace_settings_use_the_client_mount() {
         assert!(settings["Ok"]["workspace"]["diagnostic"].is_null(), "{settings}");
         let written = request(json!({
             "workspace_id": id, "expected_revision": settings["Ok"]["workspace"]["revision"],
-            "mutation": {"kind": "config", "mutation": {"unit": "native_tools", "authored": {"read": "direct"}}}
+            "mutation": {"kind": "config", "mutation": {"unit": "time", "authored": {"enabled": true, "timezone": "Asia/Tokyo"}}}
         })).await;
         assert!(written.get("Ok").is_some(), "{written}");
         assert_eq!(std::fs::read(decoy).unwrap(), b"decoy [");
-        assert!(std::fs::read_to_string(physical.join("rustx.toml")).unwrap().contains("read"));
+        let config: toml::Value = toml::from_str(&std::fs::read_to_string(physical.join("rustx.toml")).unwrap()).unwrap();
+        assert_eq!(config["agent"]["context"]["time"]["timezone"].as_str(), Some("Asia/Tokyo"));
         let app = driver::websocket(&endpoint).await;
         initialize_client(&app).await;
         let read_skill = || async {
@@ -4190,7 +4170,7 @@ async fn installed_machine_workspace_settings_use_the_client_mount() {
         let [workflow] = library.files.as_slice() else { panic!("Client Workflow row") };
         assert_eq!(workflow.description.as_deref(), Some("Client workflow"));
         let MethodResult::WorkflowSource { source } = result(&app, Method::WorkflowRead {
-            target, id: rustx::runtime::workflow::WorkflowId::parse("review").unwrap(),
+            target, id: rustx_transcript::runtime::workflow::WorkflowId::parse("review").unwrap(),
         }).await else { panic!("Client Workflow file") };
         assert!(source.document.is_some());
         assert_eq!(source.revision, workflow.revision);
@@ -4204,7 +4184,7 @@ async fn installed_machine_workspace_settings_use_the_client_mount() {
         std::fs::write(physical.join("client-only/marker"), b"from the Client").unwrap();
         let MethodResult::SessionTransition { session, .. } = result(&app, Method::SessionCreate {
             settings: SessionPersistentState::from_input(&SessionConfigInput::new(workspace.clone())),
-            input_references: None, submission: false, dynamic_tools: rustx::app_server::protocol::DynamicTools::default(),
+            input_references: None, dynamic_tools: rustx::app_server::protocol::DynamicTools::default(),
         }).await else { panic!("Session on the Client mount") };
         let MethodResult::FileChunk { chunk } = result(&app, Method::FsReadFile {
             session_id: session.id.clone(), path: workspace.join("client-only/marker").display().to_string(),
@@ -4232,8 +4212,8 @@ async fn prove_isolated_upload_and_fork(
 ) {
     use rustx::app_server::protocol::{Method, MethodResult, UserInputBlock};
     use rustx::local_runtime::session::uploads::{UPLOAD_POLICY, UploadMetadata, UploadOutcome};
-    use rustx::message::types::{MessageBlock, UserContentBlock};
-    use rustx::observation::content::CanonicalContentLocator;
+    use rustx_observation::content::CanonicalContentLocator;
+    use rustx_transcript::message::types::{MessageBlock, UserContentBlock};
     let target = attach(app, session.id.clone(), 87).await;
     let bytes = vec![0x9a; 2 * UPLOAD_POLICY.max_chunk_bytes + 1];
     let operation_id = uuid::Uuid::new_v4().simple().to_string();
@@ -4307,7 +4287,7 @@ async fn prove_isolated_upload_and_fork(
     let MethodResult::TurnInputAccepted { .. } = result(
         app,
         Method::TurnStart {
-            target: target.clone(),
+            target: target.input_target(),
             input_id: uuid::Uuid::new_v4().to_string(),
             content: vec![UserInputBlock::Upload(uploaded.receipt.clone())],
         },
@@ -4317,7 +4297,7 @@ async fn prove_isolated_upload_and_fork(
         panic!("upload receipt accepted as input");
     };
     settled(app, &target).await;
-    let store = rustx::durable::SqliteConversationStore::open_existing(
+    let store = rustx_session::Session::open_existing(
         session.active_conversation_id.clone(),
         &fixture
             .root
@@ -4338,6 +4318,8 @@ async fn prove_isolated_upload_and_fork(
     } = result(
         app,
         Method::SessionFork {
+            numbered_title: false,
+            correlation: uuid::Uuid::new_v4().to_string(),
             session_id: session.id.clone(),
             node_id: None,
             surface_revision: store.load_head().unwrap().revision,
@@ -4578,9 +4560,9 @@ async fn app_server_websocket_authentication_framing_and_protocol_errors() {
         );
         for offer in [
             None,
-            Some("rustx.app-server.v108"),
+            Some("rustx.app-server.v109"),
             Some(old_offer.as_str()),
-            Some("rustx.app-server.v108, rustx-token.wrong"),
+            Some("rustx.app-server.v109, rustx-token.wrong"),
         ] {
             let mut request = url.as_str().into_client_request().unwrap();
             if let Some(offer) = offer {
@@ -5105,7 +5087,7 @@ async fn app_server_websocket_drain_supervises_active_root_and_cold_resume() {
             let a = attach(&client, f.sessions[0].clone(), 2).await;
             attach(&client, f.sessions[1].clone(), 3).await;
             let content = vec![rustx::app_server::protocol::UserInputBlock::Text(
-                rustx::message::content::TextBlock {
+                rustx_transcript::message::content::TextBlock {
                     text: "owned root".into(),
                 },
             )];
@@ -5115,7 +5097,7 @@ async fn app_server_websocket_drain_supervises_active_root_and_cold_resume() {
                     4,
                     Method::TurnStart {
                         input_id: uuid::Uuid::new_v4().to_string(),
-                        target: a,
+                        target: a.input_target(),
                         content
                     }
                 )
@@ -5202,7 +5184,7 @@ async fn driver_fails_pending_requests_with_the_transport_cause() {
                     |_: &Upgrade, mut response: Response| {
                         response.headers_mut().insert(
                             "sec-websocket-protocol",
-                            "rustx.app-server.v108".parse().unwrap(),
+                            "rustx.app-server.v109".parse().unwrap(),
                         );
                         Ok(response)
                     },
@@ -5280,10 +5262,12 @@ async fn app_server_process_exits_with_cancelled_blocked_presentation_read() {
                 3,
                 Method::TurnStart {
                     input_id: uuid::Uuid::new_v4().to_string(),
-                    target,
-                    content: vec![UserInputBlock::Text(rustx::message::content::TextBlock {
-                        text: "presentation cancellation".into()
-                    })],
+                    target: target.input_target(),
+                    content: vec![UserInputBlock::Text(
+                        rustx_transcript::message::content::TextBlock {
+                            text: "presentation cancellation".into()
+                        }
+                    )],
                 }
             )
             .await,
@@ -5324,18 +5308,26 @@ async fn attach_for_model_selection(
     session: SessionId,
     id: i64,
 ) -> rustx::app_server::protocol::AttachmentTarget {
+    let target = attach(client, session, id).await;
+    applied_configuration(client, &target.session_id).await;
+    target
+}
+
+async fn applied_configuration(
+    client: &driver::Driver,
+    session: &SessionId,
+) -> rustx::local_runtime::configuration::application::ApplicationIdentity {
     use app_server_conformance::AppServerConformanceDriver as _;
     use rustx::app_server::protocol::NotificationMethod;
     use rustx::local_runtime::configuration::application::UnitApplication;
 
-    let target = attach(client, session, id).await;
     'updates: loop {
         let NotificationMethod::ConfigurationChanged { application } =
             client.next_notification().await.notification
         else {
             continue;
         };
-        if application.scope != target.session_id.as_str() {
+        if application.scope != session.as_str() {
             continue;
         }
         let view = application.inline.expect("small fixture configuration");
@@ -5343,10 +5335,10 @@ async fn attach_for_model_selection(
             match state {
                 UnitApplication::Applied => {}
                 UnitApplication::Preparing | UnitApplication::Ready => continue 'updates,
-                other => panic!("initial {unit:?} failed to apply: {other:?}"),
+                other => panic!("{unit:?} failed to apply: {other:?}"),
             }
         }
-        return target;
+        return view.desired;
     }
 }
 
@@ -5375,8 +5367,8 @@ pub(super) async fn checkpoint_with_tools(
         rustx::app_server::protocol::Method,
     ) -> rustx::app_server::protocol::MethodResult,
 ) -> (
-    rustx::runtime_client::RuntimeClientSnapshot,
-    Vec<rustx::observation::capability_source::RuntimeClientTool>,
+    rustx::session_view::ViewSnapshot,
+    Vec<rustx::observation::capability_source::ViewTool>,
 ) {
     use rustx::app_server::protocol::{Method, MethodResult};
     let MethodResult::Checkpoint { checkpoint } = call(Method::SessionCheckpoint {
@@ -5409,7 +5401,7 @@ pub(super) async fn checkpoint_with_tools(
 async fn model_value(
     client: &driver::Driver,
     target: &rustx::app_server::protocol::AttachmentTarget,
-    page: &rustx::runtime_client::checkpoint::CheckpointPage,
+    page: &rustx::session_view::checkpoint::CheckpointPage,
 ) -> rustx::model::session::SessionModelView {
     use base64::Engine as _;
     use rustx::app_server::protocol::*;
@@ -5445,7 +5437,7 @@ async fn model_value(
         assert_eq!(chunk.offset, offset);
         assert_eq!(
             chunk.representation,
-            rustx::runtime_client::checkpoint::CheckpointValueRepresentation::CanonicalJsonV1
+            rustx::session_view::checkpoint::CheckpointValueRepresentation::CanonicalJsonV1
         );
         let part = base64::engine::general_purpose::STANDARD
             .decode(chunk.bytes_base64)
@@ -5497,13 +5489,13 @@ async fn start_turn(
         client,
         Method::TurnStart {
             input_id: uuid::Uuid::new_v4().to_string(),
-            target: target.clone(),
-            content: (vec![rustx::message::types::UserContentBlock::Text(
-                rustx::message::content::TextBlock { text: text.into() },
+            target: target.input_target(),
+            content: (vec![rustx_transcript::message::types::UserContentBlock::Text(
+                rustx_transcript::message::content::TextBlock { text: text.into() },
             )])
             .into_iter()
             .map(|block| match block {
-                rustx::message::types::UserContentBlock::Text(text) => {
+                rustx_transcript::message::types::UserContentBlock::Text(text) => {
                     rustx::app_server::protocol::UserInputBlock::Text(text)
                 }
                 _ => panic!("client fixtures must use text or issued receipts"),
@@ -5558,7 +5550,6 @@ async fn app_server_concurrent_sessions_finish_across_external_disconnect() {
                 Method::SessionCreate {
                     input_references: None,
                     dynamic_tools: rustx::app_server::protocol::DynamicTools::default(),
-                    submission: false,
                     settings: SessionPersistentState::from_input(&SessionConfigInput::new(
                         f.root.path().join(cwd),
                     )),
@@ -5626,7 +5617,7 @@ async fn app_server_concurrent_sessions_finish_across_external_disconnect() {
                         .is_some_and(|id| id.as_str() == expected_attempt)
                         && matches!(
                             attempt.phase,
-                            rustx::runtime_client::RuntimeClientAttemptPhase::Settled { .. }
+                            rustx::session_view::ViewAttemptPhase::Settled { .. }
                         )
                 })
             {
@@ -5870,8 +5861,7 @@ async fn app_server_reference_host_two_users_and_external_crash_recovery() {
             startup_stderr.push(stderr);
             let client = driver::websocket(&endpoint).await;
             initialize_client(&client).await;
-            let MethodResult::SessionTransition { session: other, .. } = result(&client, Method::SessionCreate { input_references: None, dynamic_tools: rustx::app_server::protocol::DynamicTools::default(), submission: false,
-                settings: SessionPersistentState::from_input(&SessionConfigInput::new(user.root.path().join("a")))
+            let MethodResult::SessionTransition { session: other, .. } = result(&client, Method::SessionCreate { input_references: None, dynamic_tools: rustx::app_server::protocol::DynamicTools::default(), settings: SessionPersistentState::from_input(&SessionConfigInput::new(user.root.path().join("a")))
             }).await else { panic!("created") };
             let session = user.sessions[0].clone();
             assert_ne!(session, other.id);
@@ -5885,18 +5875,17 @@ async fn app_server_reference_host_two_users_and_external_crash_recovery() {
             let list = result(client, Method::SessionList { query: Some(format!("user-{}-private", users[other].0)), offset: 0, limit: 32 }).await;
             let MethodResult::Sessions { sessions, .. } = list else { panic!("list") };
             assert_eq!(sessions, [] as [rustx::app_server::thread_status::SessionSummary; 0]);
-            let Response::Failure(failure) = rpc(client, 100, Method::SessionRead { session_id: targets[other].session_id.clone() }).await else { panic!("foreign Session must be absent") };
+            let Response::Failure(failure) = rpc(client, 100, Method::SessionRead { session_id: targets[other].session_id.clone(), browse: false }).await else { panic!("foreign Session must be absent") };
             assert_eq!(failure.error.data, Some(ErrorData::UnknownSession { session_id: targets[other].session_id.clone() }));
         }
         for (index, count) in [(0, 1), (1, 2)] {
             let mut id = targets[index].session_id.clone();
             for _ in 0..count {
-                let MethodResult::SessionTransition { session, .. } = result(&clients[index], Method::SessionCreate { input_references: None, dynamic_tools: rustx::app_server::protocol::DynamicTools::default(), submission: false,
-                    settings: SessionPersistentState::from_input(&SessionConfigInput::new(users[index].1.root.path().join("b")))
+                let MethodResult::SessionTransition { session, .. } = result(&clients[index], Method::SessionCreate { input_references: None, dynamic_tools: rustx::app_server::protocol::DynamicTools::default(), settings: SessionPersistentState::from_input(&SessionConfigInput::new(users[index].1.root.path().join("b")))
                 }).await else { panic!("private Session") };
                 id = session.id;
             }
-            let Response::Failure(failure) = rpc(&clients[1 - index], 12, Method::SessionRead { session_id: id.clone() }).await else { panic!("foreign Session readable") };
+            let Response::Failure(failure) = rpc(&clients[1 - index], 12, Method::SessionRead { session_id: id.clone(), browse: false }).await else { panic!("foreign Session readable") };
             assert_eq!(failure.error.data, Some(ErrorData::UnknownSession { session_id: id }));
         }
         for (index, (identity, _, _)) in users.iter().enumerate() {
@@ -5969,9 +5958,10 @@ async fn app_server_reference_host_two_users_and_external_crash_recovery() {
         let MethodResult::Settings { projection } = result(&recovered, settings()).await else { panic!("cold settings") };
         assert_eq!(projection.inline.unwrap().model.as_ref(), Some(&selections[1]));
         let history = || Method::SessionHistory {
+            statistics: false,
             session_id: session.clone(),
             node_id: None,
-            at: rustx::durable::reading::ConversationWindowAt::Latest,
+            at: rustx_session::reading::ConversationWindowAt::Latest,
             limit: 8,
         };
         let history_before = result(&recovered, history()).await;
@@ -6048,14 +6038,16 @@ pub(super) fn seed_sealed_archive_image(
     access: &rustx::local_runtime::session_controller::SessionAccess,
 ) -> (rustx::runtime::ArtifactId, Vec<u8>) {
     use base64::Engine as _;
-    use rustx::durable::SqliteConversationStore;
-    use rustx::message::{
-        content::ImageReference,
-        types::{AssistantContentBlock, AssistantMessageBlock, MessageBlock},
-    };
     use rustx::runtime::identity::MessageId;
     use rustx::tools::artifacts::ArtifactStore;
+    use rustx_session::Session;
     use std::io::Write as _;
+    use {
+        rustx_transcript::message::content::ImageReference,
+        rustx_transcript::message::types::{
+            AssistantContentBlock, AssistantMessageBlock, MessageBlock,
+        },
+    };
 
     let bytes = base64::engine::general_purpose::STANDARD
         .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=").unwrap();
@@ -6069,7 +6061,7 @@ pub(super) fn seed_sealed_archive_image(
     let mut writer = artifacts.open_writer(&artifact).unwrap();
     writer.write_all(&bytes).unwrap();
     writer.finish().unwrap();
-    let store = SqliteConversationStore::open(conversation, &access.database_path).unwrap();
+    let store = Session::open(conversation, &access.database_path).unwrap();
     store
         .append_canonical(&MessageBlock::Assistant(AssistantMessageBlock {
             aborted: false,
@@ -6111,16 +6103,17 @@ async fn app_server_archive_stdio_download_works_without_web_or_runtime_attachme
         let MethodResult::SessionHistory { conversation_id: owner, window } = result(
             &client,
             Method::SessionHistory {
+                statistics: false,
                 session_id: f.sessions[0].clone(),
                 node_id: None,
-                at: rustx::durable::reading::ConversationWindowAt::Latest,
+                at: rustx_session::reading::ConversationWindowAt::Latest,
                 limit: 8,
             },
         ).await else { panic!("cold history") };
         assert_eq!(owner, conversation_id);
         let cut = window.page.source_cut.expect("cold history source cut").read.entry_cut();
         let bindings: Vec<_> = window.page.content.iter().filter(|binding| {
-            binding.content_ref.representation == rustx::observation::content::ContentRepresentation::BinaryBytes
+            binding.content_ref.representation == rustx_observation::content::ContentRepresentation::BinaryBytes
         }).collect();
         let [binding] = bindings.as_slice() else { panic!("one committed binary binding") };
         let reference = binding.content_ref.as_ref();
@@ -6329,14 +6322,14 @@ chat_reasoning_replay = "omit"
             }
         );
         start_turn(&client, &target, "hello").await;
-        let settled: rustx::runtime_client::RuntimeClientSnapshot =
+        let settled: rustx::session_view::ViewSnapshot =
             serde_json::from_value(settled(&client, &target).await).unwrap();
         assert!(settled.messages.iter().any(|message| matches!(
             message,
-            rustx::message::types::MessageBlock::Assistant(assistant)
+            rustx_transcript::message::types::MessageBlock::Assistant(assistant)
                 if assistant.content.iter().any(|block| matches!(
                     block,
-                    rustx::message::types::AssistantContentBlock::Text(text) if !text.text.is_empty()
+                    rustx_transcript::message::types::AssistantContentBlock::Text(text) if !text.text.is_empty()
                 ))
         )));
         let body: serde_json::Value = serde_json::from_str(&server.request_body(0)).unwrap();
@@ -6388,8 +6381,8 @@ async fn app_server_failed_attach_composition_leaves_the_catalog_untouched() {
 #[tokio::test]
 async fn app_server_retired_persisted_model_attaches_unavailable_without_rewriting_it() {
     use rustx::app_server::protocol::*;
-    use rustx::model::catalog::ModelRef;
     use rustx::model::session::SessionModelConfig;
+    use rustx_declarations::model::catalog::ModelRef;
     bounded(async {
         let f = Fixture::new().await;
         let catalog_path = f.root.path().join("runtime/sessions/catalog.json");
@@ -6434,10 +6427,12 @@ async fn app_server_retired_persisted_model_attaches_unavailable_without_rewriti
             4,
             Method::TurnStart {
                 input_id: uuid::Uuid::new_v4().to_string(),
-                target: target.clone(),
-                content: vec![UserInputBlock::Text(rustx::message::content::TextBlock {
-                    text: "refused".into(),
-                })],
+                target: target.input_target(),
+                content: vec![UserInputBlock::Text(
+                    rustx_transcript::message::content::TextBlock {
+                        text: "refused".into(),
+                    },
+                )],
             },
         )
         .await;
@@ -6533,7 +6528,7 @@ async fn app_server_ordinary_clients_have_equal_delivery_eligibility() {
             driver::try_socket(
                 &url,
                 &format!(
-                    "rustx.app-server.v108, {}, rustx-delivery-access.obsolete",
+                    "rustx.app-server.v109, {}, rustx-delivery-access.obsolete",
                     driver::credential_offer(driver::TOKEN)
                 )
             )
@@ -6551,10 +6546,10 @@ async fn app_server_ordinary_clients_have_equal_delivery_eligibility() {
 }
 
 async fn await_original_stdio_completion(
-    store: &rustx::durable::SqliteConversationStore,
+    store: &rustx_session::Session,
     attempt: &rustx::runtime::identity::AttemptId,
 ) -> rustx::runtime::identity::MessageId {
-    use rustx::events::types::RuntimeEvent;
+    use rustx_events::types::RuntimeEvent;
     let mut after = 0;
     let mut canonical = None;
     loop {
@@ -6590,12 +6585,10 @@ async fn await_original_stdio_completion(
 #[tokio::test]
 async fn t10_stdio_cli_eof_preserves_gated_attempt_and_original_canonical_commit() {
     bounded(Box::pin(async {
-        use rustx::{
-            durable::SqliteConversationStore,
-            events::types::RuntimeEvent,
-            message::types::{AssistantContentBlock, MessageBlock},
-            runtime::identity::AttemptId,
-        };
+        use rustx::runtime::identity::AttemptId;
+        use rustx_events::types::RuntimeEvent;
+        use rustx_session::Session;
+        use rustx_transcript::message::types::{AssistantContentBlock, MessageBlock};
         let Some(provider) = provider_emulator::ProviderEmulator::start("tui_multi_session").await
         else {
             return;
@@ -6629,7 +6622,7 @@ async fn t10_stdio_cli_eof_preserves_gated_attempt_and_original_canonical_commit
             settled(&client, &b).await["attempt"]["phase"]["outcome"]["type"],
             "completed"
         );
-        let store = SqliteConversationStore::open_existing(conversation, &database).unwrap();
+        let store = Session::open_existing(conversation, &database).unwrap();
         let starts = store
             .read_events(None, 32)
             .unwrap()
@@ -7108,7 +7101,7 @@ async fn auxiliary_classification_real_stdio_and_websocket_preserve_primary_and_
                 };
                 assert_eq!(
                     output.execution,
-                    Some(rustx::model::AuxiliaryCallOutcome::Completed)
+                    Some(rustx_model::auxiliary::AuxiliaryCallOutcome::Completed)
                 );
                 if valid {
                     assert_eq!(
@@ -7938,7 +7931,6 @@ os.execv({client:?}, [{client:?}, *sys.argv[1:]])
                         workspace.clone(),
                     )),
                     input_references: None,
-                    submission: false,
                     dynamic_tools: rustx::app_server::protocol::DynamicTools::default(),
                 },
             )
@@ -7973,12 +7965,15 @@ async fn server_sigkill_keeps_prior_client_binding_unavailable_after_restart() {
     use rustx::app_server::protocol::{ErrorData, Method, MethodResult, Response};
     use rustx::local_runtime::session_inputs::{SessionConfigContent, SessionInputChange};
     use rustx::local_runtime::{
-        HeadlessConversationRuntime, HostEnvironment, LaunchRequest, LocalRuntimeDependencies,
+        HeadlessSessionDriver, HostEnvironment, LaunchRequest, LocalRuntimeDependencies,
         StartupSession, launch,
     };
-    use rustx::message::{content::TextBlock, types::UserContentBlock};
     use sha2::{Digest as _, Sha256};
     use std::os::unix::fs::DirBuilderExt as _;
+    use {
+        rustx_transcript::message::content::TextBlock,
+        rustx_transcript::message::types::UserContentBlock,
+    };
     Box::pin(bounded(async {
         let fixture = Fixture::new().await;
         let (_bin, executable) = isolated_server_pair();
@@ -8029,9 +8024,10 @@ async fn server_sigkill_keeps_prior_client_binding_unavailable_after_restart() {
         let mut execution = ReapChild(staged_client_command(&bundle).spawn().unwrap());
         await_admission(&driver, session, &first_probe).await;
         let history = || Method::SessionHistory {
+            statistics: false,
             session_id: session.clone(),
             node_id: None,
-            at: rustx::durable::reading::ConversationWindowAt::Latest,
+            at: rustx_session::reading::ConversationWindowAt::Latest,
             limit: 4,
         };
         let history_before = serde_json::to_value(result(&driver, history()).await).unwrap();
@@ -8069,7 +8065,7 @@ async fn server_sigkill_keeps_prior_client_binding_unavailable_after_restart() {
             },
             ..LocalRuntimeDependencies::default()
         };
-        let failure = HeadlessConversationRuntime::compose_and_submit(
+        let failure = HeadlessSessionDriver::compose_and_submit(
             &paths,
             &dependencies,
             vec![UserContentBlock::Text(TextBlock {
@@ -8259,7 +8255,6 @@ async fn server_sigkill_keeps_prior_client_binding_unavailable_after_restart() {
                         workspace.clone()
                     )),
                     input_references: None,
-                    submission: false,
                     dynamic_tools: rustx::app_server::protocol::DynamicTools::default(),
                 }
             )

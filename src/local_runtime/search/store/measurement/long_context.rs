@@ -1,6 +1,6 @@
 use super::*;
-use rustx_durable::RequestStore;
-use rustx_types::model::projected::FrozenModelInput;
+
+use rustx_model::projected::FrozenModelInput;
 
 #[test]
 #[ignore = "populate an empty Web measurement session while the server is stopped"]
@@ -12,7 +12,7 @@ fn seed_session_reads() {
         .parse()
         .unwrap();
     assert!(matches!(count, 1_000 | 10_000 | 100_000));
-    let store = SqliteConversationStore::open(id, Path::new(&path)).unwrap();
+    let store = Session::open(id, Path::new(&path)).unwrap();
     assert_eq!(store.load_head().unwrap().revision.get(), 0);
     corpus(&store, count);
     assert_eq!(store.load_head().unwrap().active_message_ids.len(), count);
@@ -22,19 +22,17 @@ fn seed_session_reads() {
 #[cfg(feature = "issue-387-profile")]
 #[ignore = "time complete historical audits on a stopped copy of the Web fixture"]
 fn audit_session_reads() {
-    use rustx_durable::ObservationStore;
-    use rustx_durable::sqlite::session_profile::sample;
-    use rustx_durable::store::observation::RequestFieldSource;
+    use rustx_session::observation::RequestFieldSource;
+    use rustx_session::sqlite::session_profile::sample;
     use sha2::{Digest, Sha256};
 
     let var = |name| std::env::var(name).unwrap();
     let id = ConversationId::new(var("RUSTX_MEASURE_CONVERSATION"));
     let path = var("RUSTX_MEASURE_SESSION");
     let sequence = var("RUSTX_MEASURE_SEQUENCE").parse().unwrap();
-    let identity: crate::model::RequestIdentity =
+    let identity: rustx_model::snapshot::RequestIdentity =
         serde_json::from_str(&var("RUSTX_MEASURE_IDENTITY")).unwrap();
-    let open =
-        || Arc::new(SqliteConversationStore::open_existing(id.clone(), Path::new(&path)).unwrap());
+    let open = || Arc::new(Session::open_existing(id.clone(), Path::new(&path)).unwrap());
     let report = |phase: &str, before, ms: f64, bytes: u64, parts: u64, digest: String| {
         println!(
             "NATIVE {}",
@@ -44,7 +42,7 @@ fn audit_session_reads() {
     };
     let before = sample();
     let start = Instant::now();
-    let request = crate::runtime::RequestHistory::new(open())
+    let request = crate::runtime::RequestHistory::new(&open())
         .reconstruct(&identity)
         .unwrap();
     let ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -97,7 +95,7 @@ fn audit_session_reads() {
         format!("{digest:x}"),
     );
     let frozen = store.load_request_snapshot(&identity.request_id()).unwrap();
-    let raw = rustx_durable::sqlite::observation_request::legacy_request_source_bytes(
+    let raw = rustx_session::sqlite::observation_request::legacy_request_source_bytes(
         &store.lock().unwrap(),
         sequence,
         &id,
@@ -128,8 +126,7 @@ async fn measure_frozen_history() {
     let db =
         rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .unwrap();
-    let root =
-        SqliteConversationStore::open(session.active_conversation_id.clone(), &path).unwrap();
+    let root = Session::open(session.active_conversation_id.clone(), &path).unwrap();
     corpus(&root, count);
     commit_non_contiguous_checkpoint(
         &root,
@@ -141,16 +138,11 @@ async fn measure_frozen_history() {
     let (fork, _) = branch_fixture(root, &path);
     write_sample("fork", &fork, &db, count);
     drop(fork);
-    let root = SqliteConversationStore::open(session.active_conversation_id, &path).unwrap();
+    let root = Session::open(session.active_conversation_id, &path).unwrap();
     write_sample("sparse", &root, &db, count);
 }
 
-fn write_sample(
-    mode: &str,
-    store: &SqliteConversationStore,
-    db: &rusqlite::Connection,
-    count: usize,
-) {
+fn write_sample(mode: &str, store: &Session, db: &rusqlite::Connection, count: usize) {
     let started = Instant::now();
     let head = store.load_head().unwrap();
     let head_us = started.elapsed().as_micros();
@@ -195,7 +187,7 @@ fn write_sample(
             );
         }
     }
-    let cold = SqliteConversationStore::open_existing(
+    let cold = Session::open_existing(
         store.conversation_id().clone(),
         Path::new(db.path().unwrap()),
     )
@@ -260,7 +252,7 @@ fn measure_reference_cost() {
     }
 
     for count in [1_000, 10_000, 100_000] {
-        let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+        let store = Session::in_memory(ConversationId::generate()).unwrap();
         corpus(&store, count);
         let original = store.projected_history().unwrap().input_manifest;
         assert_eq!(original.len(), count);

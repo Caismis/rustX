@@ -1,0 +1,143 @@
+use super::{RuntimeAttachment, ViewError};
+use crate::runtime::{
+    auxiliary::external::{AuxiliaryStatus, AuxiliarySubmissionLookup, AuxiliarySubmissionReceipt},
+    auxiliary::{
+        delivery::ResultCopy,
+        submission::{BtwSubmission, ClassificationSubmission, CorrelationId, SubmissionPermit},
+    },
+    identity::AuxiliaryCallId,
+};
+impl RuntimeAttachment {
+    /// Submit an explicit classification without waiting for inference.
+    /// # Errors
+    /// Rejects stale/read-only attachments, invalid inputs and exhausted admission.
+    pub async fn classify(
+        &self,
+        submission: ClassificationSubmission,
+    ) -> Result<AuxiliarySubmissionReceipt, ViewError> {
+        let authority = self.access(true)?;
+        submission.validate().map_err(invalid)?;
+        let permit = SubmissionPermit::new_for(
+            authority.conversation_id.clone(),
+            submission.correlation.clone(),
+        )
+        .map_err(invalid)?;
+        permit.bind_authority(self.authority.clone());
+        let guard = OriginalSubmission(permit.clone());
+        let admission =
+            tokio::task::spawn_blocking(move || authority.classify(submission, &permit))
+                .await
+                .map_err(|_| invalid("auxiliary admission worker failed".into()))??;
+        drop(guard);
+        admission
+            .confirmed()
+            .await
+            .map_err(|error| super::super::host::auxiliary::error(&error))
+    }
+    pub(crate) fn classify_admitted(
+        &self,
+        submission: ClassificationSubmission,
+        permit: &SubmissionPermit,
+    ) -> Result<crate::runtime::auxiliary::external::AuxiliaryAdmission, ViewError> {
+        let authority = self.access(true)?;
+        permit.bind_authority(self.authority.clone());
+        authority.classify(submission, permit)
+    }
+    /// Ask a temporary question about the committed conversation.
+    /// # Errors
+    /// Rejects stale/read-only attachments, invalid inputs and exhausted admission.
+    pub async fn btw(
+        &self,
+        submission: BtwSubmission,
+    ) -> Result<AuxiliarySubmissionReceipt, ViewError> {
+        let authority = self.access(true)?;
+        submission.validate().map_err(invalid)?;
+        let permit = SubmissionPermit::new_for(
+            authority.conversation_id.clone(),
+            submission.correlation.clone(),
+        )
+        .map_err(invalid)?;
+        permit.bind_authority(self.authority.clone());
+        let guard = OriginalSubmission(permit.clone());
+        let admission = tokio::task::spawn_blocking(move || authority.btw(submission, &permit))
+            .await
+            .map_err(|_| invalid("auxiliary admission worker failed".into()))??;
+        drop(guard);
+        admission
+            .confirmed()
+            .await
+            .map_err(|error| super::super::host::auxiliary::error(&error))
+    }
+    pub(crate) fn btw_admitted(
+        &self,
+        submission: BtwSubmission,
+        permit: &SubmissionPermit,
+    ) -> Result<crate::runtime::auxiliary::external::AuxiliaryAdmission, ViewError> {
+        let authority = self.access(true)?;
+        permit.bind_authority(self.authority.clone());
+        authority.btw(submission, permit)
+    }
+    /// Read exact submission evidence without repeating execution.
+    /// # Errors
+    /// Rejects detached attachments and unavailable native owners.
+    pub fn auxiliary_lookup(
+        &self,
+        correlation: &CorrelationId,
+        scope: Option<&rustx_model::auxiliary::AuxiliaryAttribution>,
+    ) -> Result<AuxiliarySubmissionLookup, ViewError> {
+        self.access(false)?.auxiliary_lookup(correlation, scope)
+    }
+    /// Read bounded durable status independently of result retention.
+    /// # Errors
+    /// Rejects detached attachments and unavailable evidence.
+    pub fn auxiliary_status(&self, call: &AuxiliaryCallId) -> Result<AuxiliaryStatus, ViewError> {
+        self.access(false)?.auxiliary_status(call)
+    }
+    /// Read page zero first. A `BtwPage` result reports the number of repeatable
+    /// pages available until expiry. Dropping a copy releases its capacity.
+    /// # Errors
+    /// Rejects detached attachments and exhausted delivery capacity.
+    pub fn auxiliary_result(
+        &self,
+        call: &AuxiliaryCallId,
+        page: u32,
+    ) -> Result<Option<ResultCopy>, ViewError> {
+        self.access(false)?.auxiliary_result(call, page)
+    }
+    /// Accept exact native cancellation without reading the observation Source.
+    /// # Errors
+    /// Rejects stale or read-only controllers.
+    /// # Panics
+    /// Panics if a prior mutation poisoned the attachment authority lock.
+    pub fn auxiliary_cancel(&self, call: &AuxiliaryCallId) -> Result<bool, ViewError> {
+        let authority = self.access(true)?;
+        let gate = self.authority.lock().expect("attachment authority");
+        if !*gate {
+            return Err(ViewError::NotAttached);
+        }
+        authority.auxiliary_cancel(call)
+    }
+    /// Discard retained output without cancelling execution.
+    /// # Errors
+    /// Rejects stale or read-only controllers.
+    /// # Panics
+    /// Panics if a prior mutation poisoned the attachment authority lock.
+    pub fn auxiliary_discard(&self, call: &AuxiliaryCallId) -> Result<bool, ViewError> {
+        let authority = self.access(true)?;
+        let gate = self.authority.lock().expect("attachment authority");
+        if !*gate {
+            return Err(ViewError::NotAttached);
+        }
+        authority.auxiliary_discard(call)
+    }
+}
+fn invalid(message: String) -> ViewError {
+    ViewError::InvalidState { message }
+}
+
+struct OriginalSubmission(SubmissionPermit);
+impl Drop for OriginalSubmission {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}

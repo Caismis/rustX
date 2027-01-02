@@ -45,7 +45,7 @@ impl LocalRuntimeResourceLoader {
         &'a self,
         capability: &'a CapabilityCoordinator,
         capture: crate::local_runtime::configuration::ProspectiveSessionConfig,
-        preparation_cancellation: &'a crate::runtime::cancellation::CancellationSignal,
+        preparation_cancellation: &'a rustx_transcript::runtime::cancellation::CancellationSignal,
     ) -> BoxFuture<'a, Result<PreparedRuntimeResources, RuntimeResourceLoadError>> {
         Box::pin(async move {
             let config = capture.config.as_ref();
@@ -169,7 +169,9 @@ pub(in crate::local_runtime) fn admitted_source_demand(
             return None;
         };
         crate::runtime::hooks::mcp_authority(config, rule)?;
-        Some(crate::capabilities::ToolSourceId::Mcp(server.clone()))
+        Some(rustx_declarations::capabilities::source::ToolSourceId::Mcp(
+            server.clone(),
+        ))
     }));
     sources.extend(live_mcp.iter().cloned());
     let mut demand = crate::capabilities::source::ToolSourceDemand::new(sources, python);
@@ -298,8 +300,8 @@ pub(super) fn validate_workflow_tool_name_collisions(
 #[cfg(test)]
 mod tests {
     use super::super::*;
-    use crate::capabilities::ToolSourceId;
-    use crate::runtime::subagent::SubagentName;
+    use rustx_declarations::capabilities::source::ToolSourceId;
+    use rustx_events::runtime::subagent::SubagentName;
 
     #[test]
     fn ordinary_mcp_lookup_leaves_unreferenced_servers_cold() {
@@ -394,7 +396,7 @@ mod tests {
         assert_eq!(first.sources, second.sources);
         config.agent.tools.sources.insert(
             shared.clone(),
-            crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
+            rustx_declarations::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
         );
         assert_eq!(
             admitted_source_demand(&config, empty()).sources,

@@ -3,27 +3,27 @@ use super::LocalConversationCore;
 use super::LocalRuntimeDependencies;
 use super::LocalRuntimeError;
 use crate::capabilities::CapabilityCoordinator;
-use crate::runtime::conversation_runtime::ConversationRuntime;
-use crate::runtime_client::endpoint::RuntimeClientEndpoint;
-use crate::runtime_client::host::RuntimeClientHost;
+use crate::runtime::driver::SessionDriver;
+
+use crate::session_view::host::ViewHost;
 use crate::tools::runtime::ConversationToolRuntime;
 
 /// The composed interactive local conversation runtime.
 ///
 /// It owns the semantic owners of the process (see
-/// [`LocalConversationCore`]) plus the Runtime Client host — the
+/// [`LocalConversationCore`]) plus the session view host — the
 /// projection/control adapter over the runtime — and the endpoint handed
 /// to a transport is derived from that adapter.
-pub struct LocalConversationRuntime {
+pub struct LocalSessionDriver {
     pub(super) core: LocalConversationCore,
-    pub(super) host: RuntimeClientHost,
+    pub(super) host: ViewHost,
 }
 
 /// Failure of a composition owner's shutdown, distinct from execution state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LocalConversationShutdownError {
     /// The native semantic owner did not prove shutdown.
-    NativeRuntimeShutdown(crate::runtime::conversation_runtime::ShutdownError),
+    NativeRuntimeShutdown(crate::runtime::driver::ShutdownError),
     /// Semantic shutdown succeeded, but joining the presentation worker failed.
     ProjectionJoinFailure(LocalProjectionJoinFailure),
 }
@@ -53,15 +53,15 @@ impl std::fmt::Display for LocalConversationShutdownError {
 
 impl std::error::Error for LocalConversationShutdownError {}
 
-impl std::fmt::Debug for LocalConversationRuntime {
+impl std::fmt::Debug for LocalSessionDriver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LocalConversationRuntime")
+        f.debug_struct("LocalSessionDriver")
             .field("conversation_id", self.tool_runtime().conversation_id())
             .finish_non_exhaustive()
     }
 }
 
-impl LocalConversationRuntime {
+impl LocalSessionDriver {
     /// Composes the interactive runtime from validated resolved launch inputs.
     ///
     /// The shared semantic composition (see
@@ -88,7 +88,7 @@ impl LocalConversationRuntime {
 
     /// The one conversation runtime coordinator of this process.
     #[must_use]
-    pub const fn runtime(&self) -> &ConversationRuntime {
+    pub const fn runtime(&self) -> &SessionDriver {
         &self.core.runtime
     }
 
@@ -98,10 +98,10 @@ impl LocalConversationRuntime {
         self.core.resource_loader.as_ref()
     }
 
-    /// The one Runtime Client host (projection/control adapter) of this
+    /// The one session view host (projection/control adapter) of this
     /// process.
     #[must_use]
-    pub const fn host(&self) -> &RuntimeClientHost {
+    pub const fn host(&self) -> &ViewHost {
         &self.host
     }
 
@@ -139,35 +139,29 @@ impl LocalConversationRuntime {
             })
         })
     }
-
-    /// Creates the Runtime Client endpoint a transport wraps.
-    #[must_use]
-    pub fn endpoint(&self) -> RuntimeClientEndpoint {
-        RuntimeClientEndpoint::new(&self.host)
-    }
 }
 
 /// The composed headless local conversation runtime.
 ///
 /// The same semantic composition as the interactive runtime
-/// ([`LocalConversationCore`]), activated with **no** Runtime Client host:
+/// ([`LocalConversationCore`]), activated with **no** session view host:
 /// no projection, no attachment policy, no protocol endpoint. Headless
 /// drivers publish ordinary inbound through
-/// [`ConversationRuntime::submit_inbound`](crate::runtime::conversation_runtime::ConversationRuntime::submit_inbound)
+/// [`SessionDriver::submit_inbound`](crate::runtime::driver::SessionDriver::submit_inbound)
 /// and await settlement through the runtime's settlement signal.
-pub struct HeadlessConversationRuntime {
+pub struct HeadlessSessionDriver {
     pub(super) core: LocalConversationCore,
 }
 
-impl std::fmt::Debug for HeadlessConversationRuntime {
+impl std::fmt::Debug for HeadlessSessionDriver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("HeadlessConversationRuntime")
+        f.debug_struct("HeadlessSessionDriver")
             .field("conversation_id", self.tool_runtime().conversation_id())
             .finish_non_exhaustive()
     }
 }
 
-impl HeadlessConversationRuntime {
+impl HeadlessSessionDriver {
     /// Receive the first submission before waiting for initial resources. The
     /// native receipt arms the one initial MCP budget; later submissions use
     /// the already-initialized runtime's ordinary admission path.
@@ -177,7 +171,7 @@ impl HeadlessConversationRuntime {
     pub async fn compose_and_submit(
         paths: &AdmittedSessionConfig,
         dependencies: &LocalRuntimeDependencies,
-        blocks: Vec<crate::message::types::UserContentBlock>,
+        blocks: Vec<rustx_transcript::message::types::UserContentBlock>,
     ) -> Result<Self, LocalRuntimeError> {
         let startup = super::McpInitialSubmission::default();
         startup
@@ -200,7 +194,7 @@ impl HeadlessConversationRuntime {
     ///
     /// The shared semantic composition (see
     /// [`LocalConversationCore::compose`]) is built once and activated
-    /// directly, with no Runtime Client host ever constructed. The
+    /// directly, with no session view host ever constructed. The
     /// returned runtime is already active.
     ///
     /// # Errors
@@ -218,7 +212,7 @@ impl HeadlessConversationRuntime {
 
     /// The one conversation runtime coordinator of this runtime.
     #[must_use]
-    pub const fn runtime(&self) -> &ConversationRuntime {
+    pub const fn runtime(&self) -> &SessionDriver {
         &self.core.runtime
     }
 
@@ -238,9 +232,7 @@ impl HeadlessConversationRuntime {
     ///
     /// # Errors
     /// Returns the native runtime settlement failure.
-    pub async fn shutdown(
-        &self,
-    ) -> Result<(), crate::runtime::conversation_runtime::ShutdownError> {
+    pub async fn shutdown(&self) -> Result<(), crate::runtime::driver::ShutdownError> {
         self.core.shutdown().await
     }
 }

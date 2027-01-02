@@ -7,9 +7,9 @@ async fn issue459_new_inherited_agent_does_not_hold_back_catalog_publication() {
     use super::super::protocol::{attach, call, initialize};
     use crate::app_server::connection::AppServerConnection;
     use crate::app_server::protocol::Method;
-    use crate::model::catalog::ModelRef;
     use crate::model::session::SessionModelConfig;
-    use crate::runtime::conversation_runtime::InboundAdmissionError;
+    use crate::runtime::driver::InboundAdmissionError;
+    use rustx_declarations::model::catalog::ModelRef;
     use serde_json::json;
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(Some("review"), 1).await;
@@ -21,9 +21,7 @@ async fn issue459_new_inherited_agent_does_not_hold_back_catalog_publication() {
         fixture.manager.load(&id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
         let host = fixture.manager.configuration_host(&id).unwrap();
-        let (client, _) = host
-            .attach_read_only(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-            .unwrap();
+        let client = host.attach_read_only().unwrap();
         let model = |id: &str| SessionModelConfig::of(ModelRef::parse(id).unwrap());
         assert_eq!(runtime.model_view().configured, model("local/a"));
         let retained = || {
@@ -266,8 +264,8 @@ fn issue459_child(bodies: &[serde_json::Value]) -> &serde_json::Value {
 }
 
 async fn issue459_explicit_agent_edit() {
-    use crate::model::catalog::ModelRef;
     use crate::model::session::SessionModelConfig;
+    use rustx_declarations::model::catalog::ModelRef;
     use serde_json::json;
     let fixture = Fixture::with_tool(Some("review")).await;
     let id = fixture.sessions[0].id.clone();
@@ -334,9 +332,9 @@ async fn issue459_explicit_agent_edit() {
 #[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue459_admitted_child_stays_frozen_across_mixed_agent_publication() {
-    use crate::model::catalog::ModelRef;
     use crate::model::session::SessionModelConfig;
-    use crate::runtime::conversation_runtime::InboundAdmissionError;
+    use crate::runtime::driver::InboundAdmissionError;
+    use rustx_declarations::model::catalog::ModelRef;
     use serde_json::json;
     Box::pin(bounded(async {
         let fixture = Fixture::with_tool(Some("review")).await;
@@ -611,7 +609,7 @@ async fn issue462_agent_control_group_follows_one_admitted_generation() {
         for name in crate::tools::native::AGENT_CONTROL_TOOL_NAMES {
             assert_eq!(
                 inspection.routes.native[name].script,
-                crate::capabilities::selection::RouteStatus::Allowed
+                rustx_declarations::capabilities::selection::RouteStatus::Allowed
             );
             assert!(!declared.iter().any(|tool| tool == name));
         }

@@ -9,9 +9,9 @@
 //!
 //! # Immutable resource binding
 //!
-//! Every background-runtime dependency (mailbox, clock, event sink,
+//! Every background-runtime dependency (mailbox, clock,
 //! environment, workspace, artifact store) is bound at construction time
-//! through [`ConversationRuntimeConfig`]. After construction the
+//! through [`ToolRuntimeConfig`]. After construction the
 //! conversation background registry identity is stable: configuration can
 //! never replace or reset the registry, so existing execution records can
 //! never disappear because of a later configuration change.
@@ -34,9 +34,9 @@
 //!
 //! # Durable authority binding
 //!
-//! A `ConversationToolRuntime` composes one [`ConversationStoreBinding`]. The
+//! A `ConversationToolRuntime` composes one [`Session`]. The
 //! narrow mailbox capability is derived from that binding, while the full
-//! store handle is later handed to the owning `ConversationRuntime`, so
+//! store handle is later handed to the owning `SessionDriver`, so
 //!
 //! ```text
 //! request.conversation_id
@@ -52,15 +52,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::durable::{
-    CanonicalStore, ConversationStore, ConversationStoreBinding, SqliteConversationStore,
-};
-use crate::events::RuntimeEventSink;
-use crate::runtime::RuntimeClock;
-use crate::runtime::SystemClock;
 use crate::runtime::identity::ConversationId;
 use crate::runtime::inbound::ConversationInboundMailbox;
-use crate::runtime::types::ConversationLifecycle;
 use crate::tools::artifacts::{ArtifactError, ArtifactStore};
 use crate::tools::background::{
     BackgroundOwnershipClaimError, BackgroundResources, ConversationBackgroundRegistry,
@@ -69,10 +62,14 @@ use crate::tools::environment::ToolEnvironment;
 use crate::tools::managed_output::{ManagedOutputError, ManagedToolOutput};
 use crate::tools::todo::ConversationTodoList;
 use crate::tools::workspace::{Workspace, WorkspaceError};
+use rustx_session::Session;
+use rustx_transcript::runtime::types::ConversationLifecycle;
+use rustx_transcript::runtime::types::RuntimeClock;
+use rustx_transcript::runtime::types::SystemClock;
 
 /// A conversation tool runtime construction failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConversationRuntimeError {
+pub enum SessionDriverError {
     /// The workspace root is invalid.
     Workspace(WorkspaceError),
     /// The artifact root cannot be prepared.
@@ -93,7 +90,7 @@ pub enum ConversationRuntimeError {
     /// canonical history: the newest committed Todo effect carries no
     /// usable list. Construction fails closed rather than opening on a
     /// list the conversation has already superseded.
-    TodoList(crate::tools::todo::TodoRebuildError),
+    TodoList(rustx_transcript::tools::todo::TodoRebuildError),
     /// The configured durable binding belongs to another conversation.
     DurableConversationMismatch {
         /// The conversation the runtime is being constructed for.
@@ -103,7 +100,7 @@ pub enum ConversationRuntimeError {
     },
 }
 
-impl core::fmt::Display for ConversationRuntimeError {
+impl core::fmt::Display for SessionDriverError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Workspace(error) => write!(f, "{error}"),
@@ -132,12 +129,12 @@ impl core::fmt::Display for ConversationRuntimeError {
     }
 }
 
-impl std::error::Error for ConversationRuntimeError {}
+impl std::error::Error for SessionDriverError {}
 
 /// A failure of the one
-/// `ConversationToolRuntime -> ConversationRuntime` ownership transfer.
+/// `ConversationToolRuntime -> SessionDriver` ownership transfer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConversationRuntimeClaimError {
+pub enum SessionDriverClaimError {
     /// The tool runtime identity is already bound to a conversation
     /// runtime.
     AlreadyBound,
@@ -146,7 +143,7 @@ pub enum ConversationRuntimeClaimError {
     ///
     /// This identity already contains staged or committed background work
     /// and therefore cannot become the inactive semantic base of a new
-    /// `ConversationRuntime`. Nothing was consumed: no coordinator claim,
+    /// `SessionDriver`. Nothing was consumed: no coordinator claim,
     /// no mailbox transition, and the staged/committed background state
     /// keeps its standalone semantics (the caller may commit or drop a
     /// prepared dispatch, and a fresh claim may be attempted once the
@@ -154,7 +151,7 @@ pub enum ConversationRuntimeClaimError {
     NotQuiescent,
 }
 
-impl core::fmt::Display for ConversationRuntimeClaimError {
+impl core::fmt::Display for SessionDriverClaimError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::AlreadyBound => write!(
@@ -169,7 +166,7 @@ impl core::fmt::Display for ConversationRuntimeClaimError {
     }
 }
 
-impl std::error::Error for ConversationRuntimeClaimError {}
+impl std::error::Error for SessionDriverClaimError {}
 
 /// The bounded construction-time configuration of one conversation tool
 /// runtime.
@@ -178,7 +175,7 @@ impl std::error::Error for ConversationRuntimeClaimError {}
 /// no post-construction mutation API, so the background registry identity
 /// and its execution records are stable for the conversation lifetime.
 #[derive(Clone)]
-pub struct ConversationRuntimeConfig {
+pub struct ToolRuntimeConfig {
     /// The model-visible workspace root.
     pub workspace_root: PathBuf,
     /// The Conversation-private managed output root, disjoint from the workspace.
@@ -188,14 +185,12 @@ pub struct ConversationRuntimeConfig {
     /// The one durable authority binding. Its narrow inbound capability is
     /// derived here for the mailbox; the full handle is passed only to the
     /// owning conversation runtime.
-    pub durable_binding: Option<ConversationStoreBinding>,
+    pub durable_binding: Option<Arc<Session>>,
     /// Local product lifecycle access, retained by all runtime clones.
     pub lifecycle: Option<Arc<crate::runtime::local_storage::ConversationAccess>>,
     /// The runtime clock stamping terminal inbound messages; the system
     /// clock is used when omitted.
     pub clock: Option<Arc<dyn RuntimeClock>>,
-    /// The narrow non-durable execution-fact sink, when attached.
-    pub event_sink: Option<Arc<dyn RuntimeEventSink>>,
     /// The explicit authorized tool environment; an empty environment is
     /// used when omitted.
     pub environment: Option<ToolEnvironment>,
@@ -212,7 +207,7 @@ pub struct ConversationRuntimeConfig {
         Option<crate::local_runtime::session_runtime_manager::SessionExecutionScope>,
 }
 
-impl ConversationRuntimeConfig {
+impl ToolRuntimeConfig {
     /// Creates the configuration for one conversation with the required
     /// storage roots and default background-runtime dependencies.
     #[must_use]
@@ -224,7 +219,6 @@ impl ConversationRuntimeConfig {
             durable_binding: None,
             lifecycle: None,
             clock: None,
-            event_sink: None,
             environment: None,
             extensions: crate::extensions::NativeAgentExtensions::none(),
             execution_scope: None,
@@ -251,7 +245,7 @@ impl ConversationRuntimeConfig {
 pub struct ConversationToolRuntime {
     pub(crate) hooks: Option<Arc<crate::runtime::hooks::lifecycle::LifecycleHooks>>,
     pub(crate) workspace_changes: Arc<crate::workspace_changes::ChangesStore>,
-    pub(crate) uploads: Option<Arc<dyn crate::model::uploads::UploadProjectionResolver>>,
+    pub(crate) uploads: Option<Arc<dyn rustx_model::uploads::UploadProjectionResolver>>,
     workflows: crate::runtime::workflow::read_model::WorkflowReadModel,
     conversation_id: ConversationId,
     workspace: Workspace,
@@ -263,8 +257,8 @@ pub struct ConversationToolRuntime {
     goal: Option<crate::goal::GoalDomain>,
     schedule: crate::scheduler::control::ScheduleControl,
     extensions: crate::extensions::NativeAgentExtensions,
-    durable_binding: ConversationStoreBinding,
-    runtime_client: Arc<RuntimeClientBinding>,
+    durable_binding: Arc<Session>,
+    session_view: Arc<ViewBinding>,
     _lifecycle: Option<Arc<crate::runtime::local_storage::ConversationAccess>>,
     pub(crate) fleet: Arc<std::sync::OnceLock<crate::tools::native::fleet::FleetBinding>>,
     conversation_search:
@@ -280,7 +274,7 @@ impl core::fmt::Debug for ConversationToolRuntime {
 }
 
 #[derive(Debug, Default)]
-struct RuntimeClientBinding {
+struct ViewBinding {
     bound: AtomicBool,
     coordinator_claimed: AtomicBool,
 }
@@ -288,25 +282,25 @@ struct RuntimeClientBinding {
 impl ConversationToolRuntime {
     /// Creates the tool runtime of one conversation with default background
     /// dependencies: a fresh inbound mailbox for the conversation, the
-    /// system clock, no event sink, and an empty tool environment.
+    /// system clock, and an empty tool environment.
     ///
     /// # Errors
     ///
-    /// Returns [`ConversationRuntimeError::Workspace`] when the workspace
+    /// Returns [`SessionDriverError::Workspace`] when the workspace
     /// root is missing, not a directory, or cannot be canonicalized,
-    /// [`ConversationRuntimeError::Artifacts`] when the artifact root cannot
-    /// be prepared, [`ConversationRuntimeError::ManagedOutput`] when the
+    /// [`SessionDriverError::Artifacts`] when the artifact root cannot
+    /// be prepared, [`SessionDriverError::ManagedOutput`] when the
     /// managed tool-output root cannot be prepared, and
-    /// [`ConversationRuntimeError::OverlappingStorage`] when the artifact
+    /// [`SessionDriverError::OverlappingStorage`] when the artifact
     /// root and the workspace root overlap.
     pub fn new(
         conversation_id: ConversationId,
         workspace_root: impl AsRef<Path>,
         artifacts_dir: impl AsRef<Path>,
-    ) -> Result<Self, ConversationRuntimeError> {
+    ) -> Result<Self, SessionDriverError> {
         Self::from_config(
             conversation_id,
-            ConversationRuntimeConfig::new(workspace_root, artifacts_dir),
+            ToolRuntimeConfig::new(workspace_root, artifacts_dir),
         )
     }
 
@@ -322,24 +316,24 @@ impl ConversationToolRuntime {
     ///
     /// # Errors
     ///
-    /// Returns [`ConversationRuntimeError::Workspace`] when the workspace
+    /// Returns [`SessionDriverError::Workspace`] when the workspace
     /// root is missing, not a directory, or cannot be canonicalized,
-    /// [`ConversationRuntimeError::Artifacts`] when the artifact root cannot
+    /// [`SessionDriverError::Artifacts`] when the artifact root cannot
     /// be prepared,
-    /// [`ConversationRuntimeError::OverlappingStorage`] when the artifact
+    /// [`SessionDriverError::OverlappingStorage`] when the artifact
     /// root and the workspace root overlap (directly, nested, or through a
-    /// symlink), and [`ConversationRuntimeError::DurableConversationMismatch`]
+    /// symlink), and [`SessionDriverError::DurableConversationMismatch`]
     /// when a supplied durable binding belongs to another conversation.
     #[allow(clippy::too_many_lines)]
     pub fn from_config(
         conversation_id: ConversationId,
-        config: ConversationRuntimeConfig,
-    ) -> Result<Self, ConversationRuntimeError> {
+        config: ToolRuntimeConfig,
+    ) -> Result<Self, SessionDriverError> {
         let workspace = match config.execution_scope.clone() {
             Some(scope) => Workspace::for_session(&config.workspace_root, scope),
             None => Workspace::new(&config.workspace_root),
         }
-        .map_err(ConversationRuntimeError::Workspace)?;
+        .map_err(SessionDriverError::Workspace)?;
         if let Some(root) = &config.lifecycle {
             for path in [
                 config.artifacts_dir.clone(),
@@ -347,32 +341,26 @@ impl ConversationToolRuntime {
                 config.artifacts_dir.join("output-namespaces.lock"),
             ] {
                 root.confined(&path).map_err(|error| {
-                    ConversationRuntimeError::Artifacts(ArtifactError::RootUnavailable(
-                        error.to_string(),
-                    ))
+                    SessionDriverError::Artifacts(ArtifactError::RootUnavailable(error.to_string()))
                 })?;
             }
             if let Some(path) = &config.session_artifacts_dir {
                 root.confined(path).map_err(|error| {
-                    ConversationRuntimeError::Artifacts(ArtifactError::RootUnavailable(
-                        error.to_string(),
-                    ))
+                    SessionDriverError::Artifacts(ArtifactError::RootUnavailable(error.to_string()))
                 })?;
             }
         }
-        let output_root = prepare_artifact_root(&config.artifacts_dir)
-            .map_err(ConversationRuntimeError::Artifacts)?;
+        let output_root =
+            prepare_artifact_root(&config.artifacts_dir).map_err(SessionDriverError::Artifacts)?;
         let artifacts_root = match &config.session_artifacts_dir {
-            Some(path) => {
-                prepare_artifact_root(path).map_err(ConversationRuntimeError::Artifacts)?
-            }
+            Some(path) => prepare_artifact_root(path).map_err(SessionDriverError::Artifacts)?,
             None => output_root.clone(),
         };
         validate_disjoint_storage(workspace.root(), &output_root)?;
         validate_disjoint_storage(workspace.root(), &artifacts_root)?;
         let durable_binding = if let Some(binding) = config.durable_binding {
             if binding.conversation_id() != &conversation_id {
-                return Err(ConversationRuntimeError::DurableConversationMismatch {
+                return Err(SessionDriverError::DurableConversationMismatch {
                     expected: conversation_id.clone(),
                     actual: binding.conversation_id().clone(),
                 });
@@ -380,27 +368,23 @@ impl ConversationToolRuntime {
             binding
         } else {
             if config.lifecycle.is_some() {
-                return Err(ConversationRuntimeError::DurableConversation(
+                return Err(SessionDriverError::DurableConversation(
                     "a Session tool runtime requires its Session store binding".to_owned(),
                 ));
             }
-            let store =
-                SqliteConversationStore::in_memory(conversation_id.clone()).map_err(|error| {
-                    ConversationRuntimeError::DurableConversation(error.to_string())
-                })?;
-            ConversationStoreBinding::new(Arc::new(store))
+            let store = Session::in_memory(conversation_id.clone())
+                .map_err(|error| SessionDriverError::DurableConversation(error.to_string()))?;
+            Arc::new(store)
         };
-        let mailbox = ConversationInboundMailbox::over_inbound_capability(
-            durable_binding.inbound_capability(),
-        );
+        let mailbox = ConversationInboundMailbox::for_session(durable_binding.clone());
         let artifacts =
             ArtifactStore::new(conversation_id.clone(), &artifacts_root)
-                .map_err(ConversationRuntimeError::Artifacts)?
+                .map_err(SessionDriverError::Artifacts)?
                 .with_lifecycle(config.lifecycle.clone().map(|guard| {
-                    guard as std::sync::Arc<dyn rustx_durable::sqlite::OwnershipLock>
+                    guard as std::sync::Arc<dyn rustx_session::sqlite::OwnershipLock>
                 }));
         let tool_output = ManagedToolOutput::new(conversation_id.clone(), &output_root)
-            .map_err(ConversationRuntimeError::ManagedOutput)?
+            .map_err(SessionDriverError::ManagedOutput)?
             .with_workspace_root(workspace.root())
             .with_lifecycle(config.lifecycle.clone());
         let clock = config
@@ -415,25 +399,21 @@ impl ConversationToolRuntime {
                 artifacts: artifacts.clone(),
                 tool_output: tool_output.clone(),
                 clock: clock.clone(),
-                event_sink: config.event_sink,
             },
         );
         let todos = Some(
             ConversationTodoList::rebuilt(
                 conversation_id.clone(),
                 durable_binding
-                    .full_store()
                     .latest_todo_publication()
-                    .map_err(|error| {
-                        ConversationRuntimeError::DurableConversation(error.to_string())
-                    })?
+                    .map_err(|error| SessionDriverError::DurableConversation(error.to_string()))?
                     .as_slice(),
             )
-            .map_err(ConversationRuntimeError::TodoList)?,
+            .map_err(SessionDriverError::TodoList)?,
         );
-        let goal = Some(crate::goal::GoalDomain::new(durable_binding.full_store()));
+        let goal = Some(crate::goal::GoalDomain::new(durable_binding.clone()));
         let schedule = crate::scheduler::control::ScheduleControl::new(
-            durable_binding.full_store(),
+            durable_binding.clone(),
             mailbox,
             clock,
         );
@@ -458,7 +438,7 @@ impl ConversationToolRuntime {
             schedule,
             extensions: config.extensions,
             durable_binding,
-            runtime_client: Arc::new(RuntimeClientBinding {
+            session_view: Arc::new(ViewBinding {
                 bound: AtomicBool::new(false),
                 coordinator_claimed: AtomicBool::new(false),
             }),
@@ -480,7 +460,7 @@ impl ConversationToolRuntime {
 
     /// Committed state only. The active profile controls panel visibility.
     #[must_use]
-    pub fn todo_snapshot(&self) -> Option<crate::tools::todo::TodoSnapshot> {
+    pub fn todo_snapshot(&self) -> Option<rustx_transcript::tools::todo::TodoSnapshot> {
         self.todos.as_ref().map(ConversationTodoList::committed)
     }
 
@@ -489,7 +469,7 @@ impl ConversationToolRuntime {
     ///
     /// The composition is **stored**, not reconstructed: this is the single
     /// authority every other Todo facet is derived from or checked against,
-    /// and it is what the Runtime Client effective-extension projection
+    /// and it is what the session view effective-extension projection
     /// reads.
     #[must_use]
     pub fn extensions(&self) -> &crate::extensions::NativeAgentExtensions {
@@ -553,36 +533,30 @@ impl ConversationToolRuntime {
         &self.workflows
     }
 
-    pub(crate) fn durable_store(&self) -> Arc<dyn ConversationStore> {
-        self.sqlite_store()
+    pub(crate) fn durable_store(&self) -> Arc<Session> {
+        self.durable_binding.clone()
     }
 
-    pub(crate) fn sqlite_store(&self) -> Arc<SqliteConversationStore> {
-        self.durable_binding.full_store()
-    }
-
-    pub(crate) fn claim_runtime_client(
+    pub(crate) fn claim_session_view(
         &self,
-    ) -> Option<crate::runtime::conversation_runtime::PendingClientClaim<'_>> {
-        crate::runtime::conversation_runtime::PendingClientClaim::acquire(
-            &self.runtime_client.bound,
-        )
+    ) -> Option<crate::runtime::driver::PendingClientClaim<'_>> {
+        crate::runtime::driver::PendingClientClaim::acquire(&self.session_view.bound)
     }
 
-    /// Whether this runtime identity is already bound to a Runtime Client
+    /// Whether this runtime identity is already bound to a session view
     /// host.
     #[must_use]
-    pub fn is_runtime_client_bound(&self) -> bool {
-        self.runtime_client.bound.load(Ordering::Acquire)
+    pub fn is_session_view_bound(&self) -> bool {
+        self.session_view.bound.load(Ordering::Acquire)
     }
 
-    /// Performs the one `ConversationToolRuntime -> ConversationRuntime`
+    /// Performs the one `ConversationToolRuntime -> SessionDriver`
     /// ownership transfer, leaving the tool runtime **inactive and
     /// inert**.
     ///
     /// The transfer is one real synchronization contract, implemented at
     /// the background registry synchronization boundary (see
-    /// [`ConversationBackgroundRegistry::claim_conversation_runtime_inactive`]):
+    /// [`ConversationBackgroundRegistry::claim_driver_inactive`]):
     ///
     /// ```text
     /// require a pristine background plane (no prepared dispatch,
@@ -595,56 +569,56 @@ impl ConversationToolRuntime {
     /// Because the registry lock is the same boundary the background
     /// dispatch ownership commit linearizes at, either a standalone
     /// background commit wins first (this transfer is then refused
-    /// [`ConversationRuntimeClaimError::NotQuiescent`]) or this transfer
+    /// [`SessionDriverClaimError::NotQuiescent`]) or this transfer
     /// wins first (a later commit is refused with
     /// [`BackgroundDispatchError::ConversationInactive`](crate::tools::background::BackgroundDispatchError::ConversationInactive)).
-    /// A `ConversationRuntime` can therefore never be constructed over a
+    /// A `SessionDriver` can therefore never be constructed over a
     /// tool runtime that already contains staged or committed background
-    /// work, and once `ConversationRuntime::new` succeeds the runtime is
+    /// work, and once `SessionDriver::new` succeeds the runtime is
     /// semantically inert until `activate()`.
     ///
     /// The `lifecycle` is the
-    /// [`ConversationLifecycle`](crate::runtime::types::ConversationLifecycle)
-    /// composed by the `ConversationRuntime` being constructed; it is
+    /// [`ConversationLifecycle`](rustx_transcript::runtime::types::ConversationLifecycle)
+    /// composed by the `SessionDriver` being constructed; it is
     /// shared with the mailbox, the capability coordinator, and the
     /// coordinator itself, so activation (`Inactive -> Running`) is one
     /// transition every runtime-owned semantic boundary observes.
     ///
     /// # Errors
     ///
-    /// Returns [`ConversationRuntimeClaimError::AlreadyBound`] when this
+    /// Returns [`SessionDriverClaimError::AlreadyBound`] when this
     /// runtime identity is already bound to a conversation runtime and
-    /// [`ConversationRuntimeClaimError::NotQuiescent`] when the background
+    /// [`SessionDriverClaimError::NotQuiescent`] when the background
     /// plane is not pristine. On either failure nothing is consumed: no
     /// coordinator claim, no mailbox transition, and no capability claim.
-    pub(crate) fn claim_conversation_runtime_inactive(
+    pub(crate) fn claim_driver_inactive(
         &self,
         lifecycle: &ConversationLifecycle,
-    ) -> Result<(), ConversationRuntimeClaimError> {
-        match self.background.claim_conversation_runtime_inactive(
-            &self.runtime_client.coordinator_claimed,
-            lifecycle,
-        ) {
+    ) -> Result<(), SessionDriverClaimError> {
+        match self
+            .background
+            .claim_driver_inactive(&self.session_view.coordinator_claimed, lifecycle)
+        {
             Ok(()) => Ok(()),
             Err(BackgroundOwnershipClaimError::AlreadyClaimed) => {
-                Err(ConversationRuntimeClaimError::AlreadyBound)
+                Err(SessionDriverClaimError::AlreadyBound)
             }
             Err(BackgroundOwnershipClaimError::NotQuiescent) => {
-                Err(ConversationRuntimeClaimError::NotQuiescent)
+                Err(SessionDriverClaimError::NotQuiescent)
             }
         }
     }
 
-    pub(crate) fn release_conversation_runtime_claim(&self) {
+    pub(crate) fn release_driver_claim(&self) {
         self.background
-            .release_conversation_runtime_claim(&self.runtime_client.coordinator_claimed);
+            .release_driver_claim(&self.session_view.coordinator_claimed);
     }
 
     /// Whether this runtime identity is already bound to a conversation
     /// runtime coordinator.
     #[must_use]
-    pub fn is_conversation_runtime_bound(&self) -> bool {
-        self.runtime_client
+    pub fn is_driver_bound(&self) -> bool {
+        self.session_view
             .coordinator_claimed
             .load(Ordering::Acquire)
     }
@@ -717,12 +691,12 @@ fn prepare_artifact_root(root: &Path) -> Result<PathBuf, ArtifactError> {
 fn validate_disjoint_storage(
     workspace_root: &Path,
     artifacts_root: &Path,
-) -> Result<(), ConversationRuntimeError> {
+) -> Result<(), SessionDriverError> {
     if artifacts_root == workspace_root
         || artifacts_root.starts_with(workspace_root)
         || workspace_root.starts_with(artifacts_root)
     {
-        return Err(ConversationRuntimeError::OverlappingStorage {
+        return Err(SessionDriverError::OverlappingStorage {
             workspace: workspace_root.to_path_buf(),
             artifacts: artifacts_root.to_path_buf(),
         });
@@ -732,8 +706,8 @@ fn validate_disjoint_storage(
 
 #[cfg(test)]
 mod tests {
-    use super::{ConversationRuntimeConfig, ConversationRuntimeError, ConversationToolRuntime};
-    use crate::durable::InboxStore;
+    use super::{ConversationToolRuntime, SessionDriverError, ToolRuntimeConfig};
+
     use crate::runtime::identity::ConversationId;
     use std::fs;
 
@@ -780,7 +754,7 @@ mod tests {
         .expect_err("equal roots must be rejected");
         assert!(matches!(
             error,
-            ConversationRuntimeError::OverlappingStorage { .. }
+            SessionDriverError::OverlappingStorage { .. }
         ));
     }
 
@@ -796,7 +770,7 @@ mod tests {
         .expect_err("nested artifact root must be rejected");
         assert!(matches!(
             error,
-            ConversationRuntimeError::OverlappingStorage { .. }
+            SessionDriverError::OverlappingStorage { .. }
         ));
     }
 
@@ -812,7 +786,7 @@ mod tests {
         .expect_err("the workspace root inside the artifact root must be rejected");
         assert!(matches!(
             error,
-            ConversationRuntimeError::OverlappingStorage { .. }
+            SessionDriverError::OverlappingStorage { .. }
         ));
     }
 
@@ -835,7 +809,7 @@ mod tests {
         .expect_err("a symlinked artifact root inside the workspace must be rejected");
         assert!(matches!(
             error,
-            ConversationRuntimeError::OverlappingStorage { .. }
+            SessionDriverError::OverlappingStorage { .. }
         ));
     }
 
@@ -927,26 +901,21 @@ mod tests {
 
     #[test]
     fn one_durable_binding_derives_the_runtime_mailbox() {
-        use crate::durable::{
-            ConversationStore, ConversationStoreBinding, SqliteConversationStore,
-        };
+        use rustx_session::Session;
         let dir = tempfile::tempdir().expect("temp dir");
         fs::create_dir_all(dir.path().join("workspace")).expect("create");
         let store = std::sync::Arc::new(
-            SqliteConversationStore::in_memory(ConversationId::new(
+            Session::in_memory(ConversationId::new(
                 "conv_9daa9c30-9f88-76a8-833e-4cfe6b80c7ae",
             ))
             .expect("store"),
         );
-        let binding = ConversationStoreBinding::new(store.clone());
+        let binding = store.clone();
         let runtime = ConversationToolRuntime::from_config(
             ConversationId::new("conv_9daa9c30-9f88-76a8-833e-4cfe6b80c7ae"),
-            ConversationRuntimeConfig {
+            ToolRuntimeConfig {
                 durable_binding: Some(binding),
-                ..ConversationRuntimeConfig::new(
-                    dir.path().join("workspace"),
-                    dir.path().join("artifacts"),
-                )
+                ..ToolRuntimeConfig::new(dir.path().join("workspace"), dir.path().join("artifacts"))
             },
         )
         .expect("runtime");
@@ -954,15 +923,15 @@ mod tests {
         assert_eq!(runtime.mailbox().conversation_id(), store.conversation_id());
         let accepted = runtime
             .mailbox()
-            .enqueue(crate::message::types::UserMessageBlock {
+            .enqueue(rustx_transcript::message::types::UserMessageBlock {
                 id: crate::runtime::identity::MessageId::new("binding-message"),
-                content: vec![crate::message::types::UserContentBlock::Text(
-                    crate::message::content::TextBlock {
+                content: vec![rustx_transcript::message::types::UserContentBlock::Text(
+                    rustx_transcript::message::content::TextBlock {
                         text: "same authority".to_owned(),
                     },
                 )],
-                source: crate::message::types::UserSource::Human,
-                kind: crate::message::types::InboundKind::Message,
+                source: rustx_transcript::message::types::UserSource::Human,
+                kind: rustx_transcript::message::types::InboundKind::Message,
                 timestamp: Some(chrono::Utc::now()),
             })
             .expect("accept through derived mailbox");
@@ -972,29 +941,26 @@ mod tests {
 
     #[test]
     fn a_binding_for_another_conversation_is_rejected_before_background_setup() {
-        use crate::durable::{ConversationStoreBinding, SqliteConversationStore};
+        use rustx_session::Session;
         let dir = tempfile::tempdir().expect("temp dir");
         fs::create_dir_all(dir.path().join("workspace")).expect("create");
         let store = std::sync::Arc::new(
-            SqliteConversationStore::in_memory(ConversationId::new(
+            Session::in_memory(ConversationId::new(
                 "conv_530bdfb5-8243-79aa-8d17-20f3da5355fc",
             ))
             .expect("store"),
         );
         let error = ConversationToolRuntime::from_config(
             ConversationId::new("conv_9daa9c30-9f88-76a8-833e-4cfe6b80c7ae"),
-            ConversationRuntimeConfig {
-                durable_binding: Some(ConversationStoreBinding::new(store)),
-                ..ConversationRuntimeConfig::new(
-                    dir.path().join("workspace"),
-                    dir.path().join("artifacts"),
-                )
+            ToolRuntimeConfig {
+                durable_binding: Some(store),
+                ..ToolRuntimeConfig::new(dir.path().join("workspace"), dir.path().join("artifacts"))
             },
         )
         .expect_err("a binding for another conversation must be rejected");
         assert!(matches!(
             error,
-            ConversationRuntimeError::DurableConversationMismatch { .. }
+            SessionDriverError::DurableConversationMismatch { .. }
         ));
     }
 

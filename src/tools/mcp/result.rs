@@ -5,11 +5,11 @@ use rmcp::model::{CallToolResult, ContentBlock, ResourceContents};
 
 use crate::tools::artifacts::{ARTIFACT_INLINE_MAX, ArtifactStore, result_json};
 use crate::tools::executor::ToolExecutionContext;
-use crate::tools::invocation::ProgrammaticResultContent;
-use crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES;
 use crate::tools::managed_import::BufferedImport;
 use crate::tools::output::{TextPreviewCapture, ToolOutputWriter};
-use crate::tools::types::{
+use rustx_transcript::tools::invocation::ProgrammaticResultContent;
+use rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES;
+use rustx_transcript::tools::types::{
     ManagedOutputContinuation, ToolExecutionResult, ToolExecutionStatus, ToolResultContent,
 };
 
@@ -181,7 +181,7 @@ const PREVIEW_BLOCKS: usize = 1024;
 fn original_result(
     result: &CallToolResult,
     artifacts: &ArtifactStore,
-) -> Result<crate::message::content::FileReference, String> {
+) -> Result<rustx_transcript::message::content::FileReference, String> {
     result_json(artifacts, "mcp-result.json", |writer| {
         serde_json::to_writer(writer, result).map_err(std::io::Error::other)
     })
@@ -202,7 +202,7 @@ fn translate_programmatic(result: CallToolResult) -> (Option<bool>, Programmatic
 
 enum DirectSpill {
     Text,
-    Original(crate::message::content::FileReference),
+    Original(rustx_transcript::message::content::FileReference),
 }
 
 fn translate_output(
@@ -219,7 +219,7 @@ fn translate_output(
     let mut terminal = mcp_empty_terminal(reported_status(result.is_error), started);
     terminal.content = model_blocks;
     terminal.truncation =
-        (truncated || !complete).then_some(crate::tools::types::TruncationState {
+        (truncated || !complete).then_some(rustx_transcript::tools::types::TruncationState {
             truncated: true,
             original_bytes: complete.then_some(captured.text_bytes),
         });
@@ -240,7 +240,7 @@ fn translate_output(
     if needs_original || captured.metadata || truncated {
         terminal
             .truncation
-            .get_or_insert(crate::tools::types::TruncationState {
+            .get_or_insert(rustx_transcript::tools::types::TruncationState {
                 truncated: true,
                 original_bytes: None,
             });
@@ -299,7 +299,7 @@ fn materialize_mcp_blocks(
                     continue;
                 }
                 model_blocks.push(ToolResultContent::Text(
-                    crate::message::content::TextBlock { text },
+                    rustx_transcript::message::content::TextBlock { text },
                 ));
             }
             McpPendingBlock::Json(value) => {
@@ -307,7 +307,7 @@ fn materialize_mcp_blocks(
             }
             McpPendingBlock::Image(bytes) => match write_artifact(artifacts, &bytes) {
                 Ok(id) => model_blocks.push(ToolResultContent::Image(
-                    crate::message::content::ImageReference {
+                    rustx_transcript::message::content::ImageReference {
                         artifact_id: id,
                         alt: None,
                     },
@@ -510,7 +510,7 @@ mod tests {
 
     use super::{mcp_empty_terminal, translate_result};
     use crate::tools::mcp::test_context::{NoProgress, context, runtime};
-    use crate::tools::types::{
+    use rustx_transcript::tools::types::{
         ManagedOutputContinuation, ToolExecutionResult, ToolExecutionStatus, ToolResultContent,
     };
 
@@ -739,8 +739,8 @@ mod tests {
     #[test]
     fn foreground_mcp_aggregate_budget_accepts_exact_text_image_boundary() {
         let (_directory, runtime) = runtime("conv_6b37ff56-9e45-76b6-ad53-720d83646781");
-        let text_bytes = crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES;
-        let image_bytes = crate::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES - text_bytes;
+        let text_bytes = rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES;
+        let image_bytes = rustx_transcript::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES - text_bytes;
         let progress = NoProgress;
         let result = translate_result(
             &CallToolResult::success(vec![
@@ -823,7 +823,8 @@ mod tests {
     #[test]
     fn foreground_mcp_image_before_overflow_text_preserves_order_without_save() {
         let (_directory, runtime) = runtime("conv_9945bc63-c737-7640-a9af-ea113d6a24d1");
-        let text = "B".repeat(crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES + 1);
+        let text =
+            "B".repeat(rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES + 1);
         let progress = NoProgress;
         let result = translate_result(
             &CallToolResult::success(vec![image_block(1024), ContentBlock::text(text.clone())]),
@@ -849,8 +850,9 @@ mod tests {
     #[test]
     fn foreground_mcp_text_image_text_overflow_preserves_order() {
         let (_directory, runtime) = runtime("conv_d6ae35e5-4186-71fd-a6e0-e4a88245fd6a");
-        let first_bytes = crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES / 2;
-        let second_bytes = crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES - first_bytes;
+        let first_bytes = rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES / 2;
+        let second_bytes =
+            rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES - first_bytes;
         let first = "A".repeat(first_bytes);
         let second = "B".repeat(second_bytes);
         let progress = NoProgress;
@@ -891,7 +893,8 @@ mod tests {
     fn foreground_mcp_text_image_overflow_text_image_preserves_order() {
         let (_directory, runtime) = runtime("conv_01c2f363-4cf5-771f-8ac3-361cd4d4e1c2");
         let first = "A".repeat(64);
-        let second = "B".repeat(crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES + 1);
+        let second =
+            "B".repeat(rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES + 1);
         let progress = NoProgress;
         let result = translate_result(
             &CallToolResult::success(vec![
@@ -931,10 +934,11 @@ mod tests {
     #[test]
     fn foreground_mcp_text_overflow_keeps_late_image_in_order() {
         let (_directory, runtime) = runtime("conv_ae52e05c-bb61-7f6d-9baa-326b0908c733");
-        let first = "A".repeat(crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES / 2);
+        let first =
+            "A".repeat(rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES / 2);
         let second = "B".repeat(
-            crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES
-                - crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES / 2,
+            rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES
+                - rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES / 2,
         );
         let progress = NoProgress;
         let result = translate_result(
@@ -974,9 +978,9 @@ mod tests {
         runtime.tool_output().set_force_open_failures(true);
         let progress = NoProgress;
         let result = translate_result(
-            &CallToolResult::success(vec![ContentBlock::text(
-                "x".repeat(crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES + 1),
-            )]),
+            &CallToolResult::success(vec![ContentBlock::text("x".repeat(
+                rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES + 1,
+            ))]),
             &context(&runtime, None, &progress),
             Instant::now(),
         );
@@ -988,7 +992,7 @@ mod tests {
         assert_unavailable_no_save(&result, runtime.tool_output());
         assert!(result.content.iter().any(|content| matches!(
             content,
-            ToolResultContent::Text(text) if text.text.len() <= crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES
+            ToolResultContent::Text(text) if text.text.len() <= rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES
         )));
     }
 
@@ -998,9 +1002,9 @@ mod tests {
         runtime.tool_output().fail_writes_after(0);
         let progress = NoProgress;
         let result = translate_result(
-            &CallToolResult::success(vec![ContentBlock::text(
-                "x".repeat(crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES + 1),
-            )]),
+            &CallToolResult::success(vec![ContentBlock::text("x".repeat(
+                rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES + 1,
+            ))]),
             &context(&runtime, None, &progress),
             Instant::now(),
         );
@@ -1012,7 +1016,7 @@ mod tests {
     fn foreground_mcp_overflow_keeps_a_reported_remote_error() {
         let (_directory, runtime) = runtime("conv_3f9a2a40-6c51-7b32-9d5e-1a2b3c4d5e6f");
         let mut call = CallToolResult::success(vec![ContentBlock::text(
-            "x".repeat(crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES + 1),
+            "x".repeat(rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES + 1),
         )]);
         call.is_error = Some(true);
         let progress = NoProgress;
@@ -1029,7 +1033,7 @@ mod tests {
         let (_directory, runtime) = runtime("conv_92a48cd5-55c3-7bbe-871f-c113e2736868");
         let text = format!(
             "{}😀",
-            "a".repeat(crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES - 1)
+            "a".repeat(rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES - 1)
         );
         let expected_len = text.len();
         let progress = NoProgress;
@@ -1097,7 +1101,7 @@ mod tests {
             })
             .sum();
         assert!(
-            retained <= crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES,
+            retained <= rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES,
             "retained display bytes are bounded by one shared preview window: {retained}"
         );
         assert!(
@@ -1130,7 +1134,7 @@ mod tests {
         assert_eq!(foreground.content.len(), super::PREVIEW_BLOCKS);
         assert!(foreground.truncation.as_ref().unwrap().truncated);
         let projection = foreground.model_facing_projection().as_text();
-        assert!(projection.len() <= crate::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES);
+        assert!(projection.len() <= rustx_transcript::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES);
         assert!(!projection.contains(foreground.artifacts[0].artifact_id.as_str()));
         assert_eq!(script_value(call), expected);
         let bytes = runtime
@@ -1185,7 +1189,10 @@ mod tests {
         assert!(
             matches!(invalid.status, ToolExecutionStatus::Failed { error } if error.contains("invalid MCP image"))
         );
-        assert_eq!(invalid.artifacts, [] as [crate::message::FileReference; 0]);
+        assert_eq!(
+            invalid.artifacts,
+            [] as [rustx_transcript::message::content::FileReference; 0]
+        );
         std::fs::create_dir(runtime.artifacts().root().join("artifact_1.bin")).unwrap();
         let call = CallToolResult::success(vec![ContentBlock::text(""); super::PREVIEW_BLOCKS + 1]);
         let failed = translate_result(&call, &ctx, Instant::now());
@@ -1193,15 +1200,18 @@ mod tests {
         assert!(
             matches!(failed.managed_output.as_deref(), Some(ManagedOutputContinuation::Unavailable { diagnostic }) if diagnostic.contains("original result storage failed"))
         );
-        assert_eq!(failed.artifacts, [] as [crate::message::FileReference; 0]);
+        assert_eq!(
+            failed.artifacts,
+            [] as [rustx_transcript::message::content::FileReference; 0]
+        );
     }
 
     #[test]
     fn foreground_mcp_empty_blocks_after_exhaustion_never_spill_the_cap() {
         let (_directory, runtime) = runtime("conv_2e9f4a6d-1b7c-7e3f-9a8d-5c6b7a8f9e0d");
-        let mut blocks = vec![ContentBlock::text(
-            "x".repeat(crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES + 1),
-        )];
+        let mut blocks = vec![ContentBlock::text("x".repeat(
+            rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES + 1,
+        ))];
         blocks.extend((0..3000).map(|_| ContentBlock::text("")));
         let progress = NoProgress;
         let result = translate_result(
@@ -1289,7 +1299,7 @@ mod tests {
         for (padding, expected) in [
             (512usize, "json"),
             (
-                crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES,
+                rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES,
                 "text",
             ),
         ] {
@@ -1318,7 +1328,7 @@ mod tests {
         let mut call =
             CallToolResult::success(vec![ContentBlock::text(text.clone()), image_block(64)]);
         call.structured_content = Some(serde_json::json!({
-            "payload": "x".repeat(crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES)
+            "payload": "x".repeat(rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES)
         }));
         let progress = NoProgress;
         let result = translate_result(&call, &context(&runtime, None, &progress), Instant::now());
@@ -1350,7 +1360,7 @@ mod tests {
     #[test]
     fn foreground_mcp_json_gate_counts_preceding_text_and_separators() {
         let (_directory, runtime) = runtime("conv_2f1e0d9c-8b7a-7c6d-b5e4-f3a2b1c0d9e8");
-        let preview = crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES;
+        let preview = rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES;
         let mut call = CallToolResult::success(vec![ContentBlock::text("t".repeat(preview))]);
         call.structured_content = Some(serde_json::json!("later"));
         let serialized = serde_json::to_vec(&serde_json::json!("later"))
@@ -1373,7 +1383,7 @@ mod tests {
     #[test]
     fn foreground_mcp_json_projects_bounded_text_when_separators_push_over() {
         let (_directory, runtime) = runtime("conv_9d8c7b6a-5f4e-7d3c-a2b1-e0f9d8c7b6a5");
-        let preview = crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES;
+        let preview = rustx_transcript::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES;
         let first = "a".repeat(preview - 8);
         let mut call = CallToolResult::success(vec![
             ContentBlock::text(first.clone()),

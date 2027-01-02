@@ -1,0 +1,45 @@
+[package]
+name = "rustx-host"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt", "macros", "sync", "time"] }
+futures-util = "0.3"
+async-openai = { version = "0.41", default-features = true, features = ["chat-completion", "responses", "middleware", "byot"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls"] }
+bytes = "1"
+sha2 = "0.10"
+imbl = { version = "7.0.0", features = ["serde"] }
+base64 = "0.22"
+rustx-declarations = { path = "../rustx-declarations" }
+rustx-events = { path = "../rustx-events" }
+rustx-model = { path = "../rustx-model" }
+rustx-provider = { path = "../rustx-provider" }
+rustx-transcript = { path = "../rustx-transcript" }
+rustx-session = { path = "../rustx-session" }
+rustx-bounded-json = { path = "../rustx-bounded-json" }
+rustx-identity = { path = "../rustx-identity" }
+
+[dev-dependencies]
+png = "0.18.1"
+rustix = { version = "1.1.4", features = ["time"] }
+tokio = { version = "1", features = ["test-util"] }
+rustx-identity = { path = "../rustx-identity", features = ["test-fixtures"] }
+rustx-events = { path = "../rustx-events", features = ["test-fixtures"] }
+rustx-model = { path = "../rustx-model", features = ["test-fixtures"] }
+rustx-transcript = { path = "../rustx-transcript", features = ["test-fixtures"] }
+rustx-session = { path = "../rustx-session", features = ["test-hooks"] }
+
+[features]
+test-support = ["rustx-session/test-hooks", "rustx-identity/test-fixtures", "rustx-model/test-fixtures", "rustx-transcript/test-fixtures"]
+issue-387-profile = ["rustx-model/issue-387-profile"]
+
+[lints]
+workspace = true

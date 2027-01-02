@@ -1,13 +1,21 @@
 //! Source-qualified selection from one immutable capability generation.
-use super::{AvailableToolCatalog, CapabilityAvailability, CapabilitySourceState, ToolSourceId};
-use crate::tools::types::{ToolDefinition, ToolOrigin};
+use rustx_transcript::tools::types::{ToolDefinition, ToolOrigin};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use {
+    super::AvailableToolCatalog,
+    rustx_declarations::capabilities::availability::{
+        CapabilityAvailability, CapabilitySourceState,
+    },
+    rustx_declarations::capabilities::source::ToolSourceId,
+};
 
-pub use rustx_types::capabilities::selection::{
-    BUILTIN_TOOL_NAMES, CodeMode, ExactToolSelector, NATIVE_GROUPS, RouteStatus, SourceDemand,
-    SourceExposure, SourcePolicyDocument, SourceRoutes, SourceToolSelection, ToolExposure,
-    ToolOwner, ToolRoute, ToolRouteProjection, ToolSelectionDocument,
+#[cfg(test)]
+use rustx_declarations::capabilities::selection::SourcePolicyDocument;
+use rustx_declarations::capabilities::selection::{
+    CodeMode, ExactToolSelector, RouteStatus, SourceDemand, SourceExposure, SourceRoutes,
+    SourceToolSelection, ToolExposure, ToolOwner, ToolRoute, ToolRouteProjection,
+    ToolSelectionDocument,
 };
 
 /// Typed facts for admission owners; they choose their own failure policy.
@@ -213,7 +221,7 @@ pub fn definition_route<'a>(
         || definition
             .id
             .as_str()
-            .starts_with(crate::runtime::workflow::WORKFLOW_TOOL_ID_PREFIX)
+            .starts_with(rustx_transcript::runtime::workflow::WORKFLOW_TOOL_ID_PREFIX)
     {
         return routes.registered.get(&definition.id);
     }
@@ -362,14 +370,17 @@ pub(crate) fn project_source(
 mod tests {
     use super::*;
     use crate::runtime::identity::McpServerId;
-    use crate::tools::deadline::{
+    use rustx_transcript::tools::deadline::{
         ForegroundPolicy, ToolExecutionDeadlinePolicy, ToolProgressCapability,
     };
-    use crate::tools::executor::{
-        ToolExecutionContext, ToolExecutionHandle, ToolExecutor, ToolRegistration, ToolRegistry,
-    };
-    use crate::tools::types::*;
+    use rustx_transcript::tools::types::*;
     use std::sync::Arc;
+    use {
+        crate::tools::executor::{
+            ToolExecutionContext, ToolExecutor, ToolRegistration, ToolRegistry,
+        },
+        rustx_host::tools::ToolExecutionHandle,
+    };
 
     struct Unused;
     impl ToolExecutor for Unused {
@@ -493,7 +504,9 @@ mod tests {
         assert_eq!(rebuilt.foreground_policy(&definition.id), composite);
         let changed = rebuilt.registrations().remove(0);
         let id = ToolInvocationId::Workflow {
-            node: Box::new(crate::runtime::workflow::test_instance("review", "check")),
+            node: Box::new(rustx_transcript::runtime::workflow::test_instance(
+                "review", "check",
+            )),
             retry: 0,
         };
         assert!(
@@ -999,7 +1012,7 @@ selection = ["run_python", "inspect_dataframe"]
             }
             let availability = [(
                 source.clone(),
-                crate::capabilities::CapabilitySourceState::Ready,
+                rustx_declarations::capabilities::availability::CapabilitySourceState::Ready,
             )]
             .into();
             let registration = ToolRegistration::plain(
@@ -1008,7 +1021,7 @@ selection = ["run_python", "inspect_dataframe"]
             );
             let policy = super::super::AgentActivation {
                 profile: crate::local_runtime::config::AgentProfileDocument {
-                    tools: crate::capabilities::selection::ToolSelectionDocument {
+                    tools: ToolSelectionDocument {
                         sources: [(source, SourcePolicyDocument::DIRECT_ALL)].into(),
                         mode: CodeMode::Direct,
                         ..Default::default()

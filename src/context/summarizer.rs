@@ -17,17 +17,20 @@ use std::sync::{Arc, OnceLock};
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 
-use crate::capabilities::selection::SourceExposure;
-use crate::context::error::{ContextError, ContextErrorKind};
-use crate::message::content::TextBlock;
-use crate::message::types::{AssistantContentBlock, UserContentBlock, UserSource};
-use crate::model::deadline::ModelTimeoutPolicy;
 use crate::model::invocation::ResolvedModelInvocation;
-use crate::model::types::ModelRequest;
-use crate::runtime::cancellation::CancellationSignal;
 use crate::runtime::identity::MessageId;
-use crate::runtime::monotonic::MonotonicClock;
-use crate::tools::types::ToolExecutionStatus;
+use rustx_declarations::capabilities::selection::SourceExposure;
+use rustx_model::context::error::{ContextError, ContextErrorKind};
+use rustx_model::deadline::ModelTimeoutPolicy;
+use rustx_model::types::ModelRequest;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
+    AgentStatusModuleId, AssistantContentBlock, ContextKind, InboundKind, MessageBlock,
+    UserContentBlock, UserSource,
+};
+use rustx_transcript::runtime::cancellation::CancellationSignal;
+use rustx_transcript::runtime::monotonic::MonotonicClock;
+use rustx_transcript::tools::types::ToolExecutionStatus;
 
 /// One summarizer request.
 ///
@@ -36,7 +39,7 @@ use crate::tools::types::ToolExecutionStatus;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SummaryRequest {
     /// Detached selected historical projection messages, including Derived context.
-    pub retired: Vec<crate::model::ModelInputMessage>,
+    pub retired: Vec<rustx_model::input::ModelInputMessage>,
     /// A bounded detached fragment with exact rendered-source coverage.
     pub fragment: Option<super::chunks::SummaryFragment>,
     /// An accepted result of an earlier Call in this live operation.
@@ -74,7 +77,7 @@ impl Default for SummaryRequest {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SummaryModelInput {
     /// Exact typed semantic messages sent to the summary model.
-    pub messages: Vec<crate::model::ModelInputMessage>,
+    pub messages: Vec<rustx_model::input::ModelInputMessage>,
 }
 
 impl SummaryRequest {
@@ -201,7 +204,7 @@ fn fragment_source_label(source: &super::chunks::SummarySource) -> String {
 }
 
 pub(crate) fn append_summary_message(
-    message: &crate::model::ModelInputMessage,
+    message: &rustx_model::input::ModelInputMessage,
     cue_ref: Option<u32>,
     transcript: &mut String,
 ) {
@@ -212,12 +215,12 @@ pub(crate) fn append_summary_message(
 }
 
 pub(super) fn write_summary_message(
-    message: &crate::model::ModelInputMessage,
+    message: &rustx_model::input::ModelInputMessage,
     cue_ref: Option<u32>,
     out: &mut impl Write,
     mut separated: bool,
 ) -> io::Result<()> {
-    use crate::model::projected::ModelMessageView;
+    use rustx_model::projected::ModelMessageView;
     #[cfg(test)]
     SUMMARY_RENDERED_MESSAGES.with(|count| count.set(count.get() + 1));
     let ref_prefix = cue_ref.map_or_else(String::new, |number| format!("#{number} "));
@@ -231,15 +234,12 @@ pub(super) fn write_summary_message(
     match message.view() {
         ModelMessageView::User(content) => {
             let mut stripped;
-            let content = if let Some(crate::message::types::MessageBlock::User(user)) =
-                message.as_canonical()
-                && let crate::message::types::InboundKind::Context(
-                    crate::message::types::ContextKind::AgentStatus(metadata),
-                ) = &user.kind
-                && metadata.contains(crate::message::types::AgentStatusModuleId::CodeMode)
+            let content = if let Some(MessageBlock::User(user)) = message.as_canonical()
+                && let InboundKind::Context(ContextKind::AgentStatus(metadata)) = &user.kind
+                && metadata.contains(AgentStatusModuleId::CodeMode)
             {
                 stripped = content.to_vec();
-                if !rustx_types::context::status::strip_code_mode(
+                if !rustx_transcript::context::status::strip_code_mode(
                     &mut stripped,
                     &mut metadata.clone(),
                 ) {
@@ -266,7 +266,9 @@ pub(super) fn write_summary_message(
                 match block {
                     UserContentBlock::Text(text) => out.write_all(text.text.as_bytes())?,
                     UserContentBlock::RuntimeArchive(text) => {
-                        out.write_all(crate::model::render_runtime_archive(&text.text).as_bytes())?;
+                        out.write_all(
+                            rustx_host::request::render_runtime_archive(&text.text).as_bytes(),
+                        )?;
                     }
                     UserContentBlock::UploadedFile(file) => {
                         write!(out, "[uploaded file {} · {}]", file.name, file.batch_id)?;
@@ -326,17 +328,17 @@ pub(crate) fn summary_model_input(transcript: &str) -> SummaryModelInput {
     SUMMARY_COPIED_BYTES
         .with(|total| total.set(total.get().saturating_add(instruction.len() as u64)));
     SummaryModelInput {
-        messages: vec![crate::model::ModelInputMessage::Derived(
-            crate::model::projected::DerivedModelMessage {
-                message: crate::model::projected::ProjectedMessage::User {
+        messages: vec![rustx_model::input::ModelInputMessage::Derived(
+            rustx_model::projected::DerivedModelMessage {
+                message: rustx_model::projected::ProjectedMessage::User {
                     content: vec![UserContentBlock::Text(TextBlock { text: instruction })],
                     source: UserSource::Runtime,
-                    kind: crate::model::projected::ProjectedUserKind::Message,
+                    kind: rustx_model::projected::ProjectedUserKind::Message,
                     timestamp: None,
                 },
                 sources: [].into(),
                 checkpoint_sources: [].into(),
-                transformations: vec![crate::model::projected::SemanticTransformation::Summary],
+                transformations: vec![rustx_model::projected::SemanticTransformation::Summary],
             },
         )],
     }
@@ -376,10 +378,10 @@ fn omitted_body(text: &str) -> std::ops::Range<usize> {
 fn render_tool(
     call: &crate::runtime::identity::ToolCallId,
     cue_ref: Option<u32>,
-    result: &crate::tools::types::ToolExecutionResult,
+    result: &rustx_transcript::tools::types::ToolExecutionResult,
     rendered: &mut impl Write,
 ) -> io::Result<()> {
-    use crate::tools::types::ToolMedia;
+    use rustx_transcript::tools::types::ToolMedia;
     let status = match &result.status {
         ToolExecutionStatus::Success => "success",
         ToolExecutionStatus::Failed { .. } => "failed",
@@ -479,7 +481,7 @@ pub trait SummaryOperation: Send + Sync {
     /// Rejects expired/revoked authority or children that have not physically exited.
     fn authorize_commit(
         &self,
-    ) -> Result<crate::runtime::cancellation::CompactionCommitGrant, ContextError>;
+    ) -> Result<rustx_transcript::runtime::cancellation::CompactionCommitGrant, ContextError>;
     /// Closes child admission, cancels inference and awaits actual native exit.
     fn close(&self) -> BoxFuture<'_, ()>;
 }
@@ -489,7 +491,7 @@ pub trait PreparedSummary: Send {
     fn summarize(
         self: Box<Self>,
         request: SummaryRequest,
-        cut: Option<super::resources::ResourceReadCut>,
+        cut: Option<rustx_model::context::resources::ResourceReadCut>,
     ) -> BoxFuture<'static, Result<SummaryGeneration, ContextError>>;
 }
 
@@ -498,7 +500,7 @@ pub trait PreparedSummary: Send {
 pub struct SummaryGeneration {
     pub text: String,
     /// Scripted Context services have no physical generation; production does.
-    pub generation: Option<super::checkpoint::SummaryGenerationRef>,
+    pub generation: Option<rustx_model::context::checkpoint::SummaryGenerationRef>,
     /// Canonical message IDs validated in rendered `retrieval_cues`.
     pub validated_refs: BTreeSet<MessageId>,
 }
@@ -576,7 +578,7 @@ impl ModelBackedSummarizer {
         Box::pin(async move {
             if !self.has_backend() {
                 let store = Arc::new(
-                    crate::durable::SqliteConversationStore::in_memory(
+                    rustx_session::Session::in_memory(
                         crate::runtime::identity::ConversationId::generate(),
                     )
                     .expect("summary fixture Store"),
@@ -654,8 +656,8 @@ impl SummaryRequest {
     #[must_use]
     pub fn model_request(&self, invocation: &ResolvedModelInvocation) -> ModelRequest {
         ModelRequest {
-            prompt_fallback_authorization:
-                crate::model::types::PromptFallbackAuthorization::default(),
+            prompt_fallback_authorization: rustx_model::types::PromptFallbackAuthorization::default(
+            ),
             response_schema: None,
             response_byte_limit: None,
             continuation_source: None,
@@ -690,14 +692,16 @@ pub fn accept_summary(text: String, refused: bool) -> Result<String, ContextErro
 
 /// Maps confirmed physical failure into the Summary domain without retrying it.
 #[must_use]
-pub fn summary_execution_failed(error: crate::model::ModelError) -> ContextError {
+pub fn summary_execution_failed(error: rustx_model::error::ModelError) -> ContextError {
     ContextError::new(
         match error.kind {
-            crate::model::ModelErrorKind::Cancelled => ContextErrorKind::Cancelled,
-            crate::model::ModelErrorKind::ContextWindowExceeded => {
+            rustx_model::error::ModelErrorKind::Cancelled => ContextErrorKind::Cancelled,
+            rustx_model::error::ModelErrorKind::ContextWindowExceeded => {
                 ContextErrorKind::SummaryInputTooLarge
             }
-            crate::model::ModelErrorKind::Timeout => ContextErrorKind::AuxiliaryDeadlineExceeded,
+            rustx_model::error::ModelErrorKind::Timeout => {
+                ContextErrorKind::AuxiliaryDeadlineExceeded
+            }
             _ => ContextErrorKind::SummaryFailed,
         },
         error.message,
@@ -706,13 +710,13 @@ pub fn summary_execution_failed(error: crate::model::ModelError) -> ContextError
 #[cfg(test)]
 mod tests {
     use super::{ModelBackedSummarizer, SummaryRequest};
-    use crate::message::content::TextBlock;
-    use crate::message::types::{
+    use crate::runtime::identity::{MessageId, ToolCallId, ToolId};
+    use rustx_transcript::message::content::TextBlock;
+    use rustx_transcript::message::types::{
         InboundKind, MessageBlock, ToolMessageBlock, UserContentBlock, UserMessageBlock, UserSource,
     };
-    use crate::runtime::identity::{MessageId, ToolCallId, ToolId};
-    use crate::runtime::types::CancellationReason;
-    use crate::tools::types::{
+    use rustx_transcript::runtime::types::CancellationReason;
+    use rustx_transcript::tools::types::{
         ToolCancellationPhase, ToolExecutionResult, ToolExecutionStatus, ToolResultContent,
     };
 
@@ -765,11 +769,11 @@ mod tests {
         let first = request.model_input();
         assert_eq!(first, request.model_input());
         assert_eq!(first.messages.len(), 1);
-        let crate::model::input::ModelInputMessage::Derived(wrapper) = &first.messages[0] else {
+        let rustx_model::input::ModelInputMessage::Derived(wrapper) = &first.messages[0] else {
             panic!("summary service input must not fabricate a canonical identity");
         };
         assert!(wrapper.sources.is_empty());
-        let crate::model::projected::ProjectedMessage::User { content, .. } = &wrapper.message
+        let rustx_model::projected::ProjectedMessage::User { content, .. } = &wrapper.message
         else {
             panic!("summary service input must use the User role");
         };
@@ -790,9 +794,9 @@ mod tests {
     fn summary_preview_does_not_change_primary_or_canonical_output() {
         let request = SummaryRequest {
             retired: (vec![MessageBlock::Tool(ToolMessageBlock {
-                occurrence: crate::message::types::ToolCallOccurrenceRef::new(
+                occurrence: rustx_transcript::message::types::ToolCallOccurrenceRef::new(
                     crate::runtime::identity::MessageId::new("assistant"),
-                    crate::message::types::ContentBlockIndex::new(0),
+                    rustx_transcript::message::types::ContentBlockIndex::new(0),
                 ),
                 id: MessageId::new("tool-1"),
                 tool_call_id: ToolCallId::new("call-1"),
@@ -819,11 +823,11 @@ mod tests {
             ..Default::default()
         };
         let rendered = request.render_transcript();
-        let crate::model::projected::ModelMessageView::Tool(_, result) = request.retired[0].view()
+        let rustx_model::projected::ModelMessageView::Tool(_, result) = request.retired[0].view()
         else {
             panic!("Tool fixture");
         };
-        let crate::tools::types::ModelToolResultContent::Text(projected) =
+        let rustx_transcript::tools::types::ModelToolResultContent::Text(projected) =
             result.model_visible_content().unwrap()
         else {
             panic!("text projection");
@@ -874,9 +878,11 @@ mod tests {
 
     #[test]
     fn preview_charges_lf_once_and_keeps_structural_feedback() {
-        use crate::message::content::{FileReference, ImageReference};
         use crate::runtime::ArtifactId;
-        use crate::tools::types::{ManagedOutputContinuation as Output, TruncationState};
+        use rustx_transcript::message::content::{FileReference, ImageReference};
+        use rustx_transcript::tools::types::{
+            ManagedOutputContinuation as Output, TruncationState,
+        };
         let file = FileReference {
             artifact_id: ArtifactId::new("artifact_1"),
             name: Some("build.log".into()),
@@ -989,9 +995,9 @@ mod tests {
             ] {
                 let request = SummaryRequest {
                     retired: (vec![MessageBlock::Tool(ToolMessageBlock {
-                        occurrence: crate::message::types::ToolCallOccurrenceRef::new(
+                        occurrence: rustx_transcript::message::types::ToolCallOccurrenceRef::new(
                             crate::runtime::identity::MessageId::new("assistant"),
-                            crate::message::types::ContentBlockIndex::new(0),
+                            rustx_transcript::message::types::ContentBlockIndex::new(0),
                         ),
                         id: MessageId::new("tool-cancelled"),
                         tool_call_id: ToolCallId::new("call-cancelled"),
@@ -1045,9 +1051,9 @@ mod tests {
         ] {
             let request = SummaryRequest {
                 retired: (vec![MessageBlock::Tool(ToolMessageBlock {
-                    occurrence: crate::message::types::ToolCallOccurrenceRef::new(
+                    occurrence: rustx_transcript::message::types::ToolCallOccurrenceRef::new(
                         crate::runtime::identity::MessageId::new("assistant"),
-                        crate::message::types::ContentBlockIndex::new(0),
+                        rustx_transcript::message::types::ContentBlockIndex::new(0),
                     ),
                     id: MessageId::new("tool-unknown"),
                     tool_call_id: ToolCallId::new("call-unknown"),
@@ -1085,15 +1091,15 @@ mod tests {
 
     #[test]
     fn historical_reasoning_is_omitted_without_changing_visible_assistant_text() {
-        let input = crate::model::ModelInputMessage::Derived(
-            crate::model::projected::DerivedModelMessage {
-                message: crate::model::projected::ProjectedMessage::Assistant {
+        let input = rustx_model::input::ModelInputMessage::Derived(
+            rustx_model::projected::DerivedModelMessage {
+                message: rustx_model::projected::ProjectedMessage::Assistant {
                     content: vec![
-                        crate::message::types::AssistantContentBlock::Text(TextBlock {
+                        rustx_transcript::message::types::AssistantContentBlock::Text(TextBlock {
                             text: "visible work".into(),
                         }),
-                        crate::message::types::AssistantContentBlock::Reasoning(
-                            crate::message::types::ReasoningBlock {
+                        rustx_transcript::message::types::AssistantContentBlock::Reasoning(
+                            rustx_transcript::message::types::ReasoningBlock {
                                 origin: None,
                                 text: Some("private historical chain".into()),
                                 provider_state: None,

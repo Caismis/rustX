@@ -7,8 +7,8 @@ struct LargeResult {
 }
 
 impl ToolExecutor for LargeResult {
-    fn progress_capability(&self) -> crate::tools::deadline::ToolProgressCapability {
-        crate::tools::deadline::ToolProgressCapability::None
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::None
     }
 
     fn start<'a>(
@@ -187,7 +187,7 @@ async fn oversized_settled_result_uses_the_default_without_repeating_the_effect(
     };
     *retry = Some(WorkflowRetry {
         max_retries: 2,
-        interval_seconds: rustx_types::Seconds::from_millis(100),
+        interval_seconds: rustx_execution_protocol::Seconds::from_millis(100),
     });
     *on_error = WorkflowValueErrorStrategy::DefaultValue {
         value: json!({"passed":false,"label":"oversized"}),

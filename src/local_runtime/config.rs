@@ -11,18 +11,21 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::capabilities::selection::ToolSelectionDocument;
-use crate::extensions::{AgentContextDocument, NativeAgentExtensions};
-use crate::model::deadline::{
-    DEFAULT_RESPONSE_START_TIMEOUT, DEFAULT_STREAM_IDLE_TIMEOUT, ModelTimeoutPolicy,
-};
 use crate::model::session::SessionModelConfig;
-use crate::runtime::ApprovalMode;
 use crate::runtime::identity::{AgentId, McpServerId};
-use crate::runtime::subagent::SubagentName;
 use crate::tools::environment::{ToolEnvironment, ToolEnvironmentError};
 use crate::tools::mcp::{McpServerBinding, McpServerBindings, McpTransportConfig};
-use crate::tools::types::ToolInvocationPolicy;
+use rustx_declarations::capabilities::selection::ToolSelectionDocument;
+use rustx_declarations::runtime::permission::mode::ExecutionPermissionMode as ApprovalMode;
+use rustx_events::runtime::subagent::SubagentName;
+use rustx_model::deadline::{
+    DEFAULT_RESPONSE_START_TIMEOUT, DEFAULT_STREAM_IDLE_TIMEOUT, ModelTimeoutPolicy,
+};
+use rustx_transcript::tools::types::ToolInvocationPolicy;
+use {
+    crate::extensions::NativeAgentExtensions,
+    rustx_declarations::capabilities::selection::AgentContextDocument,
+};
 
 /// Resolved policies and Root profile within one published configuration.
 ///
@@ -45,7 +48,7 @@ pub struct CurrentRuntimeConfig {
     pub hook_grants: Vec<crate::runtime::hooks::WorkspaceHookGrant>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[serde(rename = "phase_budget_seconds")]
-    pub phase_budget_seconds: BTreeMap<rustx_types::hooks::HookPhase, Seconds>,
+    pub phase_budget_seconds: BTreeMap<rustx_transcript::hooks::HookPhase, Seconds>,
     /// The agent executed by attempts of this conversation.
     #[serde(default = "default_agent_id")]
     pub agent_id: AgentId,
@@ -138,7 +141,8 @@ pub struct AgentProfileDocument {
     pub model: Option<SessionModelConfig>,
     /// Source-default three-mode permission object (Issue #544).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
+    pub permissions:
+        Option<rustx_declarations::runtime::permission::resource::ResourcePermissionSet>,
 }
 
 impl AgentProfileDocument {
@@ -244,7 +248,7 @@ impl ModelTimeoutPolicyDocument {
 ///
 /// Seconds keep the configuration human-readable while the runtime
 /// receives a typed
-/// [`ToolExecutionDeadlinePolicy`](crate::tools::deadline::ToolExecutionDeadlinePolicy)
+/// [`ToolExecutionDeadlinePolicy`](rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy)
 /// containing only finite [`std::time::Duration`] values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
@@ -272,7 +276,9 @@ impl ToolDeadlinePolicyDocument {
     /// Returns an error when the hard deadline or a configured idle-liveness
     /// window is zero.
     #[must_use = "the validated policy must be used by runtime composition"]
-    pub fn to_policy(self) -> Result<crate::tools::deadline::ToolExecutionDeadlinePolicy, String> {
+    pub fn to_policy(
+        self,
+    ) -> Result<rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy, String> {
         if self
             .hard_deadline_seconds
             .is_some_and(|hard| hard.duration().is_zero())
@@ -285,7 +291,7 @@ impl ToolDeadlinePolicyDocument {
             return Err("tool_deadline_policy.idle_liveness_seconds must be positive".to_owned());
         }
         Ok(
-            crate::tools::deadline::ToolExecutionDeadlinePolicy::from_host(
+            rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy::from_host(
                 self.hard_deadline_seconds.map(Seconds::duration),
                 self.idle_liveness_seconds.map(Seconds::duration),
             ),
@@ -346,7 +352,7 @@ pub(crate) fn builtin_root_profile() -> AgentProfileDocument {
 }
 
 fn root_tools() -> ToolSelectionDocument {
-    use crate::capabilities::selection::{NATIVE_GROUPS, SourceExposure};
+    use rustx_declarations::capabilities::selection::{NATIVE_GROUPS, SourceExposure};
     let mut tools = ToolSelectionDocument::default();
     for name in [
         "read",
@@ -495,7 +501,7 @@ impl CurrentRuntimeConfig {
     /// launch (Issue #256).
     ///
     /// Composition calls this exactly once. The returned value is the whole
-    /// extension authority of the composed root `ConversationRuntime`: no
+    /// extension authority of the composed root `SessionDriver`: no
     /// later resource generation or configuration edit reaches it.
     #[must_use]
     pub fn extension_composition(&self) -> NativeAgentExtensions {
@@ -531,8 +537,10 @@ impl CurrentRuntimeConfig {
     /// or a configured idle-liveness window is zero.
     pub fn tool_deadline_policy(
         &self,
-    ) -> Result<crate::tools::deadline::ToolExecutionDeadlinePolicy, CurrentRuntimeConfigError>
-    {
+    ) -> Result<
+        rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy,
+        CurrentRuntimeConfigError,
+    > {
         self.tool_deadline_policy
             .to_policy()
             .map_err(|detail| CurrentRuntimeConfigError::Invalid { detail })
@@ -751,7 +759,8 @@ pub struct McpServerDocument {
     pub cwd: Option<PathBuf>,
     /// Source-default three-mode permission object (Issue #544).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
+    pub permissions:
+        Option<rustx_declarations::runtime::permission::resource::ResourcePermissionSet>,
     /// Exact-tool permission exceptions keyed by remote tool name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tools: BTreeMap<String, McpToolPermissionDocument>,
@@ -764,7 +773,8 @@ pub struct McpServerDocument {
 pub struct McpToolPermissionDocument {
     /// Complete three-mode permission object for this exact tool.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
+    pub permissions:
+        Option<rustx_declarations::runtime::permission::resource::ResourcePermissionSet>,
 }
 
 /// The transport an `mcpServers` entry selects explicitly.

@@ -1,3 +1,4 @@
+import { nativeBinary } from './native-binary';
 import { chooseWorkspace } from './shell-actions';
 import { expect, test } from '@playwright/test';
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, statSync } from 'node:fs';
@@ -38,7 +39,7 @@ compat = { chat_reasoning_replay = "omit" }
   const launcher = new Launcher(root, (spec, exited, ownerShutdown) => spawnOwned(spec, exited, ownerShutdown));
   let scratch: string | undefined;
   try {
-    const ready = await launcher.start(parseArguments(['web', '--no-open', '--host', '0.0.0.0', '--port', '0', '--app-server-port', '0',
+    const ready = await launcher.start(parseArguments(['web', '--binary', nativeBinary, '--no-open', '--host', '0.0.0.0', '--port', '0', '--app-server-port', '0',
       '--config', settings, '--runtime-root', join(directory, 'runtime'), '--workspace', workspace], root));
     if (!ready) throw new Error(`Launcher failed: ${await launcher.done}`);
     scratch = dirname(ready.tokenFile);

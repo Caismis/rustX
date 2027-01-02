@@ -1,10 +1,10 @@
 #[cfg(test)]
-use super::InteractionKind;
-use super::InteractionRequest;
-#[cfg(test)]
 use crate::runtime::identity::InteractionId;
 #[cfg(test)]
-use rustx_durable::read_layout::READ_WORK;
+use rustx_events::runtime::interaction::InteractionKind;
+use rustx_events::runtime::interaction::InteractionRequest;
+#[cfg(test)]
+use rustx_session::read_layout::READ_WORK;
 #[cfg(test)]
 use serde_json::Value;
 use std::sync::{Arc, OnceLock};
@@ -12,14 +12,14 @@ use std::sync::{Arc, OnceLock};
 #[derive(Debug)]
 pub(crate) struct PendingInteractionSource {
     request: InteractionRequest,
-    header: crate::observation::interaction::RuntimeClientInteractionHeader,
-    layout: OnceLock<Result<rustx_durable::read_layout::SeekableObservationSource, &'static str>>,
+    header: crate::observation::interaction::ViewInteractionHeader,
+    layout: OnceLock<Result<rustx_session::read_layout::SeekableObservationSource, &'static str>>,
 }
 impl PendingInteractionSource {
     pub(crate) fn new(request: InteractionRequest) -> Arc<Self> {
         let header = crate::observation::interaction::interaction_request_header(
             &request,
-            super::InteractionSource::Primary,
+            rustx_events::runtime::interaction::InteractionSource::Primary,
         );
         Arc::new(Self {
             request,
@@ -29,12 +29,10 @@ impl PendingInteractionSource {
     }
     fn build_layout(
         request: &InteractionRequest,
-    ) -> Result<rustx_durable::read_layout::SeekableObservationSource, &'static str> {
-        rustx_durable::read_layout::SeekableObservationSource::new(request)
+    ) -> Result<rustx_session::read_layout::SeekableObservationSource, &'static str> {
+        rustx_session::read_layout::SeekableObservationSource::new(request)
     }
-    pub(crate) fn header(
-        &self,
-    ) -> &crate::observation::interaction::RuntimeClientInteractionHeader {
+    pub(crate) fn header(&self) -> &crate::observation::interaction::ViewInteractionHeader {
         &self.header
     }
     pub(crate) fn request(&self) -> &InteractionRequest {
@@ -50,8 +48,8 @@ impl PendingInteractionSource {
         offset: u64,
         limit: usize,
     ) -> Result<
-        rustx_durable::read_layout::ObservationPage,
-        rustx_durable::read_layout::ObservationReadError,
+        rustx_session::read_layout::ObservationPage,
+        rustx_session::read_layout::ObservationReadError,
     > {
         self.layout
             .get_or_init(|| Self::build_layout(&self.request))
@@ -65,8 +63,8 @@ impl PendingInteractionSource {
         offset: u64,
         max_bytes: u32,
     ) -> Result<
-        rustx_durable::read_layout::ObservationChunk,
-        rustx_durable::read_layout::ObservationReadError,
+        rustx_session::read_layout::ObservationChunk,
+        rustx_session::read_layout::ObservationReadError,
     > {
         self.layout
             .get_or_init(|| Self::build_layout(&self.request))
@@ -84,20 +82,21 @@ mod tests {
         PendingInteractionSource::new(InteractionRequest {
             id: InteractionId::new("source-index"),
             conversation_id: ConversationId::new("conv_17886270-8682-7777-8444-99abcf664492"),
-            execution: rustx::runtime::interaction::InteractionExecution::Attempt {
+            execution: rustx_events::runtime::interaction::InteractionExecution::Attempt {
                 attempt_id: AttemptId::new("attempt-source"),
                 turn: 1,
             },
             kind: InteractionKind::Approval {
-                approval_mode: crate::runtime::types::ApprovalMode::Plan,
+                approval_mode:
+                    rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::Plan,
                 cwd: None,
-                invocation_id: crate::tools::types::ToolInvocationId::Agent {
+                invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new("source-call"),
                 },
                 tool_id: ToolId::new("tool-source"),
                 tool_name: "source".into(),
-                origin: crate::tools::types::ToolOrigin::Builtin,
-                mode: crate::tools::types::ToolInvocationMode::Foreground,
+                origin: rustx_transcript::tools::types::ToolOrigin::Builtin,
+                mode: rustx_transcript::tools::types::ToolInvocationMode::Foreground,
                 arguments,
                 reason: "native-source-test".into(),
             },
@@ -188,12 +187,12 @@ mod tests {
 
     #[test]
     fn t10_t12_t15_pending_workflow_header_defers_original_node_without_admission_io() {
-        use crate::runtime::workflow::{
+        use rustx_transcript::runtime::workflow::{
             WorkflowBlockInstance, WorkflowDefinitionPath, WorkflowNodeInstance,
         };
         let native = WorkflowNodeInstance {
             block: WorkflowBlockInstance {
-                run: crate::runtime::workflow::WorkflowRunId {
+                run: rustx_transcript::runtime::workflow::WorkflowRunId {
                     conversation_id: ConversationId::new(
                         "conv_17886270-8682-7777-8444-99abcf664492",
                     ),
@@ -201,7 +200,7 @@ mod tests {
                     invocation: 1,
                 },
                 definition: WorkflowDefinitionPath {
-                    workflow_id: crate::runtime::workflow::WorkflowId::parse(
+                    workflow_id: rustx_transcript::runtime::workflow::WorkflowId::parse(
                         "workflow-observation",
                     )
                     .unwrap(),
@@ -213,12 +212,12 @@ mod tests {
             visit: 7,
         };
         let mut original = Vec::new();
-        crate::observation::structural_json::to_writer(&mut original, &native).unwrap();
+        rustx_observation::structural_json::to_writer(&mut original, &native).unwrap();
         let mut request = source(Value::Null).request().clone();
         let InteractionKind::Approval { invocation_id, .. } = &mut request.kind else {
             unreachable!()
         };
-        *invocation_id = crate::tools::types::ToolInvocationId::Workflow {
+        *invocation_id = rustx_transcript::tools::types::ToolInvocationId::Workflow {
             node: Box::new(native),
             retry: 0,
         };
@@ -230,7 +229,7 @@ mod tests {
         let header = source.header();
         assert!(header.workflow_node.is_none());
         assert!(header.workflow_node_deferred);
-        assert!(rustx_types::observation::bounded::bounded_bytes(header, 16_384).is_some());
+        assert!(rustx_observation::bounded::bounded_bytes(header, 16_384).is_some());
         let path = header.workflow_node_path.as_ref().unwrap();
         let mut offset = 0;
         let mut reconstructed = Vec::new();

@@ -17,7 +17,7 @@ fn decision() -> WorkflowNodeDefinition {
 fn sibling_graph() -> WorkflowDefinition {
     WorkflowDefinition {
         description: "Concurrent paths and one join".into(),
-        timeout_seconds: rustx_types::Seconds::from_millis(60_000),
+        timeout_seconds: rustx_execution_protocol::Seconds::from_millis(60_000),
         permissions: None,
         block: WorkflowBlock {
             input: schema(json!({}), &[]),
@@ -238,8 +238,8 @@ async fn joins_wait_for_selected_paths_run_once_and_skip_inactive_returns() {
             .any(|row| row.node.as_deref() == Some("skipped"))
     );
     assert!(
-        rows.iter()
-            .any(|row| row.kind == read_model::WorkflowNodeKind::Start)
+        rows.iter().any(|row| row.kind
+            == rustx_transcript::runtime::workflow::read_model::WorkflowNodeKind::Start)
     );
 }
 

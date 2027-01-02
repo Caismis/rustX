@@ -1,5 +1,5 @@
 import { interactionPage, type InteractionPage } from '../../../protocol/app-server/interaction.ts';
-import type { RuntimeClientInteractionHeader } from "../../../protocol/app-server/v108.ts";
+import type { ViewInteractionHeader } from "../../../protocol/app-server/v109.ts";
 import type { SizeValue } from "@earendil-works/pi-tui";
 import type { AppServerSession } from "../app-server/session.ts";
 import type { PreferenceChange } from "../commands/outcome.ts";
@@ -41,7 +41,7 @@ export class HumanInputController {
   #focus: InteractionRef | undefined;
   #focusIndex = 0;
   #bodyRead = 0;
-  #argumentRange?: InteractionPage & { session: AppServerSession; header: RuntimeClientInteractionHeader; field: ApprovalField | 'request' };
+  #argumentRange?: InteractionPage & { session: AppServerSession; header: ViewInteractionHeader; field: ApprovalField | 'request' };
   /**
    * The interaction the user dismissed the human-input surface on (approval
    * Esc), plus the pending queue exactly as it stood at dismissal.

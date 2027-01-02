@@ -1,4 +1,4 @@
-import type { RuntimeClientTranscriptCursor } from "../protocol/app-server.ts";
+import type { ViewTranscriptCursor } from "../protocol/app-server.ts";
 
 /** Whether a User message is a hidden Context fact rather than transcript content. */
 export function isHiddenContextMessage(message: {
@@ -24,7 +24,7 @@ export function isHiddenContextMessage(message: {
  */
 function isWireTranscriptCursor(
   value: unknown,
-): value is RuntimeClientTranscriptCursor {
+): value is ViewTranscriptCursor {
   if (typeof value !== "string" || !/^(0|[1-9][0-9]*)$/.test(value)) {
     return false;
   }
@@ -44,8 +44,8 @@ function isWireTranscriptCursor(
  */
 export function validateTranscriptCursorContract(
   message: { role?: unknown; kind?: unknown },
-  transcriptCursor: RuntimeClientTranscriptCursor | undefined | null,
-): RuntimeClientTranscriptCursor | undefined {
+  transcriptCursor: ViewTranscriptCursor | undefined | null,
+): ViewTranscriptCursor | undefined {
   if (isHiddenContextMessage(message)) {
     if (transcriptCursor !== undefined && transcriptCursor !== null) {
       throw new Error(

@@ -1,8 +1,8 @@
-import type { ProducerTrigger, RuntimeClientInboundReceipt, UserMessageBlock } from '../../../protocol/app-server/v108';
+import type { ProducerTrigger, ViewInboundReceipt, UserMessageBlock } from '../../../protocol/app-server/v109';
 import type { Translate } from '../locale/translation';
 import { backgroundNotice } from './jobs';
 
-export function inboundDelivery(receipt?: RuntimeClientInboundReceipt | null) {
+export function inboundDelivery(receipt?: ViewInboundReceipt | null) {
   if (!receipt) return undefined;
   if (receipt.followup) return 'queue';
   return receipt.trigger === 'actionable' ? 'steer' : 'inject';

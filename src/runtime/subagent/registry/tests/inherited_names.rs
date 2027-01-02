@@ -1,12 +1,12 @@
 use super::*;
-use crate::durable::{CanonicalStore, LineageSeed, ProjectionStore};
+use rustx_session::LineageSeed;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn simultaneous_preparations_cannot_claim_the_same_sibling_name() {
     let plane = plane(3);
     let mut explicit = spec("review");
     explicit.task_name =
-        Some(rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap());
+        Some(rustx_events::runtime::subagent::AgentTaskName::parse("explore_1").unwrap());
     let first = stage_exit0(&plane);
     let signal = CancellationSignal::new();
     let winning = plane.registry.prepare(&explicit, &signal).await.unwrap();
@@ -61,7 +61,7 @@ async fn inherited_task_names_block_rebinding_without_importing_control() {
     let accepted = start(&source, &spec("review")).await;
     let cut = source
         .store
-        .read_lineage_cut(crate::conversation::SurfaceRevision::INITIAL)
+        .read_lineage_cut(rustx_session::working_set::SurfaceRevision::INITIAL)
         .unwrap();
     assert!(
         cut.addresses
@@ -85,7 +85,7 @@ async fn inherited_task_names_block_rebinding_without_importing_control() {
     fork.registry.restore_agents(fork.store.as_ref()).unwrap();
     let mut explicit = spec("different task");
     explicit.task_name =
-        Some(rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap());
+        Some(rustx_events::runtime::subagent::AgentTaskName::parse("explore_1").unwrap());
     assert!(matches!(
         fork.registry
             .prepare(&explicit, &CancellationSignal::new())
@@ -110,11 +110,11 @@ async fn inherited_task_names_block_rebinding_without_importing_control() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn default_names_skip_occupied_ranges_and_replay_the_same_binding() {
-    use rustx_types::runtime::subagent::AgentTaskName;
+    use rustx_events::runtime::subagent::AgentTaskName;
     let plane = plane(2);
     let profile = SubagentName::parse("explore").unwrap();
     let name = |n| AgentTaskName::fallback(&profile, n);
-    let addresses = rustx_durable::reading::InheritedAddresses {
+    let addresses = rustx_session::reading::InheritedAddresses {
         agent_names: (1..=4096).chain(4162..=4225).map(name).collect(),
         last_job: None,
     };

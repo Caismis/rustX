@@ -165,7 +165,7 @@ Sessions are runtime-owned. The reference TUI currently exposes `/new`,
 resuming, inspecting, naming, forking, and branching Session graphs.
 A name is display metadata only: an unnamed Session is listed by its first
 message, and a Session is always resolved by identity, never by name.
-The TUI invokes the canonical Runtime Client operations; it does not maintain
+The TUI invokes the canonical session view operations; it does not maintain
 a separate Session implementation. See [`tui/README.md`](tui/README.md) for
 argument hints and interaction details.
 

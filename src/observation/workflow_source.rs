@@ -20,7 +20,7 @@ impl WorkflowReadSource {
     /// Query this immutable native cut, independently of its finite display header.
     pub fn active_node_state(
         &self,
-        node: &crate::runtime::workflow::WorkflowNodeInstance,
+        node: &rustx_transcript::runtime::workflow::WorkflowNodeInstance,
     ) -> Option<&crate::runtime::workflow::read_model::WorkflowState> {
         use crate::runtime::workflow::read_model::WorkflowState;
         self.original
@@ -39,7 +39,11 @@ impl WorkflowReadSource {
             })
             .map(|current| &current.state)
     }
-    pub fn prepare(&self) {
+    #[cfg(test)]
+    pub(crate) fn header_loaded(&self) -> bool {
+        self.prepared.get().is_some()
+    }
+    fn display(&self) -> &(WorkflowSnapshot, Vec<super::cut::CollectionFrontier>) {
         self.prepared.get_or_init(|| {
             let mut runs = Vec::with_capacity(self.original.runs.len());
             let mut collections = Vec::with_capacity(self.original.runs.len() + 1);
@@ -91,21 +95,13 @@ impl WorkflowReadSource {
                 },
                 collections,
             )
-        });
+        })
     }
     pub fn header(&self) -> WorkflowSnapshot {
-        self.prepared
-            .get()
-            .expect("native Workflow header prepared outside Projection")
-            .0
-            .clone()
+        self.display().0.clone()
     }
     pub fn frontiers(&self) -> Vec<super::cut::CollectionFrontier> {
-        self.prepared
-            .get()
-            .expect("native Workflow header prepared")
-            .1
-            .clone()
+        self.display().1.clone()
     }
 }
 impl Serialize for WorkflowReadSource {
@@ -150,17 +146,20 @@ impl Serialize for RunHeader<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::workflow::read_model::{
-        WorkflowInstanceView, WorkflowNodeKind, WorkflowRevision, WorkflowState,
+    use {
+        crate::runtime::workflow::read_model::{
+            WorkflowInstanceView, WorkflowRevision, WorkflowState,
+        },
+        rustx_transcript::runtime::workflow::read_model::WorkflowNodeKind,
     };
 
     #[test]
     #[allow(clippy::too_many_lines)]
     fn t14_t15_workflow_source_retains_native_order_and_finite_cut_headers() {
-        let node = crate::runtime::workflow::test_instance("observation", "node");
+        let node = rustx_transcript::runtime::workflow::test_instance("observation", "node");
         let instances = (0..73)
             .map(|ordinal| WorkflowInstanceView {
-                block: crate::runtime::workflow::WorkflowBlockInstance {
+                block: rustx_transcript::runtime::workflow::WorkflowBlockInstance {
                     invocations: vec![ordinal],
                     ..node.block.clone()
                 },
@@ -202,7 +201,7 @@ mod tests {
             }],
         });
         let source = WorkflowReadSource::new(original.clone());
-        source.prepare();
+
         let header = source.header();
         assert_eq!(source.revision(), WorkflowRevision(7));
         assert_eq!(header.revision, original.revision);
@@ -221,13 +220,13 @@ mod tests {
                 next_offset: Some(32),
             }
         );
-        assert!(rustx_types::observation::bounded::bounded_bytes(&header, 786_432).is_some());
+        assert!(rustx_observation::bounded::bounded_bytes(&header, 786_432).is_some());
         assert_eq!(
             serde_json::to_value(&source).unwrap(),
             serde_json::to_value(&*original).unwrap()
         );
-        let source = crate::runtime_client::domain::DomainSource::Workflow(Arc::new(
-            crate::runtime_client::domain::SourceValue::new(Arc::new(source)),
+        let source = crate::session_view::domain::DomainSource::Workflow(Arc::new(
+            crate::session_view::domain::SourceValue::new(Arc::new(source)),
         ));
         let cut = crate::observation::cut::ViewSources {
             conversation_id: crate::runtime::identity::ConversationId::new(

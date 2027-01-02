@@ -1,4 +1,4 @@
-use rustx_types::hooks::HookPhase;
+use rustx_transcript::hooks::HookPhase;
 use serde_json::{Map, Value};
 
 fn permitted(phase: HookPhase, path: &str) -> bool {

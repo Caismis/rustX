@@ -28,7 +28,7 @@ async fn assert_unproven_agent_stops_at_exact_activation(
                 "must not resume",
                 AgentActivationOrigin::ClientControl,
                 crate::runtime::subagent::ActivationPermissions::new(
-                    crate::runtime::types::ApprovalMode::FullAccess,
+                    rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                     &std::collections::BTreeMap::new()
                 ),
                 CancellationSignal::new()
@@ -97,7 +97,7 @@ async fn unproven_control_or_cleanup_terminal_blocks_live_and_recovered_agent() 
                     runtime_root_cleanup_error: (!control_failure)
                         .then(|| "unproven physical root removal".into()),
                 },
-                crate::capabilities::selection::SourceExposure::Disabled,
+                rustx_declarations::capabilities::selection::SourceExposure::Disabled,
             )
             .await;
         drop(child.peer);
@@ -217,8 +217,7 @@ async fn parked_recovery_probe_does_not_hold_registry_mutex() {
 fn recovered_activation_constructors_preserve_domain_defaults() {
     let plane = plane(4);
     let frozen = spec("recovery constructor").authority.resolved;
-    let mut evidence = crate::runtime::recovery::SubagentEvidence {
-        expires_at: chrono::Utc::now() + chrono::TimeDelta::hours(1),
+    let mut evidence = rustx_session::work::SubagentEvidence {
         subagent_id: SubagentId::for_conversation(&plane.conversation_id, 1),
         child_agent_id: AgentId::new("recovered-agent"),
         child_conversation_id: ConversationId::new("conv_01900000-0000-7000-8000-000000000002"),
@@ -238,7 +237,7 @@ fn recovered_activation_constructors_preserve_domain_defaults() {
         let record = SubagentRecord::recovered(
             AgentId::new("parent"),
             &evidence,
-            Some(rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap()),
+            Some(rustx_events::runtime::subagent::AgentTaskName::parse("explore_1").unwrap()),
         )
         .unwrap();
         assert_eq!(record.ownership, ownership);
@@ -283,7 +282,7 @@ async fn post_result_protocol_failure_publishes_once_after_physical_settlement()
         );
         assert_eq!(
             published_terminal_states(&plane, &accepted.subagent_id),
-            [] as [crate::events::types::SubagentTerminalState; 0]
+            [] as [rustx_events::types::SubagentTerminalState; 0]
         );
         assert!(
             plane

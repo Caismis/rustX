@@ -18,7 +18,7 @@
 //! > grants execution authority after recovery/restart.
 //!
 //! The crash boundary is a `drop` and the reopen is a
-//! `SqliteConversationStore::open`. There is no sleep and no timing assumption
+//! `Session::open`. There is no sleep and no timing assumption
 //! anywhere.
 //!
 //! The Agent-Loop-facing half of the same contract — durable-before-prompt,
@@ -30,13 +30,13 @@
 #![allow(clippy::too_many_lines)]
 
 use chrono::{DateTime, TimeZone, Utc};
-use rustx::context::ContextGeneration;
-use rustx::durable::{CanonicalStore, JournalStore, PublicationStore, RequestStore};
-use rustx::durable::{
-    ConversationStore, ConversationStoreError, SqliteConversationStore,
-    interaction_audit_capability,
+use rustx_transcript::context::assembly::ContextGeneration;
+
+use rustx::runtime::identity::{
+    AttemptId, CapabilityRevision, ConversationId, EventId, InteractionId, MessageId,
+    PublicationStreamId, RequestId, ToolCallId, ToolId, TurnId,
 };
-use rustx::events::interaction::{
+use rustx_events::interaction::{
     AnswerSpecification, CustomAnswer, InteractionRequester, InteractionSettlement,
     InteractionSubject, MAX_APPROVAL_REQUEST_REASON_CHARS, MAX_OPTION_LABEL_CHARS,
     MAX_QUESTION_TEXT_CHARS, MAX_QUESTIONNAIRE_QUESTIONS, MultiChoiceSpecification, OptionAnswer,
@@ -44,26 +44,27 @@ use rustx::events::interaction::{
     QuestionnaireAnswerEntry, QuestionnaireSpecification, QuestionnaireSubmission,
     SingleChoiceSpecification, interaction_arguments_digest,
 };
-use rustx::events::types::{RuntimeEvent, RuntimeEventEnvelope};
-use rustx::message::types::{
+use rustx_events::runtime::interaction::ApprovalDecision;
+use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
+use rustx_model::capabilities::{ModelCapabilities, ModelCompat};
+use rustx_session::recovery::inspection::{Attachment, recover};
+use rustx_session::stream::{PublicationFrame, PublicationPayload, PublicationStreamStart};
+use rustx_session::{Session, StoreError};
+use rustx_transcript::message::types::{
     AssistantContentBlock, AssistantMessageBlock, ContentBlockIndex, MessageBlock,
 };
-use rustx::model::catalog::{ModelCapabilities, ModelCompat};
-use rustx::model::{
-    ModelFinishReason, ModelInvocationConfig, ModelProtocol, ModelRequestOwner, RequestIdentity,
-    RequestParams, RequestSnapshot,
-};
-use rustx::publication::{PublicationFrame, PublicationPayload, PublicationStreamStart};
-use rustx::runtime::ApprovalDecision;
-use rustx::runtime::identity::{
-    AttemptId, CapabilityRevision, ConversationId, EventId, InteractionId, MessageId,
-    PublicationStreamId, RequestId, ToolCallId, ToolId, TurnId,
-};
-use rustx::runtime::recovery::{AttemptRecoveryClass, RecoveryReport, recover};
-use rustx::runtime::types::{CancellationReason, RuntimeClock};
-use rustx::tools::types::{ToolCall, ToolCallStart, ToolExecutionStatus};
+use rustx_transcript::runtime::types::{CancellationReason, RuntimeClock};
+use rustx_transcript::tools::types::{ToolCall, ToolCallStart, ToolExecutionStatus};
 use std::sync::Arc;
 use tempfile::TempDir;
+use {
+    rustx::model::RequestSnapshot,
+    rustx_declarations::model::protocol::ModelProtocol,
+    rustx_declarations::model::request_params::RequestParams,
+    rustx_model::invocation_config::ModelInvocationConfig,
+    rustx_model::snapshot::{ModelRequestOwner, RequestIdentity},
+    rustx_transcript::model::finish::ModelFinishReason,
+};
 
 const CONVERSATION: &str = "conv_106bde62-e529-79cc-93cd-dd779b4ee2d1";
 
@@ -95,7 +96,7 @@ fn call_id() -> ToolCallId {
 }
 
 fn interaction_id() -> InteractionId {
-    InteractionId::for_attempt(&attempt(), 1)
+    super::audit_id(&attempt(), 1)
 }
 
 struct Durable {
@@ -110,8 +111,8 @@ impl Durable {
         Self { _dir: dir, path }
     }
 
-    fn open(&self) -> SqliteConversationStore {
-        SqliteConversationStore::open(conversation_id(), &self.path).expect("open durable store")
+    fn open(&self) -> Session {
+        Session::open(conversation_id(), &self.path).expect("open durable store")
     }
 }
 
@@ -155,7 +156,9 @@ fn canonical_arguments() -> serde_json::Value {
 
 fn approval_subject() -> InteractionSubject {
     InteractionSubject::Approval {
-        invocation_id: rustx::tools::types::ToolInvocationId::Agent { call_id: call_id() },
+        invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
+            call_id: call_id(),
+        },
         tool_id: ToolId::new("tool-alpha"),
         tool_name: "alpha".to_owned(),
         arguments_digest: interaction_arguments_digest(&canonical_arguments()),
@@ -175,7 +178,7 @@ fn ask_user_requester() -> InteractionRequester {
     InteractionRequester {
         tool_id: ToolId::new("tool-ask-user"),
         tool_name: "ask_user_question".to_owned(),
-        origin: rustx::tools::types::ToolOrigin::Builtin,
+        origin: rustx_transcript::tools::types::ToolOrigin::Builtin,
     }
 }
 
@@ -209,7 +212,7 @@ fn questionnaire_options(
 
 fn questionnaire_subject_of(questionnaire: QuestionnaireSpecification) -> InteractionSubject {
     InteractionSubject::Questionnaire {
-        invocation_id: rustx::tools::types::ToolInvocationId::Agent {
+        invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
             call_id: rustx::runtime::identity::ToolCallId::new("questionnaire-call"),
         },
         requester: ask_user_requester(),
@@ -255,20 +258,16 @@ fn settled(
     )
 }
 
-fn start_request(
-    store: &SqliteConversationStore,
-    attempt_id: &AttemptId,
-    turn: &TurnId,
-) -> RequestId {
+fn start_request(store: &Session, attempt_id: &AttemptId, turn: &TurnId) -> RequestId {
     let head = store.load_head().expect("head");
     let mut snapshot = RequestSnapshot::new(
-        rustx::runtime::types::ApprovalMode::FullAccess,
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
         RequestIdentity {
             attempt_id: attempt_id.clone(),
             turn: turn.clone(),
             retry_number: 0,
         },
-        rustx::context::resources::LedgerFrontier((head.revision).get()),
+        rustx_model::context::resources::LedgerFrontier((head.revision).get()),
         "the frozen effective system prompt".to_owned(),
         Vec::new(),
         rustx::runtime::RuntimeResourceRevision::new(1),
@@ -286,6 +285,16 @@ fn start_request(
     );
     let request_id = snapshot.request_id.clone();
     crate::freeze_request(store, &mut snapshot);
+    store
+        .append_fixture_event(RuntimeEventEnvelope {
+            attempt_id: Some(attempt_id.clone()),
+            turn_id: Some(turn.clone()),
+            ..envelope(
+                &format!("turn-{attempt_id}-{turn}"),
+                RuntimeEvent::TurnStarted,
+            )
+        })
+        .unwrap();
     store
         .commit_model_turn_start(&[], &snapshot, fixed_time())
         .expect("request start");
@@ -383,7 +392,7 @@ impl Generation {
 
     fn approval_subject(&self) -> InteractionSubject {
         InteractionSubject::Approval {
-            invocation_id: rustx::tools::types::ToolInvocationId::Agent {
+            invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                 call_id: self.call.id.clone(),
             },
             tool_id: self.call.tool_id.clone(),
@@ -394,28 +403,42 @@ impl Generation {
     }
 }
 
-fn two_generations(first: &Generation, second: &Generation) -> SqliteConversationStore {
-    let store = SqliteConversationStore::in_memory(conversation_id()).unwrap();
+// These fixtures audit overlapping proposals. A model request cannot start
+// while the previous tool batch still lacks its results.
+fn append_proposal(store: &Session, generation: &Generation) {
+    let message_id = generation.message_id();
+    store
+        .append_canonical_with_event(
+            &MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
+                id: message_id.clone(),
+                content: vec![AssistantContentBlock::ToolCall(generation.call.clone())],
+            }),
+            generation.envelope(
+                &format!("committed-{message_id}"),
+                RuntimeEvent::AssistantMessageCommitted {
+                    message_id,
+                    aborted: false,
+                },
+            ),
+        )
+        .unwrap();
+}
+
+fn two_generations(first: &Generation, second: &Generation) -> Session {
+    let store = Session::in_memory(conversation_id()).unwrap();
     store.initialize(&[]).unwrap();
     start_attempt(&store, &first.attempt);
-    let one = start_request(&store, &first.attempt, &first.turn);
+    append_proposal(&store, first);
     if second.attempt != first.attempt {
+        expire_attempt(&store, &first.attempt);
         start_attempt(&store, &second.attempt);
     }
-    let two = start_request(&store, &second.attempt, &second.turn);
-    commit_generation_with_request(&store, first, one);
-    commit_generation_with_request(&store, second, two);
+    append_proposal(&store, second);
     store
 }
-fn commit_generation(store: &SqliteConversationStore, generation: &Generation) {
+fn commit_generation(store: &Session, generation: &Generation) {
     let request_id = start_request(store, &generation.attempt, &generation.turn);
-    commit_generation_with_request(store, generation, request_id);
-}
-fn commit_generation_with_request(
-    store: &SqliteConversationStore,
-    generation: &Generation,
-    request_id: RequestId,
-) {
     let message_id = generation.message_id();
     let start = PublicationStreamStart {
         stream_id: PublicationStreamId::for_request(&generation.attempt, &message_id),
@@ -426,9 +449,9 @@ fn commit_generation_with_request(
     };
 
     store
-        .stage_publication_frames(
+        .hold_publication_frames(
             &start,
-            &[frame(
+            vec![frame(
                 &start,
                 0,
                 PublicationPayload::ProposedToolCallStarted {
@@ -443,9 +466,9 @@ fn commit_generation_with_request(
         )
         .expect("proposal start");
     store
-        .stage_publication_frames(
+        .hold_publication_frames(
             &start,
-            &[frame(
+            vec![frame(
                 &start,
                 1,
                 PublicationPayload::ProposedToolCallCompleted {
@@ -455,42 +478,39 @@ fn commit_generation_with_request(
             )],
         )
         .expect("proposal complete");
-    store
-        .append_event(generation.envelope(
-            &format!(
-                "request-completed-{}-{}",
-                generation.attempt, generation.turn
-            ),
-            RuntimeEvent::ModelRequestCompleted {
-                owner: ModelRequestOwner::Agent {
-                    identity: RequestIdentity {
-                        attempt_id: generation.attempt.clone(),
-                        turn: generation.turn.clone(),
-                        retry_number: 0,
-                    },
+    let provider = generation.envelope(
+        &format!(
+            "request-completed-{}-{}",
+            generation.attempt, generation.turn
+        ),
+        RuntimeEvent::ModelRequestCompleted {
+            owner: ModelRequestOwner::Agent {
+                identity: RequestIdentity {
+                    attempt_id: generation.attempt.clone(),
+                    turn: generation.turn.clone(),
+                    retry_number: 0,
                 },
-                request_id,
-                finish_reason: ModelFinishReason::ToolCalls,
-                usage: None,
-                generation: None,
             },
-        ))
-        .expect("provider outcome");
+            request_id,
+            finish_reason: ModelFinishReason::ToolCalls,
+            usage: None,
+            generation: None,
+        },
+    );
     store
-        .commit_publication_terminal(
-            &start,
-            &[frame(&start, 2, PublicationPayload::TerminalOnly)],
-        )
-        .expect("publication terminal");
-    store
-        .commit_canonical_publication(
-            &start.stream_id,
-            &MessageBlock::Assistant(AssistantMessageBlock {
+        .settle_model_turn(rustx_session::ModelTurnSettlement {
+            start: &start,
+            frames: &[frame(&start, 2, PublicationPayload::TerminalOnly)],
+            start_tools: &[],
+            batch: rustx_session::work::BatchPolicy::default(),
+            stop_hooks: None,
+            provider,
+            assistant: &MessageBlock::Assistant(AssistantMessageBlock {
                 aborted: false,
                 id: message_id.clone(),
                 content: vec![AssistantContentBlock::ToolCall(generation.call.clone())],
             }),
-            generation.envelope(
+            canonical: generation.envelope(
                 &format!(
                     "assistant-committed-{}-{}",
                     generation.attempt, generation.turn
@@ -500,13 +520,28 @@ fn commit_generation_with_request(
                     aborted: false,
                 },
             ),
-        )
+        })
         .expect("canonical Assistant");
 }
 
-fn start_attempt(store: &SqliteConversationStore, attempt_id: &AttemptId) {
+fn expire_attempt(store: &Session, attempt_id: &AttemptId) {
     store
-        .append_event(RuntimeEventEnvelope {
+        .append_fixture_event(RuntimeEventEnvelope {
+            turn_id: None,
+            attempt_id: Some(attempt_id.clone()),
+            ..envelope(
+                &format!("expire-{attempt_id}"),
+                RuntimeEvent::AttemptTimedOut {
+                    attempt_id: attempt_id.clone(),
+                },
+            )
+        })
+        .expect("attempt expired before a new owner starts");
+}
+
+fn start_attempt(store: &Session, attempt_id: &AttemptId) {
+    store
+        .append_fixture_event(RuntimeEventEnvelope {
             turn_id: None,
             attempt_id: Some(attempt_id.clone()),
             ..envelope(
@@ -519,20 +554,20 @@ fn start_attempt(store: &SqliteConversationStore, attempt_id: &AttemptId) {
         .expect("attempt start");
 }
 
-fn commit_turn_up_to_the_policy_boundary(store: &SqliteConversationStore) {
+fn commit_turn_up_to_the_policy_boundary(store: &Session) {
     let generation = Generation::first();
     store.initialize(&[]).expect("initialize");
     start_attempt(store, &generation.attempt);
     commit_generation(store, &generation);
 }
 
-fn policy_boundary_store() -> SqliteConversationStore {
-    let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
+fn policy_boundary_store() -> Session {
+    let store = Session::in_memory(conversation_id()).expect("store");
     commit_turn_up_to_the_policy_boundary(&store);
     store
 }
 
-fn journal(store: &SqliteConversationStore) -> Vec<RuntimeEvent> {
+fn journal(store: &Session) -> Vec<RuntimeEvent> {
     const PAGE: usize = 32;
     let mut cursor = None;
     let mut events = Vec::new();
@@ -547,7 +582,7 @@ fn journal(store: &SqliteConversationStore) -> Vec<RuntimeEvent> {
     events
 }
 
-fn interaction_facts(store: &SqliteConversationStore) -> Vec<RuntimeEvent> {
+fn interaction_facts(store: &Session) -> Vec<RuntimeEvent> {
     journal(store)
         .into_iter()
         .filter(|event| {
@@ -559,13 +594,13 @@ fn interaction_facts(store: &SqliteConversationStore) -> Vec<RuntimeEvent> {
         .collect()
 }
 
-fn has_tool_start(store: &SqliteConversationStore) -> bool {
+fn has_tool_start(store: &Session) -> bool {
     journal(store)
         .iter()
         .any(|event| matches!(event, RuntimeEvent::ToolExecutionStarted { .. }))
 }
 
-fn recover_reopened(durable: &Durable) -> (SqliteConversationStore, RecoveryReport) {
+fn recover_reopened(durable: &Durable) -> (Session, Attachment) {
     let store = durable.open();
     let report = recover(&store, &FixedClock).expect("recovery succeeds");
     (store, report)
@@ -578,7 +613,7 @@ fn the_durable_authority_owns_the_interaction_state_machine() {
 
     assert!(matches!(
         store.append_interaction_audit(settled(&id, InteractionSettlement::Approved)),
-        Err(ConversationStoreError::InvalidReference(_))
+        Err(StoreError::InvalidReference(_))
     ));
 
     store
@@ -586,7 +621,7 @@ fn the_durable_authority_owns_the_interaction_state_machine() {
         .expect("requested");
     assert!(matches!(
         store.append_interaction_audit(requested(&id, approval_subject())),
-        Err(ConversationStoreError::TerminalViolation(_))
+        Err(StoreError::TerminalViolation(_))
     ));
 
     store
@@ -594,7 +629,7 @@ fn the_durable_authority_owns_the_interaction_state_machine() {
         .expect("settled");
     assert!(matches!(
         store.append_interaction_audit(settled(&id, InteractionSettlement::Approved)),
-        Err(ConversationStoreError::TerminalViolation(_))
+        Err(StoreError::TerminalViolation(_))
     ));
     assert!(
         matches!(
@@ -604,7 +639,7 @@ fn the_durable_authority_owns_the_interaction_state_machine() {
                     reason: "contradicting the first settlement".to_owned(),
                 },
             )),
-            Err(ConversationStoreError::TerminalViolation(_))
+            Err(StoreError::TerminalViolation(_))
         ),
         "a contradictory second terminal is the same violation, not a correction"
     );
@@ -614,7 +649,7 @@ fn the_durable_authority_owns_the_interaction_state_machine() {
 fn a_settlement_must_match_the_subject_it_settles() {
     let store = policy_boundary_store();
 
-    let approval = InteractionId::for_attempt(&attempt(), 1);
+    let approval = super::audit_id(&attempt(), 1);
     store
         .append_interaction_audit(requested(&approval, approval_subject()))
         .expect("approval requested");
@@ -623,16 +658,16 @@ fn a_settlement_must_match_the_subject_it_settles() {
             &approval,
             InteractionSettlement::QuestionnaireDeclined,
         )),
-        Err(ConversationStoreError::InvalidReference(_))
+        Err(StoreError::InvalidReference(_))
     ));
 
-    let question = InteractionId::for_attempt(&attempt(), 2);
+    let question = super::audit_id(&attempt(), 2);
     store
         .append_interaction_audit(requested(&question, questionnaire_subject()))
         .expect("question requested");
     assert!(matches!(
         store.append_interaction_audit(settled(&question, InteractionSettlement::Approved)),
-        Err(ConversationStoreError::InvalidReference(_))
+        Err(StoreError::InvalidReference(_))
     ));
     store
         .append_interaction_audit(settled(
@@ -653,7 +688,7 @@ fn interaction_audit_facts_carry_their_canonical_identity() {
     forged.event_id = EventId::new("interaction-requested-event:some-other-interaction");
     assert!(matches!(
         store.append_interaction_audit(forged),
-        Err(ConversationStoreError::InvalidReference(_))
+        Err(StoreError::InvalidReference(_))
     ));
 
     store
@@ -663,14 +698,14 @@ fn interaction_audit_facts_carry_their_canonical_identity() {
     forged_settlement.event_id = EventId::new("interaction-settled-event:some-other-interaction");
     assert!(matches!(
         store.append_interaction_audit(forged_settlement),
-        Err(ConversationStoreError::InvalidReference(_))
+        Err(StoreError::InvalidReference(_))
     ));
 }
 
 #[test]
 fn the_narrow_audit_capability_commits_interaction_facts_only() {
-    let store: Arc<dyn ConversationStore> = Arc::new(policy_boundary_store());
-    let audit = interaction_audit_capability(Arc::clone(&store));
+    let store: Arc<rustx_session::Session> = Arc::new(policy_boundary_store());
+    let audit: Arc<dyn rustx_session::ConversationInteractionAudit> = store.clone();
     assert_eq!(audit.conversation_id(), &conversation_id());
 
     let tool_start = envelope(
@@ -682,24 +717,24 @@ fn the_narrow_audit_capability_commits_interaction_facts_only() {
     );
     assert!(matches!(
         audit.commit_interaction_requested(tool_start.clone()),
-        Err(ConversationStoreError::InvalidReference(_))
+        Err(StoreError::InvalidReference(_))
     ));
     assert!(matches!(
         audit.commit_interaction_settled(tool_start),
-        Err(ConversationStoreError::InvalidReference(_))
+        Err(StoreError::InvalidReference(_))
     ));
 
     let id = interaction_id();
     assert!(matches!(
         audit.commit_interaction_settled(requested(&id, approval_subject())),
-        Err(ConversationStoreError::InvalidReference(_))
+        Err(StoreError::InvalidReference(_))
     ));
     audit
         .commit_interaction_requested(requested(&id, approval_subject()))
         .expect("the requested fact commits through its own operation");
     assert!(matches!(
         audit.commit_interaction_requested(settled(&id, InteractionSettlement::Approved)),
-        Err(ConversationStoreError::InvalidReference(_))
+        Err(StoreError::InvalidReference(_))
     ));
     audit
         .commit_interaction_settled(settled(&id, InteractionSettlement::Approved))
@@ -730,19 +765,12 @@ fn a_durable_approval_and_a_crash_before_tool_start_executes_nothing() {
         !has_tool_start(&store),
         "recovery never manufactures the start fact the old approval referred to"
     );
-    assert!(
-        matches!(
-            report.attempt_class(),
-            AttemptRecoveryClass::ExternalOutcomeKnown { attempt_id, tool_calls, .. }
-                if *attempt_id == attempt() && tool_calls.is_empty()
-        ),
-        "a durable approval leaves no tool call with an unknown external outcome; got {:?}",
-        report.attempt_class()
-    );
     assert_eq!(
-        report.reconciliation().repaired_tool_results,
-        vec![call_id()]
+        report.before.task.as_ref().unwrap().attempt,
+        Some(attempt())
     );
+    assert!(store.open_work().unwrap().task.is_none());
+    assert_eq!(report.committed.repaired_tool_results, vec![call_id()]);
     let repaired = store
         .load_canonical()
         .expect("canonical")
@@ -761,7 +789,7 @@ fn a_durable_approval_and_a_crash_before_tool_start_executes_nothing() {
 
     let (store, second) = recover_reopened(&durable);
     assert!(
-        second.reconciliation().is_empty(),
+        second.committed.is_empty(),
         "a settled recovery is idempotent"
     );
     assert!(!has_tool_start(&store));
@@ -785,30 +813,30 @@ fn a_historical_approval_cannot_be_replayed_as_current_authority() {
     let (store, report) = recover_reopened(&durable);
     assert!(!has_tool_start(&store));
     assert_eq!(
-        report.reconciliation().background_terminals,
+        report.committed.background_terminals,
         [] as [rustx::runtime::ToolExecutionId; 0]
     );
     assert_eq!(
-        report.reconciliation().subagent_terminals,
+        report.committed.subagent_terminals,
         [] as [rustx::runtime::identity::SubagentId; 0]
     );
 
     assert!(matches!(
         store.append_interaction_audit(settled(&id, InteractionSettlement::Approved)),
-        Err(ConversationStoreError::TerminalViolation(_))
+        Err(StoreError::TerminalViolation(_))
     ));
     assert!(matches!(
         store.append_interaction_audit(requested(&id, approval_subject())),
-        Err(ConversationStoreError::TerminalViolation(_))
+        Err(StoreError::TerminalViolation(_))
     ));
 
     let fresh_generation = Generation::next("attempt-2", "1", "call-post-restart");
-    let fresh = InteractionId::for_attempt(&fresh_generation.attempt, 1);
+    let fresh = super::audit_id(&fresh_generation.attempt, 1);
     assert_ne!(fresh, id);
     assert!(
         matches!(
             store.append_interaction_audit(fresh_generation.requested(&fresh, approval_subject())),
-            Err(ConversationStoreError::InvalidReference(_))
+            Err(StoreError::InvalidReference(_))
         ),
         "the new attempt cannot re-use the historical call as its own subject"
     );
@@ -856,14 +884,11 @@ fn an_unanswered_interaction_is_evidence_and_is_never_resurrected() {
         ),
         "recovery invented no settlement for the unanswered prompt, got {facts:?}"
     );
-    assert!(
-        matches!(
-            report.attempt_class(),
-            AttemptRecoveryClass::ExternalOutcomeKnown { tool_calls, .. } if tool_calls.is_empty()
-        ),
-        "an unanswered prompt starts nothing external; got {:?}",
-        report.attempt_class()
+    assert_eq!(
+        report.before.task.as_ref().unwrap().attempt,
+        Some(attempt())
     );
+    assert!(store.open_work().unwrap().task.is_none());
     assert!(!has_tool_start(&store));
 
     store
@@ -875,7 +900,7 @@ fn an_unanswered_interaction_is_evidence_and_is_never_resurrected() {
         ))
         .expect("an explicit live settlement is still possible");
     let (_, second) = recover_reopened(&durable);
-    assert!(second.reconciliation().is_empty());
+    assert!(second.committed.is_empty());
 }
 
 #[test]
@@ -891,7 +916,7 @@ fn the_approval_subject_pins_the_exact_canonical_arguments() {
             InteractionSubject::Approval {
                 arguments_digest,
                 invocation_id:
-                    rustx::tools::types::ToolInvocationId::Agent {
+                    rustx_transcript::tools::types::ToolInvocationId::Agent {
                         call_id: subject_call,
                     },
                 ..
@@ -914,9 +939,9 @@ fn the_approval_subject_pins_the_exact_canonical_arguments() {
         "the committed digest is the digest of the canonical ToolCall arguments"
     );
 
-    let second = InteractionId::for_attempt(&attempt(), 2);
+    let second = super::audit_id(&attempt(), 2);
     let InteractionSubject::Approval {
-        invocation_id: rustx::tools::types::ToolInvocationId::Agent { call_id: c },
+        invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent { call_id: c },
         tool_id: t,
         tool_name: n,
         reason: r,
@@ -930,7 +955,9 @@ fn the_approval_subject_pins_the_exact_canonical_arguments() {
             store.append_interaction_audit(requested(
                 &second,
                 InteractionSubject::Approval {
-                    invocation_id: rustx::tools::types::ToolInvocationId::Agent { call_id: c },
+                    invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
+                        call_id: c
+                    },
                     tool_id: t,
                     tool_name: n,
                     arguments_digest: interaction_arguments_digest(
@@ -939,7 +966,7 @@ fn the_approval_subject_pins_the_exact_canonical_arguments() {
                     reason: r,
                 },
             )),
-            Err(ConversationStoreError::InvalidReference(_))
+            Err(StoreError::InvalidReference(_))
         ),
         "a digest that pins arguments the canonical ToolCall never carried is refused"
     );
@@ -947,8 +974,8 @@ fn the_approval_subject_pins_the_exact_canonical_arguments() {
 
 #[test]
 fn programmatic_approval_requires_the_canonical_parent_occurrence() {
-    use rustx::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
-    use rustx::tools::types::ToolInvocationId;
+    use rustx_transcript::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
+    use rustx_transcript::tools::types::ToolInvocationId;
 
     let store = policy_boundary_store();
     let generation = Generation::first();
@@ -967,33 +994,32 @@ fn programmatic_approval_requires_the_canonical_parent_occurrence() {
     };
     assert!(matches!(
         store.append_interaction_audit(requested(&interaction_id(), subject(attempt(), parent(1)))),
-        Err(ConversationStoreError::InvalidReference(_))
+        Err(StoreError::InvalidReference(_))
     ));
     assert!(matches!(
         store.append_interaction_audit(requested(
             &interaction_id(),
             subject(AttemptId::new("other"), parent(0))
         )),
-        Err(ConversationStoreError::InvalidReference(_))
+        Err(StoreError::InvalidReference(_))
     ));
     let valid = subject(attempt(), parent(0));
     store
         .append_interaction_audit(requested(&interaction_id(), valid.clone()))
         .unwrap();
     assert!(matches!(
-        store
-            .append_interaction_audit(requested(&InteractionId::for_attempt(&attempt(), 2), valid)),
-        Err(ConversationStoreError::InvalidReference(_))
+        store.append_interaction_audit(requested(&super::audit_id(&attempt(), 2), valid)),
+        Err(StoreError::InvalidReference(_))
     ));
 }
 
 #[test]
 fn workflow_approval_pins_prepared_native_identity_without_a_canonical_leaf_call() {
-    use rustx::runtime::workflow::{
+    use rustx_transcript::runtime::workflow::{
         WorkflowBlockInstance, WorkflowDefinitionPath, WorkflowId, WorkflowNodeInstance,
         WorkflowRunId,
     };
-    use rustx::tools::types::ToolInvocationId;
+    use rustx_transcript::tools::types::ToolInvocationId;
     let store = policy_boundary_store();
     let invocation_id = ToolInvocationId::Workflow {
         node: Box::new(WorkflowNodeInstance {
@@ -1043,7 +1069,7 @@ fn workflow_approval_pins_prepared_native_identity_without_a_canonical_leaf_call
         assert!(
             store
                 .append_interaction_audit(requested(
-                    &InteractionId::for_attempt(&attempt(), 10 + mutation),
+                    &super::audit_id(&attempt(), 10 + mutation),
                     changed,
                 ))
                 .is_err(),
@@ -1064,14 +1090,11 @@ fn workflow_approval_pins_prepared_native_identity_without_a_canonical_leaf_call
             .is_err()
     );
     store
-        .append_interaction_audit(requested(
-            &InteractionId::for_attempt(&attempt(), 20),
-            next_visit,
-        ))
+        .append_interaction_audit(requested(&super::audit_id(&attempt(), 20), next_visit))
         .unwrap();
 }
 
-fn canonical_call_arguments(store: &SqliteConversationStore) -> serde_json::Value {
+fn canonical_call_arguments(store: &Session) -> serde_json::Value {
     store
         .load_canonical()
         .expect("canonical")
@@ -1096,7 +1119,7 @@ fn an_approval_subject_must_match_the_canonical_tool_call_it_references() {
     let digest = interaction_arguments_digest(&canonical_arguments());
 
     let missing = InteractionSubject::Approval {
-        invocation_id: rustx::tools::types::ToolInvocationId::Agent {
+        invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
             call_id: ToolCallId::new("call-that-was-never-proposed"),
         },
         tool_id: ToolId::new("tool-alpha"),
@@ -1106,17 +1129,16 @@ fn an_approval_subject_must_match_the_canonical_tool_call_it_references() {
     };
     assert!(
         matches!(
-            store.append_interaction_audit(requested(
-                &InteractionId::for_attempt(&attempt(), 1),
-                missing
-            )),
-            Err(ConversationStoreError::InvalidReference(_))
+            store.append_interaction_audit(requested(&super::audit_id(&attempt(), 1), missing)),
+            Err(StoreError::InvalidReference(_))
         ),
         "an approval for a call no canonical Assistant proposed is refused"
     );
 
     let wrong_tool_id = InteractionSubject::Approval {
-        invocation_id: rustx::tools::types::ToolInvocationId::Agent { call_id: call_id() },
+        invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
+            call_id: call_id(),
+        },
         tool_id: ToolId::new("tool-beta"),
         tool_name: "alpha".to_owned(),
         arguments_digest: digest.clone(),
@@ -1125,16 +1147,18 @@ fn an_approval_subject_must_match_the_canonical_tool_call_it_references() {
     assert!(
         matches!(
             store.append_interaction_audit(requested(
-                &InteractionId::for_attempt(&attempt(), 2),
+                &super::audit_id(&attempt(), 2),
                 wrong_tool_id
             )),
-            Err(ConversationStoreError::InvalidReference(_))
+            Err(StoreError::InvalidReference(_))
         ),
         "an approval naming a tool id the canonical ToolCall did not freeze is refused"
     );
 
     let wrong_tool_name = InteractionSubject::Approval {
-        invocation_id: rustx::tools::types::ToolInvocationId::Agent { call_id: call_id() },
+        invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
+            call_id: call_id(),
+        },
         tool_id: ToolId::new("tool-alpha"),
         tool_name: "beta".to_owned(),
         arguments_digest: digest,
@@ -1143,17 +1167,17 @@ fn an_approval_subject_must_match_the_canonical_tool_call_it_references() {
     assert!(
         matches!(
             store.append_interaction_audit(requested(
-                &InteractionId::for_attempt(&attempt(), 3),
+                &super::audit_id(&attempt(), 3),
                 wrong_tool_name
             )),
-            Err(ConversationStoreError::InvalidReference(_))
+            Err(StoreError::InvalidReference(_))
         ),
         "an approval naming a tool name the canonical ToolCall did not freeze is refused"
     );
 
     store
         .append_interaction_audit(requested(
-            &InteractionId::for_attempt(&attempt(), 4),
+            &super::audit_id(&attempt(), 4),
             approval_subject(),
         ))
         .expect("a subject that exactly matches the canonical ToolCall commits");
@@ -1163,10 +1187,10 @@ fn an_approval_subject_must_match_the_canonical_tool_call_it_references() {
 struct DurableFingerprint {
     events: Vec<RuntimeEvent>,
     canonical: Vec<MessageBlock>,
-    surface_revision: rustx::conversation::SurfaceRevision,
+    surface_revision: rustx_session::working_set::SurfaceRevision,
 }
 
-fn fingerprint(store: &SqliteConversationStore) -> DurableFingerprint {
+fn fingerprint(store: &Session) -> DurableFingerprint {
     DurableFingerprint {
         events: journal(store),
         canonical: store.load_canonical().expect("canonical"),
@@ -1181,12 +1205,12 @@ fn an_approval_cannot_reference_a_canonical_tool_call_from_another_turn() {
     let store = two_generations(&Generation::first(), &second);
 
     let before = fingerprint(&store);
-    let id = InteractionId::for_attempt(&second.attempt, 1);
+    let id = super::audit_id(&second.attempt, 1);
     let error = store
         .append_interaction_audit(second.requested(&id, first.approval_subject()))
         .expect_err("turn 2 cannot approve turn 1's canonical ToolCall");
     assert!(
-        matches!(error, ConversationStoreError::InvalidReference(_)),
+        matches!(error, StoreError::InvalidReference(_)),
         "a cross-turn approval is a typed reference violation, got {error:?}"
     );
     assert_eq!(
@@ -1226,12 +1250,12 @@ fn an_approval_cannot_reference_a_canonical_tool_call_from_another_attempt() {
     );
 
     let before = fingerprint(&store);
-    let id = InteractionId::for_attempt(&second.attempt, 1);
+    let id = super::audit_id(&second.attempt, 1);
     let error = store
         .append_interaction_audit(second.requested(&id, first.approval_subject()))
         .expect_err("attempt 2 cannot approve attempt 1's canonical ToolCall");
     assert!(
-        matches!(error, ConversationStoreError::InvalidReference(_)),
+        matches!(error, StoreError::InvalidReference(_)),
         "a cross-attempt approval is a typed reference violation, got {error:?}"
     );
     assert_eq!(
@@ -1247,7 +1271,7 @@ fn an_approval_commits_in_the_exact_generation_that_proposed_its_call() {
     let store = two_generations(&Generation::first(), &second);
 
     for generation in [Generation::first(), second] {
-        let id = InteractionId::for_attempt(
+        let id = super::audit_id(
             &generation.attempt,
             generation.turn.as_str().parse().expect("numeric turn"),
         );
@@ -1260,7 +1284,7 @@ fn an_approval_commits_in_the_exact_generation_that_proposed_its_call() {
 
         let InteractionSubject::Approval {
             invocation_id:
-                rustx::tools::types::ToolInvocationId::Agent {
+                rustx_transcript::tools::types::ToolInvocationId::Agent {
                     call_id: subject_call,
                 },
             tool_id: subject_tool,
@@ -1292,11 +1316,11 @@ fn interaction_audit_payload_bounds_are_durable_invariants() {
     let mut ordinal = 0;
     let mut refused = |subject: InteractionSubject, what: &str| {
         ordinal += 1;
-        let id = InteractionId::for_attempt(&attempt(), ordinal);
+        let id = super::audit_id(&attempt(), ordinal);
         assert!(
             matches!(
                 store.append_interaction_audit(requested(&id, subject)),
-                Err(ConversationStoreError::InvalidReference(_))
+                Err(StoreError::InvalidReference(_))
             ),
             "the durable authority must refuse {what}"
         );
@@ -1356,7 +1380,9 @@ fn interaction_audit_payload_bounds_are_durable_invariants() {
     refused(anonymous_requester, "an unnamed interaction requester");
     refused(
         InteractionSubject::Approval {
-            invocation_id: rustx::tools::types::ToolInvocationId::Agent { call_id: call_id() },
+            invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
+                call_id: call_id(),
+            },
             tool_id: ToolId::new("tool-alpha"),
             tool_name: "alpha".to_owned(),
             arguments_digest: "not-a-sha-256-digest".to_owned(),
@@ -1366,7 +1392,9 @@ fn interaction_audit_payload_bounds_are_durable_invariants() {
     );
     refused(
         InteractionSubject::Approval {
-            invocation_id: rustx::tools::types::ToolInvocationId::Agent { call_id: call_id() },
+            invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
+                call_id: call_id(),
+            },
             tool_id: ToolId::new("tool-alpha"),
             tool_name: "alpha".to_owned(),
             arguments_digest: interaction_arguments_digest(&canonical_arguments()).to_uppercase(),
@@ -1376,7 +1404,9 @@ fn interaction_audit_payload_bounds_are_durable_invariants() {
     );
     refused(
         InteractionSubject::Approval {
-            invocation_id: rustx::tools::types::ToolInvocationId::Agent { call_id: call_id() },
+            invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
+                call_id: call_id(),
+            },
             tool_id: ToolId::new("tool-alpha"),
             tool_name: "alpha".to_owned(),
             arguments_digest: interaction_arguments_digest(&canonical_arguments()),
@@ -1390,14 +1420,14 @@ fn interaction_audit_payload_bounds_are_durable_invariants() {
 fn a_questionnaire_settlement_must_satisfy_the_exact_requested_facts() {
     let store = policy_boundary_store();
 
-    let choices_only = InteractionId::for_attempt(&attempt(), 1);
+    let choices_only = super::audit_id(&attempt(), 1);
     store
         .append_interaction_audit(requested(&choices_only, questionnaire_subject()))
         .expect("requested");
     assert!(
         matches!(
             store.append_interaction_audit(settled(&choices_only, submitted_option(7),)),
-            Err(ConversationStoreError::InvalidReference(_))
+            Err(StoreError::InvalidReference(_))
         ),
         "an option the requested questionnaire never offered is refused"
     );
@@ -1420,7 +1450,7 @@ fn a_questionnaire_settlement_must_satisfy_the_exact_requested_facts() {
         "custom answers are always available at runtime"
     );
 
-    let multi = InteractionId::for_attempt(&attempt(), 2);
+    let multi = super::audit_id(&attempt(), 2);
     let mut multi_spec = questionnaire_specification();
     multi_spec.questions[0].answer = AnswerSpecification::MultiChoice(MultiChoiceSpecification {
         options: questionnaire_options(&mut questionnaire_specification()).clone(),
@@ -1447,12 +1477,12 @@ fn a_questionnaire_settlement_must_satisfy_the_exact_requested_facts() {
                     },
                 },
             )),
-            Err(ConversationStoreError::InvalidReference(_))
+            Err(StoreError::InvalidReference(_))
         ),
         "duplicated multi-selection is refused"
     );
 
-    let declined = InteractionId::for_attempt(&attempt(), 3);
+    let declined = super::audit_id(&attempt(), 3);
     store
         .append_interaction_audit(requested(&declined, questionnaire_subject()))
         .expect("requested");
@@ -1468,7 +1498,7 @@ fn a_questionnaire_settlement_must_satisfy_the_exact_requested_facts() {
 fn a_settlement_is_pinned_to_the_exact_attempt_and_turn_of_its_request() {
     let store = policy_boundary_store();
 
-    let id = InteractionId::for_attempt(&attempt(), 1);
+    let id = super::audit_id(&attempt(), 1);
     store
         .append_interaction_audit(requested(&id, approval_subject()))
         .expect("requested under attempt-1 / turn 1");
@@ -1478,7 +1508,7 @@ fn a_settlement_is_pinned_to_the_exact_attempt_and_turn_of_its_request() {
                 turn_id: Some(TurnId::new("2")),
                 ..settled(&id, InteractionSettlement::Approved)
             }),
-            Err(ConversationStoreError::InvalidReference(_))
+            Err(StoreError::InvalidReference(_))
         ),
         "a settlement under a later turn of the same attempt is not the pinned pair"
     );
@@ -1488,7 +1518,7 @@ fn a_settlement_is_pinned_to_the_exact_attempt_and_turn_of_its_request() {
                 attempt_id: Some(AttemptId::new("attempt-2")),
                 ..settled(&id, InteractionSettlement::Approved)
             }),
-            Err(ConversationStoreError::InvalidReference(_))
+            Err(StoreError::InvalidReference(_))
         ),
         "a settlement under a foreign attempt is not the pinned pair"
     );
@@ -1498,7 +1528,7 @@ fn a_settlement_is_pinned_to_the_exact_attempt_and_turn_of_its_request() {
                 turn_id: None,
                 ..settled(&id, InteractionSettlement::Approved)
             }),
-            Err(ConversationStoreError::InvalidReference(_))
+            Err(StoreError::InvalidReference(_))
         ),
         "an audit fact with no turn cannot be pinned to its pair at all"
     );
@@ -1512,7 +1542,7 @@ fn a_settlement_is_pinned_to_the_exact_attempt_and_turn_of_its_request() {
 fn settlements_retain_the_exact_decision_by_value() {
     let store = policy_boundary_store();
 
-    let denied = InteractionId::for_attempt(&attempt(), 1);
+    let denied = super::audit_id(&attempt(), 1);
     store
         .append_interaction_audit(requested(&denied, approval_subject()))
         .expect("requested");
@@ -1525,7 +1555,7 @@ fn settlements_retain_the_exact_decision_by_value() {
         ))
         .expect("denied");
 
-    let answered = InteractionId::for_attempt(&attempt(), 2);
+    let answered = super::audit_id(&attempt(), 2);
     store
         .append_interaction_audit(requested(&answered, questionnaire_subject()))
         .expect("requested");
@@ -1566,10 +1596,11 @@ fn review_audit_validates_exact_instance_and_remains_inert_across_reopen() {
         let id = interaction_id();
         let store = durable.open();
         commit_turn_up_to_the_policy_boundary(&store);
-        let request: rustx::runtime::InteractionRequest =
-            serde_json::from_str(include_str!("../fixtures/runtime-client/review-v21.json"))
-                .unwrap();
-        let rustx::runtime::InteractionKind::Review { mut review, .. } = request.kind else {
+        let request: rustx_events::runtime::interaction::InteractionRequest =
+            serde_json::from_str(include_str!("../fixtures/session-view/review-v21.json")).unwrap();
+        let rustx_events::runtime::interaction::InteractionKind::Review { mut review, .. } =
+            request.kind
+        else {
             panic!("Review")
         };
         review.instance.block.run.conversation_id = ConversationId::new(CONVERSATION);
@@ -1611,9 +1642,9 @@ fn review_audit_validates_exact_instance_and_remains_inert_across_reopen() {
 
 #[test]
 fn transcript_tool_occurrences_do_not_alias_across_attempts_and_reopen() {
-    use rustx::durable::TranscriptItem;
-    use rustx::message::types::ToolMessageBlock;
-    use rustx::tools::types::{ToolExecutionResult, ToolExecutionStatus};
+    use rustx_session::TranscriptItem;
+    use rustx_transcript::message::types::ToolMessageBlock;
+    use rustx_transcript::tools::types::{ToolExecutionResult, ToolExecutionStatus};
     for reverse in [false, true] {
         let durable = Durable::new();
         let store = durable.open();
@@ -1622,14 +1653,12 @@ fn transcript_tool_occurrences_do_not_alias_across_attempts_and_reopen() {
         older.call.tool_id = ToolId::new("tool-bash");
         let mut newer = Generation::next("attempt-B", "1", "call-1");
         newer.call.tool_id = older.call.tool_id.clone();
-        let mut requests = Vec::new();
         for generation in [&older, &newer] {
-            start_attempt(&store, &generation.attempt);
-            requests.push(start_request(&store, &generation.attempt, &generation.turn));
+            append_proposal(&store, generation);
         }
-        for (generation, request) in [&older, &newer].into_iter().zip(requests) {
-            commit_generation_with_request(&store, generation, request);
-        }
+        let facts = store.read_events(None, 4).unwrap().events;
+        assert_eq!(facts[0].attempt_id.as_ref(), Some(&older.attempt));
+        assert_eq!(facts[1].attempt_id.as_ref(), Some(&newer.attempt));
         let page_b = store.load_transcript_page(None, 1).unwrap();
         let cursor_b = page_b.entries[0].cursor;
         assert_eq!(
@@ -1642,8 +1671,8 @@ fn transcript_tool_occurrences_do_not_alias_across_attempts_and_reopen() {
                 todo_effects: Vec::new(),
                 deliveries: Vec::new(),
                 status: ToolExecutionStatus::Success,
-                content: vec![rustx::tools::types::ToolResultContent::Text(
-                    rustx::message::content::TextBlock { text: text.into() },
+                content: vec![rustx_transcript::tools::types::ToolResultContent::Text(
+                    rustx_transcript::message::content::TextBlock { text: text.into() },
                 )],
                 duration_ms: 1,
                 exit_code: None,
@@ -1655,9 +1684,9 @@ fn transcript_tool_occurrences_do_not_alias_across_attempts_and_reopen() {
             store
                 .append_canonical_with_event(
                     &MessageBlock::Tool(ToolMessageBlock {
-                        occurrence: rustx::message::types::ToolCallOccurrenceRef::new(
+                        occurrence: rustx_transcript::message::types::ToolCallOccurrenceRef::new(
                             generation.message_id(),
-                            rustx::message::types::ContentBlockIndex::new(0),
+                            rustx_transcript::message::types::ContentBlockIndex::new(0),
                         ),
                         id: id.clone(),
                         tool_call_id: generation.call.id.clone(),
@@ -1674,7 +1703,7 @@ fn transcript_tool_occurrences_do_not_alias_across_attempts_and_reopen() {
                 )
                 .unwrap();
         };
-        let assert_entry = |entry: &rustx::durable::TranscriptEntry,
+        let assert_entry = |entry: &rustx_session::TranscriptEntry,
                             owner: &Generation,
                             expected: Option<&str>| {
             assert!(

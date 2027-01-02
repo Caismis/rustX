@@ -49,11 +49,17 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::catalog::{CredentialEnvironment, ModelCatalogView, ModelProfileId, ModelRef};
 use crate::model::frozen::FrozenModelSpec;
-use crate::model::invocation::{
-    ModelBindingRegistry, ModelInvocationError, ModelInvocationView, ModelSelection, RequestParams,
-    RequestParamsLayer, ResolvedModelInvocation,
+use {
+    crate::model::catalog::{CredentialEnvironment, ModelCatalogView},
+    rustx_declarations::model::catalog::{ModelProfileId, ModelRef},
+};
+use {
+    crate::model::invocation::{
+        ModelBindingRegistry, ModelInvocationError, ModelInvocationView, ResolvedModelInvocation,
+    },
+    rustx_declarations::model::request_params::{RequestParams, RequestParamsLayer},
+    rustx_declarations::model::session::ModelSelection,
 };
 
 /// Profile strategy for Auxiliary consumers, typed separately from a Profile ID.
@@ -121,8 +127,6 @@ impl Default for AuxiliaryModelPolicy {
         }
     }
 }
-
-pub use rustx_types::model::session::DirectModelPolicy;
 
 /// The authoritative mutable model configuration of one conversation
 /// session.
@@ -252,7 +256,7 @@ pub(crate) fn same_session_invocation(
     right_catalog: &crate::model::catalog::ModelCatalog,
     right: &SessionModelConfig,
 ) -> bool {
-    use crate::model::invocation::RequestParamsLayer;
+    use rustx_declarations::model::request_params::RequestParamsLayer;
     left_catalog.same_invocation(
         &left.selection(),
         right_catalog,
@@ -730,8 +734,8 @@ impl SessionModelReadSource {
     pub(crate) fn available(&self) -> bool {
         self.state.unavailable.is_none() && self.state.resolved.is_some()
     }
-    pub(crate) fn status(&self) -> crate::runtime_client::snapshot::RuntimeClientModelStatus {
-        crate::runtime_client::snapshot::RuntimeClientModelStatus {
+    pub(crate) fn status(&self) -> crate::session_view::snapshot::ViewModelStatus {
+        crate::session_view::snapshot::ViewModelStatus {
             available: self.available(),
             body_deferred: self.inline().is_none(),
             binding_revision: self.binding_revision,
@@ -749,7 +753,7 @@ impl SessionModelReadSource {
                     .config
                     .profile
                     .as_ref()
-                    .map(super::catalog::ModelProfileId::as_str),
+                    .map(rustx_declarations::model::catalog::ModelProfileId::as_str),
                 "requestParams" => parameter_text(&self.state.config.request_params, &path[2..]),
                 "auxiliary" => policy_text(&self.state.config.auxiliary, &path[2..]),
                 _ => None,
@@ -820,16 +824,19 @@ impl AttemptModelReadSource {
             _ => None,
         }
     }
-    pub(crate) fn prepare(&self) {
-        self.inline.get_or_init(|| {
-            serde_json::from_slice(&crate::observation::bounded::bounded_item_bytes(
-                self, 16_384,
-            )?)
-            .ok()
-        });
+    #[cfg(test)]
+    pub(crate) fn header_loaded(&self) -> bool {
+        self.inline.get().is_some()
     }
     pub(crate) fn inline(&self) -> Option<AttemptModelView> {
-        self.inline.get().and_then(Clone::clone)
+        self.inline
+            .get_or_init(|| {
+                serde_json::from_slice(&crate::observation::bounded::bounded_item_bytes(
+                    self, 16_384,
+                )?)
+                .ok()
+            })
+            .clone()
     }
 }
 impl Serialize for AttemptModelReadSource {
@@ -865,7 +872,7 @@ impl ModelCatalogReadSource {
             [key] if key == "model" => Some(row.model.as_str()),
             [key] if key == "defaultProfile" => row
                 .default_profile
-                .map(super::catalog::ModelProfileId::as_str),
+                .map(rustx_declarations::model::catalog::ModelProfileId::as_str),
             [key, field] if key == "credentialSource" && field == "variable" => {
                 match row.credential_source {
                     super::catalog::CredentialReadView::Environment { variable } => Some(variable),
@@ -984,7 +991,7 @@ fn invocation_text<'a>(
         "modelRef" if path.len() == 1 => Some(invocation.model_ref().as_str()),
         "profile" if path.len() == 1 => invocation
             .profile()
-            .map(super::catalog::ModelProfileId::as_str),
+            .map(rustx_declarations::model::catalog::ModelProfileId::as_str),
         "requestParams" => parameter_text(invocation.request_params(), &path[1..]),
         _ => None,
     }
@@ -1214,7 +1221,7 @@ mod tests {
         );
         assert_eq!(
             source.status(),
-            crate::runtime_client::snapshot::RuntimeClientModelStatus {
+            crate::session_view::snapshot::ViewModelStatus {
                 available: true,
                 body_deferred: true,
                 binding_revision: None
@@ -1227,12 +1234,12 @@ mod tests {
         ];
         let borrowed = source.selected_text(&path).unwrap();
         assert_eq!(borrowed, original);
-        let first = rustx_durable::read_layout::text_chunk(borrowed, 1, 65_536).unwrap();
+        let first = rustx_session::read_layout::text_chunk(borrowed, 1, 65_536).unwrap();
         assert_eq!(first.bytes, &original.as_bytes()[1..65_537]);
         assert_eq!(first.next_offset, Some(65_537));
         assert_eq!(first.readable_end, original.len() as u64);
         assert!(
-            rustx_durable::read_layout::text_chunk(borrowed, original.len() as u64 + 1, 1).is_err()
+            rustx_session::read_layout::text_chunk(borrowed, original.len() as u64 + 1, 1).is_err()
         );
         assert_eq!(source.catalog_source().model_count(), 1);
     }
@@ -1267,7 +1274,6 @@ mod tests {
         assert_eq!(serde_json::to_value(&source).unwrap()["configured"]["requestParams"]["opaque"]["opaque_integer"].as_u64(), Some(u64::MAX));
         let attempt = state.snapshot().unwrap();
         let source = AttemptModelReadSource::new(attempt);
-        source.prepare();
         assert!(source.inline().is_none());
         assert_eq!(serde_json::to_value(source).unwrap()["primary"]["requestParams"]["opaque"]["opaque_integer"].as_u64(), Some(u64::MAX));
     }
@@ -1295,7 +1301,6 @@ mod tests {
         );
         let attempt = state.snapshot().unwrap();
         let source = AttemptModelReadSource::new(attempt.clone());
-        source.prepare();
         assert_eq!(source.inline(), Some(attempt.view()));
         assert_eq!(
             serde_json::to_value(source).unwrap(),

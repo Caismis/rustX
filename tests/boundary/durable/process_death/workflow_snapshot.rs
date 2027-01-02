@@ -4,10 +4,10 @@
 use rusqlite::{Connection, OpenFlags};
 
 use crate::boundary_suites::common::provider_emulator::ProviderEmulator;
-use crate::durable::observation::WorkflowNodeTraceState;
-use crate::events::types::RuntimeEvent;
-use crate::runtime::workflow::WorkflowRunId;
 use crate::runtime::workflow::snapshot::{compute_snapshot_digest, sha256_hex};
+use rustx_events::types::RuntimeEvent;
+use rustx_session::observation::WorkflowNodeTraceState;
+use rustx_transcript::runtime::workflow::WorkflowRunId;
 
 use super::child;
 use super::harness::{Lab, write_emulator_workflow_config};
@@ -98,7 +98,7 @@ fn snapshot_document_count(database: &std::path::Path, kind: &str) -> i64 {
     .expect("open dead child sqlite read-only");
     connection
         .query_row(
-            "SELECT COUNT(*) FROM document_revisions WHERE kind = ?1",
+            "SELECT COUNT(*) FROM documents WHERE kind = ?1",
             [kind],
             |row| row.get(0),
         )
@@ -221,9 +221,9 @@ async fn workflow_start_crash_before_snapshot_rolls_back_all_rows() {
     assert_eq!(requests_before_reopen, 1);
 
     let report = durable.recover();
-    assert_eq!(report.subagent_classes(), []);
+    assert_eq!(report.before.subagents, []);
     assert_eq!(
-        report.reconciliation().subagent_terminals,
+        report.committed.subagent_terminals,
         [] as [crate::runtime::identity::SubagentId; 0]
     );
 
@@ -301,7 +301,7 @@ async fn workflow_start_crash_after_commit_retains_complete_valid_binding() {
     assert_eq!(trace_nodes.total, 0);
     assert_eq!(
         trace_nodes.nodes,
-        [] as [crate::durable::observation::WorkflowTraceNode; 0]
+        [] as [rustx_session::observation::WorkflowTraceNode; 0]
     );
     let header = durable
         .store()
@@ -470,7 +470,7 @@ async fn workflow_interrupted_node_and_held_child_retains_visit_and_snapshot_wit
         durable.count_events(|event| matches!(
             event,
             RuntimeEvent::SubagentTerminalSettled {
-                state: crate::events::types::SubagentTerminalState::Interrupted,
+                state: rustx_events::types::SubagentTerminalState::Interrupted,
                 ..
             }
         )),

@@ -2,10 +2,13 @@
 use super::configuration::observation::{digest, encode};
 use super::configuration::settings::{SettingsError, SourceTarget};
 use super::session_runtime_manager::{LocalExecutionEndpoint, SessionRuntimeManager};
-use crate::skills::{SkillCatalogEntry, SkillDiagnostic, SkillProvenance};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use std::{path::Path, sync::Arc};
+use {
+    crate::skills::{SkillDiagnostic, SkillProvenance},
+    rustx_transcript::context::code_mode::SkillCatalogEntry,
+};
 
 mod display;
 mod operations;
@@ -62,7 +65,8 @@ fn descriptor(
 ) -> Result<Option<SkillDescriptor>, SettingsError> {
     let authoring_collection = authoring_collection.filter(|_| provenance.plugin.is_none());
     let bound_workspace = endpoint.filter(|_| {
-        provenance.plugin.is_none() && package.source() == crate::skills::SkillSource::Workspace
+        provenance.plugin.is_none()
+            && package.source() == rustx_packages::skills::source::SkillSource::Workspace
     });
     let operation_revision = if let Some(endpoint) = bound_workspace {
         operations::BoundOperation::capture(package, endpoint)
@@ -91,7 +95,8 @@ fn descriptor(
             (Some(collection), _) => read_display(package, collection),
             (None, Some(endpoint))
                 if provenance.plugin.is_none()
-                    && package.source() == crate::skills::SkillSource::Workspace =>
+                    && package.source()
+                        == rustx_packages::skills::source::SkillSource::Workspace =>
             {
                 display::read_bound_display(package, endpoint)
             }
@@ -120,18 +125,18 @@ fn descriptor(
 fn skill_collection(
     configuration: &super::configuration::UserConfigManager,
     target: &SourceTarget,
-    source: crate::skills::SkillSource,
+    source: rustx_packages::skills::source::SkillSource,
     bound: bool,
 ) -> Option<std::path::PathBuf> {
     let target = match source {
-        crate::skills::SkillSource::User => &SourceTarget::User,
-        crate::skills::SkillSource::Workspace if bound => return None,
-        crate::skills::SkillSource::Workspace => target,
+        rustx_packages::skills::source::SkillSource::User => &SourceTarget::User,
+        rustx_packages::skills::source::SkillSource::Workspace if bound => return None,
+        rustx_packages::skills::source::SkillSource::Workspace => target,
     };
     Some(
         configuration
             .resource_root(target)
-            .join(crate::skills::SKILLS_ROOT),
+            .join(rustx_packages::skills::source::SKILLS_ROOT),
     )
 }
 
@@ -140,7 +145,7 @@ fn bound_discovery(
     endpoint: &LocalExecutionEndpoint,
 ) -> crate::skills::SkillDiscovery {
     crate::skills::SkillDiscovery::with_config(crate::skills::SkillDiscoveryConfig {
-        automatic: crate::skills::automatic_skill_roots(
+        automatic: rustx_packages::skills::source::automatic_skill_roots(
             Some(&configuration.sources.home_directory),
             endpoint.workspace(),
         ),
@@ -163,7 +168,8 @@ pub(super) fn write_bound_display(
         .packages
         .iter()
         .find(|package| {
-            package.name() == name && package.source() == crate::skills::SkillSource::Workspace
+            package.name() == name
+                && package.source() == rustx_packages::skills::source::SkillSource::Workspace
         })
         .ok_or(SettingsError::Invalid)?;
     display::write_bound_display(package, endpoint, expected, authored, upload)
@@ -179,7 +185,8 @@ pub(super) fn delete_bound_skill(
         .verify_bound(endpoint)
         .map_err(|_| SettingsError::ExecutionUnavailable)?;
     let package = discovery.packages.iter().find(|package| {
-        package.name() == name && package.source() == crate::skills::SkillSource::Workspace
+        package.name() == name
+            && package.source() == rustx_packages::skills::source::SkillSource::Workspace
     });
     let scope = crate::runtime::resources::SourceScope::Workspace;
     let conflict = |actual: String| SettingsError::Conflict {
@@ -324,9 +331,10 @@ fn read_instructions(
             chunk.metadata.revision,
         ));
     }
-    let directory =
-        crate::package_io::PackageDirectory::open(path.parent().ok_or(SettingsError::Invalid)?)
-            .map_err(|_| SettingsError::Invalid)?;
+    let directory = rustx_packages::package_io::PackageDirectory::open(
+        path.parent().ok_or(SettingsError::Invalid)?,
+    )
+    .map_err(|_| SettingsError::Invalid)?;
     let chunk = super::environment::files::read_range(
         &directory,
         Path::new(path.file_name().ok_or(SettingsError::Invalid)?),
@@ -356,7 +364,7 @@ fn project_restore_revisions(
         .take(SKILL_DIAGNOSTICS_LIMIT)
     {
         let SkillDiagnostic::PackageInvalid {
-            source: crate::skills::SkillSource::Workspace,
+            source: rustx_packages::skills::source::SkillSource::Workspace,
             package,
             revision,
             ..
@@ -543,9 +551,9 @@ impl SessionRuntimeManager {
             .ok_or(SettingsError::Invalid)?;
             let (data_base64, next_offset, revision) = match kind {
                 SkillContentKind::Instructions => {
-                    let workspace = endpoint
-                        .as_deref()
-                        .filter(|_| package.source() == crate::skills::SkillSource::Workspace);
+                    let workspace = endpoint.as_deref().filter(|_| {
+                        package.source() == rustx_packages::skills::source::SkillSource::Workspace
+                    });
                     read_instructions(workspace, package.instruction_source(), offset, max_bytes)?
                 }
                 SkillContentKind::Metadata => {

@@ -1,16 +1,23 @@
 use std::sync::Arc;
 
-use crate::model::adapter::ModelAdapter;
-use crate::model::catalog::{
-    MapCredentialEnvironment, ModelCatalog, ModelCatalogDocument, ModelId, ModelRef, ProviderId,
-    ResolvedProvider,
-};
-use crate::model::invocation::{
-    ModelBindingRegistry, ModelInvocationError, RequestParams, ScriptedProviderAdapterFactory,
-};
 use crate::model::session::{SessionModelConfig, SessionModelState};
-use crate::model::types::ModelProtocol;
-use crate::runtime::continuation::{OpenAiResponsesContinuation, ProviderContinuationState};
+use rustx_declarations::model::protocol::ModelProtocol;
+use rustx_host::adapter::ModelAdapter;
+use rustx_transcript::runtime::continuation::{
+    OpenAiResponsesContinuation, ProviderContinuationState,
+};
+use {
+    crate::model::catalog::{
+        MapCredentialEnvironment, ModelCatalog, ModelCatalogDocument, ResolvedProvider,
+    },
+    rustx_declarations::model::catalog::{ModelId, ModelRef, ProviderId},
+};
+use {
+    crate::model::invocation::{
+        ModelBindingRegistry, ModelInvocationError, ScriptedProviderAdapterFactory,
+    },
+    rustx_declarations::model::request_params::RequestParams,
+};
 
 pub struct ScriptedAdapterFactory {
     adapter: Arc<dyn ModelAdapter>,
@@ -72,9 +79,9 @@ impl ModelAdapter for NullAdapter {
 
     fn stream(
         &self,
-        _request: crate::model::types::ModelRequest,
-        _cancellation: crate::runtime::cancellation::CancellationSignal,
-    ) -> crate::model::adapter::ModelStream {
+        _request: rustx_model::types::ModelRequest,
+        _cancellation: rustx_transcript::runtime::cancellation::CancellationSignal,
+    ) -> rustx_model::stream::ModelStream {
         unreachable!("the null fixture adapter is never invoked")
     }
 }

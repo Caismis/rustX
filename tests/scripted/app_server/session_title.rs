@@ -141,8 +141,10 @@ async fn manual_rename_during_title_inference_prevents_publication_without_erasi
     .await;
 }
 
-fn first_human() -> crate::message::types::MessageBlock {
-    use crate::message::types::{InboundKind, MessageBlock, UserMessageBlock, UserSource};
+fn first_human() -> rustx_transcript::message::types::MessageBlock {
+    use rustx_transcript::message::types::{
+        InboundKind, MessageBlock, UserMessageBlock, UserSource,
+    };
     MessageBlock::User(UserMessageBlock {
         id: crate::runtime::identity::MessageId::new(uuid::Uuid::now_v7().to_string()),
         content: input("the title subject"),
@@ -155,8 +157,8 @@ fn first_human() -> crate::message::types::MessageBlock {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn anthropic_title_preserves_follow_and_explicit_thinking_budgets_and_text_limits() {
     bounded(async {
-        use crate::model::catalog::ModelRef;
         use crate::model::session::{AuxiliaryModelPolicy, SessionModelConfig};
+        use rustx_declarations::model::catalog::ModelRef;
         for (explicit, text, accepted) in [
             (false, "🦀".repeat(120), true),
             (true, "A concise title".into(), true),
@@ -268,7 +270,8 @@ async fn title_lifecycle_busy_waits_for_commit_release_without_capacity_feedback
             "no durable Call before lifecycle admission"
         );
 
-        let process = crate::runtime::auxiliary::capacity::ProcessCapacity::shared_process();
+        let process =
+            rustx_transcript::runtime::auxiliary::capacity::ProcessCapacity::shared_process();
         let other = process.conversation().reserve_general().unwrap();
         drop(other);
         assert!(capacity.has_changed().unwrap());

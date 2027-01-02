@@ -7,15 +7,19 @@ use crate::common::{
     assert_compiled_bash_schema, collect_events, compiled_bash, describe_events, error_fixture,
     model_tool, simple_request, sse_fixture,
 };
-use rustx::message::types::{ContentBlockIndex, MessageBlock};
-use rustx::model::finish::ModelFinishReason;
-use rustx::model::{
-    ChatToolProtocol, MalformedToolProposalSource, ModelErrorKind, ModelEvent, ModelProtocol,
-    ModelRequest, ModelRetryDisposition, ModelUsage, OpenAiAdapterConfig,
-    OpenAiChatCompletionsAdapter, UsageDetails,
-};
 use rustx::runtime::identity::{ToolCallId, ToolId};
-use rustx::tools::types::{ToolCall, UNDECLARED_TOOL_ID};
+use rustx_transcript::message::types::{ContentBlockIndex, MessageBlock};
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::tools::types::{ToolCall, UNDECLARED_TOOL_ID};
+use {
+    rustx_declarations::model::protocol::ModelProtocol,
+    rustx_host::adapter::openai::OpenAiChatCompletionsAdapter,
+    rustx_model::capabilities::ChatToolProtocol,
+    rustx_model::error::{MalformedToolProposalSource, ModelErrorKind, ModelRetryDisposition},
+    rustx_model::event::ModelEvent,
+    rustx_model::types::{ModelRequest, ModelUsage, UsageDetails},
+    rustx_provider::openai::config::OpenAiAdapterConfig,
+};
 
 const ARGUMENTS_ERROR: &str =
     "EOF while parsing a value at line 1 column 9\n\nReceived arguments:\n{\"path\":";
@@ -45,7 +49,7 @@ async fn compiled_kimi_tools_expose_flat_business_fields() {
         "Update the task list",
     );
     let tool = rustx::tools::native::todo_tool_definition();
-    request.tools = vec![rustx::tools::schema::compile_model_definition(&tool).unwrap()];
+    request.tools = vec![rustx_tool_schema::schema::compile_model_definition(&tool).unwrap()];
     let events = collect_events(&adapter(&server), request).await;
     assert_normal_completion(&events);
     let bodies = server.request_bodies();
@@ -381,7 +385,7 @@ async fn single_tool_call_normalizes() {
         ModelEvent::Started,
         ModelEvent::ToolCallStarted {
             block_index: ContentBlockIndex::new(0),
-            call: rustx::tools::types::ToolCallStart {
+            call: rustx_transcript::tools::types::ToolCallStart {
                 id: ToolCallId::new("call_abc"),
                 tool_id: ToolId::new("tool-list"),
                 name: "list_directory".to_owned(),
@@ -932,11 +936,11 @@ async fn unknown_tool_name_becomes_an_undeclared_call() {
 
 #[tokio::test]
 async fn failed_argument_call_replays_only_the_placeholder() {
-    use rustx::message::types::{
+    use rustx::runtime::identity::MessageId;
+    use rustx_transcript::message::types::{
         AssistantContentBlock, AssistantMessageBlock, ToolCallOccurrenceRef, ToolMessageBlock,
     };
-    use rustx::runtime::identity::MessageId;
-    use rustx::tools::types::{ToolExecutionResult, ToolExecutionStatus};
+    use rustx_transcript::tools::types::{ToolExecutionResult, ToolExecutionStatus};
 
     let server =
         crate::common::FixtureServer::start(|_, _| sse_fixture("openai_chat", "plain_text.sse"))
@@ -1282,7 +1286,9 @@ async fn http_errors_normalize() {
 
 #[tokio::test]
 async fn continuation_state_is_rejected_before_network() {
-    use rustx::runtime::continuation::{OpenAiResponsesContinuation, ProviderContinuationState};
+    use rustx_transcript::runtime::continuation::{
+        OpenAiResponsesContinuation, ProviderContinuationState,
+    };
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
         sse_fixture("openai_chat", "plain_text.sse")
     })
@@ -1372,10 +1378,10 @@ async fn lifecycle_has_one_terminal_event() {
 
 #[tokio::test]
 async fn tool_then_consecutive_inbound_users_translate_in_order() {
-    use rustx::message::types::{
+    use rustx::runtime::identity::MessageId;
+    use rustx_transcript::message::types::{
         AssistantMessageBlock, ToolMessageBlock, UserContentBlock, UserMessageBlock,
     };
-    use rustx::runtime::identity::MessageId;
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
         sse_fixture("openai_chat", "plain_text.sse")
     })
@@ -1384,44 +1390,48 @@ async fn tool_then_consecutive_inbound_users_translate_in_order() {
     let user = |id: &str, text: &str| {
         MessageBlock::User(UserMessageBlock {
             id: MessageId::new(id),
-            content: vec![UserContentBlock::Text(rustx::message::content::TextBlock {
-                text: text.to_owned(),
-            })],
-            source: rustx::message::types::UserSource::Human,
-            kind: rustx::message::types::InboundKind::Message,
+            content: vec![UserContentBlock::Text(
+                rustx_transcript::message::content::TextBlock {
+                    text: text.to_owned(),
+                },
+            )],
+            source: rustx_transcript::message::types::UserSource::Human,
+            kind: rustx_transcript::message::types::InboundKind::Message,
             timestamp: None,
         })
     };
     request.messages = vec![
-        rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
+        rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Assistant(
             AssistantMessageBlock {
                 aborted: false,
                 id: MessageId::new("msg-a1"),
-                content: vec![rustx::message::types::AssistantContentBlock::ToolCall(
-                    rustx::tools::types::ToolCall {
-                        id: rustx::runtime::identity::ToolCallId::new("call_1"),
-                        tool_id: rustx::runtime::identity::ToolId::new("tool-list"),
-                        name: "list_directory".to_owned(),
-                        arguments: serde_json::json!({"path": "."}),
-                        arguments_error: None,
-                    },
-                )],
+                content: vec![
+                    rustx_transcript::message::types::AssistantContentBlock::ToolCall(
+                        rustx_transcript::tools::types::ToolCall {
+                            id: rustx::runtime::identity::ToolCallId::new("call_1"),
+                            tool_id: rustx::runtime::identity::ToolId::new("tool-list"),
+                            name: "list_directory".to_owned(),
+                            arguments: serde_json::json!({"path": "."}),
+                            arguments_error: None,
+                        },
+                    ),
+                ],
             },
         )),
-        rustx::model::ModelInputMessage::Canonical(MessageBlock::Tool(ToolMessageBlock {
-            occurrence: rustx::message::types::ToolCallOccurrenceRef::new(
+        rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Tool(ToolMessageBlock {
+            occurrence: rustx_transcript::message::types::ToolCallOccurrenceRef::new(
                 rustx::runtime::identity::MessageId::new("msg-a1"),
-                rustx::message::types::ContentBlockIndex::new(0),
+                rustx_transcript::message::types::ContentBlockIndex::new(0),
             ),
             id: MessageId::new("msg-t1"),
             tool_call_id: rustx::runtime::identity::ToolCallId::new("call_1"),
             tool_id: rustx::runtime::identity::ToolId::new("tool-list"),
-            result: rustx::tools::types::ToolExecutionResult {
+            result: rustx_transcript::tools::types::ToolExecutionResult {
                 todo_effects: Vec::new(),
                 deliveries: Vec::new(),
-                status: rustx::tools::types::ToolExecutionStatus::Success,
-                content: vec![rustx::tools::types::ToolResultContent::Text(
-                    rustx::message::content::TextBlock {
+                status: rustx_transcript::tools::types::ToolExecutionStatus::Success,
+                content: vec![rustx_transcript::tools::types::ToolResultContent::Text(
+                    rustx_transcript::message::content::TextBlock {
                         text: "listed".to_owned(),
                     },
                 )],
@@ -1434,8 +1444,8 @@ async fn tool_then_consecutive_inbound_users_translate_in_order() {
             }
             .into(),
         })),
-        rustx::model::ModelInputMessage::Canonical(user("msg-a", "A")),
-        rustx::model::ModelInputMessage::Canonical(user("msg-b", "B")),
+        rustx_model::input::ModelInputMessage::Canonical(user("msg-a", "A")),
+        rustx_model::input::ModelInputMessage::Canonical(user("msg-b", "B")),
     ]
     .into();
     let events = collect_events(&adapter(&server), request).await;

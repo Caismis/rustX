@@ -2,24 +2,24 @@ mod redaction;
 
 use super::*;
 use crate::runtime::identity::{ConversationId, ToolCallId};
-use crate::tools::executor::{ProgressReporter, ToolExecutionContext};
 use crate::tools::mcp::{
     CanonicalMcpTool, McpRuntimeGeneration, McpRuntimeRetirementRegistry, McpTransportConfig,
 };
 use crate::tools::runtime::ConversationToolRuntime;
-use crate::tools::types::{ToolInvocation, ToolInvocationId, ToolInvocationMode};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, DiscoverResult, ListToolsResult,
     PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::RequestContext;
 use rmcp::{RoleServer, ServerHandler};
+use rustx_transcript::tools::types::{ToolInvocation, ToolInvocationId, ToolInvocationMode};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::watch;
+use {crate::tools::executor::ToolExecutionContext, rustx_host::tools::ProgressReporter};
 
 struct Silent;
 impl ProgressReporter for Silent {
-    fn report(&self, _: crate::tools::types::ToolProgress) {}
+    fn report(&self, _: rustx_transcript::tools::types::ToolProgress) {}
 }
 
 #[derive(Clone)]
@@ -118,7 +118,8 @@ struct Fixture {
     _temp: tempfile::TempDir,
     tools: ConversationToolRuntime,
     invocation: ToolInvocationId,
-    app_resources: Option<crate::runtime::permission::ResourcePermissionValue>,
+    app_resources:
+        Option<rustx_declarations::runtime::permission::resource::ResourcePermissionValue>,
 }
 
 impl Fixture {
@@ -175,7 +176,7 @@ impl Fixture {
                     endpoint: format!("http://{address}/mcp"),
                     headers: std::collections::BTreeMap::default(),
                 },
-                policy: crate::tools::types::ToolInvocationPolicy::default(),
+                policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
                 permissions: None,
                 selection: None,
                 resources: true,
@@ -211,9 +212,9 @@ impl Fixture {
         ToolExecutionContext::new(
             self.tools.conversation_id(),
             None,
-            crate::runtime::ExecutionCancellation::detached(
+            rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
                 signal,
-                crate::runtime::types::CancellationReason::UserRequested,
+                rustx_transcript::runtime::types::CancellationReason::UserRequested,
             ),
             self.tools.workspace(),
             &Silent,
@@ -226,7 +227,7 @@ impl Fixture {
         &self,
         connection: Arc<McpConnection>,
         expected: CanonicalMcpTool,
-    ) -> crate::tools::types::ToolExecutionResult {
+    ) -> rustx_transcript::tools::types::ToolExecutionResult {
         self.execute_with_cancellation(connection, expected, CancellationSignal::new())
             .await
     }
@@ -235,7 +236,7 @@ impl Fixture {
         connection: Arc<McpConnection>,
         expected: CanonicalMcpTool,
         signal: CancellationSignal,
-    ) -> crate::tools::types::ToolExecutionResult {
+    ) -> rustx_transcript::tools::types::ToolExecutionResult {
         let retirement = McpRuntimeRetirementRegistry::new();
         let generation = McpRuntimeGeneration::from_connection(
             McpServerId::new("catalog-test"),
@@ -264,20 +265,22 @@ impl Fixture {
                     None,
                     [(
                         "read_mcp_resource".into(),
-                        crate::runtime::permission::ResourcePermissionSet {
+                        rustx_declarations::runtime::permission::resource::ResourcePermissionSet {
                             automatic: permission,
                             ..Default::default()
                         },
                     )]
                     .into(),
                 );
-            let source = crate::capabilities::ToolSourceId::Mcp(McpServerId::new("catalog-test"));
+            let source = rustx_declarations::capabilities::source::ToolSourceId::Mcp(
+                McpServerId::new("catalog-test"),
+            );
             let registrations = crate::tools::mcp::resource_definitions([(source, binding)].into());
             let registry =
                 crate::tools::executor::ToolRegistry::from_registrations(registrations).unwrap();
             context.mcp_app_resources = registry.permits_app_resource(
                 &definition.origin,
-                crate::runtime::permission::ExecutionPermissionMode::Automatic,
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::Automatic,
             );
         }
         let result = executor
@@ -342,7 +345,7 @@ async fn independent_connection_first_use_waits_for_its_own_live_schema() {
     fixture.peer.release.send_replace(true);
     assert!(matches!(
         execution.await.status,
-        crate::tools::types::ToolExecutionStatus::Success
+        rustx_transcript::tools::types::ToolExecutionStatus::Success
     ));
     assert_eq!(fixture.peer.calls.load(Ordering::SeqCst), 1);
     assert_eq!(fixture.peer.handshakes.load(Ordering::SeqCst), 2);
@@ -358,7 +361,7 @@ async fn same_name_description_changed_schema_never_dispatches_frozen_tool() {
     let result = fixture.execute(fixture.connection(), expected).await;
     assert!(matches!(
         result.status,
-        crate::tools::types::ToolExecutionStatus::Failed { .. }
+        rustx_transcript::tools::types::ToolExecutionStatus::Failed { .. }
     ));
     assert_eq!(fixture.peer.calls.load(Ordering::SeqCst), 0);
     assert_eq!(*fixture.peer.lists.borrow(), 2);
@@ -396,7 +399,7 @@ async fn schema_mismatch_preserves_new_live_catalog_for_native_publication() {
     assert_eq!(adopted.input_schema["properties"]["id"]["type"], "integer");
     assert!(matches!(
         fixture.execute(connection.clone(), adopted).await.status,
-        crate::tools::types::ToolExecutionStatus::Success
+        rustx_transcript::tools::types::ToolExecutionStatus::Success
     ));
     assert_eq!(fixture.peer.calls.load(Ordering::SeqCst), 1);
     assert_eq!(*fixture.peer.lists.borrow(), 2);
@@ -490,7 +493,7 @@ async fn replacement_transport_revalidates_schema_and_coalesces_concurrent_fetch
             .execute(connection.clone(), first.unwrap().remove(0))
             .await
             .status,
-        crate::tools::types::ToolExecutionStatus::Failed { .. }
+        rustx_transcript::tools::types::ToolExecutionStatus::Failed { .. }
     ));
     assert_eq!(*fixture.peer.lists.borrow(), 2);
     assert_eq!(fixture.peer.handshakes.load(Ordering::SeqCst), 2);
@@ -530,8 +533,8 @@ async fn acquired_catalog_waiters_share_one_complete_live_discovery() {
 }
 
 fn script_invocation() -> ToolInvocationId {
-    use crate::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
     use crate::runtime::identity::{AttemptId, MessageId};
+    use rustx_transcript::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
     ToolInvocationId::Programmatic {
         attempt_id: AttemptId::new("attempt"),
         parent: ToolCallOccurrenceRef::new(MessageId::new("script"), ContentBlockIndex::new(0)),
@@ -547,7 +550,9 @@ async fn revocation_and_regrant_before_enqueue_refuses_old_owner() {
         },
         script_invocation(),
         ToolInvocationId::Workflow {
-            node: Box::new(crate::runtime::workflow::test_instance("review", "inspect")),
+            node: Box::new(rustx_transcript::runtime::workflow::test_instance(
+                "review", "inspect",
+            )),
             retry: 0,
         },
     ] {
@@ -572,7 +577,7 @@ async fn revocation_and_regrant_before_enqueue_refuses_old_owner() {
         pause.release();
         assert!(matches!(
             execution.await.status,
-            crate::tools::types::ToolExecutionStatus::Failed { .. }
+            rustx_transcript::tools::types::ToolExecutionStatus::Failed { .. }
         ));
         assert_eq!(fixture.peer.calls.load(Ordering::SeqCst), 0);
         fixture.execute(replacement, fresh).await;
@@ -603,7 +608,7 @@ async fn invalidation_after_validation_before_enqueue_refuses_tools_call() {
     pause.release();
     assert!(matches!(
         execution.await.status,
-        crate::tools::types::ToolExecutionStatus::Failed { .. }
+        rustx_transcript::tools::types::ToolExecutionStatus::Failed { .. }
     ));
     assert_eq!(fixture.peer.calls.load(Ordering::SeqCst), 0);
     assert_eq!(*fixture.peer.lists.borrow(), 1);
@@ -634,7 +639,7 @@ async fn newer_catalog_cannot_authorize_an_older_validation_capture() {
     pause.release();
     assert!(matches!(
         execution.await.status,
-        crate::tools::types::ToolExecutionStatus::Failed { .. }
+        rustx_transcript::tools::types::ToolExecutionStatus::Failed { .. }
     ));
     assert_eq!(fixture.peer.calls.load(Ordering::SeqCst), 0);
     assert_eq!(*fixture.peer.lists.borrow(), 2);
@@ -695,7 +700,7 @@ async fn transport_lost_after_discovery_waits_for_the_next_invocation_to_reconne
         .unwrap();
     assert!(matches!(
         result.status,
-        crate::tools::types::ToolExecutionStatus::Failed { .. }
+        rustx_transcript::tools::types::ToolExecutionStatus::Failed { .. }
     ));
     assert_eq!(connection.established_count().await, 1);
     assert_eq!(fixture.peer.handshakes.load(Ordering::SeqCst), 1);
@@ -718,7 +723,7 @@ async fn transport_lost_after_discovery_waits_for_the_next_invocation_to_reconne
         .await;
     assert!(matches!(
         result.status,
-        crate::tools::types::ToolExecutionStatus::Success
+        rustx_transcript::tools::types::ToolExecutionStatus::Success
     ));
     assert_eq!(connection.established_count().await, 2);
     assert_eq!(fixture.peer.handshakes.load(Ordering::SeqCst), 2);
@@ -753,7 +758,7 @@ async fn duplicate_live_names_never_authorize_a_frozen_declaration() {
     let result = fixture.execute(connection, expected).await;
     assert!(matches!(
         result.status,
-        crate::tools::types::ToolExecutionStatus::Failed { .. }
+        rustx_transcript::tools::types::ToolExecutionStatus::Failed { .. }
     ));
     assert_eq!(fixture.peer.calls.load(Ordering::SeqCst), 0);
     assert_eq!(*fixture.peer.lists.borrow(), 2);
@@ -785,7 +790,7 @@ async fn cancellation_during_live_listing_settles_without_dispatching_a_tool() {
         .unwrap();
     assert!(matches!(
         result.status,
-        crate::tools::types::ToolExecutionStatus::Cancelled { .. }
+        rustx_transcript::tools::types::ToolExecutionStatus::Cancelled { .. }
     ));
     assert_eq!(fixture.peer.calls.load(Ordering::SeqCst), 0);
 }
@@ -806,7 +811,7 @@ async fn cancellation_while_waiting_for_discovery_lock_starts_no_request() {
         .unwrap();
     assert!(matches!(
         result.status,
-        crate::tools::types::ToolExecutionStatus::Cancelled { .. }
+        rustx_transcript::tools::types::ToolExecutionStatus::Cancelled { .. }
     ));
     assert_eq!(*fixture.peer.lists.borrow(), 1);
     assert_eq!(fixture.peer.calls.load(Ordering::SeqCst), 0);
@@ -819,9 +824,9 @@ async fn cancellation_while_acquiring_connection_starts_no_request() {
     let connection = fixture.connection();
     let state = connection.state.lock().await;
     let signal = CancellationSignal::new();
-    let cancellation = crate::runtime::ExecutionCancellation::detached(
+    let cancellation = rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
         signal.clone(),
-        crate::runtime::types::CancellationReason::UserRequested,
+        rustx_transcript::runtime::types::CancellationReason::UserRequested,
     );
     let acquiring = connection.acquire_owned(Some(&cancellation));
     tokio::pin!(acquiring);
@@ -876,7 +881,7 @@ async fn terminal_catalog_failure_is_not_retried_in_the_same_epoch() {
     let result = fixture.execute(connection, expected).await;
     assert!(matches!(
         result.status,
-        crate::tools::types::ToolExecutionStatus::Failed { .. }
+        rustx_transcript::tools::types::ToolExecutionStatus::Failed { .. }
     ));
     assert_eq!(
         *fixture.peer.lists.borrow(),
@@ -906,7 +911,7 @@ async fn invalidation_reopens_a_failed_generation_catalog_for_fresh_discovery() 
     assert_eq!(*fixture.peer.lists.borrow(), 2);
     assert!(matches!(
         fixture.execute(connection.clone(), expected).await.status,
-        crate::tools::types::ToolExecutionStatus::Success
+        rustx_transcript::tools::types::ToolExecutionStatus::Success
     ));
     assert_eq!(fixture.peer.calls.load(Ordering::SeqCst), 1);
 }
@@ -931,9 +936,9 @@ async fn invocation_validation_publishes_all_65_pages_to_management() {
         CancellationSignal::new(),
     );
     connection.configure_catalog_store(CatalogPublication::capture(key).unwrap());
-    let cancellation = crate::runtime::ExecutionCancellation::detached(
+    let cancellation = rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
         CancellationSignal::new(),
-        crate::runtime::types::CancellationReason::UserRequested,
+        rustx_transcript::runtime::types::CancellationReason::UserRequested,
     );
     let discovery = connection
         .discover_programmatic(&cancellation)
@@ -959,9 +964,9 @@ async fn invocation_deadline_settles_pending_list_without_poisoning_the_next_rea
     let connection = fixture.connection();
     fixture.peer.release.send_replace(false);
     let budget = std::time::Duration::from_secs(15);
-    let cancellation = crate::runtime::ExecutionCancellation::detached(
+    let cancellation = rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
         CancellationSignal::new(),
-        crate::runtime::types::CancellationReason::UserRequested,
+        rustx_transcript::runtime::types::CancellationReason::UserRequested,
     )
     .with_hard_deadline(tokio::time::Instant::now() + budget);
     let discovery = connection.discover_catalog_owned(Some(&cancellation));
@@ -1032,7 +1037,7 @@ async fn cancelled_validation_does_not_poison_the_same_connection_for_another_ca
     assert_eq!(*fixture.peer.lists.borrow(), 3);
     assert!(matches!(
         fixture.execute(connection.clone(), expected).await.status,
-        crate::tools::types::ToolExecutionStatus::Success
+        rustx_transcript::tools::types::ToolExecutionStatus::Success
     ));
     assert_eq!(fixture.peer.calls.load(Ordering::SeqCst), 1);
     assert_eq!(fixture.peer.handshakes.load(Ordering::SeqCst), 1);
@@ -1056,9 +1061,9 @@ async fn hook_mcp_leases_exact_contract_and_preserves_the_full_structured_reply(
     let reply =
         serde_json::json!({"version":1,"result":{"decision":"allow"},"large":"x".repeat(20*1024)});
     *fixture.peer.hook_reply.lock().unwrap() = Some(reply.clone());
-    let cancel = crate::runtime::cancellation::ExecutionCancellation::detached(
+    let cancel = rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
         CancellationSignal::new(),
-        crate::runtime::types::CancellationReason::UserRequested,
+        rustx_transcript::runtime::types::CancellationReason::UserRequested,
     );
     let authorized: crate::runtime::hooks::DispatchAuthority = Arc::new(|| true);
     let result = binding
@@ -1097,7 +1102,9 @@ async fn hook_mcp_leases_exact_contract_and_preserves_the_full_structured_reply(
 
 #[tokio::test]
 async fn app_view_is_bound_to_the_declared_tool_and_resource_grant() {
-    use crate::runtime::permission::ResourcePermissionValue::{Allow, Ask, Default, Deny};
+    use rustx_declarations::runtime::permission::resource::ResourcePermissionValue::{
+        Allow, Ask, Default, Deny,
+    };
     let mut fixture = Fixture::new().await;
     fixture.invocation = script_invocation();
     let mut meta = rmcp::model::MetaObject::new();

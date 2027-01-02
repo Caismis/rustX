@@ -2,17 +2,21 @@
 use super::configuration::{UserConfigManager, UserConfigSources};
 use super::session_inputs::SessionPluginOverride;
 use super::session_runtime_manager::LocalExecutionEndpoint;
-use crate::plugins::{
-    PLUGIN_COLLECTION, PluginBindingKey, PluginBoundary, PluginCacheKey, PluginCatalog,
-    PluginCollection, PluginDescriptor, PluginDiagnostic, PluginDiagnosticCode, PluginProvenance,
-    PluginRef, PluginRelease, PluginSourceScope,
-};
-use crate::runtime::permission::ResourcePermissionSet;
+use rustx_declarations::runtime::permission::resource::ResourcePermissionSet;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     sync::Arc,
+};
+use {
+    crate::plugins::{
+        PLUGIN_COLLECTION, PluginBoundary, PluginCacheKey, PluginCatalog, PluginCollection,
+        PluginDescriptor, PluginDiagnostic, PluginDiagnosticCode,
+    },
+    rustx_declarations::plugins::{
+        PluginBindingKey, PluginProvenance, PluginRef, PluginRelease, PluginSourceScope,
+    },
 };
 
 pub type PluginPackageLayers = BTreeMap<PluginBindingKey, PluginPackageLayer>;
@@ -268,7 +272,7 @@ impl PluginBindingSet {
         &mut self,
         catalogs: &mut PluginCatalogs,
         endpoint: &Arc<LocalExecutionEndpoint>,
-        signal: &crate::runtime::CancellationSignal,
+        signal: &rustx_transcript::runtime::cancellation::CancellationSignal,
     ) -> std::io::Result<()> {
         use std::io;
         use std::time::{Duration, Instant};

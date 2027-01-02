@@ -1,5 +1,5 @@
 import type {
-  RuntimeClientInteractionHeader,
+  ViewInteractionHeader,
   WorkflowExecutionOutcome,
   WorkflowInstanceView,
   WorkflowNodeInstance,
@@ -10,7 +10,7 @@ import type {
   WorkflowState,
   WorkflowTraceNode,
   WorkflowWait,
-} from '../../../../../protocol/app-server/v108';
+} from '../../../../../protocol/app-server/v109';
 import type { BlockPath } from '../document/model';
 import type { SceneNode } from '../ui/editor/scene';
 import {
@@ -109,7 +109,7 @@ function mergeVisitState(
 }
 
 function pendingReviewVisitKeys(
-  pendingInteractions: readonly RuntimeClientInteractionHeader[] | undefined,
+  pendingInteractions: readonly ViewInteractionHeader[] | undefined,
   runId?: WorkflowRunId,
 ): Set<string> {
   const keys = new Set<string>();
@@ -138,7 +138,7 @@ export function aggregateRunOverlay(options: {
   readonly run?: WorkflowRunView | null;
   readonly traceNodes?: readonly WorkflowTraceNode[];
   readonly selectedTraceNode?: WorkflowTraceNode;
-  readonly pendingInteractions?: readonly RuntimeClientInteractionHeader[];
+  readonly pendingInteractions?: readonly ViewInteractionHeader[];
   readonly sceneNodes?: readonly SceneNode[];
   readonly selectedVisit?: WorkflowNodeInstance | null;
   readonly selectedVisitKey?: string | null;

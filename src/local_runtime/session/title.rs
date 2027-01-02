@@ -28,6 +28,7 @@ pub(super) fn validate_title(
         conversation_id, ..
     } = &title.provenance
         && !session
+            .tree
             .nodes
             .values()
             .any(|node| node.parent.is_none() && &node.conversation_id == conversation_id)
@@ -46,6 +47,7 @@ impl SessionCatalog {
                 session.name.is_none()
                     && session.generated_title.is_none()
                     && session
+                        .tree
                         .nodes
                         .values()
                         .any(|node| node.parent.is_none() && &node.conversation_id == conversation)

@@ -1,17 +1,22 @@
 use super::super::{common, support};
-use rustx::agent::{AgentCancellation, AgentExecution, AgentExecutionRequest};
-use rustx::events::types::{AttemptOutcome, RuntimeEvent};
-use rustx::message::types::{MessageBlock, UserContentBlock, UserMessageBlock, UserSource};
-use rustx::model::event::ModelEvent;
-use rustx::model::finish::ModelFinishReason;
 use rustx::runtime::identity::ToolCallId;
 use rustx::runtime::identity::{AgentId, AttemptId, ConversationId, MessageId};
-use rustx::runtime::types::CancellationReason;
 use rustx::tools::executor::PreflightOutcome;
-use rustx::tools::types::{
+use rustx_events::types::{AttemptOutcome, RuntimeEvent};
+use rustx_model::event::ModelEvent;
+use rustx_transcript::message::types::{
+    MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
+};
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::runtime::types::CancellationReason;
+use rustx_transcript::tools::types::{
     ToolCall, ToolExecutionPolicy, ToolExecutionStatus, ToolInvocationMode, ToolInvocationPolicy,
 };
 use std::sync::Arc;
+use {
+    rustx::agent::{AgentExecution, AgentExecutionRequest},
+    rustx_host::cancellation::AgentCancellation,
+};
 
 const NATIVE_TOOL_NAMES: [&str; 13] = [
     "read",
@@ -47,7 +52,10 @@ fn product_native_defaults_are_foreground() {
     }
 }
 
-fn definition(fixture: &common::NativeFixture, name: &str) -> rustx::tools::types::ToolDefinition {
+fn definition(
+    fixture: &common::NativeFixture,
+    name: &str,
+) -> rustx_transcript::tools::types::ToolDefinition {
     fixture
         .registry
         .definitions()
@@ -109,7 +117,7 @@ fn all_native_schemas_are_canonical_and_have_no_file_path_contract() {
     );
     for name in NATIVE_TOOL_NAMES {
         let schema = definition(&fixture, name).input_schema;
-        rustx::tools::schema::validate_canonical_schema(&schema)
+        rustx_tool_schema::schema::validate_canonical_schema(&schema)
             .unwrap_or_else(|error| panic!("{name}: {error}"));
         assert_eq!(schema["type"], "object");
         if schema["additionalProperties"] != false {
@@ -288,7 +296,7 @@ fn native_tools_preserve_legal_execution_policies_and_fixed_job_control_policy()
     use rustx::runtime::identity::{ConversationId, ToolId};
     use rustx::tools::executor::ToolRegistry;
     use rustx::tools::native::{NativeToolPolicies, NativeToolResources, register_native_tools};
-    use rustx::tools::runtime::{ConversationRuntimeConfig, ConversationToolRuntime};
+    use rustx::tools::runtime::{ConversationToolRuntime, ToolRuntimeConfig};
 
     for execution in [
         ToolExecutionPolicy::ForegroundOnly,
@@ -299,7 +307,7 @@ fn native_tools_preserve_legal_execution_policies_and_fixed_job_control_policy()
         std::fs::create_dir_all(&workspace).expect("workspace");
         let runtime = ConversationToolRuntime::from_config(
             ConversationId::new("conv_ca331247-ceb5-78df-8a3c-76f58694841f"),
-            ConversationRuntimeConfig::new(&workspace, dir.path().join("artifacts")),
+            ToolRuntimeConfig::new(&workspace, dir.path().join("artifacts")),
         )
         .expect("runtime");
         let mut registry = ToolRegistry::new();
@@ -358,14 +366,14 @@ fn native_tools_preserve_legal_execution_policies_and_fixed_job_control_policy()
 fn independent_native_execution_policies_coexist_in_one_registry() {
     use rustx::tools::executor::ToolRegistry;
     use rustx::tools::native::{NativeToolPolicies, NativeToolResources, register_native_tools};
-    use rustx::tools::runtime::{ConversationRuntimeConfig, ConversationToolRuntime};
+    use rustx::tools::runtime::{ConversationToolRuntime, ToolRuntimeConfig};
 
     let dir = tempfile::tempdir().expect("temporary policy runtime");
     let workspace = dir.path().join("workspace");
     std::fs::create_dir_all(&workspace).expect("workspace");
     let runtime = ConversationToolRuntime::from_config(
         ConversationId::new("conv_d68f6793-d4de-77b9-81e9-e7cfa7338090"),
-        ConversationRuntimeConfig::new(&workspace, dir.path().join("artifacts")),
+        ToolRuntimeConfig::new(&workspace, dir.path().join("artifacts")),
     )
     .expect("runtime");
     let policies = NativeToolPolicies {
@@ -429,7 +437,7 @@ fn native_tool_turn(call: &support::fake::ScriptedCall) -> Vec<Vec<support::fake
         vec![
             support::fake::FakeStep::Emit(ModelEvent::Started),
             support::fake::FakeStep::Emit(ModelEvent::TextDelta {
-                block_index: rustx::message::types::ContentBlockIndex::new(0),
+                block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
                 text: "done".to_owned(),
             }),
             support::fake::FakeStep::Emit(ModelEvent::Completed {
@@ -448,14 +456,16 @@ fn native_request(
         agent_id: AgentId::new("agent-native-contract"),
         conversation_id: conversation_id.clone(),
         attempt_id: AttemptId::new("attempt-native-contract"),
-        conversation: rustx::conversation::ConversationState::from_messages(vec![
+        conversation: rustx_session::working_set::WorkingSet::from_messages(vec![
             MessageBlock::User(UserMessageBlock {
                 id: MessageId::new("message-native-contract"),
-                content: vec![UserContentBlock::Text(rustx::message::content::TextBlock {
-                    text: "inspect".to_owned(),
-                })],
+                content: vec![UserContentBlock::Text(
+                    rustx_transcript::message::content::TextBlock {
+                        text: "inspect".to_owned(),
+                    },
+                )],
                 source: UserSource::Human,
-                kind: rustx::message::types::InboundKind::Message,
+                kind: rustx_transcript::message::types::InboundKind::Message,
                 timestamp: None,
             }),
         ])
@@ -467,18 +477,24 @@ fn native_request(
 
 fn native_context_runtime(model: &Arc<support::fake::FakeModel>) -> rustx::context::ContextRuntime {
     rustx::context::ContextRuntime::for_attempt(
-        Arc::new(rustx::context::DefaultTokenEstimator),
+        Arc::new(rustx_host::tokens::DefaultTokenEstimator),
         Some(rustx::context::AgentStatusEngine::default()),
         &support::attempt_model(model.clone(), "native-contract-model"),
-        rustx::model::ModelTimeoutPolicy::default(),
+        rustx_model::deadline::ModelTimeoutPolicy::default(),
         support::default_monotonic_clock(),
     )
     .expect("context runtime")
 }
 
 fn selection_registry(fixture: &common::NativeFixture) -> rustx::tools::executor::ToolRegistry {
-    use rustx::runtime::subagent::{AgentCatalog, NamedAgentDefinition, SubagentName};
-    use rustx::runtime::workflow::{WorkflowCatalog, WorkflowId, WorkflowProgram, WorkflowRuntime};
+    use {
+        rustx::runtime::subagent::{AgentCatalog, NamedAgentDefinition},
+        rustx_events::runtime::subagent::SubagentName,
+    };
+    use {
+        rustx::runtime::workflow::{WorkflowCatalog, WorkflowProgram, WorkflowRuntime},
+        rustx_transcript::runtime::workflow::WorkflowId,
+    };
     let plane =
         support::domain_controls::subagent_plane_for(fixture.runtime.conversation_id().as_str());
     let catalog = AgentCatalog::new([NamedAgentDefinition::new(
@@ -487,7 +503,7 @@ fn selection_registry(fixture: &common::NativeFixture) -> rustx::tools::executor
             description: "Worker".into(),
             instructions: "Do the task".into(),
             model: None,
-            tools: rustx::capabilities::selection::ToolSelectionDocument::default(),
+            tools: rustx_declarations::capabilities::selection::ToolSelectionDocument::default(),
             skills: rustx::runtime::agent_profile::AgentSkillSelection::default(),
             hooks: std::collections::BTreeMap::new(),
             inherit_project_instructions: false,
@@ -518,7 +534,7 @@ fn selection_registry(fixture: &common::NativeFixture) -> rustx::tools::executor
     let mut workflows = WorkflowCatalog::new([program]).unwrap();
     workflows.admit(
         &rustx::capabilities::AvailableToolCatalog::default(),
-        &rustx::capabilities::CapabilityAvailability::new(),
+        &rustx_declarations::capabilities::availability::CapabilityAvailability::new(),
         &rustx::skills::SkillSnapshot::default(),
         &rustx::runtime::subagent::AgentCatalog::empty(),
         &std::collections::BTreeMap::new(),
@@ -532,7 +548,7 @@ fn selection_registry(fixture: &common::NativeFixture) -> rustx::tools::executor
     for (name, origin) in [
         (
             "external",
-            rustx::tools::types::ToolOrigin::Mcp {
+            rustx_transcript::tools::types::ToolOrigin::Mcp {
                 server_id: rustx::runtime::identity::McpServerId::new("mcp-test"),
                 source: None,
                 annotations: None,
@@ -541,7 +557,7 @@ fn selection_registry(fixture: &common::NativeFixture) -> rustx::tools::executor
         ),
         (
             "python_echo",
-            rustx::tools::types::ToolOrigin::ManagedPython {
+            rustx_transcript::tools::types::ToolOrigin::ManagedPython {
                 package: "echo".into(),
             },
         ),
@@ -567,7 +583,7 @@ async fn selected_capabilities(
     policy: rustx::capabilities::AgentActivation,
 ) -> Result<
     rustx::capabilities::CapabilityCoordinator,
-    rustx::capabilities::CapabilityPreparationError,
+    rustx_transcript::capabilities::error::CapabilityPreparationError,
 > {
     let registry = selection_registry(fixture);
     let coordinator = rustx::capabilities::CapabilityCoordinator::new(
@@ -599,7 +615,7 @@ async fn selected_capabilities(
 #[tokio::test]
 async fn exact_selection_reaches_provider_requests_and_domain_skill_projection() {
     use rustx::capabilities::AgentActivation as Selection;
-    use rustx::capabilities::selection::{CodeMode, SourceExposure};
+    use rustx_declarations::capabilities::selection::{CodeMode, SourceExposure};
     for (mode, selected, expected) in [
         (
             CodeMode::Direct,
@@ -721,7 +737,7 @@ async fn exact_selection_reaches_provider_requests_and_domain_skill_projection()
         rustx::tools::native::register_subagent_child_tools(
             &mut child,
             &[frozen_read],
-            rustx_types::tools::types::TerminalPolicy::Background,
+            rustx_transcript::tools::types::TerminalPolicy::Background,
         )
         .unwrap();
         assert_eq!(child.names(), ["read"]);
@@ -739,7 +755,7 @@ async fn exact_selection_reaches_provider_requests_and_domain_skill_projection()
         let model = support::fake::fake_model(vec![vec![
             support::fake::FakeStep::Emit(ModelEvent::Started),
             support::fake::FakeStep::Emit(ModelEvent::TextDelta {
-                block_index: rustx::message::types::ContentBlockIndex::new(0),
+                block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
                 text: "done".into(),
             }),
             support::fake::FakeStep::Emit(ModelEvent::Completed {
@@ -750,7 +766,7 @@ async fn exact_selection_reaches_provider_requests_and_domain_skill_projection()
         let mut request = native_request(&model, fixture.runtime.conversation_id());
         let declaration = support::model::FixtureModel::text(
             "fixture/native-contract-model",
-            rustx::model::ModelProtocol::OpenAiChatCompletions,
+            rustx_declarations::model::protocol::ModelProtocol::OpenAiChatCompletions,
         );
         request.model = support::model::fixture_session_model(
             &[declaration],
@@ -831,7 +847,7 @@ async fn exact_selection_reaches_provider_requests_and_domain_skill_projection()
 async fn invalid_exact_selection_rejects_capability_preparation_without_fallback() {
     use rustx::capabilities::AgentActivation as Selection;
     assert!(
-        toml::from_str::<rustx::capabilities::selection::ToolSelectionDocument>(
+        toml::from_str::<rustx_declarations::capabilities::selection::ToolSelectionDocument>(
             "[builtin]\nread = 'direct'\nread = 'direct'"
         )
         .is_err()
@@ -848,14 +864,18 @@ async fn invalid_exact_selection_rejects_capability_preparation_without_fallback
             .map(|name| {
                 (
                     name.into(),
-                    rustx::capabilities::selection::SourceExposure::Direct,
+                    rustx_declarations::capabilities::selection::SourceExposure::Direct,
                 )
             })
             .collect();
         let fixture = common::native_fixture();
         assert!(matches!(
             selected_capabilities(&fixture, selection).await,
-            Err(rustx::capabilities::CapabilityPreparationError::ToolActivation(_))
+            Err(
+                rustx_transcript::capabilities::error::CapabilityPreparationError::ToolActivation(
+                    _
+                )
+            )
         ));
     }
 }
@@ -876,7 +896,8 @@ async fn filtered_calls_cannot_recover_available_native_or_generated_dispatchers
             rustx::capabilities::AgentActivation {
                 profile: {
                     let mut profile = rustx::local_runtime::config::AgentProfileDocument::default();
-                    profile.tools.mode = rustx::capabilities::selection::CodeMode::Direct;
+                    profile.tools.mode =
+                        rustx_declarations::capabilities::selection::CodeMode::Direct;
                     profile
                 },
                 ..Default::default()
@@ -969,7 +990,7 @@ async fn root_recall_tools_stay_separate_from_workflow_terminal_authority() {
         rustx::capabilities::AgentActivation {
             profile: {
                 let mut profile = rustx::local_runtime::config::AgentProfileDocument::default();
-                profile.tools.mode = rustx::capabilities::selection::CodeMode::Direct;
+                profile.tools.mode = rustx_declarations::capabilities::selection::CodeMode::Direct;
                 profile
             },
             ..Default::default()
@@ -990,7 +1011,7 @@ async fn root_recall_tools_stay_separate_from_workflow_terminal_authority() {
     rustx::tools::native::register_subagent_child_tools(
         &mut child,
         &[admitted_read],
-        rustx_types::tools::types::TerminalPolicy::Background,
+        rustx_transcript::tools::types::TerminalPolicy::Background,
     )
     .unwrap();
     let child_capability = common::capability_lease(child, &fixture.runtime).await;
@@ -1004,7 +1025,9 @@ async fn root_recall_tools_stay_separate_from_workflow_terminal_authority() {
         "type":"object","properties":{"passed":{"type":"boolean"}},"required":["passed"],"additionalProperties":false
     })).unwrap());
     let mut policy = support::default_execution_policy();
-    policy.workflow_output = Some(latch.clone());
+    policy.role = crate::runtime::ConversationRole::WorkflowAgentRun {
+        output: Some(latch.clone()),
+    };
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let result = AgentExecution::new(
         native_request(&model, fixture.runtime.conversation_id()),
@@ -1067,7 +1090,7 @@ async fn native_admission_pins_policy_axes_and_exposure_across_candidate_changes
                 let mut profile = rustx::local_runtime::config::AgentProfileDocument::default();
                 profile.tools.native = [(
                     "bash".into(),
-                    rustx::capabilities::selection::SourceExposure::Direct,
+                    rustx_declarations::capabilities::selection::SourceExposure::Direct,
                 )]
                 .into();
                 profile
@@ -1112,7 +1135,7 @@ async fn native_admission_pins_policy_axes_and_exposure_across_candidate_changes
                 let mut p = rustx::local_runtime::config::AgentProfileDocument::default();
                 p.tools.native = [(
                     "write".into(),
-                    rustx::capabilities::selection::SourceExposure::Direct,
+                    rustx_declarations::capabilities::selection::SourceExposure::Direct,
                 )]
                 .into();
                 p
@@ -1129,7 +1152,7 @@ async fn native_admission_pins_policy_axes_and_exposure_across_candidate_changes
         .unwrap();
     assert_eq!(
         coordinator.commit(candidate).unwrap_err(),
-        rustx::capabilities::CapabilityCommitError::Busy,
+        rustx_transcript::capabilities::error::CapabilityCommitError::Busy,
         "a leased attempt prevents publication"
     );
     assert_eq!(
@@ -1168,11 +1191,11 @@ struct RendezvousNative {
 impl rustx::tools::executor::ToolExecutor for RendezvousNative {
     fn start<'a>(
         &'a self,
-        invocation: rustx::tools::types::ToolInvocation,
+        invocation: rustx_transcript::tools::types::ToolInvocation,
         context: rustx::tools::executor::ToolExecutionContext<'a>,
-    ) -> rustx::tools::executor::ToolExecutionHandle<'a> {
+    ) -> rustx_host::tools::ToolExecutionHandle<'a> {
         let cancellation = context.cancellation.clone();
-        rustx::tools::executor::ToolExecutionHandle::settled_by_operation(
+        rustx_host::tools::ToolExecutionHandle::settled_by_operation(
             Box::pin(async move {
                 self.barrier.wait().await;
                 self.executor.start(invocation, context).completion.await
@@ -1180,8 +1203,8 @@ impl rustx::tools::executor::ToolExecutor for RendezvousNative {
             cancellation,
         )
     }
-    fn progress_capability(&self) -> rustx::tools::ToolProgressCapability {
-        rustx::tools::ToolProgressCapability::None
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::None
     }
 }
 
@@ -1247,7 +1270,7 @@ async fn read_search_product_defaults_run_adjacent_calls_with_independent_state(
             vec![
                 support::fake::FakeStep::Emit(ModelEvent::Started),
                 support::fake::FakeStep::Emit(ModelEvent::TextDelta {
-                    block_index: rustx::message::types::ContentBlockIndex::new(0),
+                    block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
                     text: "done".into(),
                 }),
                 support::fake::FakeStep::Emit(ModelEvent::Completed {
@@ -1391,9 +1414,11 @@ async fn native_agent_loop_invocation_has_one_start_and_one_completion_in_order(
     assert_eq!(tool_message.result.status, ToolExecutionStatus::Success);
     assert_eq!(
         tool_message.result.content[0],
-        rustx::tools::types::ToolResultContent::Text(rustx::message::content::TextBlock {
-            text: "hello\n".to_owned(),
-        })
+        rustx_transcript::tools::types::ToolResultContent::Text(
+            rustx_transcript::message::content::TextBlock {
+                text: "hello\n".to_owned(),
+            }
+        )
     );
     assert!(matches!(audit.outcome, AttemptOutcome::Completed { .. }));
 }
@@ -1516,7 +1541,7 @@ fn native_multi_tool_turn(
         vec![
             support::fake::FakeStep::Emit(ModelEvent::Started),
             support::fake::FakeStep::Emit(ModelEvent::TextDelta {
-                block_index: rustx::message::types::ContentBlockIndex::new(0),
+                block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
                 text: "done".to_owned(),
             }),
             support::fake::FakeStep::Emit(ModelEvent::Completed {
@@ -1652,7 +1677,7 @@ async fn denied_mutations_abort_ticketed_preparations_and_refund_the_map() {
         &fixture.runtime,
         rustx::agent::AttemptLifecycle::from_policy(
             crate::agent::lifecycle::ConfiguredApprovalPolicy::new(
-                rustx::runtime::ApprovalMode::Plan,
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::Plan,
             ),
         ),
     )
@@ -1827,7 +1852,7 @@ async fn malformed_ask_user_rejects_before_interaction_publication() {
 
 #[test]
 fn ask_user_is_one_plain_questionnaire_schema() {
-    use rustx::tools::validate_canonical_schema;
+    use rustx_tool_schema::schema::validate_canonical_schema;
 
     let fixture = common::native_fixture();
     let ask_user_question = definition(&fixture, "ask_user_question").input_schema;

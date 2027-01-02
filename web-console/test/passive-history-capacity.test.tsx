@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { waitFor as waitIdle } from 'xstate';
-import type { RuntimeClientTranscriptEntry, TraceRecord } from '../../protocol/app-server/v108';
+import type { ViewTranscriptEntry, TraceRecord } from '../../protocol/app-server/v109';
 import { isDurableColdRead } from '../src/client/cold-reads';
 import { RpcFailure } from '../src/client/errors';
 import { deriveSessionProductState } from '../src/bindings/session-product';
@@ -18,13 +18,13 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 const refusal = (kind: 'residency_capacity' | 'attachment_capacity' | 'operation_failed' | 'request_capacity') =>
   new RpcFailure({ code: -32000, message: 'Operation rejected', data: { kind } });
-const message = (cursor: string, text: string, role: 'user' | 'assistant' = 'assistant'): RuntimeClientTranscriptEntry => role === 'user'
+const message = (cursor: string, text: string, role: 'user' | 'assistant' = 'assistant'): ViewTranscriptEntry => role === 'user'
   ? { cursor, item: { type: 'message', message: { id: `message-${cursor}`, role, source: 'human', content: [{ type: 'text', text }] } } }
   : { cursor, item: { type: 'message', message: { id: `message-${cursor}`, role, content: [{ type: 'text', text }] } }, turn_process: {
     conversation_id: 'conversation-A', attempt_id: Number(cursor) < 40 ? 'attempt-early' : 'attempt-late', control_cursor: cursor, outcome: 'completed',
     message_count: 1, tool_call_count: 0, final_message_locator: null, final_message_id_deferred: false, final_message_id_source: null,
   } };
-const historyOf = (entries: RuntimeClientTranscriptEntry[], next: string | null) => ({
+const historyOf = (entries: ViewTranscriptEntry[], next: string | null) => ({
   type: 'session_history' as const, conversation_id: 'conversation-A',
   window: { cut: { conversation_id: 'conversation-A', through: '1000', journal: '1000', transcript: '1000', mutation_revision: '0', ledger_through: '0', surface_revision: '0', transcript_total: '0', pending_through: '0', pending_total: '0' },
     page: { entries, next_cursor: next } },

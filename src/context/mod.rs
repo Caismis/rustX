@@ -13,19 +13,14 @@
 
 pub mod assembly;
 pub(crate) mod asynchronous;
-pub mod contribution;
 
-pub mod checkpoint;
 pub mod chunks;
 pub(crate) mod compaction;
 pub mod compaction_budget;
-pub(crate) mod compaction_metadata;
 pub mod coverage;
 pub mod engine;
-pub mod error;
 mod images;
 pub mod occupancy;
-pub mod operation;
 pub(crate) mod policy;
 pub mod projection;
 pub mod recall;
@@ -33,58 +28,40 @@ pub mod resources;
 pub mod status;
 pub mod summarizer;
 pub(crate) mod summary_content;
-pub(crate) use rustx_types::context::system_prompt;
-pub mod tokens;
 
 use std::sync::Arc;
 
-use crate::model::deadline::ModelTimeoutPolicy;
 use crate::model::session::AttemptModelSnapshot;
-use crate::runtime::monotonic::MonotonicClock;
+use rustx_model::deadline::ModelTimeoutPolicy;
+use rustx_transcript::runtime::monotonic::MonotonicClock;
 
-pub use crate::message::types::{
-    AgentStatusGenerationMetadata, AgentStatusMetadataError, AgentStatusModuleId,
-};
 pub use assembly::{
-    AcceptedContext, AcceptedSystemSection, AcceptedUserContext, CONTEXT_COMPATIBILITY_ABI_VERSION,
-    ContextAssembly, ContextAssemblyError, ContextCompatibilityManifest, ContextContributor,
-    ContextGeneration, ContextProposal, ContextProposalKind, ContributionOmission,
-    ContributionOmissionReason, ContributionPhase, ContributionRequirement, ContributorGeneration,
-    ContributorInputSnapshot, DeferredContextProducer, DeferredContextProposal,
-    MAX_CONTRIBUTION_OMISSIONS, MAX_DEFERRED_CONTEXT_PROPOSALS, MAX_PROPOSALS_PER_CONTRIBUTOR,
-    NativeContextInput, SystemSectionLane, UserContextLane, UserMessageProposal,
+    AcceptedContext, AcceptedUserContext, CONTEXT_COMPATIBILITY_ABI_VERSION, ContextAssembly,
+    ContextAssemblyError, ContextCompatibilityManifest, ContextContributor, ContextProposal,
+    ContextProposalKind, ContributionOmission, ContributionOmissionReason, ContributionPhase,
+    ContributionRequirement, ContributorInputSnapshot, DeferredContextProducer,
+    DeferredContextProposal, MAX_CONTRIBUTION_OMISSIONS, MAX_DEFERRED_CONTEXT_PROPOSALS,
+    MAX_PROPOSALS_PER_CONTRIBUTOR, NativeContextInput, UserMessageProposal,
     render_effective_system_prompt, validate_user_message_proposal,
 };
-pub use engine::{
-    CompactionBudgets, CompactionCarryover, CompactionConstraints, ContextConfig, ContextEngine,
-    EstimateCorrection,
-};
-pub use error::{ContextError, ContextErrorKind};
+pub use engine::{CompactionCarryover, CompactionConstraints, ContextEngine, EstimateCorrection};
 pub use projection::ContextProjection;
+use rustx_model::context::engine::CompactionBudgets;
+use rustx_model::context::error::ContextError;
 #[cfg(test)]
 pub(crate) use status::AgentStatusTestSeam;
 pub use status::{
-    AgentStatus, AgentStatusClock, AgentStatusConfig, AgentStatusEngine, AgentStatusSection,
-    AgentStatusSectionData, AgentStatusSectionId, AgentStatusSurfaceView,
-    AgentStatusSurfaceViewError, BackgroundStatusConfig, ContributionOpportunities,
-    FreshInboundOpportunity, GLOBAL_AGENT_STATUS_BYTE_CAP, MAX_BACKGROUND_STATUS_EXECUTIONS,
-    MAX_BACKGROUND_STATUS_TEXT_BYTES, PostToolBatchOpportunity, SystemClock, TIME_REFRESH_INTERVAL,
-    TODO_STATUS_EMISSION_KEY, TODO_STATUS_REMINDER_PROGRESS_INTERVAL, TimeStatusConfig,
-    effective_status_timezone, render_agent_status,
+    AgentStatusClock, AgentStatusConfig, AgentStatusEngine, AgentStatusSurfaceView,
+    AgentStatusSurfaceViewError, BackgroundStatusConfig, MAX_BACKGROUND_STATUS_EXECUTIONS,
+    SystemClock, TIME_REFRESH_INTERVAL, TODO_STATUS_REMINDER_PROGRESS_INTERVAL, TimeStatusConfig,
 };
 pub use summarizer::{ContextSummarizer, ModelBackedSummarizer, SummaryModelInput, SummaryRequest};
-pub(crate) use system_prompt::DEFAULT_SYSTEM_PROMPT;
-pub use tokens::{
-    ClosureTokenEstimator, DefaultTokenEstimator, ObservedAnchor, ProviderObservedInput,
-    TokenEstimator, bytes_to_tokens, model_input_fingerprint, non_conversation_fingerprint,
-    request_identity_fingerprint,
-};
 
 /// The context runtime bundle handed to an `AgentExecution`.
 ///
 /// The bundle owns the deterministic engine, the summary service, and the
 /// frozen native capability binding; `AgentExecution` owns the integration point and
-/// the attempt's [`ConversationState`](crate::conversation::ConversationState).
+/// the attempt's [`WorkingSet`](rustx_session::working_set::WorkingSet).
 /// Independently durable typed checkpoint content and activations supply
 /// historical projection authority; this bundle never owns canonical insertion.
 pub struct ContextRuntime {
@@ -143,8 +120,8 @@ impl ContextRuntime {
         monotonic_clock: Arc<dyn MonotonicClock>,
     ) -> Result<Self, ContextError> {
         if !model_timeout_policy.is_positive() {
-            return Err(ContextError::new(
-                ContextErrorKind::InvalidConfiguration,
+            return Err(rustx_model::context::error::ContextError::new(
+                rustx_model::context::error::ContextErrorKind::InvalidConfiguration,
                 "model request timeout policy values must be positive",
             ));
         }
@@ -185,7 +162,7 @@ impl ContextRuntime {
     ///
     /// It exists only under `cfg(test)` and is `pub(crate)`, so it is not
     /// part of the published API. Production-capable construction is owned
-    /// by `ConversationRuntime`, which supplies the explicit admitted policy
+    /// by `SessionDriver`, which supplies the explicit admitted policy
     /// and shared monotonic clock to
     /// [`ContextRuntime::for_attempt_with_assembly`].
     #[cfg(test)]
@@ -222,9 +199,15 @@ impl ContextRuntime {
             maximum_summary_output: compaction_budgets.summary_output_budget,
             native_system: NativeContextInput::default(),
             resource_revision: crate::runtime::RuntimeResourceRevision::default(),
-            monotonic_clock: Arc::new(crate::runtime::monotonic::SystemMonotonicClock::new()),
+            monotonic_clock: Arc::new(
+                rustx_transcript::runtime::monotonic::SystemMonotonicClock::new(),
+            ),
         }
     }
 }
 
 pub(crate) mod planning;
+
+#[cfg(test)]
+mod selected_tests;
+use rustx_host::tokens::TokenEstimator;

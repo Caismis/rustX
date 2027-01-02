@@ -7,15 +7,21 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::capabilities::{CapabilityAvailability, CapabilitySourceState, ToolSourceId};
 use crate::runtime::agent_profile::{AgentProfileDiagnostic, ResolvedAgentProfile};
 use crate::runtime::identity::ToolId;
-use crate::runtime::subagent::SubagentName;
-use crate::runtime::workflow::{
-    WorkflowAdmission, WorkflowAdmissionDiagnostic, WorkflowCatalog, WorkflowId,
-};
 use crate::skills::{SkillDiagnostic, SkillProvenance, SkillSnapshot};
-use crate::tools::types::ToolOrigin;
+use rustx_events::runtime::subagent::SubagentName;
+use rustx_transcript::tools::types::ToolOrigin;
+use {
+    crate::runtime::workflow::{WorkflowAdmission, WorkflowAdmissionDiagnostic, WorkflowCatalog},
+    rustx_transcript::runtime::workflow::WorkflowId,
+};
+use {
+    rustx_declarations::capabilities::availability::{
+        CapabilityAvailability, CapabilitySourceState,
+    },
+    rustx_declarations::capabilities::source::ToolSourceId,
+};
 
 mod routes;
 pub use routes::{
@@ -41,7 +47,7 @@ pub struct CapabilityInspection {
 #[serde(deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
 pub struct AgentInspection {
-    pub terminal: crate::tools::types::TerminalPolicy,
+    pub terminal: rustx_transcript::tools::types::TerminalPolicy,
     pub identity: AgentIdentity,
     pub source: Option<std::path::PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -51,7 +57,7 @@ pub struct AgentInspection {
     /// admitted `agents` alone, never from `tool_selection`, and is either
     /// empty or all five controls.
     pub agent_controls: Vec<ToolInspection>,
-    pub tool_selection: crate::capabilities::selection::ToolSelectionDocument,
+    pub tool_selection: rustx_declarations::capabilities::selection::ToolSelectionDocument,
     pub routes: EffectiveToolRoutes,
     pub skills: Vec<SkillProvenance>,
     pub agents: Vec<SubagentName>,
@@ -134,7 +140,7 @@ pub struct ResourceDefinition {
     pub name: String,
     pub location: crate::runtime::resources::ResourceLocation,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plugin: Option<rustx_types::plugins::PluginProvenance>,
+    pub plugin: Option<rustx_declarations::plugins::PluginProvenance>,
     pub valid: bool,
 }
 
@@ -449,7 +455,7 @@ mod tests {
     fn cfg275_redacted_native_variants_deserialize_to_neutral_private_fields() {
         use crate::runtime::workflow::WorkflowDependencyFailure;
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../tests/fixtures/runtime-client/redacted-diagnostics-v34.json"
+            "../../tests/fixtures/session-view/redacted-diagnostics-v34.json"
         ))
         .unwrap();
         let source = SourceResolutionFailure::Unavailable {
@@ -501,7 +507,7 @@ mod tests {
     #[test]
     fn cfg275_wire_fixture_preserves_native_tags_and_order() {
         let value: serde_json::Value = serde_json::from_str(include_str!(
-            "../../tests/fixtures/runtime-client/capabilities-v38.json"
+            "../../tests/fixtures/session-view/capabilities-v38.json"
         ))
         .unwrap();
         let inspection: CapabilityInspection = serde_json::from_value(value.clone()).unwrap();
@@ -534,8 +540,10 @@ mod tests {
 
     #[test]
     fn inherited_and_exact_route_evidence_survives_offline_inspection() {
-        use crate::capabilities::selection::{RouteStatus, SourceExposure};
-        use crate::runtime::permission::{ResourcePermissionSet, ResourcePermissionValue};
+        use rustx_declarations::capabilities::selection::{RouteStatus, SourceExposure};
+        use rustx_declarations::runtime::permission::resource::{
+            ResourcePermissionSet, ResourcePermissionValue,
+        };
         let source = ToolSourceId::Mcp(McpServerId::new("optional"));
         let document = crate::local_runtime::config::AgentProfileDocument {
             tools: toml::from_str(
@@ -626,7 +634,10 @@ selection = ["inspect", "raw.name"]
         let skills = SkillSnapshot::default();
         let resolve = |state| {
             let availability =
-                crate::capabilities::CapabilityAvailability::from([(source.clone(), state)]);
+                rustx_declarations::capabilities::availability::CapabilityAvailability::from([(
+                    source.clone(),
+                    state,
+                )]);
             let resolved = resolve_agent_profile(
                 &profile,
                 &AgentProfileAuthority {

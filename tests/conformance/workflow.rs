@@ -1,21 +1,24 @@
 use crate::launch_fixture::LaunchFixture;
-use rustx::durable::{CanonicalStore, JournalStore, ObservationStore};
+
 use std::sync::Arc;
 
 use crate::common::provider_emulator::ProviderEmulator;
-use rustx::durable::SqliteConversationStore;
 use rustx::local_runtime::composition::{
-    LocalConversationCore, LocalConversationRuntime, LocalRuntimeDependencies,
+    LocalConversationCore, LocalRuntimeDependencies, LocalSessionDriver,
 };
-use rustx::message::content::TextBlock;
-use rustx::message::types::UserContentBlock;
 use rustx::model::catalog::MapCredentialEnvironment;
-use rustx::runtime::workflow::WorkflowId;
-use rustx::runtime::workflow::read_model::{WorkflowNodeKind, WorkflowState};
-use rustx::runtime_client::attachment::RuntimeAttachment;
-use rustx::runtime_client::host::{ViewDelivery, ViewSubscription};
-use rustx::runtime_client::types::RuntimeClientResult;
-use rustx::runtime_client::{RUNTIME_CLIENT_PROTOCOL_VERSION, RuntimeClientOutcome};
+use rustx::session_view::ViewOutcome;
+use rustx::session_view::attachment::RuntimeAttachment;
+use rustx::session_view::host::{ViewDelivery, ViewSubscription};
+
+use rustx_session::Session;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::UserContentBlock;
+use rustx_transcript::runtime::workflow::WorkflowId;
+use {
+    rustx::runtime::workflow::read_model::WorkflowState,
+    rustx_transcript::runtime::workflow::read_model::WorkflowNodeKind,
+};
 
 const EVENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
@@ -63,7 +66,7 @@ async fn fixed_tool_only_has_one_outer_result_and_zero_additional_provider_reque
     let handoff = driver.submit();
     let outcome = driver.settle(handoff).await;
     assert!(
-        matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+        matches!(outcome, ViewOutcome::Completed { .. }),
         "{outcome:?}: {}",
         emulator.diagnostics()
     );
@@ -80,7 +83,10 @@ async fn fixed_tool_only_has_one_outer_result_and_zero_additional_provider_reque
     assert_eq!(
         canonical
             .iter()
-            .filter(|message| matches!(message, rustx::message::types::MessageBlock::Tool(_)))
+            .filter(|message| matches!(
+                message,
+                rustx_transcript::message::types::MessageBlock::Tool(_)
+            ))
             .count(),
         1
     );
@@ -121,7 +127,7 @@ async fn direct_model_text_and_json_have_one_http_call_and_one_canonical_outer_r
         .await;
         let outcome = driver.settle(driver.submit()).await;
         assert!(
-            matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+            matches!(outcome, ViewOutcome::Completed { .. }),
             "{mode}: {outcome:?}: {}",
             emulator.diagnostics()
         );
@@ -148,7 +154,10 @@ async fn direct_model_text_and_json_have_one_http_call_and_one_canonical_outer_r
         assert_eq!(
             canonical
                 .iter()
-                .filter(|message| matches!(message, rustx::message::types::MessageBlock::Tool(_)))
+                .filter(|message| matches!(
+                    message,
+                    rustx_transcript::message::types::MessageBlock::Tool(_)
+                ))
                 .count(),
             1
         );
@@ -157,7 +166,7 @@ async fn direct_model_text_and_json_have_one_http_call_and_one_canonical_outer_r
                 .iter()
                 .filter(|message| matches!(
                     message,
-                    rustx::message::types::MessageBlock::Assistant(_)
+                    rustx_transcript::message::types::MessageBlock::Assistant(_)
                 ))
                 .count(),
             2
@@ -167,7 +176,7 @@ async fn direct_model_text_and_json_have_one_http_call_and_one_canonical_outer_r
                 .unwrap()
                 .contains("Classify fixed Workflow input")
         );
-        let runs = driver.workflow_runs().await;
+        let runs = driver.workflow_runs();
         assert_eq!(runs[0].model_calls_consumed, 1);
         assert_eq!(runs[0].agents_consumed, 0);
         let call = runs[0]
@@ -175,7 +184,7 @@ async fn direct_model_text_and_json_have_one_http_call_and_one_canonical_outer_r
             .iter()
             .find_map(|node| node.auxiliary_call_id.as_ref())
             .unwrap();
-        let store = SqliteConversationStore::open_existing(
+        let store = Session::open_existing(
             driver.runtime.runtime().conversation_id().clone(),
             &driver.database,
         )
@@ -223,11 +232,11 @@ async fn bounded_loop_exhaustion_keeps_one_outer_result_and_no_internal_provider
     let handoff = driver.submit();
     let outcome = driver.settle(handoff).await;
     assert!(
-        matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+        matches!(outcome, ViewOutcome::Completed { .. }),
         "{outcome:?}: {}",
         emulator.diagnostics()
     );
-    let runs = driver.workflow_runs().await;
+    let runs = driver.workflow_runs();
     assert_eq!(runs.len(), 1);
     assert_eq!(
         runs[0]
@@ -242,7 +251,7 @@ async fn bounded_loop_exhaustion_keeps_one_outer_result_and_no_internal_provider
     assert_eq!(
         canonical
             .iter()
-            .filter(|m| matches!(m, rustx::message::types::MessageBlock::Tool(_)))
+            .filter(|m| matches!(m, rustx_transcript::message::types::MessageBlock::Tool(_)))
             .count(),
         1
     );
@@ -358,7 +367,7 @@ struct Driver {
     #[allow(dead_code)]
     root: tempfile::TempDir,
     database: std::path::PathBuf,
-    runtime: LocalConversationRuntime,
+    runtime: LocalSessionDriver,
     #[allow(dead_code)]
     attachment: RuntimeAttachment,
     events: ViewSubscription,
@@ -386,7 +395,7 @@ impl Driver {
         );
         provider_request_diagnostics(&requests);
         provider_tool_diagnostics(&requests);
-        self.child_failure_diagnostics().await;
+        self.child_failure_diagnostics();
         let workflows = self.runtime.tool_runtime().workflows().snapshot();
         eprintln!(
             "native Workflow revision={} runs={} omitted={}",
@@ -415,19 +424,18 @@ impl Driver {
         }
     }
 
-    async fn child_failure_diagnostics(&self) {
+    fn child_failure_diagnostics(&self) {
         let checkpoint = self
             .runtime
             .host()
             .checkpoint()
             .expect("original Workflow cut");
-        let children = self.workflow_children_at(&checkpoint).await;
+        let children = self.workflow_children_at(&checkpoint);
         let mut budget = 16 * 1024;
         for child in &children {
-            let store =
-                SqliteConversationStore::open_existing(child.conversation.clone(), &self.database)
-                    .expect("original Workflow-owned Child diagnostic store");
-            let page = rustx::runtime_client::trace::TraceProjection::new(&store)
+            let store = Session::open_existing(child.conversation.clone(), &self.database)
+                .expect("original Workflow-owned Child diagnostic store");
+            let page = rustx::session_view::trace::TraceProjection::new(&store)
                 .and_then(|projection| projection.page(None, 32))
                 .expect("original bounded Workflow Child Trace");
             let cut = page.read_cut.as_ref().expect("original Child history cut");
@@ -458,18 +466,18 @@ impl Driver {
         }
     }
 
-    async fn workflow_children_at(
+    fn workflow_children_at(
         &self,
-        checkpoint: &rustx::runtime_client::checkpoint::RuntimeClientCheckpoint,
+        checkpoint: &rustx::session_view::checkpoint::ViewCheckpoint,
     ) -> Vec<WorkflowChildEvidence> {
-        use rustx::durable::presentation::{FactQuery, FactScope};
-        let runs = self.workflow_runs_at(checkpoint).await;
+        use rustx_session::presentation::{FactQuery, FactScope};
+        let runs = self.workflow_runs_at(checkpoint);
         let activations = runs
             .iter()
             .flat_map(|run| &run.instances)
             .filter_map(|instance| instance.child.clone())
             .collect::<std::collections::BTreeSet<_>>();
-        let store = SqliteConversationStore::open_existing(
+        let store = Session::open_existing(
             self.runtime.runtime().conversation_id().clone(),
             &self.database,
         )
@@ -493,7 +501,7 @@ impl Driver {
                 original.conversation_id,
                 checkpoint.read_cut.conversation_id
             );
-            let rustx::events::types::RuntimeEvent::SubagentOwnershipCommitted {
+            let rustx_events::types::RuntimeEvent::SubagentOwnershipCommitted {
                 subagent_id,
                 child_agent_id,
                 child_conversation_id,
@@ -506,7 +514,7 @@ impl Driver {
             assert_eq!(&subagent_id, activation);
             assert_eq!(
                 ownership,
-                rustx::events::types::SubagentOwnershipKind::Workflow
+                rustx_events::types::SubagentOwnershipKind::Workflow
             );
             eprintln!(
                 "original Workflow Child RootJ={} A={} CID={} at_root_through={}",
@@ -526,18 +534,18 @@ impl Driver {
         children
     }
 
-    async fn workflow_runs(&self) -> Vec<rustx::runtime::workflow::read_model::WorkflowRunView> {
+    fn workflow_runs(&self) -> Vec<rustx::runtime::workflow::read_model::WorkflowRunView> {
         let checkpoint = self
             .runtime
             .host()
             .checkpoint()
             .expect("native Workflow cut");
-        self.workflow_runs_at(&checkpoint).await
+        self.workflow_runs_at(&checkpoint)
     }
 
-    async fn workflow_runs_at(
+    fn workflow_runs_at(
         &self,
-        checkpoint: &rustx::runtime_client::checkpoint::RuntimeClientCheckpoint,
+        checkpoint: &rustx::session_view::checkpoint::ViewCheckpoint,
     ) -> Vec<rustx::runtime::workflow::read_model::WorkflowRunView> {
         assert_eq!(
             &checkpoint.read_cut.conversation_id,
@@ -548,19 +556,10 @@ impl Driver {
         let mut total = None;
         let mut runs = Vec::new();
         loop {
-            let reply = self
-                .attachment
-                .handle_request_async(
-                    rustx::runtime_client::RuntimeClientRequest::CheckpointPageGet {
-                        id: rustx::runtime_client::RequestId::new(467),
-                        cut: checkpoint.read_cut.clone(),
-                        domain: "workflows.runs".into(),
-                        offset,
-                        limit: 32,
-                    },
-                )
-                .await;
-            let Some(RuntimeClientResult::CheckpointPage { page }) = reply.result else {
+            let reply =
+                self.attachment
+                    .checkpoint_page(&checkpoint.read_cut, "workflows.runs", offset, 32);
+            let Ok(page) = reply else {
                 panic!("original Workflow page: {reply:?}");
             };
             assert_eq!(page.read_cut, checkpoint.read_cut);
@@ -576,10 +575,7 @@ impl Driver {
             let before = offset;
             for item in page.items {
                 assert_eq!(item.offset, offset);
-                runs.push(
-                    self.workflow_run_at(&checkpoint.read_cut, item.offset)
-                        .await,
-                );
+                runs.push(self.workflow_run_at(&checkpoint.read_cut, item.offset));
                 offset += 1;
             }
             assert_eq!(page.next_offset, (offset < page.total).then_some(offset));
@@ -593,16 +589,14 @@ impl Driver {
 
     fn workflow_journal_at(
         &self,
-        checkpoint: &rustx::runtime_client::checkpoint::RuntimeClientCheckpoint,
-    ) -> Vec<rustx::events::types::RuntimeEventEnvelope> {
-        use rustx::durable::presentation::{FactQuery, FactScope};
+        checkpoint: &rustx::session_view::checkpoint::ViewCheckpoint,
+    ) -> Vec<rustx_events::types::RuntimeEventEnvelope> {
+        use rustx_session::presentation::{FactQuery, FactScope};
         let source_cut = checkpoint.read_cut.source_cut.as_ref().unwrap();
         assert_eq!(source_cut.read.journal, checkpoint.read_cut.through);
-        let store = SqliteConversationStore::open_existing(
-            checkpoint.read_cut.conversation_id.clone(),
-            &self.database,
-        )
-        .expect("original held Workflow Journal");
+        let store =
+            Session::open_existing(checkpoint.read_cut.conversation_id.clone(), &self.database)
+                .expect("original held Workflow Journal");
         let facts = store
             .read_presentation_events(&FactQuery {
                 scope: FactScope::All,
@@ -632,11 +626,11 @@ impl Driver {
 
     fn assert_inflight_workflow_journal(
         &self,
-        checkpoint: &rustx::runtime_client::checkpoint::RuntimeClientCheckpoint,
+        checkpoint: &rustx::session_view::checkpoint::ViewCheckpoint,
         run: &rustx::runtime::workflow::read_model::WorkflowRunView,
         check: &rustx::runtime::workflow::read_model::WorkflowInstanceView,
     ) {
-        use rustx::events::types::RuntimeEvent;
+        use rustx_events::types::RuntimeEvent;
         let facts = self.workflow_journal_at(checkpoint);
         assert_eq!(
             facts
@@ -664,7 +658,7 @@ impl Driver {
         assert_eq!(Some(checks[0].0.visit), check.visit);
         assert_eq!(
             *checks[0].1,
-            rustx::runtime::workflow::WorkflowExecutionOutcome::Completed
+            rustx_transcript::runtime::workflow::WorkflowExecutionOutcome::Completed
         );
         assert!(!facts.iter().any(|fact| matches!(&fact.event,
             RuntimeEvent::WorkflowCompleted {run_id, ..}
@@ -673,7 +667,7 @@ impl Driver {
         )));
     }
 
-    async fn workflow_run_at(
+    fn workflow_run_at(
         &self,
         cut: &rustx::observation::cut::ViewSources,
         item_offset: u64,
@@ -683,27 +677,21 @@ impl Driver {
         let mut offset = 0;
         let mut frontier = None;
         loop {
-            let reply = self
-                .attachment
-                .handle_request_async(
-                    rustx::runtime_client::RuntimeClientRequest::CheckpointValueRead {
-                        id: rustx::runtime_client::RequestId::new(467),
-                        cut: cut.clone(),
-                        domain: "workflows.runs".into(),
-                        item_offset,
-                        path: Vec::new(),
-                        offset,
-                        max_bytes: 65_536,
-                    },
-                )
-                .await;
-            let Some(RuntimeClientResult::CheckpointValueChunk { chunk }) = reply.result else {
+            let reply = self.attachment.checkpoint_value_read(
+                cut,
+                "workflows.runs",
+                item_offset,
+                &Vec::new(),
+                offset,
+                65_536,
+            );
+            let Ok(chunk) = reply else {
                 panic!("original selected Workflow run: {reply:?}");
             };
             assert_eq!(&chunk.cut, cut);
             assert_eq!(
                 chunk.representation,
-                rustx::runtime_client::checkpoint::CheckpointValueRepresentation::CanonicalJsonV1
+                rustx::session_view::checkpoint::CheckpointValueRepresentation::CanonicalJsonV1
             );
             assert_eq!(chunk.domain, "workflows.runs");
             assert_eq!(chunk.item_offset, item_offset);
@@ -735,8 +723,8 @@ impl Driver {
         }
     }
 
-    fn canonical_history(&self) -> Vec<rustx::message::types::MessageBlock> {
-        let store = SqliteConversationStore::open_existing(
+    fn canonical_history(&self) -> Vec<rustx_transcript::message::types::MessageBlock> {
+        let store = Session::open_existing(
             self.runtime.runtime().conversation_id().clone(),
             &self.database,
         )
@@ -793,8 +781,8 @@ impl Driver {
 
     async fn interaction_body(
         &self,
-        header: &rustx::observation::interaction::RuntimeClientInteractionHeader,
-    ) -> rustx::runtime::InteractionRequest {
+        header: &rustx::observation::interaction::ViewInteractionHeader,
+    ) -> rustx_events::runtime::interaction::InteractionRequest {
         use base64::Engine as _;
         let mut bytes = Vec::new();
         let mut offset = 0;
@@ -802,24 +790,16 @@ impl Driver {
         loop {
             let reply = self
                 .attachment
-                .handle_request_async(
-                    rustx::runtime_client::RuntimeClientRequest::InteractionValueRead {
-                        id: rustx::runtime_client::RequestId::new(467),
-                        interaction: header.interaction.clone(),
-                        path: Vec::new(),
-                        offset,
-                        max_bytes: 65_536,
-                    },
-                )
+                .interaction_value(&header.interaction, &[], offset, 65_536)
                 .await;
-            let Some(RuntimeClientResult::InteractionValueChunk {
+            let Ok(rustx::session_view::types::InteractionValueChunk {
                 interaction,
                 path,
                 offset: actual,
                 bytes_base64,
                 readable_end,
                 next_offset,
-            }) = reply.result
+            }) = reply
             else {
                 panic!("original routed interaction read: {reply:?}");
             };
@@ -844,7 +824,7 @@ impl Driver {
                 break;
             }
         }
-        let request: rustx::runtime::InteractionRequest =
+        let request: rustx_events::runtime::interaction::InteractionRequest =
             rustx::observation::bounded::decode_domain_value(
                 serde_json::from_slice(&bytes).unwrap(),
             )
@@ -854,14 +834,14 @@ impl Driver {
         assert_eq!(request.conversation_id, header.conversation_id);
         assert_eq!(request.execution, header.execution);
         let kind = match &request.kind {
-            rustx::runtime::InteractionKind::Questionnaire { .. } => {
-                rustx::observation::interaction::RuntimeClientInteractionKind::Questionnaire
+            rustx_events::runtime::interaction::InteractionKind::Questionnaire { .. } => {
+                rustx::observation::interaction::ViewInteractionKind::Questionnaire
             }
-            rustx::runtime::InteractionKind::Review { .. } => {
-                rustx::observation::interaction::RuntimeClientInteractionKind::Review
+            rustx_events::runtime::interaction::InteractionKind::Review { .. } => {
+                rustx::observation::interaction::ViewInteractionKind::Review
             }
-            rustx::runtime::InteractionKind::Approval { .. } => {
-                rustx::observation::interaction::RuntimeClientInteractionKind::Approval
+            rustx_events::runtime::interaction::InteractionKind::Approval { .. } => {
+                rustx::observation::interaction::ViewInteractionKind::Approval
             }
         };
         assert_eq!(kind, header.kind);
@@ -922,7 +902,7 @@ impl Driver {
             child_program: Some(std::path::PathBuf::from(env!("CARGO_BIN_EXE_rustx"))),
             ..LocalRuntimeDependencies::default()
         };
-        let runtime = LocalConversationRuntime::compose(&(paths).resolve(), &dependencies)
+        let runtime = LocalSessionDriver::compose(&(paths).resolve(), &dependencies)
             .await
             .expect("native Workflow runtime composes");
         let resources = runtime.runtime().runtime_resources();
@@ -937,7 +917,7 @@ impl Driver {
             resources
                 .delegatable_agents()
                 .iter()
-                .map(rustx::runtime::subagent::SubagentName::as_str)
+                .map(rustx_events::runtime::subagent::SubagentName::as_str)
                 .collect::<Vec<_>>(),
             ["explore", "general-purpose", "reviewer"]
         );
@@ -960,16 +940,10 @@ impl Driver {
         assert!(!tools.contains(&"inactive"));
         assert!(tools.contains(&"agent__spawn"));
 
-        let (attachment, initialized) = runtime
-            .host()
-            .attach(RUNTIME_CLIENT_PROTOCOL_VERSION)
-            .expect("attach");
-        let RuntimeClientResult::Initialized { .. } = initialized else {
-            panic!("initialize returns the initial snapshot");
-        };
+        let attachment = runtime.host().attach().expect("attach");
         let checkpoint = runtime.host().checkpoint().expect("bounded checkpoint");
         let cursor = checkpoint.cursor;
-        let (events, _) = runtime
+        let events = runtime
             .host()
             .subscribe_view(attachment.attachment_id(), cursor)
             .expect("subscribe");
@@ -998,7 +972,7 @@ impl Driver {
     async fn settle(
         &self,
         handoff: std::pin::Pin<Box<tokio::sync::futures::Notified<'_>>>,
-    ) -> RuntimeClientOutcome {
+    ) -> ViewOutcome {
         let checkpoint = self
             .runtime
             .host()
@@ -1041,21 +1015,21 @@ impl Driver {
                         return outcome;
                     }
                 }
-                other => panic!("Runtime Client event stream ended: {other:?}"),
+                other => panic!("session view event stream ended: {other:?}"),
             }
         }
     }
 }
 
 fn workflow_terminal(
-    published: &rustx::runtime_client::checkpoint::RuntimeClientCheckpoint,
+    published: &rustx::session_view::checkpoint::ViewCheckpoint,
     original: &mut Option<rustx::runtime::identity::AttemptId>,
     conversation: &rustx::runtime::identity::ConversationId,
-) -> Option<RuntimeClientOutcome> {
+) -> Option<ViewOutcome> {
     assert_eq!(&published.read_cut.conversation_id, conversation);
     let attempt = published.snapshot.attempt.as_ref()?;
     remember_attempt(original, attempt.attempt_id.as_ref()?);
-    if let rustx::runtime_client::RuntimeClientAttemptPhase::Settled { outcome } = &attempt.phase {
+    if let rustx::session_view::ViewAttemptPhase::Settled { outcome } = &attempt.phase {
         Some(outcome.clone())
     } else {
         None
@@ -1083,7 +1057,7 @@ struct WorkflowChildEvidence {
 }
 
 fn child_failure_fields(
-    store: &SqliteConversationStore,
+    store: &Session,
     agent: &WorkflowChildEvidence,
     cut: &rustx::observation::cut::ViewSources,
     record: &rustx::observation::trace::TraceRecord,
@@ -1495,7 +1469,10 @@ async fn discovered_workflow_is_admitted_without_root_selection() {
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn fixed_question_and_review_use_root_client_while_parent_model_remains_in_outer_call() {
-    use rustx::runtime::{InteractionKind, InteractionResponse, QuestionnaireResponse};
+    use {
+        rustx_events::interaction::QuestionnaireResponse,
+        rustx_events::runtime::interaction::{InteractionKind, InteractionResponse},
+    };
     for accepted in [false, true] {
         let Some(emulator) = ProviderEmulator::start("workflow_tool").await else {
             return;
@@ -1546,7 +1523,7 @@ async fn fixed_question_and_review_use_root_client_while_parent_model_remains_in
             assert_eq!(interaction.interaction, request.interaction_ref());
             assert!(matches!(
                 interaction.source,
-                rustx::runtime::InteractionSource::Primary
+                rustx_events::runtime::interaction::InteractionSource::Primary
             ));
             assert_eq!(
                 emulator.requests().await.len(),
@@ -1557,7 +1534,7 @@ async fn fixed_question_and_review_use_root_client_while_parent_model_remains_in
                 InteractionKind::Questionnaire { invocation_id, .. } => {
                     assert!(matches!(
                         invocation_id,
-                        rustx::tools::types::ToolInvocationId::Workflow { .. }
+                        rustx_transcript::tools::types::ToolInvocationId::Workflow { .. }
                     ));
                     InteractionResponse::Questionnaire {
                         response: QuestionnaireResponse::Declined,
@@ -1580,37 +1557,23 @@ async fn fixed_question_and_review_use_root_client_while_parent_model_remains_in
                 }
                 let rejected = driver
                     .attachment
-                    .handle_request_async(
-                        rustx::runtime_client::RuntimeClientRequest::InteractionRespond {
-                            id: rustx::runtime_client::RequestId::new(1000 + seen * 2 + wrong),
-                            interaction: target,
-                            response: response.clone(),
-                        },
-                    )
+                    .respond_interaction(&target, response.clone())
                     .await;
                 assert!(
-                    rejected.error.is_some(),
+                    rejected.is_err(),
                     "wrong routed owner/id cannot settle the prompt"
                 );
             }
             let result = driver
                 .attachment
-                .handle_request_async(
-                    rustx::runtime_client::RuntimeClientRequest::InteractionRespond {
-                        id: rustx::runtime_client::RequestId::new(220 + seen),
-                        interaction: interaction.interaction.clone(),
-                        response,
-                    },
-                )
+                .respond_interaction(&interaction.interaction, response)
                 .await;
-            assert!(
-                matches!(result.result, Some(RuntimeClientResult::InteractionResponseAccepted { interaction: original }) if original == interaction.interaction)
-            );
+            assert!(matches!(result.ok(), Some(original) if original == interaction.interaction));
             answered.push(interaction.interaction);
             seen += 1;
         }
         let outcome = driver.settle(handoff).await;
-        assert!(matches!(outcome, RuntimeClientOutcome::Completed { .. }));
+        assert!(matches!(outcome, ViewOutcome::Completed { .. }));
         assert_eq!(
             emulator.requests().await.len(),
             2,
@@ -1622,7 +1585,10 @@ async fn fixed_question_and_review_use_root_client_while_parent_model_remains_in
         assert_eq!(
             canonical
                 .iter()
-                .filter(|message| matches!(message, rustx::message::types::MessageBlock::Tool(_)))
+                .filter(|message| matches!(
+                    message,
+                    rustx_transcript::message::types::MessageBlock::Tool(_)
+                ))
                 .count(),
             1
         );
@@ -1706,19 +1672,14 @@ impl Driver {
             child_program: Some(std::path::PathBuf::from(env!("CARGO_BIN_EXE_rustx"))),
             ..LocalRuntimeDependencies::default()
         };
-        let runtime = LocalConversationRuntime::compose(&(paths).resolve(), &dependencies)
+        let runtime = LocalSessionDriver::compose(&(paths).resolve(), &dependencies)
             .await
             .unwrap();
-        let (attachment, initialized) = runtime
-            .host()
-            .attach(RUNTIME_CLIENT_PROTOCOL_VERSION)
-            .unwrap();
-        let RuntimeClientResult::Initialized { .. } = initialized else {
-            panic!("initialized")
-        };
+        let attachment = runtime.host().attach().unwrap();
+
         let checkpoint = runtime.host().checkpoint().expect("bounded checkpoint");
         let cursor = checkpoint.cursor;
-        let (events, _) = runtime
+        let events = runtime
             .host()
             .subscribe_view(attachment.attachment_id(), cursor)
             .unwrap();
@@ -1749,7 +1710,10 @@ async fn shipped_repair_checker_tampering_cannot_redefine_frozen_verification() 
 
 #[allow(clippy::too_many_lines)]
 async fn reference_repair(exhausted: bool, tampered: bool) {
-    use rustx::runtime::{InteractionKind, InteractionResponse, QuestionnaireResponse};
+    use {
+        rustx_events::interaction::QuestionnaireResponse,
+        rustx_events::runtime::interaction::{InteractionKind, InteractionResponse},
+    };
     let scenario = if tampered {
         "workflow_reference_tampering"
     } else if exhausted {
@@ -1798,13 +1762,13 @@ async fn reference_repair(exhausted: bool, tampered: bool) {
                         .checkpoint()
                         .expect("published first-check Workflow cut");
                     assert!(checkpoint.read_cut.domain_revisions["workflows"] >= required_revision);
-                    let workflows = driver.workflow_runs_at(&checkpoint).await;
+                    let workflows = driver.workflow_runs_at(&checkpoint);
                     let run = &workflows[0];
                     let admitted = driver
                         .workflow_journal_at(&checkpoint)
                         .iter()
                         .filter(|fact| matches!(&fact.event,
-                            rustx::events::types::RuntimeEvent::WorkflowAgentAdmitted {run_id, node_id, ..}
+                            rustx_events::types::RuntimeEvent::WorkflowAgentAdmitted {run_id, node_id, ..}
                             if run_id == &run.id && node_id.node == "implement"
                         ))
                         .count();
@@ -1893,11 +1857,11 @@ async fn reference_repair(exhausted: bool, tampered: bool) {
                             .expect("the questionnaire offers the minimal change option");
                         InteractionResponse::Questionnaire {
                             response: QuestionnaireResponse::Submitted(
-                                rustx::events::QuestionnaireSubmission {
-                                    answers: vec![rustx::events::QuestionnaireAnswerEntry {
+                                rustx_events::interaction::QuestionnaireSubmission {
+                                    answers: vec![rustx_events::interaction::QuestionnaireAnswerEntry {
                                         question_index: 0,
-                                        answer: rustx::events::QuestionnaireAnswer::Option(
-                                            rustx::events::OptionAnswer { option_index },
+                                        answer: rustx_events::interaction::QuestionnaireAnswer::Option(
+                                            rustx_events::interaction::OptionAnswer { option_index },
                                         ),
                                     }],
                                 },
@@ -1932,30 +1896,22 @@ async fn reference_repair(exhausted: bool, tampered: bool) {
                 };
                 let reply = driver
                     .attachment
-                    .handle_request_async(
-                        rustx::runtime_client::RuntimeClientRequest::InteractionRespond {
-                            id: rustx::runtime_client::RequestId::new(
-                                questions + reviews + approvals,
-                            ),
-                            interaction: interaction.interaction.clone(),
-                            response,
-                        },
-                    )
+                    .respond_interaction(&interaction.interaction, response)
                     .await;
-                assert!(reply.error.is_none(), "{reply:?}");
+                assert!(reply.is_ok(), "{reply:?}");
                 assert!(
-                    matches!(reply.result, Some(RuntimeClientResult::InteractionResponseAccepted { interaction: original }) if original == interaction.interaction)
+                    matches!(reply.ok(), Some(original) if original == interaction.interaction)
                 );
                 answered.push(interaction.interaction);
             }
             if let Some(outcome) = terminal {
-                if !matches!(outcome, RuntimeClientOutcome::Completed { .. }) {
+                if !matches!(outcome, ViewOutcome::Completed { .. }) {
                     driver
                         .failure_diagnostics(&emulator, "reference terminal")
                         .await;
                 }
                 assert!(
-                    matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+                    matches!(outcome, ViewOutcome::Completed { .. }),
                     "{outcome:?}: {}",
                     emulator.diagnostics()
                 );
@@ -2010,14 +1966,14 @@ async fn reference_repair(exhausted: bool, tampered: bool) {
     assert_eq!(
         canonical
             .iter()
-            .filter(|m| matches!(m, rustx::message::types::MessageBlock::Tool(_)))
+            .filter(|m| matches!(m, rustx_transcript::message::types::MessageBlock::Tool(_)))
             .count(),
         1
     );
     let outer = canonical
         .iter()
         .find_map(|m| match m {
-            rustx::message::types::MessageBlock::Tool(tool) => Some(tool),
+            rustx_transcript::message::types::MessageBlock::Tool(tool) => Some(tool),
             _ => None,
         })
         .unwrap();
@@ -2026,7 +1982,7 @@ async fn reference_repair(exhausted: bool, tampered: bool) {
         .content
         .iter()
         .find_map(|part| {
-            let rustx::tools::types::ToolResultContent::Text(block) = part else {
+            let rustx_transcript::tools::types::ToolResultContent::Text(block) = part else {
                 return None;
             };
             serde_json::from_str::<serde_json::Value>(&block.text).ok()
@@ -2047,7 +2003,7 @@ async fn reference_repair(exhausted: bool, tampered: bool) {
         },
         "the outer result is exactly what the Return outputs build"
     );
-    let workflows = driver.workflow_runs().await;
+    let workflows = driver.workflow_runs();
     let run = &workflows[0];
     assert_eq!(run.agents_consumed, 1 + iterations);
     assert_eq!(
@@ -2132,19 +2088,19 @@ async fn shipped_parallel_reverses_completion_without_git_or_parent_orchestratio
     emulator.await_gate("parallel-child-2").await;
     emulator.release_gate("parallel-child-2").await;
     let outcome = driver.settle(handoff).await;
-    if !matches!(outcome, RuntimeClientOutcome::Completed { .. }) {
+    if !matches!(outcome, ViewOutcome::Completed { .. }) {
         driver
             .failure_diagnostics(&emulator, "parallel terminal")
             .await;
     }
     assert!(
-        matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+        matches!(outcome, ViewOutcome::Completed { .. }),
         "{outcome:?}: {}",
         emulator.diagnostics()
     );
     assert_eq!(emulator.requests().await.len(), 5);
     let canonical = driver.canonical_history();
-    let workflows = driver.workflow_runs().await;
+    let workflows = driver.workflow_runs();
     let run = &workflows[0];
     assert_eq!(run.agents_consumed, 3);
     assert!(!driver.root.path().join("workspace/.git").exists());
@@ -2153,7 +2109,7 @@ async fn shipped_parallel_reverses_completion_without_git_or_parent_orchestratio
     assert_eq!(
         canonical
             .iter()
-            .filter(|m| matches!(m, rustx::message::types::MessageBlock::Tool(_)))
+            .filter(|m| matches!(m, rustx_transcript::message::types::MessageBlock::Tool(_)))
             .count(),
         1
     );

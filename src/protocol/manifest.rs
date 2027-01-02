@@ -13,12 +13,12 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::catalog::{ModelProfileId, ModelRef};
-use crate::model::types::ModelProtocol;
 use crate::runtime::identity::{
     AgentId, AgentVersionId, CapabilityRevision, McpServerId, SkillId, SkillVersionId, ToolId,
 };
-use crate::tools::types::ToolOrigin;
+use rustx_declarations::model::catalog::{ModelProfileId, ModelRef};
+use rustx_declarations::model::protocol::ModelProtocol;
+use rustx_transcript::tools::types::ToolOrigin;
 
 /// The current schema version of [`RuntimeManifest`]. M7 version 2 adds
 /// provider-independent `ToolOrigin` provenance to every tool binding.
@@ -139,11 +139,11 @@ mod tests {
         AgentManifest, AttemptLimitsManifest, CapabilitiesManifest, MANIFEST_SCHEMA_VERSION,
         McpBinding, ModelManifest, RuntimeManifest, SkillBinding, ToolBinding,
     };
-    use crate::model::catalog::{ModelProfileId, ModelRef};
-    use crate::model::types::ModelProtocol;
     use crate::runtime::identity::{
         AgentId, AgentVersionId, CapabilityRevision, McpServerId, SkillId, SkillVersionId, ToolId,
     };
+    use rustx_declarations::model::catalog::{ModelProfileId, ModelRef};
+    use rustx_declarations::model::protocol::ModelProtocol;
 
     fn example_manifest() -> RuntimeManifest {
         RuntimeManifest {
@@ -168,7 +168,7 @@ mod tests {
                 tools: vec![ToolBinding {
                     tool_id: ToolId::new("tool-bash"),
                     name: "bash".to_owned(),
-                    origin: crate::tools::types::ToolOrigin::Builtin,
+                    origin: rustx_transcript::tools::types::ToolOrigin::Builtin,
                 }],
                 mcp: vec![McpBinding {
                     server_id: McpServerId::new("mcp-fs"),

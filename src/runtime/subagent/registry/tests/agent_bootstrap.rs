@@ -1,5 +1,4 @@
 use super::*;
-use crate::durable::JournalStore;
 
 #[tokio::test]
 async fn agent_bootstrap_ignores_activation_record_iteration_order() {
@@ -24,7 +23,7 @@ async fn agent_bootstrap_ignores_activation_record_iteration_order() {
                 message,
                 AgentActivationOrigin::ClientControl,
                 crate::runtime::subagent::ActivationPermissions::new(
-                    crate::runtime::types::ApprovalMode::FullAccess,
+                    rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                     &std::collections::BTreeMap::new()
                 ),
                 signal.clone()
@@ -70,7 +69,7 @@ async fn agent_bootstrap_ignores_activation_record_iteration_order() {
             "fourth",
             AgentActivationOrigin::ClientControl,
             crate::runtime::subagent::ActivationPermissions::new(
-                crate::runtime::types::ApprovalMode::FullAccess,
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                 &std::collections::BTreeMap::new()
             ),
             signal.clone()
@@ -111,7 +110,7 @@ async fn control_loss_blocks_agent_controls_before_and_after_reopen() {
     assert_eq!(lost.state, SubagentState::Interrupted);
     assert!(events(&plane).iter().any(|event| matches!(
         event,
-        crate::events::types::RuntimeEvent::SubagentTerminalPublished {
+        rustx_events::types::RuntimeEvent::SubagentTerminalPublished {
             state: SubagentTerminalState::Interrupted,
             physical_settlement_proven: true,
             ..
@@ -141,7 +140,7 @@ async fn control_loss_blocks_agent_controls_before_and_after_reopen() {
                     "continue after control loss",
                     AgentActivationOrigin::ClientControl,
                     crate::runtime::subagent::ActivationPermissions::new(
-                        crate::runtime::types::ApprovalMode::FullAccess,
+                        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                         &std::collections::BTreeMap::new()
                     ),
                     CancellationSignal::new(),
@@ -160,7 +159,7 @@ fn admitted_catalog(names: &[&str]) -> super::super::super::AgentCatalog {
         ))
         .unwrap();
         super::super::super::NamedAgentDefinition::new(
-            super::super::super::SubagentName::parse(name).unwrap(),
+            rustx_events::runtime::subagent::SubagentName::parse(name).unwrap(),
             document.lower().unwrap(),
             format!("{name}.md").into(),
         )
@@ -190,7 +189,6 @@ fn background_registry(
             )
             .unwrap(),
             clock: Arc::new(SystemClock),
-            event_sink: None,
         },
     )
 }
@@ -247,13 +245,13 @@ async fn domain_tool_metadata_matches_registered_authority() {
                 crate::tools::native::register_subagent_child_tools(
                     &mut child,
                     &[definition],
-                    rustx_types::tools::types::TerminalPolicy::Background
+                    rustx_transcript::tools::types::TerminalPolicy::Background
                 )
                 .is_err()
             );
             assert_eq!(
                 child.definitions(),
-                [] as [crate::tools::types::ToolDefinition; 0]
+                [] as [rustx_transcript::tools::types::ToolDefinition; 0]
             );
         }
     }
@@ -305,7 +303,7 @@ impl SubagentObserver for AdmissionObserver {
         &self,
         agent: Option<&AgentSnapshot>,
         snapshot: &SubagentSnapshot,
-        committed: &crate::events::types::RuntimeEventEnvelope,
+        committed: &rustx_events::types::RuntimeEventEnvelope,
         _cut: crate::runtime::identity::ObservationCollectionCut,
         _ordinal: Option<u64>,
     ) {
@@ -335,7 +333,7 @@ async fn admission_receipts_publish_rollback_and_owner_state() {
         .unwrap();
     let queue = Arc::new(PendingObservations::new());
     let initial_journal = plane.store.observe_journal(queue.clone()).unwrap();
-    let journal_source: Arc<dyn crate::durable::ConversationStore> = plane.store.clone();
+    let journal_source: Arc<rustx_session::Session> = plane.store.clone();
     queue.bind_journal(&journal_source, initial_journal);
     let observer = Arc::new(AdmissionObserver {
         queue: queue.clone(),
@@ -359,7 +357,7 @@ async fn admission_receipts_publish_rollback_and_owner_state() {
                 "rollback",
                 AgentActivationOrigin::ClientControl,
                 crate::runtime::subagent::ActivationPermissions::new(
-                    crate::runtime::types::ApprovalMode::FullAccess,
+                    rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                     &std::collections::BTreeMap::new()
                 ),
                 CancellationSignal::new()
@@ -419,7 +417,7 @@ async fn starting_owner_publication_is_one_complete_admitting_cut() {
     let plane = plane(4);
     let queue = Arc::new(PendingObservations::new());
     let initial_journal = plane.store.observe_journal(queue.clone()).unwrap();
-    let journal_source: Arc<dyn crate::durable::ConversationStore> = plane.store.clone();
+    let journal_source: Arc<rustx_session::Session> = plane.store.clone();
     queue.bind_journal(&journal_source, initial_journal);
     plane
         .registry
@@ -577,33 +575,34 @@ async fn t15_t20_native_agent_source_shares_immutable_authority_and_releases_own
 fn child_head_header(
     conversation: &crate::runtime::identity::ConversationId,
     index: u64,
-) -> crate::observation::interaction::RuntimeClientInteractionHeader {
-    let request = crate::runtime::interaction::InteractionRequest {
+) -> crate::observation::interaction::ViewInteractionHeader {
+    let request = rustx_events::runtime::interaction::InteractionRequest {
         id: crate::runtime::identity::InteractionId::new(format!("child-head-{index}")),
         conversation_id: conversation.clone(),
-        execution: rustx::runtime::interaction::InteractionExecution::Attempt {
+        execution: rustx_events::runtime::interaction::InteractionExecution::Attempt {
             attempt_id: crate::runtime::identity::AttemptId::new("child-head-attempt"),
             turn: 1,
         },
-        kind: crate::runtime::interaction::InteractionKind::Approval {
-            approval_mode: crate::runtime::types::ApprovalMode::Plan,
+        kind: rustx_events::runtime::interaction::InteractionKind::Approval {
+            approval_mode:
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::Plan,
             cwd: None,
-            invocation_id: crate::tools::types::ToolInvocationId::Agent {
+            invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                 call_id: crate::runtime::identity::ToolCallId::new(format!(
                     "child-head-call-{index}"
                 )),
             },
             tool_id: crate::runtime::identity::ToolId::new("child-head-tool"),
             tool_name: "child-head".into(),
-            origin: crate::tools::types::ToolOrigin::Builtin,
-            mode: crate::tools::types::ToolInvocationMode::Foreground,
+            origin: rustx_transcript::tools::types::ToolOrigin::Builtin,
+            mode: rustx_transcript::tools::types::ToolInvocationMode::Foreground,
             arguments: serde_json::Value::Null,
             reason: "head test".into(),
         },
     };
     crate::observation::interaction::interaction_request_header(
         &request,
-        crate::runtime::interaction::InteractionSource::Primary,
+        rustx_events::runtime::interaction::InteractionSource::Primary,
     )
 }
 
@@ -662,7 +661,7 @@ async fn t15_t18_t20_child_pending_head_uses_sparse_native_route_index_and_retir
     plane.registry.apply_child_interaction_settled(
         &admitted.subagent_id,
         &first.head[0].interaction,
-        &crate::runtime::interaction::InteractionOutcome::Cancelled {
+        &rustx_events::runtime::interaction::InteractionOutcome::Cancelled {
             reason: CancellationReason::UserRequested,
         },
     );
@@ -701,7 +700,7 @@ async fn t15_t18_t20_child_pending_head_uses_sparse_native_route_index_and_retir
     assert_eq!(retired.cut.total, 0);
     assert_eq!(
         retired.head,
-        [] as [crate::observation::interaction::RuntimeClientInteractionHeader; 0]
+        [] as [crate::observation::interaction::ViewInteractionHeader; 0]
     );
 }
 
@@ -759,7 +758,7 @@ async fn t14_t18_agent_and_routed_pending_errors_preserve_source_cut_and_range()
 
 #[tokio::test]
 async fn delegated_work_tracks_pending_input_only_while_the_activation_is_live() {
-    use rustx_types::context::status::DelegatedWait;
+    use rustx_transcript::context::status::DelegatedWait;
 
     let plane = plane(4);
     let child = stage_exit0(&plane);
@@ -783,7 +782,7 @@ async fn delegated_work_tracks_pending_input_only_while_the_activation_is_live()
     registry.apply_child_interaction_settled(
         &admitted.subagent_id,
         &pending.interaction,
-        &crate::runtime::interaction::InteractionOutcome::Cancelled {
+        &rustx_events::runtime::interaction::InteractionOutcome::Cancelled {
             reason: CancellationReason::UserRequested,
         },
     );
@@ -824,7 +823,7 @@ async fn duplicate_nested_request_cannot_redirect_a_live_child_response() {
             .apply_child_interaction_requested(&second.subagent_id, original.clone())
             .is_none()
     );
-    let cancelled = crate::runtime::interaction::InteractionOutcome::Cancelled {
+    let cancelled = rustx_events::runtime::interaction::InteractionOutcome::Cancelled {
         reason: CancellationReason::UserRequested,
     };
     assert!(!registry.apply_child_interaction_settled(

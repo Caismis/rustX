@@ -1,5 +1,5 @@
-use crate::message::content::FileReference;
-use crate::tools::types::{
+use rustx_transcript::message::content::FileReference;
+use rustx_transcript::tools::types::{
     ToolDefinition, ToolExecutionResult, ToolExecutionStatus, ToolOrigin, ToolResultContent,
 };
 use serde_json::{Value, json};
@@ -179,7 +179,7 @@ mod tests {
                 }],
             );
         }
-        let mut result = crate::tools::invocation::terminal(ToolExecutionStatus::Failed {
+        let mut result = rustx_host::tools::terminal(ToolExecutionStatus::Failed {
             error: "script threw".into(),
         });
         effects.attach(&mut result);

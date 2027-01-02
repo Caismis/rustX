@@ -6,15 +6,18 @@ use chrono::{NaiveDate, Utc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::capabilities::selection::SourceExposure;
 use crate::runtime::recall::{
     ConversationSearchBackendError, IndexRevision, QueryPolicy, RankingMode, RetirementFilter,
     ScopedConversationSearchHit, ScopedConversationSearchPage, ScopedConversationSearchRequest,
     SearchCatchUpBudget, SearchMessageRole,
 };
-use crate::tools::deadline::ToolProgressCapability;
-use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
-use crate::tools::types::{ToolDefinition, ToolInvocation, ToolInvocationPolicy};
+use rustx_declarations::capabilities::selection::SourceExposure;
+use rustx_transcript::tools::deadline::ToolProgressCapability;
+use rustx_transcript::tools::types::{ToolDefinition, ToolInvocation, ToolInvocationPolicy};
+use {
+    crate::tools::executor::{ToolExecutionContext, ToolExecutor},
+    rustx_host::tools::ToolExecutionHandle,
+};
 
 use super::conversation_history::{
     ResolvedRecallAuthority, SEARCH_CATCH_UP_MAX_DURATION_MS, SEARCH_CATCH_UP_MAX_ENTRIES,
@@ -311,7 +314,7 @@ async fn run_search(
 fn execute_search(
     authority: &ResolvedRecallAuthority,
     request: &ParsedSearchRequest,
-    cancel: &crate::runtime::CancellationSignal,
+    cancel: &rustx_transcript::runtime::cancellation::CancellationSignal,
 ) -> Result<ConversationSearchOutput, SearchToolError> {
     let read_route = authority.context.read_guidance_route;
     let Some(backend) = authority.context.search_backend.as_deref() else {

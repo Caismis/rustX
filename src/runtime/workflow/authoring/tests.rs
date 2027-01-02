@@ -143,7 +143,7 @@ fn declarations_and_lexical_proofs_do_not_require_a_valid_program() {
     let mut candidate = text_candidate();
     assert!(
         super::super::WorkflowProgram::compile(
-            super::super::WorkflowId::parse("candidate").unwrap(),
+            rustx_transcript::runtime::workflow::WorkflowId::parse("candidate").unwrap(),
             candidate.clone()
         )
         .is_err(),
@@ -197,7 +197,7 @@ fn a_real_node_named_result_retains_its_producer_identity() {
         serde_json::from_value(json!({"type":"return","outputs":[{"variable":"summary","value_selector":["result","text"]}]})).unwrap(),
     );
     super::super::WorkflowProgram::compile(
-        super::super::WorkflowId::parse("result-producer").unwrap(),
+        rustx_transcript::runtime::workflow::WorkflowId::parse("result-producer").unwrap(),
         candidate.clone(),
     )
     .unwrap();
@@ -250,7 +250,7 @@ fn actual_editor_unselected_identities_are_analyzable_but_never_compiled() {
         assert_eq!(analysis.selected.unwrap().availability, Available);
         assert!(
             super::super::WorkflowProgram::compile(
-                super::super::WorkflowId::parse("unselected").unwrap(),
+                rustx_transcript::runtime::workflow::WorkflowId::parse("unselected").unwrap(),
                 candidate
             )
             .is_err()
@@ -345,7 +345,8 @@ fn joins_preserve_producer_identity_independently_of_finite_contract_assignabili
                     let (candidate, consumer_field) =
                         finite_join_candidate(&contract, producer, joined, tool_consumer);
                     super::super::WorkflowProgram::compile(
-                        super::super::WorkflowId::parse("finite-join").unwrap(),
+                        rustx_transcript::runtime::workflow::WorkflowId::parse("finite-join")
+                            .unwrap(),
                         candidate.clone(),
                     )
                     .unwrap();
@@ -641,7 +642,7 @@ fn tool_argument_roots_enforce_necessary_object_type_without_claiming_full_compa
             assert_eq!(choice.schema.as_ref(), Some(&schema));
         }
         let compiled = super::super::WorkflowProgram::compile(
-            super::super::WorkflowId::parse("arguments").unwrap(),
+            rustx_transcript::runtime::workflow::WorkflowId::parse("arguments").unwrap(),
             candidate.clone(),
         );
         if compatibility == Incompatible {
@@ -673,7 +674,7 @@ fn tool_argument_roots_enforce_necessary_object_type_without_claiming_full_compa
             assert_eq!(choice.compatibility, Unknown, "nested {schema}");
         }
         super::super::WorkflowProgram::compile(
-            super::super::WorkflowId::parse("arguments").unwrap(),
+            rustx_transcript::runtime::workflow::WorkflowId::parse("arguments").unwrap(),
             candidate,
         )
         .unwrap();
@@ -907,7 +908,8 @@ fn equality_preserves_supported_types_and_known_illegal_types_with_unknown_count
                             }
                         }
                         let compiled = super::super::WorkflowProgram::compile(
-                            super::super::WorkflowId::parse("equality").unwrap(),
+                            rustx_transcript::runtime::workflow::WorkflowId::parse("equality")
+                                .unwrap(),
                             candidate,
                         );
                         assert_eq!(compiled.is_ok(), *supported && known_other);
@@ -1038,7 +1040,7 @@ fn assert_array_choice(
     let mut changed = candidate.clone();
     replace_array_reference(&mut changed, query);
     let checked = super::super::WorkflowProgram::compile(
-        super::super::WorkflowId::parse("array").unwrap(),
+        rustx_transcript::runtime::workflow::WorkflowId::parse("array").unwrap(),
         changed,
     );
     assert_eq!(checked.is_ok(), valid_after, "{:?}", checked.as_ref().err());
@@ -1052,7 +1054,7 @@ fn array_choices_share_native_common_element_proofs_for_every_receiver() {
             array_reference_candidate(&[reference(&[root, "a"]), reference(&[root, "a"])]);
         assert!(
             super::super::WorkflowProgram::compile(
-                super::super::WorkflowId::parse("array").unwrap(),
+                rustx_transcript::runtime::workflow::WorkflowId::parse("array").unwrap(),
                 candidate.clone()
             )
             .is_ok()
@@ -1131,7 +1133,7 @@ fn nullable_list_consumers_and_compilation_share_the_same_contract() {
         };
         *right = serde_json::from_value(reference(&path)).unwrap();
         let compiled = super::super::WorkflowProgram::compile(
-            super::super::WorkflowId::parse("nullable-array").unwrap(),
+            rustx_transcript::runtime::workflow::WorkflowId::parse("nullable-array").unwrap(),
             changed,
         );
         assert_eq!(compiled.is_ok(), compatible, "{path:?}: {compiled:?}");
@@ -1209,7 +1211,10 @@ fn large_repeated_array_schemas_are_borrowed_before_any_proof_or_copy() {
         ),
         &keys.iter().map(String::as_str).collect::<Vec<_>>(),
     );
-    assert!(serde_json::to_vec(&candidate).unwrap().len() < super::super::MAX_WORKFLOW_BYTES);
+    assert!(
+        serde_json::to_vec(&candidate).unwrap().len()
+            < rustx_transcript::runtime::workflow::MAX_WORKFLOW_BYTES
+    );
     let WorkflowNodeDefinition::Tool { arguments, .. } = &candidate.block.nodes["receive"] else {
         panic!("Tool")
     };
@@ -1628,7 +1633,7 @@ fn round_completion_analysis_and_compilation_share_the_same_proof() {
         }
         assert_eq!(
             super::super::WorkflowProgram::compile(
-                super::super::WorkflowId::parse("scope").unwrap(),
+                rustx_transcript::runtime::workflow::WorkflowId::parse("scope").unwrap(),
                 candidate.clone()
             )
             .is_ok(),
@@ -1741,7 +1746,7 @@ fn fail_branch_choices_use_the_consumer_outcome_for_tool_model_and_agent() {
                 cases[0].condition = serde_json::from_value(json!({"type":"equal","left":reference(&["call",field]),"right":{"type":"literal","value":if field_type == "boolean" { json!(false) } else { json!("") }}})).unwrap();
                 assert_eq!(
                     super::super::WorkflowProgram::compile(
-                        super::super::WorkflowId::parse("branches").unwrap(),
+                        rustx_transcript::runtime::workflow::WorkflowId::parse("branches").unwrap(),
                         with_reference
                     )
                     .is_ok(),
@@ -1764,7 +1769,7 @@ fn scoped_schema_renames_preserve_native_workflow_validity() {
             let definition: WorkflowDefinition =
                 serde_json::from_value(case[side].clone()).unwrap();
             super::super::WorkflowProgram::compile(
-                super::super::WorkflowId::parse("scope_rename").unwrap(),
+                rustx_transcript::runtime::workflow::WorkflowId::parse("scope_rename").unwrap(),
                 definition,
             )
             .unwrap_or_else(|error| panic!("{}/{side}: {error}", case["kind"]));
@@ -1783,7 +1788,7 @@ fn scoped_clipboard_groups_preserve_native_workflow_validity() {
             let definition: WorkflowDefinition =
                 serde_json::from_value(case[side].clone()).unwrap();
             super::super::WorkflowProgram::compile(
-                super::super::WorkflowId::parse("scope_paste").unwrap(),
+                rustx_transcript::runtime::workflow::WorkflowId::parse("scope_paste").unwrap(),
                 definition,
             )
             .unwrap_or_else(|error| panic!("{}/{side}: {error}", case["kind"]));
@@ -1832,7 +1837,7 @@ fn list_serial_choices_match_compiler_numeric_and_text_contracts() {
         }
         assert_eq!(
             super::super::WorkflowProgram::compile(
-                super::super::WorkflowId::parse("list_serial").unwrap(),
+                rustx_transcript::runtime::workflow::WorkflowId::parse("list_serial").unwrap(),
                 candidate,
             )
             .is_ok(),
@@ -1883,7 +1888,7 @@ fn list_filter_choices_match_compiler_numeric_text_coercion() {
             }
             assert_eq!(
                 super::super::WorkflowProgram::compile(
-                    super::super::WorkflowId::parse("list_filter").unwrap(),
+                    rustx_transcript::runtime::workflow::WorkflowId::parse("list_filter").unwrap(),
                     candidate,
                 )
                 .is_ok(),

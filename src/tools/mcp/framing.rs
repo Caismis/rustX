@@ -27,7 +27,7 @@ use tokio_util::codec::Decoder as _;
 #[cfg(any(test, feature = "test-support"))]
 use crate::credentials::SourceCredentials;
 #[cfg(any(test, feature = "test-support"))]
-use crate::tools::limits::bounded_text_preview;
+use rustx_transcript::tools::limits::bounded_text_preview;
 
 #[cfg(any(test, feature = "test-support"))]
 const VIOLATION_REASON_BYTES: usize = 256;

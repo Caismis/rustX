@@ -1,10 +1,13 @@
 use super::{ResolvedSubagentSpec, ResolvedSubagentTool};
-use crate::capabilities::selection::{
-    RouteStatus, SourceExposure, SourcePolicyDocument, SourceRoutes, SourceToolSelection,
-    ToolRoute, definition_route,
-};
 use crate::runtime::agent_profile::ResolvedAgentProfile;
-use crate::tools::types::TerminalPolicy;
+use rustx_transcript::tools::types::TerminalPolicy;
+use {
+    crate::capabilities::selection::definition_route,
+    rustx_declarations::capabilities::selection::{
+        RouteStatus, SourceExposure, SourcePolicyDocument, SourceRoutes, SourceToolSelection,
+        ToolRoute,
+    },
+};
 
 fn narrow(route: &mut ToolRoute, current: Option<&ToolRoute>) {
     for (status, allowed) in [
@@ -158,7 +161,7 @@ pub(super) fn intersect(spec: &mut ResolvedSubagentSpec, current: &ResolvedAgent
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capabilities::selection::{SourceDemand, ToolOwner};
+    use rustx_declarations::capabilities::selection::{SourceDemand, ToolOwner};
 
     #[test]
     fn pending_resume_only_discovers_names_permitted_at_both_cuts() {

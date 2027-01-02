@@ -10,7 +10,7 @@ import { useTranslation } from '../../locale/react';
 // Native textarea replaces Lexical. Commands are client grammar; effects are typed.
 import { useCallback, useEffect, useLayoutEffect, useState, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { AttachmentIntake, transferInputs, pasteText, type IntakeInput, type IntakeFile, type UploadPort } from '../../client/uploads';
-import type { AttachmentTarget, UploadPolicy, UploadReceipt, UploadedFile, UserInputBlock } from '../../../../protocol/app-server/v108';
+import type { AttachmentTarget, UploadPolicy, UploadReceipt, UploadedFile, UserInputBlock } from '../../../../protocol/app-server/v109';
 import { commands, available, parseCommand, type CommandId } from '../commands/registry';
 import { matchCommands } from '../commands/matching';
 import { ModelPicker, type ModelPickerState } from '../composer/ModelPicker';
@@ -40,7 +40,10 @@ export function AgentComposer({ placeholder, messageLabel, busyEnterBehavior, mo
   /** Exact live Root attachment permits cancellation while observation is unavailable. */
   cancellationOnly?: boolean;
   separateStop?: boolean;
-  onSend: (text: string, receipts: readonly UploadReceipt[], delivery: 'send' | 'steer' | 'queue', acknowledged?: (acceptance?: InputAcceptance, conversation?: ComposerConversation) => void) => Promise<boolean>;
+  onSend: (text: string, receipts: readonly UploadReceipt[], delivery: 'send' | 'steer' | 'queue', receipt: {
+    acknowledged: (acceptance?: InputAcceptance, conversation?: ComposerConversation) => void;
+    rejected: (reason?: string) => void;
+  }) => Promise<boolean>;
   onUpload: (files: readonly File[], operation?: string) => Promise<UploadedFile[]>; onCancel: () => void;
   onCommand?: (id: CommandId) => void; commandAvailable?: (id: CommandId) => boolean; hasGoal?: boolean; lineageSwitchSafe?: boolean; initialContent?: UserInputBlock[];
   consumed?: { id: string; sequence: number };
@@ -183,7 +186,15 @@ export function AgentComposer({ placeholder, messageLabel, busyEnterBehavior, mo
     const ticket = owner.submit(editor.incarnation, intake, action.delivery, submissionTarget);
     if (!ticket) return;
     try {
-      const accepted = await (onDraftSend ? onDraftSend(ticket.text, files.map(file => file.file!), files.map(file => file.id), ticket) : onSend(ticket.text, ticket.receipts, action.delivery, ticket.accepted));
+      const accepted = onDraftSend
+        ? await onDraftSend(ticket.text, files.map(file => file.file!), files.map(file => file.id), ticket)
+        : await onSend(ticket.text, ticket.receipts, action.delivery, {
+            acknowledged: ticket.accepted,
+            rejected: reason => {
+              ticket.failed('rejected');
+              if (owner.snapshot()?.submission === ticket) setError(reason || message('settings:copy.not-admitted'));
+            },
+          });
       if (accepted) ticket.accepted(); else ticket.failed('unsent');
     } catch (cause) {
       ticket.failed(isOutcomeUncertain(cause) ? 'uncertain' : cause instanceof RpcFailure ? 'rejected' : 'unsent');

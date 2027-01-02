@@ -72,7 +72,7 @@ pub(crate) fn child_conversation_allocation_path(
         .join(conversation_id.as_str())
 }
 
-/// Returns the local live Runtime Client inspection endpoint of one child
+/// Returns the local live session view inspection endpoint of one child
 /// conversation. The endpoint lives beside, but is not part of, the durable
 /// conversation stores: it is disposable process routing state and disappears
 /// with the child runtime. The filename is a deterministic short token rather
@@ -119,17 +119,16 @@ pub use activity::{
 };
 pub use catalog::{
     AgentCatalog, NamedAgentDefinition, NamedAgentDefinitionDigest, NamedAgentDefinitionError,
-    SUBAGENT_DEFINITION_DIGEST_VERSION, SubagentAdmissionError, SubagentName, SubagentNameError,
+    SUBAGENT_DEFINITION_DIGEST_VERSION, SubagentAdmissionError,
 };
 pub use process::SubagentSpawnPlan;
 pub use registry::{
-    ActivationAdmission, AgentActivationOrigin, AgentControlError, AgentMessageAccepted,
-    AgentSnapshot, AgentState, AgentWaitResult, DurableAgentAuthority, MAX_AGENT_LIST_LIMIT,
-    PreparedSubagent, SubagentAccepted, SubagentDurabilityFailureSink, SubagentListing,
-    SubagentObserver, SubagentPhysicalSettlement, SubagentPublication, SubagentRegistry,
-    SubagentRegistryConfig, SubagentSettlement, SubagentSnapshot, SubagentStartError,
-    SubagentStartOutcome, SubagentStartSpec, SubagentState, SubagentSteerError,
-    SubagentTerminalMode,
+    ActivationAdmission, AgentControlError, AgentMessageAccepted, AgentSnapshot, AgentState,
+    AgentWaitResult, DurableAgentAuthority, MAX_AGENT_LIST_LIMIT, PreparedSubagent,
+    SubagentAccepted, SubagentDurabilityFailureSink, SubagentListing, SubagentObserver,
+    SubagentPhysicalSettlement, SubagentPublication, SubagentRegistry, SubagentRegistryConfig,
+    SubagentSettlement, SubagentSnapshot, SubagentStartError, SubagentStartOutcome,
+    SubagentStartSpec, SubagentState, SubagentSteerError, SubagentTerminalMode,
 };
 pub(crate) use registry::{
     AgentObservationValue, AgentOperation, BoundAgentTarget, ChildPendingHeadProof,
@@ -142,20 +141,21 @@ pub use resolver::{
     SUBAGENT_EXECUTION_PROFILE_DIGEST_VERSION, SubagentExecutionProfileDigest, SubagentResolution,
     SubagentResolutionError, SubagentResolver,
 };
+use rustx_events::runtime::subagent::SubagentName;
 
 use std::sync::Arc;
 
 #[cfg(test)]
-use crate::events::types::RuntimeEvent;
-use crate::events::types::SubagentTerminalState;
-#[cfg(test)]
-use crate::message::types::{UserContentBlock, UserSource};
-#[cfg(test)]
 use crate::runtime::identity::AgentId;
 use crate::runtime::identity::{ConversationId, SubagentId};
-use crate::runtime::types::ApprovalMode;
-pub use rustx_durable::subagent_facts::recovery_terminal_publication;
-pub(crate) use rustx_durable::subagent_facts::*;
+use rustx_declarations::runtime::permission::mode::ExecutionPermissionMode as ApprovalMode;
+#[cfg(test)]
+use rustx_events::types::RuntimeEvent;
+use rustx_events::types::SubagentTerminalState;
+pub use rustx_session::subagent_facts::recovery_terminal_publication;
+pub(crate) use rustx_session::subagent_facts::*;
+#[cfg(test)]
+use rustx_transcript::message::types::{UserContentBlock, UserSource};
 
 /// The attempt-scoped subagent resolution view (Issue #144).
 ///
@@ -199,19 +199,22 @@ pub struct NativeExecutionContext {
     agent_registry: Option<Arc<SubagentRegistry>>,
 }
 
-pub use rustx_types::runtime::subagent::InheritedExecutionPolicy;
+use rustx_events::runtime::subagent::InheritedExecutionPolicy;
 
 /// Per-Activation policy, independent of the Agent's frozen source grants.
 pub struct ActivationPermissions {
     resources: Option<Arc<crate::runtime::resources::RuntimeResourceSnapshot>>,
     approval_mode: ApprovalMode,
-    report_reader: crate::capabilities::selection::SourceExposure,
+    report_reader: rustx_declarations::capabilities::selection::SourceExposure,
     sources: std::collections::BTreeMap<crate::runtime::identity::McpServerId, SourcePermissions>,
 }
 
 struct SourcePermissions {
-    server: Option<crate::runtime::permission::ResourcePermissionSet>,
-    tools: std::collections::BTreeMap<String, crate::runtime::permission::ResourcePermissionSet>,
+    server: Option<rustx_declarations::runtime::permission::resource::ResourcePermissionSet>,
+    tools: std::collections::BTreeMap<
+        String,
+        rustx_declarations::runtime::permission::resource::ResourcePermissionSet,
+    >,
 }
 
 impl ActivationPermissions {
@@ -247,13 +250,13 @@ impl ActivationPermissions {
         Self {
             approval_mode,
             resources: None,
-            report_reader: crate::capabilities::selection::SourceExposure::Disabled,
+            report_reader: rustx_declarations::capabilities::selection::SourceExposure::Disabled,
             sources,
         }
     }
 
     fn permits(&self, original: &ResolvedSubagentSpec) -> bool {
-        use crate::tools::types::TerminalPolicy::{Background, Foreground, Off};
+        use rustx_transcript::tools::types::TerminalPolicy::{Background, Foreground, Off};
         let Some(resources) = self.resources.as_ref() else {
             return true;
         };
@@ -308,7 +311,7 @@ impl ActivationPermissions {
 #[derive(Clone)]
 struct NativeExecutionContextInner {
     capability: crate::capabilities::CapabilityCoordinator,
-    origin: crate::runtime::workflow::WorkflowRunOrigin,
+    origin: rustx_transcript::runtime::workflow::WorkflowRunOrigin,
     resources: Arc<crate::runtime::resources::RuntimeResourceSnapshot>,
     model: crate::model::session::SessionModelConfig,
     models: crate::model::invocation::ModelBindingRegistry,
@@ -375,7 +378,7 @@ impl NativeExecutionContext {
             model,
             models,
             approval_mode,
-            InheritedExecutionPolicy::default(),
+            rustx_events::runtime::subagent::InheritedExecutionPolicy::default(),
         )
     }
 
@@ -441,7 +444,7 @@ impl NativeExecutionContext {
 
     pub(crate) fn scheduled(
         capability: crate::capabilities::CapabilityCoordinator,
-        start_id: crate::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowStartId,
+        start_id: rustx_transcript::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowStartId,
         resources: Arc<crate::runtime::resources::RuntimeResourceSnapshot>,
         model: crate::model::session::SessionModelConfig,
         models: crate::model::invocation::ModelBindingRegistry,
@@ -451,7 +454,9 @@ impl NativeExecutionContext {
         Self {
             inner: Arc::new(NativeExecutionContextInner {
                 capability,
-                origin: crate::runtime::workflow::WorkflowRunOrigin::Scheduled { start_id },
+                origin: rustx_transcript::runtime::workflow::WorkflowRunOrigin::Scheduled {
+                    start_id,
+                },
                 resources,
                 model,
                 models,
@@ -462,13 +467,13 @@ impl NativeExecutionContext {
             agent_registry: None,
         }
     }
-    pub(crate) fn origin(&self) -> &crate::runtime::workflow::WorkflowRunOrigin {
+    pub(crate) fn origin(&self) -> &rustx_transcript::runtime::workflow::WorkflowRunOrigin {
         &self.inner.origin
     }
     pub(crate) async fn prepare_workflow(
         &mut self,
-        id: &crate::runtime::workflow::WorkflowId,
-        signal: &crate::runtime::CancellationSignal,
+        id: &rustx_transcript::runtime::workflow::WorkflowId,
+        signal: &rustx_transcript::runtime::cancellation::CancellationSignal,
     ) -> Result<
         crate::runtime::workflow::InvocationResources,
         crate::runtime::workflow::WorkflowRunError,
@@ -488,9 +493,9 @@ impl NativeExecutionContext {
     pub(crate) async fn prepare_schedule_workflow(
         &self,
         binding: crate::scheduler::ScheduleBinding,
-        id: &crate::runtime::workflow::WorkflowId,
+        id: &rustx_transcript::runtime::workflow::WorkflowId,
         args: &serde_json::Value,
-        signal: &crate::runtime::CancellationSignal,
+        signal: &rustx_transcript::runtime::cancellation::CancellationSignal,
     ) -> Result<crate::runtime::workflow::scheduled::PinnedScheduledWorkflow, String> {
         let preparation = crate::runtime::workflow::scheduled::ScheduledWorkflowPreparation::new(
             binding,
@@ -541,7 +546,7 @@ impl NativeExecutionContext {
 
     pub(crate) fn resolve_workflow_model(
         &self,
-        policy: &crate::model::DirectModelPolicy,
+        policy: &rustx_declarations::model::session::DirectModelPolicy,
     ) -> Result<crate::model::ResolvedModelInvocation, crate::model::ModelInvocationError> {
         self.inner.models.resolve(
             &policy
@@ -575,7 +580,7 @@ impl NativeExecutionContext {
     pub(crate) async fn resolve_admitted(
         &self,
         agent: &SubagentName,
-        cancellation: &crate::runtime::cancellation::CancellationSignal,
+        cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
     ) -> Result<ResolvedSubagentSpec, SubagentResolutionError> {
         let resources = &self.inner.resources;
         let definition = resources
@@ -647,7 +652,6 @@ impl NativeExecutionContext {
     }
 }
 
-pub(crate) use rustx_types::runtime::subagent::REPORT_INLINE_BYTES;
 pub(crate) const MAX_DIAGNOSTIC_BYTES: usize = 64 * 1024;
 
 pub(crate) mod report;

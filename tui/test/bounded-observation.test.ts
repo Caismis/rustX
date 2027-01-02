@@ -7,11 +7,11 @@ import {ViewSubscription} from '../../protocol/app-server/observation.ts';
 import { ChildObservation } from '../../protocol/app-server/child-observation.ts';
 import { ContentCache } from '../../protocol/app-server/content-cache.ts';
 import { readEditor } from '../../protocol/app-server/editor.ts';
-import type { ContentRef, ContentChunk, EditorLocator, EditorPage, AgentObservation } from '../../protocol/app-server/v108.ts';
+import type { ContentRef, ContentChunk, EditorLocator, EditorPage, AgentObservation } from '../../protocol/app-server/v109.ts';
 import { JsonlDecoder, encodeRecord } from '../src/protocol/jsonl.ts';
 import { checkpoint, snapshot } from './support/fixtures.ts';
 
-const root = {session_id:'s',conversation_id:snapshot().conversation_id,runtime_incarnation:'1',attachment_id:'a'};
+const root = {node_id: 'node_35971be6-e9bb-724a-8955-82fe0e42e048', session_id:'s',conversation_id:snapshot().conversation_id,runtime_incarnation:'1',attachment_id:'a'};
 function subscribed(after_cursor: string, registration_id: string) {
   return {type:'subscribed' as const, target:root, after_cursor, registration_id};
 }

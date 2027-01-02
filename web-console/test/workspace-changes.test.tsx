@@ -7,7 +7,7 @@ import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { JournalSourceProvider } from '../src/app/agent/ObservationSource';
 import { conversationPreferences } from '../src/app/conversation-preferences';
 import { Server,snapshot,checkpoint } from './fixture';
-import type { ChangesSummary,RuntimeClientSnapshot } from '../../protocol/app-server/v108';
+import type { ChangesSummary,ViewSnapshot } from '../../protocol/app-server/v109';
 
 afterEach(()=>{cleanup();conversationPreferences().update({codingView:true},false);});
 const summary:ChangesSummary={offset:0,previous_offset:null,next_offset:null,files:Array.from({length:6},(_,i)=>({path:`/workspace/A/file-${i}.ts`,display:`file-${i}.ts`,added:2,deleted:1,binary:false,oversized:false})),total:6,added:12,deleted:6};
@@ -189,7 +189,7 @@ it('sidebar comparisons outlive a retired chat view but stop with the original a
 
 it('places an actual changes card after the final reply and before completed-turn actions',async()=>{
   const {server,source}=await sourceFixture();
-  const state:RuntimeClientSnapshot=snapshot();
+  const state:ViewSnapshot=snapshot();
   const message={role:'assistant' as const,id:'final',content:[{type:'text' as const,text:'The implementation is complete.'}]};
   state.messages=[message];state.transcript.entries=[{cursor:'1',item:{type:'message',message},completed_response:{completed_at:'2026-10-22T05:00:00Z',closing_message_id:'final',closing_locator:{type:'by_message_id',message_id:'final'},deferred_fields:[],surface_revision:'1',origin:{conversation_id:'conversation-A',attempt_id:'attempt-1',attempt_id_source:null,closing_message_id:'final'}}}];
   try {

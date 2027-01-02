@@ -12,13 +12,16 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::capabilities::{
-    CapabilityAvailability, CapabilitySnapshot, PreparedCapabilityCandidate,
-};
 use crate::context::ContextAssembly;
 use crate::runtime::identity::{CapabilityRevision, RuntimeResourceRevision};
-use crate::runtime::subagent::catalog::{AgentCatalog, SubagentName};
 use crate::runtime::workflow::WorkflowCatalog;
+use {
+    crate::capabilities::{CapabilitySnapshot, PreparedCapabilityCandidate},
+    rustx_declarations::capabilities::availability::CapabilityAvailability,
+};
+use {
+    crate::runtime::subagent::catalog::AgentCatalog, rustx_events::runtime::subagent::SubagentName,
+};
 
 pub(crate) const PROJECT_CONTEXT_FILENAME: &str = "AGENTS.md";
 const MAX_RESOURCE_DIAGNOSTIC_BYTES: usize = 4096;
@@ -66,12 +69,17 @@ pub(crate) fn strip_instruction_bom(text: &str) -> &str {
 /// Inert canonical Managed Python sources frozen with the full generation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ManagedPythonCatalog {
-    pub(crate) locations:
-        std::collections::BTreeMap<crate::capabilities::ToolSourceId, ResourceLocation>,
+    pub(crate) locations: std::collections::BTreeMap<
+        rustx_declarations::capabilities::source::ToolSourceId,
+        ResourceLocation,
+    >,
     pub(crate) discovery_diagnostics: Vec<crate::runtime::resources::RuntimeResourceLoadError>,
     packages: std::collections::BTreeMap<
-        crate::capabilities::ToolSourceId,
-        Result<crate::tools::python::PythonToolPackage, crate::tools::python::PythonToolError>,
+        rustx_declarations::capabilities::source::ToolSourceId,
+        Result<
+            crate::tools::python::PythonToolPackage,
+            rustx_declarations::tools::python::PythonToolError,
+        >,
     >,
 }
 impl ManagedPythonCatalog {
@@ -79,8 +87,11 @@ impl ManagedPythonCatalog {
     #[must_use]
     pub fn new(
         packages: std::collections::BTreeMap<
-            crate::capabilities::ToolSourceId,
-            Result<crate::tools::python::PythonToolPackage, crate::tools::python::PythonToolError>,
+            rustx_declarations::capabilities::source::ToolSourceId,
+            Result<
+                crate::tools::python::PythonToolPackage,
+                rustx_declarations::tools::python::PythonToolError,
+            >,
         >,
     ) -> Self {
         Self {
@@ -93,8 +104,11 @@ impl ManagedPythonCatalog {
     pub const fn packages(
         &self,
     ) -> &std::collections::BTreeMap<
-        crate::capabilities::ToolSourceId,
-        Result<crate::tools::python::PythonToolPackage, crate::tools::python::PythonToolError>,
+        rustx_declarations::capabilities::source::ToolSourceId,
+        Result<
+            crate::tools::python::PythonToolPackage,
+            rustx_declarations::tools::python::PythonToolError,
+        >,
     > {
         &self.packages
     }
@@ -131,7 +145,7 @@ pub struct RuntimeResourceSnapshot {
     revision: RuntimeResourceRevision,
     inspection: Arc<crate::runtime::capability_inspection::CapabilityInspection>,
     inspection_agents: Arc<[SubagentName]>,
-    inspection_workflows: Arc<[crate::runtime::workflow::WorkflowId]>,
+    inspection_workflows: Arc<[rustx_transcript::runtime::workflow::WorkflowId]>,
     project_context_files: Arc<[ProjectContextFile]>,
     project_instructions: Option<Arc<str>>,
     skill_catalog: Option<Arc<str>>,
@@ -396,7 +410,7 @@ impl RuntimeResourceSnapshot {
         &self,
         ordinal: usize,
     ) -> Option<(
-        &crate::runtime::workflow::WorkflowId,
+        &rustx_transcript::runtime::workflow::WorkflowId,
         &crate::runtime::capability_inspection::WorkflowInspection,
     )> {
         let name = self.inspection_workflows.get(ordinal)?;
@@ -430,8 +444,8 @@ impl RuntimeResourceSnapshot {
         capability: Arc<CapabilitySnapshot>,
     ) -> Self {
         #[cfg(test)]
-        crate::local_runtime::static_effects::observe(
-            crate::local_runtime::static_effects::Effect::ResourcePublication,
+        rustx_transcript::static_effects::observe(
+            rustx_transcript::static_effects::Effect::ResourcePublication,
         );
         let mut agent_profile = agent_profile;
         if let Some(profile) = capability.resolved_profile()
@@ -588,14 +602,14 @@ impl RuntimeResourceSnapshot {
         crate::context::NativeContextInput {
             core_runtime_identity: Some(format!(
                 "{}\n\nCurrent working directory: {}",
-                crate::context::DEFAULT_SYSTEM_PROMPT,
+                rustx_model::context::system_prompt::DEFAULT_SYSTEM_PROMPT,
                 self.capability.workspace_root().display()
             )),
             agent_profile: self.agent_profile().map(str::to_owned),
             workspace_instructions: self.project_instructions().map(str::to_owned),
             skill_guidance: self.skill_catalog().map(str::to_owned),
             tool_mode: self.capability.resolved_profile().map_or_else(
-                crate::capabilities::selection::CodeMode::default,
+                rustx_declarations::capabilities::selection::CodeMode::default,
                 |profile| profile.tool_selection.mode,
             ),
             code_mode: Some(self.capability.capability_directory(
@@ -835,7 +849,7 @@ impl PreparedRuntimeResources {
 /// One bounded resource-load failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeResourceLoadError {
-    /// Bounded diagnostic safe for Runtime Client presentation.
+    /// Bounded diagnostic safe for session view presentation.
     pub message: String,
     /// Optional authoritative local document context for offline diagnostics.
     pub source_file: Option<PathBuf>,
@@ -1049,10 +1063,10 @@ fn concatenate_project_instructions(files: &[ProjectContextFile]) -> Option<Stri
 }
 
 pub(crate) const fn history_guidance_exposure(
-    read: crate::capabilities::selection::SourceExposure,
-    search: crate::capabilities::selection::SourceExposure,
-) -> crate::capabilities::selection::SourceExposure {
-    use crate::capabilities::selection::SourceExposure;
+    read: rustx_declarations::capabilities::selection::SourceExposure,
+    search: rustx_declarations::capabilities::selection::SourceExposure,
+) -> rustx_declarations::capabilities::selection::SourceExposure {
+    use rustx_declarations::capabilities::selection::SourceExposure;
     match (read, search) {
         (SourceExposure::Direct, SourceExposure::Direct) => SourceExposure::Direct,
         (SourceExposure::CodeMode, SourceExposure::CodeMode) => SourceExposure::CodeMode,

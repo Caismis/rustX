@@ -5,7 +5,7 @@ import { GeneralPage } from '../src/app/settings/general/GeneralPage';
 import { renderEditor, chooseOption } from './settings-harness';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { snapshot } from './fixture';
-import type { RuntimeClientTranscriptEntry, TurnProcessView } from '../../protocol/app-server/v108';
+import type { ViewTranscriptEntry, TurnProcessView } from '../../protocol/app-server/v109';
 
 afterEach(() => { cleanup(); conversationPreferences().update({fontSize:14, transcriptMode:'detailed', collapseTiming:'completion', foldedReplies:'all', performanceUsage:'detailed', codingView:true}); });
 it('validates stored preferences and applies settings even when browser storage fails', () => {
@@ -41,7 +41,7 @@ it('General edits conversation preferences, bounds the font stepper and persists
   expect((screen.getByRole('button',{name:'Increase font size'}) as HTMLButtonElement).disabled).toBe(true);
 });
 const process: TurnProcessView = {attempt_id_source:null,conversation_id:'c',attempt_id:'a',outcome:'completed',control_cursor:'1',final_message_locator:null,final_message_id_deferred:false,final_message_id_source:null,final_message_id:'final',message_count:2,tool_call_count:0};
-const entries: RuntimeClientTranscriptEntry[] = [
+const entries: ViewTranscriptEntry[] = [
   {cursor:'1',turn_process:process,item:{type:'message',message:{role:'assistant',id:'first',content:[{type:'reasoning',text:'A reasoning preview'},{type:'text',text:'An intermediate reply'}]}}},
   {cursor:'2',turn_process:process,item:{type:'message',message:{role:'assistant',id:'final',content:[{type:'text',text:'Final reply'}]}}},
 ];

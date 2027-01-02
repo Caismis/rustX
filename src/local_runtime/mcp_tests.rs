@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use crate::local_runtime::config::CurrentRuntimeConfigError;
 use crate::runtime::identity::McpServerId;
 use crate::tools::mcp::{McpServerBinding, McpServerBindings, McpTransportConfig};
-use crate::tools::types::ToolExecutionPolicy;
+use rustx_transcript::tools::types::ToolExecutionPolicy;
 
 fn parse_bindings(fragment: &str) -> Result<McpServerBindings, CurrentRuntimeConfigError> {
     let fixture: toml::Table =

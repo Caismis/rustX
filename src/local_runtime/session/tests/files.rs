@@ -1,21 +1,22 @@
 use super::*;
-use crate::durable::CanonicalStore;
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn managed_images_materialize_exact_fork_and_branch_cuts() {
     use super::super::{LineageSide, deletion::SessionDeleteResult};
-    use crate::model::{
-        catalog::ModelRef, images::ImageRequestBudget, invocation::ModelSelection,
-        types::ModelProtocol,
-    };
     use crate::scripted_suites::{common, support::model};
-    use crate::tools::{
-        ArtifactStore,
-        executor::{PreflightOutcome, ToolExecutionContext},
-        types::*,
-    };
     use std::sync::Arc;
+    use {
+        crate::tools::ArtifactStore,
+        crate::tools::executor::{PreflightOutcome, ToolExecutionContext},
+        rustx_transcript::tools::types::*,
+    };
+    use {
+        rustx_declarations::model::catalog::ModelRef,
+        rustx_declarations::model::protocol::ModelProtocol,
+        rustx_declarations::model::session::ModelSelection,
+        rustx_model::images::ImageRequestBudget,
+    };
     let (_root, mut catalog, _) = open_catalog();
     let (conversation, session, node) = append_history(&catalog, &[]);
     let artifacts = ArtifactStore::new(
@@ -58,9 +59,9 @@ async fn managed_images_materialize_exact_fork_and_branch_cuts() {
     let mut context = ToolExecutionContext::new(
         &conversation,
         None,
-        crate::runtime::ExecutionCancellation::detached(
-            crate::runtime::CancellationSignal::new(),
-            crate::runtime::types::CancellationReason::UserRequested,
+        rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+            rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+            rustx_transcript::runtime::types::CancellationReason::UserRequested,
         ),
         fixture.runtime.workspace(),
         &progress,
@@ -84,7 +85,7 @@ async fn managed_images_materialize_exact_fork_and_branch_cuts() {
     let MessageBlock::Assistant(assistant) = &mut history[1] else {
         panic!()
     };
-    let crate::message::types::AssistantContentBlock::ToolCall(tool_call) =
+    let rustx_transcript::message::types::AssistantContentBlock::ToolCall(tool_call) =
         &mut assistant.content[1]
     else {
         panic!()
@@ -114,7 +115,7 @@ async fn managed_images_materialize_exact_fork_and_branch_cuts() {
     std::sync::Arc::make_mut(&mut tool.result)
         .content
         .push(ToolResultContent::Image(
-            crate::message::content::ImageReference {
+            rustx_transcript::message::content::ImageReference {
                 artifact_id: crate::runtime::ArtifactId::new("artifact_999"),
                 alt: None,
             },
@@ -199,13 +200,13 @@ async fn managed_images_materialize_exact_fork_and_branch_cuts() {
             &destination.conversation_id,
         );
         let history = reopened.load_canonical().unwrap();
-        let mut messages = crate::model::input::canonical_input(&history);
+        let mut messages = rustx_model::input::canonical_input(&history);
         let owner = ArtifactStore::new(
             destination.conversation_id.clone(),
             ArtifactStore::session_root(&destination.database_path),
         )
         .unwrap();
-        let resolved = crate::model::images::resolve_and_project(
+        let resolved = rustx_model::images::resolve_and_project(
             &mut messages,
             ImageRequestBudget::default(),
             |id| owner.read_bounded(id).map_err(|e| e.to_string()),
@@ -254,7 +255,7 @@ async fn managed_images_materialize_exact_fork_and_branch_cuts() {
 #[allow(clippy::too_many_lines)]
 async fn session_file_history_copies_preserve_original_scope_and_deleted_source_is_unavailable() {
     use super::super::{LineageSide, deletion};
-    use crate::tools::session_files::{declare, read_authorized};
+    use rustx_transcript::tools::session_files::{declare, read_authorized};
     let (catalog_root, mut catalog, _) = open_catalog();
     let (conversation, session, node) = append_history(&catalog, &[]);
     let root = tempfile::tempdir().unwrap();
@@ -374,7 +375,9 @@ async fn session_file_history_copies_preserve_original_scope_and_deleted_source_
 
 #[test]
 fn session_file_mapping_loss_between_open_and_read_returns_no_bytes() {
-    use crate::tools::session_files::{declare, read_authorized, read_failure, unavailable};
+    use rustx_transcript::tools::session_files::{
+        declare, read_authorized, read_failure, unavailable,
+    };
     let (_catalog_root, mut catalog, _) = open_catalog();
     let (conversation, session, node) = append_history(&catalog, &[]);
     let root = tempfile::tempdir().unwrap();
@@ -414,7 +417,7 @@ fn session_file_mapping_loss_between_open_and_read_returns_no_bytes() {
     assert_eq!(checks.get(), 2);
     assert_eq!(
         read_failure(&result.unwrap_err()),
-        crate::tools::session_files::SessionFileReadFailure::Unavailable
+        rustx_transcript::tools::session_files::SessionFileReadFailure::Unavailable
     );
     assert_eq!(
         catalog.borrow().file_source(&conversation).unwrap(),

@@ -3,7 +3,7 @@
 Durable Session lifetime, runtime residency, and client attachment lifetime are
 independent. One user process can load and execute different Conversations at the
 same time. One durable `ConversationId` has at most one writable live
-`ConversationRuntime` in that process. In v1, one durable Session also has at most
+`SessionDriver` in that process. In v1, one durable Session also has at most
 one writable resident Conversation/node. Different Sessions remain concurrently
 resident; there is no process-global active Session or automatic branch switch.
 
@@ -22,11 +22,11 @@ SessionController                         UserConfigManager
                                   live incarnation + composition
                                   retained allocation + projection host
                                              |
-                                    ConversationRuntime
+                                    SessionDriver
                                   execution / admission / settlement
                                              ^
                                              |
-                                ManagedRuntimeClient
+                                ManagedView
                                 weak incarnation handle; owned facts only
 ```
 
@@ -73,7 +73,7 @@ The composition mutex belongs to one private `ResidentRuntime`, the sole strong
 owner of its optional host/core. It never spans an await. The registry and its
 transition machinery retain that owner. Public `ManagedRuntime` identities contain
 only metadata and weak registry/resident references. Flight results retain these
-identities, never the resident owner. `ManagedRuntimeClient` holds only a weak
+identities, never the resident owner. `ManagedView` holds only a weak
 identity reference. Neither handle can extend composition/allocation lifetime.
 
 Client control resolves ConversationId plus RuntimeIncarnationId against Loaded,
@@ -105,7 +105,7 @@ same completion, not an empty notification or a second composition attempt.
    acquired persisted selections to `SessionConfigInput`, and performs ordinary
    trust/credential admission. Effective configuration is never durable authority.
 4. Native composition and durable recovery run with the allocation retained.
-   The existing `RuntimeClientHost` binds while the runtime remains inert.
+   The existing `ViewHost` binds while the runtime remains inert.
 5. The flight owner installs a fresh `RuntimeIncarnationId` and its inert
    composition, then calls the infallible native activation boundary outside the
    registry mutex. Activation may synchronously admit recovered SQLite work.
@@ -132,7 +132,7 @@ runtimes before ordinary process shutdown.
 ## Unload and replacement
 
 Installing `Unloading` wins residency exclusion. It does not compete with the
-runtime's execution gate. `ConversationRuntime::shutdown` takes the existing
+runtime's execution gate. `SessionDriver::shutdown` takes the existing
 coordinator lock and commits `Running -> Draining`; inbound acceptance uses that
 same lock. Acceptance either wins first and is settled by the runtime, or sees
 the closed gate and commits nothing. The manager adds no execution gate.

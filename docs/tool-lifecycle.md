@@ -279,10 +279,10 @@ Workflow, or Subagent canonical lifecycle was introduced.
 | Detached runner | Ignored independent settlement; pre-start cancellation still invoked work; panic orphaned runner; Denied projected as Failed; fixed | #206 background split-settlement/status matrix and panic test |
 | Preflight / policy / approval | Structural errors precede acceptance; business/schema rejection and Denied occupy slots; unchanged | Malformed-proposal, scheduling, and pre-tool policy suites |
 | Recovery/restoration | Missing-only repairs, committed-result absorption, no ambiguous replay conform; unchanged | Durable recovery and #202/#205 regressions |
-| Provider-independent / Runtime Client / TUI | No production cancellation substring inference found; background Denied projection added | Typed status tests; protocol 17 denied regression |
+| Provider-independent / session view / TUI | No production cancellation substring inference found; background Denied projection added | Typed status tests; protocol 17 denied regression |
 | Optional subsystems | Generic foreground does not branch on origin or optional background support; registry exists in every ToolRuntime; unchanged | Shared foreground entry; background tests with/without event observer |
 
-Runtime Client protocol 17 carries the new background denial vocabulary. Old
+session view protocol 17 carries the new background denial vocabulary. Old
 protocol versions are rejected, with no compatibility decoding. The store and
 the Event Journal envelope carry no version field.
 Composite settlement retains a finite control guard: native child-scope leases

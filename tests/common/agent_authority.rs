@@ -1,22 +1,27 @@
-use rustx::model::catalog::{
-    CredentialSource, ModelCapabilities, ModelCompat, ModelRef, ProviderId, ResolvedCredential,
-};
 use rustx::model::frozen::{
     FrozenModelInvocation, FrozenModelSpec, FrozenProviderBinding, FrozenSummaryModel,
 };
 use rustx::model::session::SessionModelConfig;
-use rustx::model::{ModelProtocol, RequestParams};
+use {
+    rustx::model::catalog::{CredentialSource, ResolvedCredential},
+    rustx_declarations::model::catalog::{ModelRef, ProviderId},
+    rustx_model::capabilities::{ModelCapabilities, ModelCompat},
+};
+use {
+    rustx_declarations::model::protocol::ModelProtocol,
+    rustx_declarations::model::request_params::RequestParams,
+};
 
 pub(crate) fn admit_agent(
-    mut envelope: rustx::events::types::RuntimeEventEnvelope,
+    mut envelope: rustx_events::types::RuntimeEventEnvelope,
 ) -> (
-    rustx::events::types::RuntimeEventEnvelope,
-    rustx_durable::PrivateAgentAuthority,
+    rustx_events::types::RuntimeEventEnvelope,
+    rustx_session::PrivateAgentAuthority,
 ) {
-    if let rustx::events::types::RuntimeEvent::SubagentOwnershipCommitted {
+    if let rustx_events::types::RuntimeEvent::SubagentOwnershipCommitted {
         admitted_authority,
         child_agent_id,
-        ownership: rustx::events::types::SubagentOwnershipKind::Normal,
+        ownership: rustx_events::types::SubagentOwnershipKind::Normal,
         agent,
         definition_digest,
         ..
@@ -31,7 +36,7 @@ pub(crate) fn admit_agent(
                 generation: rustx::runtime::identity::RuntimeResourceRevision::new(1),
                 skill_roots: Vec::new(),
                 selection: rustx::runtime::agent_profile::FrozenAgentSelection::default(),
-                agent: rustx::runtime::subagent::SubagentName::parse(agent).unwrap(),
+                agent: rustx_events::runtime::subagent::SubagentName::parse(agent).unwrap(),
                 definition_digest: serde_json::from_value(serde_json::json!(definition_digest))
                     .unwrap(),
                 instructions: "fixture".into(),
@@ -48,9 +53,10 @@ pub(crate) fn admit_agent(
                 )
                 .and_todo(),
             },
-            execution_policy: rustx::runtime::subagent::InheritedExecutionPolicy {
-                model_timeout: rustx::model::ModelTimeoutPolicy::default(),
-                tool_deadline: rustx::tools::deadline::ToolExecutionDeadlinePolicy::default(),
+            execution_policy: rustx_events::runtime::subagent::InheritedExecutionPolicy {
+                model_timeout: rustx_model::deadline::ModelTimeoutPolicy::default(),
+                tool_deadline:
+                    rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy::default(),
             },
         };
         return (

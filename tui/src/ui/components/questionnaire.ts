@@ -144,7 +144,7 @@ export class QuestionnaireOverlay implements PopupContent {
     this.#changed();
   }
 
-  /** Re-enables the surface when the Runtime Client rejects the response. */
+  /** Re-enables the surface when the session view rejects the response. */
   submissionFailed(): void {
     this.answers.submissionFailed();
     this.#changed();

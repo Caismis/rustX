@@ -147,7 +147,7 @@ pub(super) enum RemoteTaskObservation {
 /// It lives on the executor's stack for the lifetime of one invocation and is
 /// dropped at terminal settlement. It never enters the Event Journal, the
 /// Message Ledger, the Conversation Surface, Workflow/Goal/Subagent durable
-/// state, the background registry, `SQLite`, the Runtime Client protocol, or a
+/// state, the background registry, `SQLite`, the session view protocol, or a
 /// TUI projection, and it mints no rustX identity of its own: the only
 /// identity here is the server's own task id.
 #[derive(Debug)]

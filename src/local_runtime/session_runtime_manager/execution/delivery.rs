@@ -4,8 +4,11 @@ use super::{
     cancelled_before_dispatch, client_file_path, io,
 };
 use crate::runtime::identity::ArtifactId;
-use crate::tools::{ArtifactStore, ArtifactWriter, session_files::SessionFileScope};
 use std::io::Write as _;
+use {
+    crate::tools::{ArtifactStore, ArtifactWriter},
+    rustx_transcript::tools::session_files::SessionFileScope,
+};
 
 impl LocalExecutionEndpoint {
     pub(crate) async fn delivery_scope(

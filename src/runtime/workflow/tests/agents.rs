@@ -247,7 +247,7 @@ async fn rendered_agent_task_is_preserved_across_the_delegate_frame() {
         .materialize(&child.root, &artifacts, true, &CancellationSignal::new())
         .await
         .unwrap();
-    let [crate::message::types::UserContentBlock::Text(text)] = blocks.as_slice() else {
+    let [rustx_transcript::message::types::UserContentBlock::Text(text)] = blocks.as_slice() else {
         panic!("expected a child-owned text reference")
     };
     let path = text
@@ -521,7 +521,9 @@ fn agent_fail_branch_requires_fail_edge_when_node_authors_permissions() {
 #[cfg(unix)]
 #[test]
 fn agent_entry_resource_permissions_inherit_named_profile_when_node_omits() {
-    use crate::runtime::permission::{ResourcePermissionSet, ResourcePermissionValue};
+    use rustx_declarations::runtime::permission::resource::{
+        ResourcePermissionSet, ResourcePermissionValue,
+    };
     let plane = workflow_test_plane(1);
     let profile_permissions = ResourcePermissionSet {
         plan: ResourcePermissionValue::Default,
@@ -533,7 +535,7 @@ fn agent_entry_resource_permissions_inherit_named_profile_when_node_omits() {
         1,
         "Workflow test instructions",
         WorkflowCatalog::empty(),
-        crate::runtime::types::ApprovalMode::FullAccess,
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
         Some(profile_permissions),
     );
     let program = compile_test(agent(node(&json!({})), &[("done", None, "triage.text")])).unwrap();
@@ -565,7 +567,9 @@ fn agent_entry_resource_permissions_inherit_named_profile_when_node_omits() {
 #[cfg(unix)]
 #[tokio::test]
 async fn agent_admit_denies_when_named_profile_entry_permission_denies_without_node_override() {
-    use crate::runtime::permission::{ResourcePermissionSet, ResourcePermissionValue};
+    use rustx_declarations::runtime::permission::resource::{
+        ResourcePermissionSet, ResourcePermissionValue,
+    };
     let plane = workflow_test_plane(1);
     let mut child = stage_workflow_child(&plane);
     let runtime = workflow_runtime(&plane);
@@ -579,7 +583,7 @@ async fn agent_admit_denies_when_named_profile_entry_permission_denies_without_n
         1,
         "Workflow test instructions",
         WorkflowCatalog::empty(),
-        crate::runtime::types::ApprovalMode::FullAccess,
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
         Some(profile_permissions),
     );
     let (_, cancellation) = workflow_cancellation();
@@ -619,7 +623,9 @@ async fn agent_admit_denies_when_named_profile_entry_permission_denies_without_n
 #[cfg(unix)]
 #[tokio::test]
 async fn agent_admit_blocks_before_prepare_when_named_profile_entry_denies_plan_mode() {
-    use crate::runtime::permission::{ResourcePermissionSet, ResourcePermissionValue};
+    use rustx_declarations::runtime::permission::resource::{
+        ResourcePermissionSet, ResourcePermissionValue,
+    };
     let plane = workflow_test_plane(1);
     let mut child = stage_workflow_child(&plane);
     let runtime = workflow_runtime(&plane);
@@ -633,7 +639,7 @@ async fn agent_admit_blocks_before_prepare_when_named_profile_entry_denies_plan_
         1,
         "Workflow test instructions",
         WorkflowCatalog::empty(),
-        crate::runtime::types::ApprovalMode::Plan,
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::Plan,
         Some(profile_permissions),
     );
     let (_, cancellation) = workflow_cancellation();
@@ -670,7 +676,9 @@ async fn agent_admit_blocks_before_prepare_when_named_profile_entry_denies_plan_
 #[cfg(unix)]
 #[tokio::test]
 async fn agent_admit_denies_when_entry_permission_denies_current_mode() {
-    use crate::runtime::permission::{ResourcePermissionSet, ResourcePermissionValue};
+    use rustx_declarations::runtime::permission::resource::{
+        ResourcePermissionSet, ResourcePermissionValue,
+    };
     let plane = workflow_test_plane(1);
     let mut child = stage_workflow_child(&plane);
     let runtime = workflow_runtime(&plane);
@@ -679,7 +687,7 @@ async fn agent_admit_denies_when_entry_permission_denies_current_mode() {
         1,
         "Workflow test instructions",
         WorkflowCatalog::empty(),
-        crate::runtime::types::ApprovalMode::Plan,
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::Plan,
         None,
     );
     let (_, cancellation) = workflow_cancellation();
@@ -746,7 +754,7 @@ async fn automatic_gate_conflict_names_the_node_before_review_or_delegation() {
         fn evaluate<'a>(
             &'a self,
             _: &'a crate::agent::PreToolView<'a>,
-            _: &'a crate::runtime::cancellation::ExecutionCancellation,
+            _: &'a rustx_transcript::runtime::cancellation::ExecutionCancellation,
         ) -> futures_util::future::BoxFuture<
             'a,
             Result<crate::agent::PreToolDecision, crate::agent::LifecycleError>,

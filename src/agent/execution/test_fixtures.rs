@@ -1,37 +1,40 @@
+use crate::agent::ExecutionCapture;
 use crate::agent::execution::AgentExecutionRequest;
-use crate::agent::observer::AgentExecutionObserver;
-use crate::agent::{AgentCancellation, AgentExecution};
 use crate::context::ContextRuntime;
-use crate::conversation::ConversationState;
-use crate::durable::ConversationStore;
-#[cfg(test)]
-use crate::durable::{CanonicalStore, JournalStore, PublicationStore};
-use crate::events::AttemptOutcome;
-use crate::events::types::RuntimeEvent;
-use crate::message::types::{ContentBlockIndex, MessageBlock};
-use crate::message::types::{InboundKind, UserContentBlock, UserMessageBlock, UserSource};
-use crate::model::adapter::{ModelAdapter, ModelStream, ModelStreamItem};
+use rustx_session::working_set::WorkingSet;
+use {crate::agent::AgentExecution, rustx_host::cancellation::AgentCancellation};
+
 use crate::model::chat_protocol;
-use crate::model::error::ModelErrorKind;
-use crate::model::event::ModelEvent;
-use crate::model::finish::ModelFinishReason;
-use crate::model::types::{ModelProtocol, ModelRequest};
-use crate::publication::{PublicationFrame, PublicationStreamStart};
 use crate::runtime::MessageId;
-use crate::runtime::cancellation::CancellationSignal;
 use crate::runtime::identity::{AgentId, AttemptId, ConversationId, ToolCallId, ToolId};
 use crate::runtime::inbound::InitialTurnTrigger;
-use crate::runtime::types::CancellationReason;
 use crate::scripted_suites::common::{capability_lease, tool_runtime_with_store};
 use crate::scripted_suites::support::model::scripted_session_model;
 use crate::tools::executor::ToolExecutor;
 use crate::tools::executor::ToolRegistry;
-use crate::tools::types::{
+use rustx_events::types::AttemptOutcome;
+use rustx_events::types::RuntimeEvent;
+use rustx_model::error::ModelErrorKind;
+use rustx_model::event::ModelEvent;
+use rustx_session::stream::{PublicationFrame, PublicationStreamStart};
+use rustx_transcript::message::types::{ContentBlockIndex, MessageBlock};
+use rustx_transcript::message::types::{
+    InboundKind, UserContentBlock, UserMessageBlock, UserSource,
+};
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::runtime::cancellation::CancellationSignal;
+use rustx_transcript::runtime::types::CancellationReason;
+use rustx_transcript::tools::types::{
     ToolCall, ToolCallStart, ToolDefinition, ToolExecutionPolicy, ToolExecutionResult,
     ToolExecutionStatus, ToolInvocation, ToolReplayPolicy,
 };
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
+use {rustx_declarations::model::protocol::ModelProtocol, rustx_model::types::ModelRequest};
+use {
+    rustx_host::adapter::ModelAdapter,
+    rustx_model::stream::{ModelStream, ModelStreamItem},
+};
 
 pub(super) struct ScriptedAdapter {
     pub(super) scripts: Mutex<VecDeque<Vec<ModelEvent>>>,
@@ -104,7 +107,7 @@ async fn cancellation_after_atomic_final_commit_preserves_completed_winner() {
         },
     ]]));
     let store = Arc::new(
-        crate::durable::SqliteConversationStore::in_memory(ConversationId::new(
+        rustx_session::Session::in_memory(ConversationId::new(
             "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
         ))
         .expect("in-memory store"),
@@ -219,7 +222,7 @@ async fn cancellation_after_atomic_final_commit_preserves_completed_winner() {
     );
     assert_eq!(
         store.load_unsettled_publication_streams().unwrap(),
-        [] as [crate::publication::frame::PublicationStreamRecord; 0]
+        [] as [rustx_session::stream::PublicationStreamStart; 0]
     );
 }
 
@@ -237,7 +240,7 @@ async fn final_terminal_failure_rolls_back_answer_and_never_publishes_success() 
         },
     ]]));
     let store = Arc::new(
-        crate::durable::SqliteConversationStore::in_memory(ConversationId::new(
+        rustx_session::Session::in_memory(ConversationId::new(
             "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
         ))
         .expect("in-memory store"),
@@ -313,20 +316,18 @@ async fn final_terminal_failure_rolls_back_answer_and_never_publishes_success() 
 #[derive(Default)]
 pub(super) struct RecordingObserver {
     pub(super) cancel_after_completion: Option<AgentCancellation>,
-    pub(super) cancel_on_admission: Option<(
-        AgentCancellation,
-        Arc<crate::durable::SqliteConversationStore>,
-    )>,
+    pub(super) cancel_on_admission: Option<(AgentCancellation, Arc<rustx_session::Session>)>,
     pub(super) final_publication_probe: Option<Arc<FinalPublicationProbe>>,
     pub(super) start_gap: Option<(
-        Arc<crate::runtime::monotonic::ManualMonotonicClock>,
-        Arc<crate::durable::SqliteConversationStore>,
+        Arc<rustx_transcript::runtime::monotonic::ManualMonotonicClock>,
+        Arc<rustx_session::Session>,
     )>,
     pub(super) events: Mutex<Vec<RuntimeEvent>>,
     pub(super) committed: Mutex<Vec<MessageBlock>>,
     pub(super) statuses: Mutex<Vec<crate::agent::AgentStatusObservation>>,
     pub(super) frames: Mutex<Vec<PublicationFrame>>,
-    pub(super) tool_progress: Mutex<Vec<(ToolCallId, crate::tools::types::ToolProgress)>>,
+    pub(super) tool_progress:
+        Mutex<Vec<(ToolCallId, rustx_transcript::tools::types::ToolProgress)>>,
 }
 
 impl RecordingObserver {
@@ -334,7 +335,9 @@ impl RecordingObserver {
         self.events.lock().expect("observer event lock").clone()
     }
 
-    pub(super) fn tool_progress(&self) -> Vec<(ToolCallId, crate::tools::types::ToolProgress)> {
+    pub(super) fn tool_progress(
+        &self,
+    ) -> Vec<(ToolCallId, rustx_transcript::tools::types::ToolProgress)> {
         self.tool_progress
             .lock()
             .expect("observer tool progress lock")
@@ -342,14 +345,14 @@ impl RecordingObserver {
     }
 }
 
-impl AgentExecutionObserver for RecordingObserver {
+impl ExecutionCapture for RecordingObserver {
     fn observe_event(
         &self,
         _attempt_id: &AttemptId,
         event: &RuntimeEvent,
         journal_sequence: u64,
-        _tool_occurrence: Option<&crate::events::types::ToolObservationOccurrence>,
-        receipt: Option<&crate::durable::observation::NativeObservationBatch>,
+        _tool_occurrence: Option<&rustx_events::types::ToolObservationOccurrence>,
+        receipt: Option<&rustx_session::observation::NativeObservationBatch>,
     ) {
         if matches!(event, RuntimeEvent::AttemptStarted { .. })
             && let Some((cancellation, store)) = &self.cancel_on_admission
@@ -390,7 +393,7 @@ impl AgentExecutionObserver for RecordingObserver {
                     .any(|persisted| persisted == event)
             );
             assert_eq!(
-                crate::runtime::monotonic::MonotonicClock::now_millis(clock.as_ref()),
+                rustx_transcript::runtime::monotonic::MonotonicClock::now_millis(clock.as_ref()),
                 0
             );
             clock.advance(400);
@@ -405,7 +408,7 @@ impl AgentExecutionObserver for RecordingObserver {
         &self,
         _attempt_id: &AttemptId,
         block: &MessageBlock,
-        _receipt: &crate::durable::TranscriptCommitReceipt,
+        _receipt: &rustx_session::TranscriptCommitReceipt,
     ) {
         self.committed
             .lock()
@@ -416,7 +419,7 @@ impl AgentExecutionObserver for RecordingObserver {
     fn observe_status(
         &self,
         observation: &crate::agent::AgentStatusObservation,
-        _source: Option<&crate::durable::StatusObservationSource>,
+        _source: Option<&rustx_session::StatusObservationSource>,
     ) {
         self.statuses
             .lock()
@@ -431,7 +434,7 @@ impl AgentExecutionObserver for RecordingObserver {
         &self,
         _attempt_id: &AttemptId,
         frame: &PublicationFrame,
-        _receipt: &crate::publication::PublicationFrameReceipt,
+        _receipt: &rustx_session::stream::ReleasedOutput,
     ) {
         self.frames
             .lock()
@@ -444,7 +447,7 @@ impl AgentExecutionObserver for RecordingObserver {
         _attempt_id: &AttemptId,
         tool_call_id: &ToolCallId,
         _tool_id: &ToolId,
-        progress: &crate::tools::types::ToolProgress,
+        progress: &rustx_transcript::tools::types::ToolProgress,
     ) {
         self.tool_progress
             .lock()
@@ -453,10 +456,10 @@ impl AgentExecutionObserver for RecordingObserver {
     }
 }
 
-pub(super) struct InstantTool;
+pub(crate) struct InstantTool;
 
 impl InstantTool {
-    pub(super) fn definition(id: &str, name: &str) -> ToolDefinition {
+    pub(crate) fn definition(id: &str, name: &str) -> ToolDefinition {
         ToolDefinition {
             output_schema: None,
             id: ToolId::new(id),
@@ -475,8 +478,8 @@ impl ToolExecutor for InstantTool {
         &'a self,
         _invocation: ToolInvocation,
         context: crate::tools::executor::ToolExecutionContext<'a>,
-    ) -> crate::tools::executor::ToolExecutionHandle<'a> {
-        crate::tools::executor::ToolExecutionHandle::settled_by_operation(
+    ) -> rustx_host::tools::ToolExecutionHandle<'a> {
+        rustx_host::tools::ToolExecutionHandle::settled_by_operation(
             Box::pin(async {
                 ToolExecutionResult {
                     todo_effects: Vec::new(),
@@ -495,8 +498,8 @@ impl ToolExecutor for InstantTool {
         )
     }
 
-    fn progress_capability(&self) -> crate::tools::deadline::ToolProgressCapability {
-        crate::tools::deadline::ToolProgressCapability::None
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::None
     }
 }
 
@@ -524,10 +527,10 @@ impl ModelAdapter for ParkedUntilCancelledAdapter {
         Box::pin(futures_util::stream::once(async move {
             cancellation.cancelled().await;
             ModelStreamItem::Event(ModelEvent::Failed {
-                error: crate::model::error::ModelError {
+                error: rustx_model::error::ModelError {
                     kind: ModelErrorKind::Cancelled,
                     message: "cancelled".to_owned(),
-                    retry_disposition: crate::model::error::ModelRetryDisposition::Never,
+                    retry_disposition: rustx_model::error::ModelRetryDisposition::Never,
                     retry_after_ms: None,
                     provider_code: None,
                     context_overflow: None,
@@ -546,7 +549,7 @@ pub(super) fn request<A: ModelAdapter + 'static>(adapter: &Arc<A>) -> AgentExecu
         agent_id: AgentId::new("agent-a"),
         conversation_id: ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
         attempt_id: AttemptId::new("attempt-1"),
-        conversation: ConversationState::new(),
+        conversation: WorkingSet::new(),
         initial_turn_trigger: InitialTurnTrigger::Continuation,
         model: scripted_session_model(adapter).snapshot().unwrap(),
     }
@@ -554,10 +557,10 @@ pub(super) fn request<A: ModelAdapter + 'static>(adapter: &Arc<A>) -> AgentExecu
 
 pub(super) fn runtime<A: ModelAdapter + 'static>(adapter: &Arc<A>) -> ContextRuntime {
     let mut context = ContextRuntime::for_attempt(
-        Arc::new(crate::context::DefaultTokenEstimator),
+        Arc::new(rustx_host::tokens::DefaultTokenEstimator),
         Some(crate::context::AgentStatusEngine::default()),
         &request(adapter).model,
-        crate::model::ModelTimeoutPolicy::default(),
+        rustx_model::deadline::ModelTimeoutPolicy::default(),
         crate::scripted_suites::support::default_monotonic_clock(),
     )
     .expect("valid context runtime");
@@ -566,7 +569,7 @@ pub(super) fn runtime<A: ModelAdapter + 'static>(adapter: &Arc<A>) -> ContextRun
     context
 }
 
-pub(super) fn tool_call_script(call: &ToolCall) -> Vec<ModelEvent> {
+pub(crate) fn tool_call_script(call: &ToolCall) -> Vec<ModelEvent> {
     vec![
         ModelEvent::Started,
         ModelEvent::ToolCallStarted {
@@ -636,7 +639,7 @@ pub(super) fn workflow_output_turn(calls: &[ToolCall], text: Option<&str>) -> Ve
     events
 }
 
-pub(super) fn event_history(store: &dyn ConversationStore) -> Vec<RuntimeEvent> {
+pub(crate) fn event_history(store: &rustx_session::Session) -> Vec<RuntimeEvent> {
     const PAGE_SIZE: usize = 32;
     let mut cursor = None;
     let mut events = Vec::new();
@@ -656,7 +659,7 @@ pub(super) fn event_history(store: &dyn ConversationStore) -> Vec<RuntimeEvent> 
 }
 
 pub(super) fn request_snapshot_history(
-    store: &dyn ConversationStore,
+    store: &rustx_session::Session,
 ) -> Vec<crate::model::RequestSnapshot> {
     const PAGE_SIZE: usize = 32;
     let mut cursor = None;
@@ -692,9 +695,11 @@ impl FinalPublicationProbe {
                 .mailbox
                 .enqueue(UserMessageBlock {
                     id: MessageId::new("late-after-final"),
-                    content: vec![UserContentBlock::Text(crate::message::content::TextBlock {
-                        text: "late input".into(),
-                    })],
+                    content: vec![UserContentBlock::Text(
+                        rustx_transcript::message::content::TextBlock {
+                            text: "late input".into(),
+                        },
+                    )],
                     source: UserSource::Human,
                     kind: InboundKind::Message,
                     timestamp: Some(chrono::Utc::now()),

@@ -1,9 +1,9 @@
 use super::*;
 use crate::runtime::auxiliary::output::AuxiliaryOutputFormat;
-use rustx_types::model::structured::{ResponseSchema, StructuredOutputStrategy};
+use rustx_model::structured::{ResponseSchema, StructuredOutputStrategy};
 
 fn persist_request(
-    store: &SqliteConversationStore,
+    store: &Session,
     structured: bool,
     native: bool,
 ) -> (RequestSnapshot, ModelRequest) {
@@ -35,6 +35,7 @@ fn persist_request(
     snapshot
         .freeze_input(store.conversation_id(), &request)
         .unwrap();
+    store.open_request_turn(&snapshot).unwrap();
     store
         .commit_model_turn_start(&[], &snapshot, Utc::now())
         .unwrap();
@@ -49,14 +50,14 @@ fn current_format_text_and_structured_requests_reconstruct_exactly_after_reopen(
             let path = directory.path().join("current.sqlite");
             let conversation = ConversationId::generate();
             let (snapshot, expected) = {
-                let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+                let store = Session::open(conversation.clone(), &path).unwrap();
                 persist_request(&store, structured, native)
             };
             for create_if_missing in [false, true] {
                 let reopened = if create_if_missing {
-                    SqliteConversationStore::open(conversation.clone(), &path)
+                    Session::open(conversation.clone(), &path)
                 } else {
-                    SqliteConversationStore::open_existing(conversation.clone(), &path)
+                    Session::open_existing(conversation.clone(), &path)
                 }
                 .unwrap();
                 assert_eq!(

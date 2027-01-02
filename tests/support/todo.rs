@@ -1,7 +1,7 @@
 use super::super::common::{self, NativeFixture};
 
-use rustx::tools::todo::{TodoBatch, TodoSnapshot};
-use rustx::tools::types::ToolExecutionResult;
+use rustx_transcript::tools::types::ToolExecutionResult;
+use {rustx::tools::todo::TodoBatch, rustx_transcript::tools::todo::TodoSnapshot};
 
 pub(crate) fn has_staged(fixture: &NativeFixture) -> bool {
     todos(fixture).has_staged()
@@ -36,7 +36,7 @@ impl TodoPlane {
     pub(crate) async fn run(&self, arguments: serde_json::Value) -> ToolExecutionResult {
         use rustx::runtime::identity::ToolCallId;
         use rustx::tools::executor::{PreflightOutcome, ToolExecutionContext};
-        use rustx::tools::types::ToolCall;
+        use rustx_transcript::tools::types::ToolCall;
 
         let definition = self
             .fixture
@@ -62,9 +62,9 @@ impl TodoPlane {
         let context = ToolExecutionContext::new(
             self.fixture.runtime.conversation_id(),
             None,
-            rustx::runtime::ExecutionCancellation::detached(
-                rustx::runtime::CancellationSignal::new(),
-                rustx::runtime::types::CancellationReason::UserRequested,
+            rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+                rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+                rustx_transcript::runtime::types::CancellationReason::UserRequested,
             ),
             self.fixture.runtime.workspace(),
             &reporter,
@@ -76,12 +76,12 @@ impl TodoPlane {
             Some(batch) => {
                 let index = self.next_block.get();
                 self.next_block.set(index + 1);
-                context.with_todos(
-                    batch.writer(rustx::message::types::ToolCallOccurrenceRef::new(
+                context.with_todos(batch.writer(
+                    rustx_transcript::message::types::ToolCallOccurrenceRef::new(
                         rustx::runtime::identity::MessageId::new("assistant"),
-                        rustx::message::types::ContentBlockIndex::new(index),
-                    )),
-                )
+                        rustx_transcript::message::types::ContentBlockIndex::new(index),
+                    ),
+                ))
             }
             None => context,
         };

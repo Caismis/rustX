@@ -1,4 +1,4 @@
-import type { MessageSearchHit } from '../../../../protocol/app-server/v108';
+import type { MessageSearchHit } from '../../../../protocol/app-server/v109';
 import { McpToolsProvider } from './McpCall';
 import { DraftImage } from '../composer/ComposerAttachments';
 import {isPlainMessageKind} from '../../../../protocol/app-server/message-kind';
@@ -28,7 +28,7 @@ import { StepGroup, type StepActivity } from '../../presentation/agent/StepGroup
 import { TurnError } from '../../presentation/agent/TurnError';
 import { PausedStatus, RunningStatus } from '../../presentation/agent/RunningStatus';
 import { TurnProcess } from '../../presentation/agent/TurnProcess';
-import type { RuntimeClientSnapshot, RuntimeClientMessageDescriptor, CompletedResponseView, RuntimeClientTranscriptEntry, MessageBlock, InFlightBlock, AssistantContentBlock, UserContentBlock, ForegroundToolExecution, CanonicalContentLocator } from '../../../../protocol/app-server/v108';
+import type { ViewSnapshot, ViewMessageDescriptor, CompletedResponseView, ViewTranscriptEntry, MessageBlock, InFlightBlock, AssistantContentBlock, UserContentBlock, ForegroundToolExecution, CanonicalContentLocator } from '../../../../protocol/app-server/v109';
 import { conversation } from '../../bindings/projection';
 import { agentStatusPlacement, isContextInjection, isRoutineStatus, statusesAt, stepInjections } from '../../bindings/agent-status';
 import { TranscriptContinuation } from './TranscriptContinuation';
@@ -57,7 +57,7 @@ import { AssistantMarkdown } from '../../presentation/markdown/AssistantMarkdown
 import { MarkdownText } from '../../presentation/markdown/MarkdownText';
 import { FileLinks, FileMentionsContext, producedFileMentions, type MarkdownFileMentions } from '../../presentation/markdown/FileLinks';
 import { useFlowHidden } from '../../presentation/agent/flow-motion';
-import type { RuntimeClientProjectionHeadView } from '../../../../protocol/app-server/v108';
+import type { LiveProjectionHeadView } from '../../../../protocol/app-server/v109';
 import { UserMessageEditor, UserMessageVersions, type UserMessageVersionLabels } from './UserMessageVersions';
 import { useUserMessageEdit, type UserMessageHistory } from './user-message-edit';
 import type { ResponseRetry } from './response-retry';
@@ -66,7 +66,7 @@ import type { ResponseRetry } from './response-retry';
  * Harness hidden rows in every work-detail mode. Suppressing a body does not
  * erase the entry's authoritative transcript position, so a `PostToolBatch`
  * annotation anchored there still renders in place — as an annotation-only slot. */
-const hasBody = (entry: RuntimeClientTranscriptEntry) => entry.item.type === 'configuration_applied'
+const hasBody = (entry: ViewTranscriptEntry) => entry.item.type === 'configuration_applied'
   ? hasConfigurationChangeRow(entry.item.change)
   : entry.item.type !== 'message' || entry.item.message.role !== 'tool' && !isContextInjection(entry.item.message);
 const noopReveal = () => {};
@@ -78,7 +78,7 @@ function turnProcessControl(owner: string | undefined, element: HTMLElement): HT
 }
 function MessageSeat({ id, hidden, owner, turnOwner, reveal, onReveal, prefix, suffix, bodyHidden, message, inbound, tools, actions, editor, blocks, streaming, reasoningHidden, other }: {
   id: string; hidden?: boolean; owner?: string; turnOwner?: string; reveal?: string; onReveal?: () => void; prefix?: ReactNode; suffix?: ReactNode; bodyHidden?: boolean;
-  inbound?: RuntimeClientTranscriptEntry['inbound']; message?: MessageBlock; tools?: ForegroundToolExecution[]; actions?: ReactNode; editor?: ReactNode; blocks?: InFlightBlock[]; streaming?: boolean; reasoningHidden?: boolean; other?: ReactNode;
+  inbound?: ViewTranscriptEntry['inbound']; message?: MessageBlock; tools?: ForegroundToolExecution[]; actions?: ReactNode; editor?: ReactNode; blocks?: InFlightBlock[]; streaming?: boolean; reasoningHidden?: boolean; other?: ReactNode;
 }) {
   const focusProcess = (element: HTMLElement) => turnProcessControl(owner, element);
   const seatRef = useFlowHidden(!!hidden, onReveal ?? noopReveal, false, focusProcess);
@@ -103,7 +103,7 @@ function withProcessSpacing(rows: (FlowRow | null)[]) {
     return next;
   });
 }
-export function AgentTranscript({ searchHit, snapshot, history, accepted = [], retrying = false, loadEarlier, loadLater, onHistorical, historicalDisabled, forking, lineageSwitchSafe = false, userMessageHistory, editedMessage, requestFeedback: suppliedFeedback, liveAttempt = true, compactions = [], contextActivity, workflows, pause }: { searchHit?: MessageSearchHit; snapshot: Pick<RuntimeClientSnapshot, 'messages' | 'attempt' | 'transcript' | 'statuses' | 'conversation_id'> & Partial<Pick<RuntimeClientSnapshot,'message_descriptors'|'pending_interactions'|'inbound'|'capabilities'>>; history?: TranscriptCache; accepted?: readonly Submission[]; retrying?: boolean; loadEarlier?: () => void; loadLater?: () => void | Promise<void>; onHistorical?: (action: ResponseAction, response: CompletedResponseView) => void; historicalDisabled?: boolean; forking?: CompletedResponseView; lineageSwitchSafe?: boolean; userMessageHistory?: UserMessageHistory; editedMessage?: ResponseRetry['edited']; requestFeedback?: RequestFeedback; liveAttempt?: boolean; compactions?: readonly { head: RuntimeClientProjectionHeadView; content: ReactNode }[]; contextActivity?: ReactNode; workflows?: RuntimeClientSnapshot['workflows']; /** Waiting or stopping label from the session activity projection. */ pause?: string }) {
+export function AgentTranscript({ searchHit, snapshot, history, accepted = [], retrying = false, loadEarlier, loadLater, onHistorical, historicalDisabled, forking, lineageSwitchSafe = false, userMessageHistory, editedMessage, requestFeedback: suppliedFeedback, liveAttempt = true, compactions = [], contextActivity, workflows, pause }: { searchHit?: MessageSearchHit; snapshot: Pick<ViewSnapshot, 'messages' | 'attempt' | 'transcript' | 'statuses' | 'conversation_id'> & Partial<Pick<ViewSnapshot,'message_descriptors'|'pending_interactions'|'inbound'|'capabilities'>>; history?: TranscriptCache; accepted?: readonly Submission[]; retrying?: boolean; loadEarlier?: () => void; loadLater?: () => void | Promise<void>; onHistorical?: (action: ResponseAction, response: CompletedResponseView) => void; historicalDisabled?: boolean; forking?: CompletedResponseView; lineageSwitchSafe?: boolean; userMessageHistory?: UserMessageHistory; editedMessage?: ResponseRetry['edited']; requestFeedback?: RequestFeedback; liveAttempt?: boolean; compactions?: readonly { head: LiveProjectionHeadView; content: ReactNode }[]; contextActivity?: ReactNode; workflows?: ViewSnapshot['workflows']; /** Waiting or stopping label from the session activity projection. */ pause?: string }) {
   const tx = useTranslation();
   const receiver = useContext(AgentConversationContext);
   const openFile = useContext(FileLinks);
@@ -181,14 +181,14 @@ export function AgentTranscript({ searchHit, snapshot, history, accepted = [], r
     const id = retryMessageId(draft.step, draft.request_id);
     if (id) provenanceById.set(id, draft.provenance);
   }
-  const descriptorId = (descriptor: RuntimeClientMessageDescriptor) => descriptor.identity
+  const descriptorId = (descriptor: ViewMessageDescriptor) => descriptor.identity
     ?? (descriptor.locator.type === 'by_message_id' ? descriptor.locator.message_id : undefined);
-  const descriptorProvenance = (descriptor: RuntimeClientMessageDescriptor) => {
+  const descriptorProvenance = (descriptor: ViewMessageDescriptor) => {
     const cursor = descriptorTranscriptPosition(descriptor, transcript, page);
     const id = descriptorId(descriptor);
     return (cursor == null ? undefined : recovery.drafts.get(cursor)?.provenance) ?? (id ? provenanceById.get(id) : undefined);
   };
-  const visibleDescriptor = (descriptor: RuntimeClientMessageDescriptor) => descriptorProvenance(descriptor) !== 'superseded';
+  const visibleDescriptor = (descriptor: ViewMessageDescriptor) => descriptorProvenance(descriptor) !== 'superseded';
   const allDescriptors = deferredToolDescriptors(snapshot.message_descriptors ?? [], page, [], false).filter(visibleDescriptor);
   const receipts = new Map(allDescriptors.flatMap(row => row.identity && row.inbound ? [[row.identity, row.inbound] as const] : []));
   for (const entry of transcript) {
@@ -337,12 +337,12 @@ export function AgentTranscript({ searchHit, snapshot, history, accepted = [], r
   const placement = agentStatusPlacement(snapshot.statuses, durableFlow.flatMap(node => node.kind === 'compaction' ? [node.marker] : []), entries);
   const process = turnProcesses(entries, placement, snapshot.conversation_id, descriptors);
   const interactionSubjects = new Map(entries.flatMap(({ item }) => item.type === 'interaction_requested' ? [[JSON.stringify([item.attempt_id, item.interaction_id]), item.subject] as const] : []));
-  const questionReply = ({ item }: RuntimeClientTranscriptEntry) => {
+  const questionReply = ({ item }: ViewTranscriptEntry) => {
     if (item.type !== 'interaction_settled' || item.settlement.type !== 'questionnaire_submitted') return;
     const subject = interactionSubjects.get(JSON.stringify([item.attempt_id, item.interaction_id]));
     if (subject?.type === 'questionnaire' && subject.requester.tool_id === 'tool-ask-user') return { questions: subject.questionnaire.questions, answers: item.settlement.submission.answers, time: item.timestamp };
   };
-  const toldByCall = (entry: RuntimeClientTranscriptEntry) => {
+  const toldByCall = (entry: ViewTranscriptEntry) => {
     const item = entry.item;
     return item.type === 'interaction_requested' ? item.subject.type === 'questionnaire' && item.subject.requester.tool_id === 'tool-ask-user'
       : item.type === 'interaction_settled' && interactionSubjects.has(JSON.stringify([item.attempt_id, item.interaction_id]));
@@ -450,7 +450,7 @@ export function AgentTranscript({ searchHit, snapshot, history, accepted = [], r
     }
   }
   const injections = stepInjections(entries, placement, steps);
-  const toolsOf = (entry: RuntimeClientTranscriptEntry) => (entry.tool_calls ?? []).map(tool => history?.window || tool.state.type === 'settled' ? tool : snapshot.attempt?.foreground?.find(live => sameToolOccurrence(live, tool) && (tool.metadata_ref == null || live.metadata_ref == null || live.metadata_ref.conversation_id === tool.metadata_ref.conversation_id)) ?? tool);
+  const toolsOf = (entry: ViewTranscriptEntry) => (entry.tool_calls ?? []).map(tool => history?.window || tool.state.type === 'settled' ? tool : snapshot.attempt?.foreground?.find(live => sameToolOccurrence(live, tool) && (tool.metadata_ref == null || live.metadata_ref == null || live.metadata_ref.conversation_id === tool.metadata_ref.conversation_id)) ?? tool);
   const liveGroup = (tools: readonly ForegroundToolExecution[], reasoning?: string) => {
     if (!liveAttempt) return {};
     const active = tools.filter(tool => tool.state.type !== 'settled').at(-1);
@@ -463,7 +463,7 @@ export function AgentTranscript({ searchHit, snapshot, history, accepted = [], r
       showDetail: transcriptMode === 'standard',
     };
   };
-  const audit = (entry: RuntimeClientTranscriptEntry) => {
+  const audit = (entry: ViewTranscriptEntry) => {
     if (entry.item.type === 'message') return null;
     if (entry.item.type === 'configuration_applied') return <ConfigurationChangeRow change={entry.item.change}/>;
     if (entry.item.type === 'interaction_requested' || entry.item.type === 'interaction_settled') {
@@ -478,7 +478,7 @@ export function AgentTranscript({ searchHit, snapshot, history, accepted = [], r
   const toolsOfHead = (head: StepMessageHead) => headOwners.current.display.get(head.message.id)?.tools ?? [];
   const memberTools = (member: StepMember) => 'head' in member ? toolsOfHead(member.head) : toolsOf(member.entry);
   const headBody = (head: StepMessageHead, include: readonly number[]) => <Message message={head.message} blocks={head.blocks} include={include} tools={toolsOfHead(head)} streaming={streaming?.message_id === head.message.id}/>;
-  const pieces = (entry: RuntimeClientTranscriptEntry | undefined, list: readonly StepPiece[], processOpen: boolean, head?: StepMessageHead, deferCollapse = false) => list.map(piece => {
+  const pieces = (entry: ViewTranscriptEntry | undefined, list: readonly StepPiece[], processOpen: boolean, head?: StepMessageHead, deferCollapse = false) => list.map(piece => {
     if (piece.kind === 'reply') {
       if (entry && entry.item.type !== 'message') return null;
       const message = entry?.item.type === 'message' ? entry.item.message : head!.message;
@@ -579,7 +579,7 @@ export function AgentTranscript({ searchHit, snapshot, history, accepted = [], r
     renderedHeaders.add(key);
     return true;
   };
-  const descriptorOwner = (descriptor: RuntimeClientMessageDescriptor) => {
+  const descriptorOwner = (descriptor: ViewMessageDescriptor) => {
     const owner = descriptor.turn_process;
     if (!owner) return null;
     const key = attemptOwnerKey(owner);
@@ -589,12 +589,12 @@ export function AgentTranscript({ searchHit, snapshot, history, accepted = [], r
       outcome={owner.outcome} stopped={stoppedTurn(owner.outcome, owner.cancellation_reason, owner.failure)} start={owner.started_at ?? undefined} end={owner.ended_at ?? undefined}/>
       {requestFeedback.attempts.get(key)}</>;
   };
-  const descriptorCollapsed = (descriptor: RuntimeClientMessageDescriptor) => {
+  const descriptorCollapsed = (descriptor: ViewMessageDescriptor) => {
     const owner = descriptor.turn_process;
     return !descriptor.inbound?.followup && owner?.outcome === 'completed' && !descriptor.completed_response && !isFinalTurnDescriptor(descriptor)
       && process.groups.has(attemptOwnerKey(owner)) && !processExpanded(attemptOwnerKey(owner));
   };
-  const descriptorResponse = (descriptor:RuntimeClientMessageDescriptor) => {
+  const descriptorResponse = (descriptor:ViewMessageDescriptor) => {
     const response = descriptor.completed_response;
     if (!response) return null;
     const cursor = descriptorTranscriptPosition(descriptor, entries, page);
@@ -604,7 +604,7 @@ export function AgentTranscript({ searchHit, snapshot, history, accepted = [], r
       {deliveryTail(attemptOwnerKey(response.origin), cursor, response.origin)}
     </TurnTail>;
   };
-  const flow: (typeof durableFlow[number] | { kind: 'descriptor'; descriptor: RuntimeClientMessageDescriptor; cursor?: string } | { kind: 'head'; head: StepMessageHead } | { kind: 'streaming'; streaming: NonNullable<typeof streaming> })[] = [...durableFlow];
+  const flow: (typeof durableFlow[number] | { kind: 'descriptor'; descriptor: ViewMessageDescriptor; cursor?: string } | { kind: 'head'; head: StepMessageHead } | { kind: 'streaming'; streaming: NonNullable<typeof streaming> })[] = [...durableFlow];
   const insertAtCursor = (node: typeof flow[number], position?: string) => {
     const cursor = position == null ? undefined : BigInt(position);
     const at = cursor == null ? -1 : flow.findIndex(member => member.kind === 'entry' && BigInt(member.entry.cursor) > cursor
@@ -875,7 +875,7 @@ function BlockPages({ pages }: Pick<ReturnType<typeof useMessageBlocks>, 'pages'
   </div>);
 }
 
-function DescriptorContent({ descriptor, stopped, editor, actions }: { descriptor: RuntimeClientMessageDescriptor; stopped: boolean; editor?: ReactNode; actions?: ReactNode }) {
+function DescriptorContent({ descriptor, stopped, editor, actions }: { descriptor: ViewMessageDescriptor; stopped: boolean; editor?: ReactNode; actions?: ReactNode }) {
   const { source, read, presentation } = useContentSource(), tx = useTranslation();
   const receiver = useContext(AgentConversationContext);
   const aborted = descriptor.kind === 'aborted_assistant';

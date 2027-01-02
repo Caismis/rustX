@@ -1,26 +1,23 @@
-use crate::durable::{
-    ConversationStore,
-    observation::NativeObservationBatch,
-    reading::ConversationReadCut,
-    {GoalObservationReceipt, PendingObservationReceipt},
-};
-use crate::events::types::RuntimeEventEnvelope;
-use crate::runtime::{
-    conversation_runtime::ConversationRuntime,
-    identity::{AttemptId, ManualCompactionRequestId},
-    interaction::InteractionRef,
-    observation::{
-        ConversationObservation, NativeReceiptInstallation, PendingObservations,
-        PublicationProjectionCommit,
-    },
-};
+use rustx_events::types::RuntimeEventEnvelope;
+use rustx_session::observation::NativeObservationBatch;
+use rustx_session::reading::ConversationReadCut;
+use rustx_session::{GoalObservationReceipt, PendingObservationReceipt};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
 use tokio::sync::watch;
+use {
+    crate::runtime::driver::SessionDriver,
+    crate::runtime::identity::{AttemptId, ManualCompactionRequestId},
+    crate::runtime::observation::{
+        ConversationObservation, NativeReceiptInstallation, PendingObservations,
+        PublicationProjectionCommit,
+    },
+    rustx_events::runtime::interaction::InteractionRef,
+};
 pub(crate) struct NativeJournalRecorder {
-    source: std::sync::Weak<dyn ConversationStore>,
+    source: std::sync::Weak<rustx_session::Session>,
     queue: std::sync::Weak<PendingObservations>,
     journal: watch::Sender<u64>,
     pending: watch::Sender<Vec<InteractionRef>>,
@@ -28,8 +25,8 @@ pub(crate) struct NativeJournalRecorder {
 }
 impl NativeJournalRecorder {
     pub(crate) fn bind(
-        runtime: &ConversationRuntime,
-        store: &Arc<dyn ConversationStore>,
+        runtime: &SessionDriver,
+        store: &Arc<rustx_session::Session>,
         queue: &Arc<PendingObservations>,
         through: u64,
     ) -> Arc<Self> {
@@ -82,7 +79,7 @@ impl NativeJournalRecorder {
             true
         });
         if changed && let Some(queue) = self.queue.upgrade() {
-            crate::durable::presentation::JournalObserver::committed(&*queue, None);
+            rustx_session::presentation::JournalObserver::committed(&*queue, None, Vec::new());
         }
     }
     fn batch(&self, batch: Option<&NativeObservationBatch>) -> NativeReceiptInstallation {
@@ -96,8 +93,8 @@ impl NativeJournalRecorder {
             ConversationObservation::Published {
                 journal_sequence, ..
             } => self.through(*journal_sequence),
-            ConversationObservation::CanonicalCommitted { receipt, .. } => {
-                self.through(receipt.observation.read_cut.read.journal);
+            ConversationObservation::CanonicalCommitted { batch, .. } => {
+                self.through(batch.read_cut.read.journal);
             }
             ConversationObservation::InteractionPending {
                 audit: Some((event, _)),
@@ -186,12 +183,13 @@ impl PublicationProjectionCommit for NativeJournalRecorder {
         }
         self.through(cut.journal);
     }
-    fn opened(&self, _attempt: &AttemptId, _start: &crate::publication::PublicationStreamStart) {}
+    fn opened(&self, _attempt: &AttemptId, _start: &rustx_session::stream::PublicationStreamStart) {
+    }
     fn frame(
         &self,
         _attempt: &AttemptId,
-        _frame: &crate::publication::PublicationFrame,
-        _receipt: &crate::publication::PublicationFrameReceipt,
+        _frame: &rustx_session::stream::PublicationFrame,
+        _receipt: &rustx_session::stream::ReleasedOutput,
     ) {
     }
 }
@@ -204,8 +202,8 @@ pub(crate) struct OriginalJournal {
 }
 impl OriginalJournal {
     pub(crate) fn install(
-        runtime: &ConversationRuntime,
-        store: &Arc<dyn ConversationStore>,
+        runtime: &SessionDriver,
+        store: &Arc<rustx_session::Session>,
         queue: &Arc<PendingObservations>,
     ) -> Self {
         let mut after = 0;

@@ -10,29 +10,29 @@
 
 use std::sync::Arc;
 
-use crate::context::error::{ContextError, ContextErrorKind};
 use crate::context::projection::ContextProjection;
-use crate::context::tokens::{ProviderObservedInput, TokenEstimator};
-use crate::conversation::SurfaceRevision;
-use crate::message::types::MessageBlock;
-#[cfg(test)]
-use crate::model::input::ModelInputMessage;
-use crate::model::input::RequestOnlyInsertionAnchor;
 use crate::runtime::identity::MessageId;
 use crate::runtime::inbound::FreshInboundTurn;
-use crate::runtime::types::{TokenMeasurement, TokenMeasurementSource};
-use crate::tools::types::ModelToolDefinition;
+use rustx_host::tokens::{ProviderObservedInput, TokenEstimator};
+use rustx_model::context::error::{ContextError, ContextErrorKind};
+#[cfg(test)]
+use rustx_model::input::ModelInputMessage;
+use rustx_model::input::RequestOnlyInsertionAnchor;
+use rustx_session::working_set::SurfaceRevision;
+use rustx_transcript::message::types::MessageBlock;
+use rustx_transcript::runtime::types::{TokenMeasurement, TokenMeasurementSource};
+use rustx_transcript::tools::types::ModelToolDefinition;
 
 pub(crate) fn assemble_context_input(
-    historical: &crate::model::SelectedModelInput,
+    historical: &rustx_model::selected_input::SelectedModelInput,
     staged: &[MessageBlock],
-    carryover: Option<&crate::model::RenderedUnresolvedOutputCarryover>,
+    carryover: Option<&rustx_model::input::RenderedUnresolvedOutputCarryover>,
     anchor: Option<&RequestOnlyInsertionAnchor>,
-    feedback: Option<&crate::model::RequestOnlyModelContext>,
-) -> Result<crate::model::SelectedModelInput, String> {
+    feedback: Option<&rustx_model::input::RequestOnlyModelContext>,
+) -> Result<rustx_model::selected_input::SelectedModelInput, String> {
     let mut messages = historical.clone();
     for message in staged {
-        let item = crate::model::ModelInputMessage::Canonical(message.clone());
+        let item = rustx_model::input::ModelInputMessage::Canonical(message.clone());
         #[cfg(test)]
         super::planning::record_materialized_message(&item);
         messages.push(item);
@@ -48,22 +48,24 @@ pub(crate) fn assemble_context_input(
                 })?
             }
         };
-        let item = crate::model::ModelInputMessage::RequestOnly(
-            crate::model::RequestOnlyModelContext::UnresolvedOutputCarryover(carryover.clone()),
+        let item = rustx_model::input::ModelInputMessage::RequestOnly(
+            rustx_model::input::RequestOnlyModelContext::UnresolvedOutputCarryover(
+                carryover.clone(),
+            ),
         );
         #[cfg(test)]
         super::planning::record_materialized_message(&item);
         messages.insert(position, item);
     }
     if let Some(feedback) = feedback {
-        messages.push(crate::model::ModelInputMessage::RequestOnly(
+        messages.push(rustx_model::input::ModelInputMessage::RequestOnly(
             feedback.clone(),
         ));
     }
     Ok(messages)
 }
 
-pub use rustx_types::context::engine::{CompactionBudgets, ContextConfig};
+use rustx_model::context::engine::ContextConfig;
 
 /// The structural constraints one compaction plan must satisfy.
 ///
@@ -108,7 +110,7 @@ pub struct CompactionConstraints<'a> {
     /// The frozen bounded request-only carryover admitted to the upcoming
     /// request, if any. It is fit-tested as the exact provider-neutral item
     /// rather than as a guessed scalar reservation.
-    pub carryover: Option<&'a crate::model::RenderedUnresolvedOutputCarryover>,
+    pub carryover: Option<&'a rustx_model::input::RenderedUnresolvedOutputCarryover>,
     /// Frozen, progressively less detailed alternatives for mandatory fit.
     /// The caller supplies no alternatives when degradation is not allowed.
     pub carryover_fallbacks: &'a [CompactionCarryover],
@@ -127,16 +129,16 @@ pub struct CompactionConstraints<'a> {
     pub estimate_correction: Option<EstimateCorrection>,
     /// The runtime feedback the upcoming request carries as its last item,
     /// priced as that exact item.
-    pub request_feedback: Option<&'a crate::model::RequestOnlyModelContext>,
+    pub request_feedback: Option<&'a rustx_model::input::RequestOnlyModelContext>,
 }
 
 /// One already-frozen request-only carryover alternative.
 #[derive(Debug, Clone)]
 pub struct CompactionCarryover {
     /// The detail level the caller installs after a successful commit.
-    pub level: crate::model::CarryoverDetailLevel,
+    pub level: rustx_model::input::CarryoverDetailLevel,
     /// `None` represents the omitted level.
-    pub value: Option<crate::model::RenderedUnresolvedOutputCarryover>,
+    pub value: Option<rustx_model::input::RenderedUnresolvedOutputCarryover>,
 }
 
 /// The measured error of one deterministic token estimate.
@@ -196,10 +198,10 @@ impl EstimateCorrection {
 /// The deterministic context engine.
 #[derive(Clone)]
 pub struct ContextEngine {
-    image_input: Option<crate::model::images::ImageRequestBudget>,
+    image_input: Option<rustx_model::images::ImageRequestBudget>,
     artifacts: Option<crate::tools::artifacts::ArtifactStore>,
     media: Option<Arc<crate::model::media::MediaSnapshot>>,
-    uploads: Option<Arc<dyn crate::model::uploads::UploadProjectionResolver>>,
+    uploads: Option<Arc<dyn rustx_model::uploads::UploadProjectionResolver>>,
     config: ContextConfig,
     estimator: Arc<dyn TokenEstimator>,
 }
@@ -252,7 +254,7 @@ impl ContextEngine {
     pub(crate) fn set_image_projection(
         &mut self,
         artifacts: crate::tools::artifacts::ArtifactStore,
-        budget: crate::model::images::ImageRequestBudget,
+        budget: rustx_model::images::ImageRequestBudget,
     ) {
         self.artifacts = Some(artifacts);
         self.image_input = Some(budget);
@@ -261,7 +263,7 @@ impl ContextEngine {
 
     pub(crate) fn set_upload_resolver(
         &mut self,
-        owner: Arc<dyn crate::model::uploads::UploadProjectionResolver>,
+        owner: Arc<dyn rustx_model::uploads::UploadProjectionResolver>,
     ) {
         self.uploads = Some(owner);
         self.media = None;
@@ -272,9 +274,9 @@ impl ContextEngine {
 
     pub(crate) async fn prepare_media(
         &mut self,
-        historical: &crate::model::SelectedModelInput,
-        complete: &crate::model::SelectedModelInput,
-        cancellation: &crate::runtime::CancellationSignal,
+        historical: &rustx_model::selected_input::SelectedModelInput,
+        complete: &rustx_model::selected_input::SelectedModelInput,
+        cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
     ) -> Result<(), ContextError> {
         tokio::task::yield_now().await;
         let captured = crate::model::media::MediaSnapshot::capture_selected(
@@ -310,11 +312,11 @@ impl ContextEngine {
 
     pub(super) fn summary_chunks(
         &self,
-        original: &crate::model::SelectedModelInput,
-        input: &crate::model::SelectedModelInput,
+        original: &rustx_model::selected_input::SelectedModelInput,
+        input: &rustx_model::selected_input::SelectedModelInput,
         retired: usize,
-        cut: &super::resources::ResourceReadCut,
-        signal: &crate::runtime::CancellationSignal,
+        cut: &rustx_model::context::resources::ResourceReadCut,
+        signal: &rustx_transcript::runtime::cancellation::CancellationSignal,
     ) -> Result<super::chunks::ChunkPlan, ContextError> {
         let error = |message: String| {
             if signal.is_cancelled() {
@@ -334,7 +336,7 @@ impl ContextEngine {
 
     fn media_for(
         &self,
-        messages: &crate::model::SelectedModelInput,
+        messages: &rustx_model::selected_input::SelectedModelInput,
     ) -> Result<Arc<crate::model::media::MediaSnapshot>, String> {
         if let Some(media) = &self.media {
             return Ok(media.clone());
@@ -346,7 +348,7 @@ impl ContextEngine {
             self.artifacts.as_ref(),
             self.image_input,
             self.uploads.as_deref(),
-            &crate::runtime::CancellationSignal::new(),
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
         )
         .map(Arc::new)
     }
@@ -354,7 +356,7 @@ impl ContextEngine {
     pub(crate) fn materialize_media(
         &self,
         messages: &mut [ModelInputMessage],
-    ) -> Result<crate::model::images::ResolvedImages, ContextError> {
+    ) -> Result<rustx_model::images::ResolvedImages, ContextError> {
         let selected = messages.to_vec().into();
         let media = self.media_for(&selected).map_err(|e| malformed(&e))?;
         media.materialize(messages).map_err(|e| malformed(&e))?;
@@ -362,9 +364,9 @@ impl ContextEngine {
     }
     pub(crate) fn materialize_selected_media(
         &self,
-        messages: &mut crate::model::SelectedModelInput,
-        manifest: &crate::model::SelectedInputManifest,
-    ) -> Result<(crate::model::images::ResolvedImages, Vec<usize>), ContextError> {
+        messages: &mut rustx_model::selected_input::SelectedModelInput,
+        manifest: &rustx_model::selected_input::SelectedInputManifest,
+    ) -> Result<(rustx_model::images::ResolvedImages, Vec<usize>), ContextError> {
         let media = self.media_for(messages).map_err(|e| malformed(&e))?;
         let changed = media
             .materialize_selected_with_changes(messages, Some(manifest))
@@ -447,9 +449,9 @@ impl ContextEngine {
         projection: &ContextProjection,
         staged_request_context: &[MessageBlock],
         tool_definitions: &[ModelToolDefinition],
-        carryover: Option<&crate::model::RenderedUnresolvedOutputCarryover>,
+        carryover: Option<&rustx_model::input::RenderedUnresolvedOutputCarryover>,
         carryover_anchor: Option<&RequestOnlyInsertionAnchor>,
-        request_feedback: Option<&crate::model::RequestOnlyModelContext>,
+        request_feedback: Option<&rustx_model::input::RequestOnlyModelContext>,
     ) -> u64 {
         let messages = assemble_context_input(
             &projection.messages,
@@ -473,13 +475,13 @@ impl ContextEngine {
     #[must_use]
     pub fn estimate_model_input(
         &self,
-        messages: &crate::model::SelectedModelInput,
+        messages: &rustx_model::selected_input::SelectedModelInput,
         effective_system_prompt: &str,
         tool_definitions: &[ModelToolDefinition],
     ) -> u64 {
         #[cfg(test)]
-        let _timer = crate::agent::execution::attribution::Timer::new(
-            crate::agent::execution::attribution::Phase::ContextMeasure,
+        let _timer = rustx_model::agent::execution::attribution::Timer::new(
+            rustx_model::agent::execution::attribution::Phase::ContextMeasure,
         );
         let Ok(rendered) = self.rendered_input(messages) else {
             return u64::MAX;
@@ -497,8 +499,8 @@ impl ContextEngine {
 
     pub(crate) fn rendered_input(
         &self,
-        messages: &crate::model::SelectedModelInput,
-    ) -> Result<crate::model::SelectedModelInput, String> {
+        messages: &rustx_model::selected_input::SelectedModelInput,
+    ) -> Result<rustx_model::selected_input::SelectedModelInput, String> {
         let mut rendered = messages.clone();
         if rendered.has_media() {
             self.media_for(messages)?
@@ -509,7 +511,7 @@ impl ContextEngine {
 
     pub(crate) fn supports_monotone_compaction(
         &self,
-        messages: &crate::model::SelectedModelInput,
+        messages: &rustx_model::selected_input::SelectedModelInput,
     ) -> bool {
         if messages.has_media()
             && (self.image_input.is_some() || self.uploads.is_some())
@@ -523,7 +525,7 @@ impl ContextEngine {
 
     pub(crate) fn supports_monotone_summary(
         &self,
-        messages: &crate::model::SelectedModelInput,
+        messages: &rustx_model::selected_input::SelectedModelInput,
     ) -> bool {
         self.estimator.supports_monotone_selected(messages)
     }
@@ -534,10 +536,10 @@ impl ContextEngine {
 
     /// Price final provider-visible input without selecting resources again.
     #[must_use]
-    pub fn estimate_frozen_request(&self, request: &crate::model::ModelRequest) -> u64 {
+    pub fn estimate_frozen_request(&self, request: &rustx_model::types::ModelRequest) -> u64 {
         #[cfg(test)]
-        let _timer = crate::agent::execution::attribution::Timer::new(
-            crate::agent::execution::attribution::Phase::ContextMeasure,
+        let _timer = rustx_model::agent::execution::attribution::Timer::new(
+            rustx_model::agent::execution::attribution::Phase::ContextMeasure,
         );
         let input = self.estimator.estimate_frozen_request(request);
         if !request.messages.has_media() {
@@ -549,7 +551,7 @@ impl ContextEngine {
                 request
                     .images
                     .get(id)
-                    .and_then(crate::model::images::FrozenImage::input_tokens)
+                    .and_then(rustx_model::images::FrozenImage::input_tokens)
             },
         ))
     }
@@ -559,7 +561,7 @@ impl ContextEngine {
     pub fn build_projection_input(
         &self,
         revision: SurfaceRevision,
-        messages: crate::model::SelectedModelInput,
+        messages: rustx_model::selected_input::SelectedModelInput,
         tools: &[ModelToolDefinition],
         observed: Option<&ProviderObservedInput>,
         prompt: &str,

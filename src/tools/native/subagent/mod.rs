@@ -1,20 +1,25 @@
-use crate::runtime::subagent::catalog::{AgentCatalog, SubagentName};
 use crate::runtime::subagent::resolver::render_agent_routing;
 use crate::runtime::subagent::{
     SubagentRegistry, SubagentStartError, SubagentStartOutcome, SubagentStartSpec,
     SubagentTerminalMode,
 };
-use crate::tools::deadline::ToolProgressCapability;
-use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
 use crate::tools::native::registration::{NativeToolRegistration, input_schema};
-use crate::tools::types::{
+use rustx_transcript::tools::deadline::ToolProgressCapability;
+use rustx_transcript::tools::types::{
     ToolDefinition, ToolExecutionPolicy, ToolExecutionResult, ToolInvocation, ToolOrigin,
     ToolReplayPolicy,
+};
+use {
+    crate::runtime::subagent::catalog::AgentCatalog, rustx_events::runtime::subagent::SubagentName,
+};
+use {
+    crate::tools::executor::{ToolExecutionContext, ToolExecutor},
+    rustx_host::tools::ToolExecutionHandle,
 };
 
 use super::input::decode;
 use super::support::{cancelled_result, failed_result};
-use rustx_types::runtime::subagent::ReportMode;
+use rustx_events::runtime::subagent::ReportMode;
 
 fn start_failure_result(error: &SubagentStartError) -> ToolExecutionResult {
     failed_result(error.to_string())
@@ -155,10 +160,11 @@ impl ToolExecutor for SubagentExecutor {
                             context.artifacts,
                         ),
                         context: None,
-                        origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
-                            invocation_id: invocation.id,
-                            delivery: super::agents::delivery(wait.as_ref(), mode),
-                        },
+                        origin:
+                            rustx_events::runtime::subagent::AgentActivationOrigin::CreationTool {
+                                invocation_id: invocation.id,
+                                delivery: super::agents::delivery(wait.as_ref(), mode),
+                            },
                         terminal: SubagentTerminalMode::Normal,
                         approval_mode: subagent_context.approval_mode(),
                     },
@@ -206,8 +212,11 @@ impl ToolExecutor for SubagentExecutor {
 #[cfg(test)]
 mod tests {
     use super::{SUBAGENT_TOOL_NAME, SubagentExecutor, SubagentInput, ToolInvocation, definition};
-    use crate::runtime::subagent::catalog::{AgentCatalog, NamedAgentDefinition, SubagentName};
-    use crate::tools::types::ToolExecutionStatus;
+    use rustx_transcript::tools::types::ToolExecutionStatus;
+    use {
+        crate::runtime::subagent::catalog::{AgentCatalog, NamedAgentDefinition},
+        rustx_events::runtime::subagent::SubagentName,
+    };
 
     fn catalog() -> AgentCatalog {
         AgentCatalog::new([
@@ -217,7 +226,9 @@ mod tests {
                     description: "Deep multi-source research.".to_owned(),
                     instructions: "instructions".to_owned(),
                     model: None,
-                    tools: crate::capabilities::selection::ToolSelectionDocument::default(),
+                    tools:
+                        rustx_declarations::capabilities::selection::ToolSelectionDocument::default(
+                        ),
                     skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
                     hooks: std::collections::BTreeMap::new(),
                     inherit_project_instructions: true,
@@ -233,7 +244,9 @@ mod tests {
                     description: "Read-only repository exploration.".to_owned(),
                     instructions: "instructions".to_owned(),
                     model: None,
-                    tools: crate::capabilities::selection::ToolSelectionDocument::default(),
+                    tools:
+                        rustx_declarations::capabilities::selection::ToolSelectionDocument::default(
+                        ),
                     skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
                     hooks: std::collections::BTreeMap::new(),
                     inherit_project_instructions: true,
@@ -326,9 +339,8 @@ chat_reasoning_replay = "omit"
         use std::sync::Arc;
 
         use crate::capabilities::CapabilitySnapshot;
-        use crate::capabilities::selection::{SourceExposure, ToolSelectionDocument};
+        use rustx_declarations::capabilities::selection::{SourceExposure, ToolSelectionDocument};
 
-        use crate::model::catalog::{MapCredentialEnvironment, ModelCatalog, ModelRef};
         use crate::model::invocation::ModelBindingRegistry;
         use crate::model::session::SessionModelConfig;
         use crate::runtime::identity::{AgentId, CapabilityRevision, ConversationId, ToolId};
@@ -336,15 +348,23 @@ chat_reasoning_replay = "omit"
         use crate::runtime::subagent::{
             NativeExecutionContext, SubagentRegistry, SubagentRegistryConfig, SubagentSpawnPlan,
         };
-        use crate::runtime::types::{ApprovalMode, SystemClock};
         use crate::skills::SkillSnapshot;
         use crate::tools::environment::ToolEnvironment;
-        use crate::tools::executor::{
-            ToolExecutionHandle, ToolExecutor, ToolRegistration, ToolRegistry,
-        };
         use crate::tools::mcp::McpRuntimeLeaseAuthority;
-        use crate::tools::types::{
+        use rustx_transcript::tools::types::{
             ToolDefinition, ToolExecutionPolicy, ToolOrigin, ToolReplayPolicy,
+        };
+        use {
+            crate::model::catalog::{MapCredentialEnvironment, ModelCatalog},
+            rustx_declarations::model::catalog::ModelRef,
+        };
+        use {
+            crate::tools::executor::{ToolExecutor, ToolRegistration, ToolRegistry},
+            rustx_host::tools::ToolExecutionHandle,
+        };
+        use {
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode as ApprovalMode,
+            rustx_transcript::runtime::types::SystemClock,
         };
 
         struct NeverRuns;
@@ -356,8 +376,10 @@ chat_reasoning_replay = "omit"
             ) -> ToolExecutionHandle<'a> {
                 panic!("the delegation plane never executes a child capability")
             }
-            fn progress_capability(&self) -> crate::tools::deadline::ToolProgressCapability {
-                crate::tools::deadline::ToolProgressCapability::None
+            fn progress_capability(
+                &self,
+            ) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+                rustx_transcript::tools::deadline::ToolProgressCapability::None
             }
         }
 
@@ -381,15 +403,16 @@ chat_reasoning_replay = "omit"
 
         let conversation_id = ConversationId::new("conv_4cff03c5-a15a-7544-8863-0f841872d8f5");
         let store = Arc::new(
-            crate::durable::SqliteConversationStore::in_memory(conversation_id.clone())
-                .expect("in-memory store"),
+            rustx_session::Session::in_memory(conversation_id.clone()).expect("in-memory store"),
         );
         let subagents = SubagentRegistry::new(SubagentRegistryConfig {
             conversation_id: conversation_id.clone(),
             agent_id: AgentId::new("agent-parent"),
-            mailbox: ConversationInboundMailbox::over_store(store),
+            mailbox: ConversationInboundMailbox::for_session(store),
             clock: Arc::new(SystemClock),
-            monotonic_clock: Arc::new(crate::runtime::ManualMonotonicClock::new()),
+            monotonic_clock: Arc::new(
+                rustx_transcript::runtime::monotonic::ManualMonotonicClock::new(),
+            ),
             spawn: SubagentSpawnPlan {
                 session_id: crate::runtime::identity::SessionId::new(
                     "ses_01900000-0000-7000-8000-000000000001",
@@ -501,20 +524,23 @@ chat_reasoning_replay = "omit"
     async fn invoke_subagent(
         plane: &DelegationPlane,
         arguments: serde_json::Value,
-    ) -> crate::tools::types::ToolExecutionResult {
-        use crate::tools::executor::{ProgressReporter, ToolExecutionContext, ToolExecutor};
+    ) -> rustx_transcript::tools::types::ToolExecutionResult {
+        use {
+            crate::tools::executor::{ToolExecutionContext, ToolExecutor},
+            rustx_host::tools::ProgressReporter,
+        };
 
         struct NoProgress;
         impl ProgressReporter for NoProgress {
-            fn report(&self, _progress: crate::tools::types::ToolProgress) {}
+            fn report(&self, _progress: rustx_transcript::tools::types::ToolProgress) {}
         }
         let progress = NoProgress;
         let context = ToolExecutionContext::new(
             &plane.conversation_id,
             None,
-            crate::runtime::cancellation::ExecutionCancellation::detached(
-                crate::runtime::cancellation::CancellationSignal::new(),
-                crate::runtime::types::CancellationReason::UserRequested,
+            rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+                rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+                rustx_transcript::runtime::types::CancellationReason::UserRequested,
             ),
             &plane.workspace,
             &progress,
@@ -529,12 +555,12 @@ chat_reasoning_replay = "omit"
         executor
             .start(
                 ToolInvocation {
-                    id: crate::tools::types::ToolInvocationId::Agent {
+                    id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                         call_id: crate::runtime::identity::ToolCallId::new("call-1"),
                     },
                     tool_id: crate::runtime::identity::ToolId::new("tool-agent__spawn"),
                     tool_name: SUBAGENT_TOOL_NAME.to_owned(),
-                    mode: crate::tools::types::ToolInvocationMode::Foreground,
+                    mode: rustx_transcript::tools::types::ToolInvocationMode::Foreground,
                     arguments,
                 },
                 context,
@@ -606,7 +632,7 @@ chat_reasoning_replay = "omit"
         .await;
         assert_eq!(
             result.status,
-            crate::tools::types::ToolExecutionStatus::Success
+            rustx_transcript::tools::types::ToolExecutionStatus::Success
         );
         let Some(ParentFrame::Delegate(frame)) = read_parent_frame(&mut peer).await.unwrap() else {
             panic!("expected delegation")
@@ -623,13 +649,13 @@ chat_reasoning_replay = "omit"
                 &root,
                 &store,
                 true,
-                &crate::runtime::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
             .await
             .unwrap();
         assert_eq!(blocks.len(), 1);
         for block in blocks {
-            let crate::message::types::UserContentBlock::Text(text) = block else {
+            let rustx_transcript::message::types::UserContentBlock::Text(text) = block else {
                 panic!("expected delegated text")
             };
             assert!(text.text.contains(&sha));
@@ -651,7 +677,7 @@ chat_reasoning_replay = "omit"
         future.tool_deadline_policy.hard_deadline_seconds =
             Some(rustx_execution_protocol::Seconds::from_millis(42_000));
         plane.subagents.publish_configuration(&future);
-        let new = crate::runtime::subagent::InheritedExecutionPolicy {
+        let new = rustx_events::runtime::subagent::InheritedExecutionPolicy {
             model_timeout: future.timeout_policy().unwrap(),
             tool_deadline: future.tool_deadline_policy().unwrap(),
         };

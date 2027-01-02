@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ArtifactResources, ARTIFACT_CHUNK_BYTES } from '../src/client/artifacts';
 import { Artifact, ArtifactContext } from '../src/app/components/Artifact';
 import { AgentComposer } from '../src/app/agent/AgentComposer';
-import type { UploadedFile } from '../../protocol/app-server/v108';
+import type { UploadedFile } from '../../protocol/app-server/v109';
 import { Server, capabilities, TOKEN } from './fixture';
 let server: Server;
 let sequence = 0;
@@ -119,7 +119,7 @@ it('mixed draft order and failed admission retain text and attachments, with det
   const file = new File(['text'], 'second.txt', { type: 'text/plain' });
   await act(async () => fireEvent.change(ui.getByLabelText('Attach files'), { target: { files: [image, file] } }));
   await act(async () => fireEvent.click(ui.getByRole('button', { name: 'Send' })));
-  expect(send).toHaveBeenCalledWith('keep me', [completed('first.png', 'one').receipt, completed('second.txt', 'two').receipt], 'send', expect.any(Function));
+  expect(send).toHaveBeenCalledWith('keep me', [completed('first.png', 'one').receipt, completed('second.txt', 'two').receipt], 'send', { acknowledged: expect.any(Function), rejected: expect.any(Function) });
   expect((ui.getByLabelText('Message') as HTMLTextAreaElement).value).toBe('keep me');
   expect(ui.getByRole('button', { name: 'Remove second.txt' })).toBeTruthy();
   ui.unmount(); expect(revoke).toHaveBeenCalledTimes(1);

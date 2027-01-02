@@ -6,7 +6,7 @@ use rmcp::model::{
 };
 
 use super::invocation::{McpCallOutcome, McpProtocolContext};
-use crate::tools::types::{ToolExecutionResult, ToolExecutionStatus};
+use rustx_transcript::tools::types::{ToolExecutionResult, ToolExecutionStatus};
 
 use super::invocation::McpCallIdentity;
 use super::outcome::{McpPhysicalOutcome, McpResponseOutcome, is_transport_loss};
@@ -52,7 +52,7 @@ impl McpServerRuntime {
     /// # The poll loop has no task of its own
     ///
     /// Every await below belongs to the operation future of the owning
-    /// [`ToolExecutionHandle`](crate::tools::executor::ToolExecutionHandle):
+    /// [`ToolExecutionHandle`](rustx_host::tools::ToolExecutionHandle):
     /// nothing is spawned, nothing is detached, and no timer outlives the
     /// invocation. Termination is the existing contract's — the invocation's
     /// cancellation signal and the generic Issue #204 deadline — which is why
@@ -214,7 +214,7 @@ impl McpServerRuntime {
         context: &dyn McpProtocolContext,
         generation: u64,
     ) -> Result<(), TaskDriveFailure> {
-        use crate::runtime::interaction::{
+        use rustx_events::runtime::interaction::{
             InteractionFailure, InteractionOutcome, InteractionResponse,
         };
 
@@ -553,10 +553,10 @@ fn bounded_task_id(task_id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::wait_before_next_poll;
-    use crate::runtime::types::CancellationReason;
-    use crate::runtime::{CancellationSignal, ExecutionCancellation};
     use crate::tools::mcp::tasks;
     use crate::tools::mcp::test_context::{NoProgress, context, runtime};
+    use rustx_transcript::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
+    use rustx_transcript::runtime::types::CancellationReason;
 
     #[tokio::test(start_paused = true)]
     async fn mcp_tasks_poll_wait_preserves_hints_and_is_interruptible() {

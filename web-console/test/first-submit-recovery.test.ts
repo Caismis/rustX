@@ -78,7 +78,7 @@ it.each(['current', 'navigation', 'disconnect'] as const)('first Send continues 
     expect(server.carrierTransfers).toBe(1);
     const starts = server.requests.filter(row => row.request.method === 'turn/start');
     expect(starts).toHaveLength(1);
-    expect(starts[0].request.params).toMatchObject({ target: server.client.target(session.id), content: [
+    expect(starts[0].request.params).toMatchObject({ target: {session_id:session.id, node_id:session.active_node,conversation_id:session.active_conversation_id}, content: [
       { type: 'upload', session_id: session.id }, { type: 'text', text: draft.text },
     ] });
     expect(owner.session(session.id)?.phase).toBe('admitted');

@@ -111,13 +111,15 @@ impl SkillDiscoveryOutcome {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::super::{
-        AutomaticSkillRoot, CollectionView, collect_automatic_source,
-        resolve_first_candidate_per_name,
-    };
     use super::*;
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;
+    use {
+        super::super::{
+            CollectionView, collect_automatic_source, resolve_first_candidate_per_name,
+        },
+        rustx_packages::skills::source::AutomaticSkillRoot,
+    };
 
     #[test]
     fn a_non_utf8_host_ancestor_does_not_affect_client_skill_addresses() {
@@ -138,7 +140,7 @@ mod tests {
         let candidates = collect_automatic_source(
             &root,
             &mut diagnostics,
-            &crate::runtime::CancellationSignal::new(),
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             CollectionView::BoundUser,
         )
         .unwrap();

@@ -134,7 +134,7 @@ fn with_note(mut document: WorkflowFileDocument, text: &str) -> WorkflowFileDocu
 
 #[test]
 fn workflow_exposure_survives_creation_and_replacement() {
-    use crate::capabilities::selection::ToolExposure;
+    use rustx_declarations::capabilities::selection::ToolExposure;
     let roots = Roots::new();
     let target = SourceTarget::User;
     let revision = roots
@@ -289,7 +289,7 @@ fn analysis_is_inert_correlated_to_complete_candidate_and_separate_from_save_val
         panic!("Agent")
     };
     task.clear();
-    let (result, effects) = super::super::static_effects::measure(|| {
+    let (result, effects) = rustx_transcript::static_effects::measure(|| {
         roots
             .manager
             .analyze_workflow(
@@ -358,7 +358,7 @@ fn unselected_authored_identities_round_trip_and_save_as_unfinished() {
             let round_trip: WorkflowFileDocument =
                 serde_yaml_ng::from_slice(&document.canonical_bytes().unwrap()).unwrap();
             assert_eq!(document, round_trip);
-            let (report, effects) = super::super::static_effects::measure(|| {
+            let (report, effects) = rustx_transcript::static_effects::measure(|| {
                 roots
                     .manager
                     .analyze_workflow(
@@ -518,7 +518,7 @@ fn model_authoring_round_trips_and_checks_without_model_resources() {
             matches!(roots.manager.workflow_model_choices(&target, WorkflowModelChoicesQuery::Models { offset: 0 }, None).unwrap(),
             WorkflowModelChoices::Models { models, .. } if models.iter().any(|model| model.to_string() == "a"))
         );
-        let (report, effects) = super::super::static_effects::measure(|| {
+        let (report, effects) = rustx_transcript::static_effects::measure(|| {
             roots
                 .manager
                 .check_workflow(&target, &id(name), document.clone(), None, true)
@@ -701,7 +701,7 @@ fn switching_invocation_keeps_unfinished_workflow_instructions_and_diagnostic() 
     let instructions = "x".repeat(4097);
     let revision = roots.create(&target, "draft", &instructions);
     let mut document = roots.read(&target, "draft").document.unwrap();
-    document.exposure = Some(crate::capabilities::selection::ToolExposure::CodeMode);
+    document.exposure = Some(rustx_declarations::capabilities::selection::ToolExposure::CodeMode);
     roots
         .write(
             &target,
@@ -1122,9 +1122,9 @@ fn committed_but_unconfirmed_publication_is_reported_without_replay() {
 
 #[test]
 fn workflow_agent_routes_use_the_exact_saved_or_draft_selection() {
-    use crate::capabilities::selection::RouteStatus;
     use crate::runtime::capability_inspection::{AgentIdentity, PermissionOrigin};
-    use crate::runtime::permission::ResourcePermissionValue;
+    use rustx_declarations::capabilities::selection::RouteStatus;
+    use rustx_declarations::runtime::permission::resource::ResourcePermissionValue;
 
     let roots = Roots::new();
     let draft = AGENT_PROGRAM.replace(
@@ -1135,7 +1135,7 @@ fn workflow_agent_routes_use_the_exact_saved_or_draft_selection() {
         let directory = roots.manager.resource_root(&target).join("workflows");
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(directory.join("review.yaml"), AGENT_PROGRAM).unwrap();
-        let ((source, report), effects) = super::super::static_effects::measure(|| {
+        let ((source, report), effects) = rustx_transcript::static_effects::measure(|| {
             let source = roots.read(&target, "review");
             let report = roots
                 .manager
@@ -1170,7 +1170,9 @@ fn workflow_agent_routes_use_the_exact_saved_or_draft_selection() {
         let selected = candidate.inspection.as_ref().unwrap();
         assert_eq!(
             selected.identity,
-            AgentIdentity::Named(crate::runtime::subagent::SubagentName::parse("explore").unwrap())
+            AgentIdentity::Named(
+                rustx_events::runtime::subagent::SubagentName::parse("explore").unwrap()
+            )
         );
         assert_eq!(selected.routes.native["read"].direct, RouteStatus::Allowed);
         assert_eq!(selected.routes.native["grep"].direct, RouteStatus::Allowed);
@@ -1188,7 +1190,7 @@ fn offline_checks_are_side_effect_free_and_keep_structure_and_dependencies_apart
     let roots = Roots::new();
     let a = workspace(&roots.a);
     let valid = definition(AGENT_PROGRAM);
-    let (report, effects) = super::super::static_effects::measure(|| {
+    let (report, effects) = rustx_transcript::static_effects::measure(|| {
         roots
             .manager
             .check_workflow(&a, &id("review"), valid.clone(), None, true)
@@ -1316,7 +1318,10 @@ fn diagnostics_and_listings_stay_bounded_for_oversized_invalid_identities() {
     roots.create(&target, "valid", "Still listed in full.");
     let directory = roots.a.join(".agents/workflows");
     let yaml = oversized_identity(100_000);
-    assert!(yaml.len() > 100_000 && yaml.len() < crate::runtime::workflow::MAX_WORKFLOW_BYTES);
+    assert!(
+        yaml.len() > 100_000
+            && yaml.len() < rustx_transcript::runtime::workflow::MAX_WORKFLOW_BYTES
+    );
     for index in 0..6 {
         std::fs::write(directory.join(format!("big{index}.yaml")), &yaml).unwrap();
     }
@@ -1921,7 +1926,7 @@ fn model_choices_are_paged_revision_fenced_and_do_not_enlarge_workflow_reads() {
     let mut revision = None;
     let mut offset = 0;
     loop {
-        let (choices, effects) = super::super::static_effects::measure(|| {
+        let (choices, effects) = rustx_transcript::static_effects::measure(|| {
             roots
                 .manager
                 .workflow_model_choices(
@@ -1964,7 +1969,8 @@ fn model_choices_are_paged_revision_fenced_and_do_not_enlarge_workflow_reads() {
             .workflow_model_choices(
                 &target,
                 WorkflowModelChoicesQuery::Profiles {
-                    model: crate::model::ModelRef::parse("model-000").unwrap(),
+                    model: rustx_declarations::model::catalog::ModelRef::parse("model-000")
+                        .unwrap(),
                     offset,
                 },
                 revision.as_deref(),
@@ -2039,7 +2045,7 @@ fn title_search_unions_qualified_producers_with_original_paths_before_catalog_li
             )
             .unwrap()
     };
-    let (report, effects) = super::super::static_effects::measure(|| analyze(query.clone()));
+    let (report, effects) = rustx_transcript::static_effects::measure(|| analyze(query.clone()));
     assert_eq!(effects, [0; 11]);
     assert_eq!(report.query, Some(query.clone()));
     assert_eq!(report.generation, "title-generation");
@@ -2115,7 +2121,7 @@ fn issue527_model_choice_pages_do_not_rescan_unrelated_large_package_assets() {
             directory: roots.a.clone(),
         },
     ] {
-        crate::package_io::STREAMED_FILE_BYTES.with(|count| count.set(0));
+        rustx_packages::package_io::STREAMED_FILE_BYTES.with(|count| count.set(0));
         let choices = roots
             .manager
             .workflow_model_choices(
@@ -2128,7 +2134,7 @@ fn issue527_model_choice_pages_do_not_rescan_unrelated_large_package_assets() {
             matches!(choices, WorkflowModelChoices::Models { models, .. } if !models.is_empty())
         );
         assert_eq!(
-            crate::package_io::STREAMED_FILE_BYTES.with(std::cell::Cell::get),
+            rustx_packages::package_io::STREAMED_FILE_BYTES.with(std::cell::Cell::get),
             0,
             "Model choices depend only on the authored configuration documents"
         );

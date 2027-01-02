@@ -1,0 +1,19 @@
+[package]
+name = "rustx-tool-schema"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+
+[dependencies]
+jsonschema = { version = "0.60.2", default-features = false, features = ["macros"] }
+referencing = "=0.60.2"
+rustx-identity = { path = "../rustx-identity" }
+rustx-transcript = { path = "../rustx-transcript" }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "sync"] }
+
+[lints]
+workspace = true

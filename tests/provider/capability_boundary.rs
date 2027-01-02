@@ -1,17 +1,25 @@
 use crate::common::{describe_events, simple_request, sse_fixture};
-use rustx::message::content::{ImageReference, TextBlock};
-use rustx::message::types::{
+use rustx::runtime::identity::MessageId;
+use rustx::runtime::identity::{ArtifactId, ToolCallId, ToolId};
+use rustx_transcript::message::content::{ImageReference, TextBlock};
+use rustx_transcript::message::types::{
     AssistantContentBlock, AssistantMessageBlock, InboundKind, MessageBlock, ToolMessageBlock,
     UserContentBlock, UserMessageBlock, UserSource,
 };
-use rustx::model::{
-    AnthropicAdapterConfig, AnthropicMessagesAdapter, ChatReasoningReplay, ModelAdapter,
-    ModelErrorKind, ModelEvent, ModelInputMessage, ModelProtocol, ModelRequest,
-    OpenAiAdapterConfig, OpenAiChatCompletionsAdapter, OpenAiResponsesAdapter,
+use rustx_transcript::tools::types::{ToolExecutionResult, ToolExecutionStatus, ToolResultContent};
+use {
+    rustx_declarations::model::protocol::ModelProtocol,
+    rustx_host::adapter::ModelAdapter,
+    rustx_host::adapter::anthropic::AnthropicMessagesAdapter,
+    rustx_host::adapter::openai::{OpenAiChatCompletionsAdapter, OpenAiResponsesAdapter},
+    rustx_model::capabilities::ChatReasoningReplay,
+    rustx_model::error::ModelErrorKind,
+    rustx_model::event::ModelEvent,
+    rustx_model::input::ModelInputMessage,
+    rustx_model::types::ModelRequest,
+    rustx_provider::anthropic::config::AnthropicAdapterConfig,
+    rustx_provider::openai::config::OpenAiAdapterConfig,
 };
-use rustx::runtime::identity::MessageId;
-use rustx::runtime::identity::{ArtifactId, ToolCallId, ToolId};
-use rustx::tools::types::{ToolExecutionResult, ToolExecutionStatus, ToolResultContent};
 
 async fn unsupported_rejected(
     adapter: &dyn ModelAdapter,
@@ -66,7 +74,7 @@ fn history_request(protocol: ModelProtocol, model: &str) -> ModelRequest {
                 AssistantContentBlock::Text(TextBlock {
                     text: "Sure.".to_owned(),
                 }),
-                AssistantContentBlock::ToolCall(rustx::tools::types::ToolCall {
+                AssistantContentBlock::ToolCall(rustx_transcript::tools::types::ToolCall {
                     id: ToolCallId::new("call_1"),
                     tool_id: ToolId::new("tool-list"),
                     name: "list_directory".to_owned(),
@@ -76,9 +84,9 @@ fn history_request(protocol: ModelProtocol, model: &str) -> ModelRequest {
             ],
         }),
         MessageBlock::Tool(ToolMessageBlock {
-            occurrence: rustx::message::types::ToolCallOccurrenceRef::new(
+            occurrence: rustx_transcript::message::types::ToolCallOccurrenceRef::new(
                 rustx::runtime::identity::MessageId::new("msg-a1"),
-                rustx::message::types::ContentBlockIndex::new(1),
+                rustx_transcript::message::types::ContentBlockIndex::new(1),
             ),
             id: MessageId::new("msg-t1"),
             tool_call_id: ToolCallId::new("call_1"),
@@ -184,7 +192,7 @@ async fn chat_replays_previous_reasoning() {
             aborted: false,
             id: MessageId::new("msg-r"),
             content: vec![AssistantContentBlock::Reasoning(
-                rustx::message::types::ReasoningBlock {
+                rustx_transcript::message::types::ReasoningBlock {
                     origin: request.invocation.replay_origin(),
                     text: Some("Think.".to_owned()),
                     provider_state: None,
@@ -249,7 +257,7 @@ async fn chat_reasoning_replay_defaults_and_overrides_reach_the_wire() {
                 aborted: false,
                 id: MessageId::new(format!("msg-r-{attempt}")),
                 content: vec![AssistantContentBlock::Reasoning(
-                    rustx::message::types::ReasoningBlock {
+                    rustx_transcript::message::types::ReasoningBlock {
                         origin: request.invocation.replay_origin(),
                         text: Some("Think.".to_owned()),
                         provider_state: None,
@@ -290,12 +298,12 @@ async fn chat_omit_ignores_unavailable_reasoning() {
             aborted: false,
             id: MessageId::new("msg-r-omit-unavailable"),
             content: vec![
-                AssistantContentBlock::Reasoning(rustx::message::types::ReasoningBlock {
+                AssistantContentBlock::Reasoning(rustx_transcript::message::types::ReasoningBlock {
                     origin: request.invocation.replay_origin(),
                     text: None,
                     provider_state: Some(
-                        rustx::runtime::continuation::ProviderContinuationState::Anthropic(
-                            rustx::runtime::continuation::AnthropicContinuation {
+                        rustx_transcript::runtime::continuation::ProviderContinuationState::Anthropic(
+                            rustx_transcript::runtime::continuation::AnthropicContinuation {
                                 opaque: serde_json::json!({"signature": "opaque"}).into(),
                             },
                         ),
@@ -341,20 +349,24 @@ async fn chat_omit_ignores_multiple_reasoning_blocks() {
             aborted: false,
             id: MessageId::new("msg-r-omit-multiple"),
             content: vec![
-                AssistantContentBlock::Reasoning(rustx::message::types::ReasoningBlock {
-                    origin: request.invocation.replay_origin(),
-                    text: Some("first".to_owned()),
-                    provider_state: None,
-                }),
-                AssistantContentBlock::Reasoning(rustx::message::types::ReasoningBlock {
-                    origin: request.invocation.replay_origin(),
-                    text: None,
-                    provider_state: None,
-                }),
+                AssistantContentBlock::Reasoning(
+                    rustx_transcript::message::types::ReasoningBlock {
+                        origin: request.invocation.replay_origin(),
+                        text: Some("first".to_owned()),
+                        provider_state: None,
+                    },
+                ),
+                AssistantContentBlock::Reasoning(
+                    rustx_transcript::message::types::ReasoningBlock {
+                        origin: request.invocation.replay_origin(),
+                        text: None,
+                        provider_state: None,
+                    },
+                ),
                 AssistantContentBlock::Text(TextBlock {
                     text: "Keep this text.".to_owned(),
                 }),
-                AssistantContentBlock::ToolCall(rustx::tools::types::ToolCall {
+                AssistantContentBlock::ToolCall(rustx_transcript::tools::types::ToolCall {
                     id: ToolCallId::new("call-omit"),
                     tool_id: ToolId::new("tool-list"),
                     name: "list_directory".to_owned(),
@@ -414,11 +426,13 @@ async fn chat_replay_concatenates_plaintext_and_skips_opaque_blocks() {
                 content: [Some("first"), None, Some(""), Some("second")]
                     .into_iter()
                     .map(|text| {
-                        AssistantContentBlock::Reasoning(rustx::message::types::ReasoningBlock {
-                            origin: request.invocation.replay_origin(),
-                            text: text.map(str::to_owned),
-                            provider_state: None,
-                        })
+                        AssistantContentBlock::Reasoning(
+                            rustx_transcript::message::types::ReasoningBlock {
+                                origin: request.invocation.replay_origin(),
+                                text: text.map(str::to_owned),
+                                provider_state: None,
+                            },
+                        )
                     })
                     .collect(),
             })),
@@ -579,7 +593,7 @@ async fn file_tool_results_are_unsupported() {
         })
         .expect("tool message expected");
     std::sync::Arc::make_mut(&mut tool_message.result).content = vec![ToolResultContent::File(
-        rustx::message::content::FileReference {
+        rustx_transcript::message::content::FileReference {
             artifact_id: ArtifactId::new("artifact-file-1"),
             name: Some("report.pdf".to_owned()),
             mime_type: Some("application/pdf".to_owned()),
@@ -597,7 +611,7 @@ async fn file_tool_results_are_unsupported() {
 #[tokio::test]
 async fn anthropic_resolved_user_image_and_unsupported_placements() {
     use base64::Engine;
-    use rustx::model::catalog::Modality;
+    use rustx_model::capabilities::Modality;
     let server =
         crate::common::FixtureServer::start(|_, _| sse_fixture("anthropic", "text.sse")).await;
     let adapter = AnthropicMessagesAdapter::new(AnthropicAdapterConfig::new("k", server.url("")));
@@ -615,7 +629,7 @@ async fn anthropic_resolved_user_image_and_unsupported_placements() {
         .insert(Modality::Image);
     request.images.insert(
         ArtifactId::new("artifact-img-1"),
-        rustx::model::images::FrozenImage::new(bytes.clone()).unwrap(),
+        rustx_model::images::FrozenImage::new(bytes.clone()).unwrap(),
     );
     let events = crate::common::collect_events(&adapter, request.clone()).await;
     assert!(matches!(events.last(), Some(ModelEvent::Completed { .. })));
@@ -669,7 +683,7 @@ async fn anthropic_resolved_user_image_and_unsupported_placements() {
 #[tokio::test]
 async fn all_protocols_transport_user_and_ordered_tool_images() {
     use base64::Engine;
-    use rustx::model::catalog::Modality;
+    use rustx_model::capabilities::Modality;
     for (protocol, fixture) in [
         (ModelProtocol::OpenAiChatCompletions, "openai_chat"),
         (ModelProtocol::OpenAiResponses, "openai_responses"),
@@ -716,7 +730,7 @@ async fn all_protocols_transport_user_and_ordered_tool_images() {
             .insert(Modality::Image);
         request.images.insert(
             image.artifact_id.clone(),
-            rustx::model::images::FrozenImage::new(bytes).unwrap(),
+            rustx_model::images::FrozenImage::new(bytes).unwrap(),
         );
         if let ModelInputMessage::Canonical(MessageBlock::User(user)) = &mut request.messages[0] {
             user.content.push(UserContentBlock::Image(image.clone()));
@@ -744,9 +758,9 @@ async fn all_protocols_transport_user_and_ordered_tool_images() {
         if let ModelInputMessage::Canonical(MessageBlock::Tool(tool)) = &mut second {
             tool.id = MessageId::new("msg-t2");
             tool.tool_call_id = ToolCallId::new("call_2");
-            tool.occurrence = rustx::message::types::ToolCallOccurrenceRef::new(
+            tool.occurrence = rustx_transcript::message::types::ToolCallOccurrenceRef::new(
                 MessageId::new("msg-a1"),
-                rustx::message::types::ContentBlockIndex::new(2),
+                rustx_transcript::message::types::ContentBlockIndex::new(2),
             );
         }
         request.messages.insert(3, second);
@@ -763,7 +777,7 @@ async fn all_protocols_transport_user_and_ordered_tool_images() {
             }
             let mut rendered = projected.messages.to_vec();
             if !image_enabled {
-                rustx::model::images::omit_images(&mut rendered);
+                rustx_model::images::omit_images(&mut rendered);
             }
             projected.messages = rendered.into();
             let before = server.attempt_count();
@@ -861,7 +875,7 @@ async fn all_protocols_transport_user_and_ordered_tool_images() {
         });
         let mut oversized = request.clone();
         oversized.invocation.capabilities.image_budget =
-            Some(rustx::model::images::ImageRequestBudget {
+            Some(rustx_model::images::ImageRequestBudget {
                 max_images: 4,
                 ..Default::default()
             });
@@ -897,7 +911,7 @@ async fn measure_auxiliary_maximum_media_concurrent_adapter_copies() {
     let minimal = png_bytes(0);
     let bytes = png_bytes(256 * 1024 - minimal.len() - 12);
     assert_eq!(bytes.len(), 256 * 1024);
-    rustx::model::images::validate_png(&bytes).unwrap();
+    rustx_model::images::validate_png(&bytes).unwrap();
     let gates: Vec<_> = (0..9).map(|_| crate::common::HeaderGate::new()).collect();
     let server_gates = gates.clone();
     let server = crate::common::FixtureServer::start(move |attempt, _| {
@@ -919,7 +933,7 @@ async fn measure_auxiliary_maximum_media_concurrent_adapter_copies() {
         .invocation
         .capabilities
         .input_modalities
-        .insert(rustx::model::catalog::Modality::Image);
+        .insert(rustx_model::capabilities::Modality::Image);
     let ModelInputMessage::Canonical(MessageBlock::User(user)) = &mut request.messages[0] else {
         panic!("user")
     };
@@ -933,7 +947,7 @@ async fn measure_auxiliary_maximum_media_concurrent_adapter_copies() {
         }));
         request.images.insert(
             id,
-            rustx::model::images::FrozenImage::new(bytes.clone()).unwrap(),
+            rustx_model::images::FrozenImage::new(bytes.clone()).unwrap(),
         );
     }
     let retained = request
@@ -951,7 +965,7 @@ async fn measure_auxiliary_maximum_media_concurrent_adapter_copies() {
                 assert_eq!(image.as_ptr(), request.images[id].as_ptr());
             }
             let adapter = adapter.clone();
-            let cancellation = rustx::runtime::CancellationSignal::new();
+            let cancellation = rustx_transcript::runtime::cancellation::CancellationSignal::new();
             cancellations.push(cancellation.clone());
             calls.push(tokio::spawn(async move {
                 crate::common::collect_events_with_cancellation(
@@ -985,7 +999,7 @@ async fn measure_auxiliary_maximum_media_concurrent_adapter_copies() {
             let events = call.await.unwrap();
             if phase == 1 && index == 0 {
                 assert!(
-                    matches!(events.last(), Some(ModelEvent::Failed { error }) if error.kind == rustx::model::ModelErrorKind::Cancelled)
+                    matches!(events.last(), Some(ModelEvent::Failed { error }) if error.kind == rustx_model::error::ModelErrorKind::Cancelled)
                 );
             } else {
                 assert!(matches!(events.last(), Some(ModelEvent::Completed { .. })));

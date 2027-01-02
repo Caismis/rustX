@@ -1,16 +1,13 @@
-use super::ToolSourceId;
+use rustx_declarations::capabilities::source::ToolSourceId;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
-use crate::capabilities::availability::{CapabilityAvailability, CapabilitySourceState};
-use crate::capabilities::error::{CapabilityCommitError, CapabilityPreparationError};
 use crate::capabilities::snapshot::CapabilitySnapshot;
 use crate::capabilities::tools::{AgentActivation, AvailableToolCatalog, select_tools};
 use crate::runtime::identity::{CapabilityRevision, ConversationId, McpServerId};
-use crate::runtime::types::ConversationLifecycle;
 use crate::skills::{SkillDiscovery, SkillDiscoveryConfig, SkillSnapshot};
 use crate::tools::environment::ToolEnvironment;
 use crate::tools::executor::{ToolRegistration, ToolRegistry};
@@ -25,6 +22,11 @@ use crate::tools::mcp::{
 #[cfg(test)]
 use crate::tools::python::PythonToolStore;
 use crate::tools::workspace::Workspace;
+use rustx_declarations::capabilities::availability::{
+    CapabilityAvailability, CapabilitySourceState,
+};
+use rustx_transcript::capabilities::error::{CapabilityCommitError, CapabilityPreparationError};
+use rustx_transcript::runtime::types::ConversationLifecycle;
 
 const SOURCE_PREPARATION_CONCURRENCY: usize = 4;
 
@@ -50,7 +52,7 @@ type McpPreparationOutcome = Result<
     String,
 >;
 
-struct PreparationWaiter(crate::runtime::cancellation::CancellationSignal);
+struct PreparationWaiter(rustx_transcript::runtime::cancellation::CancellationSignal);
 
 impl Drop for PreparationWaiter {
     fn drop(&mut self) {
@@ -179,7 +181,7 @@ struct CoordinatorInner {
     condvar: Condvar,
     mcp_owner: mcp_preparation::McpPreparationOwner,
     observer: Mutex<Option<Arc<dyn CapabilityObserver>>>,
-    runtime_client_bound: AtomicBool,
+    session_view_bound: AtomicBool,
     coordinator_claimed: AtomicBool,
     #[cfg(test)]
     commit_hook: Mutex<Option<Arc<test_sync::CommitBoundaryHook>>>,
@@ -193,7 +195,7 @@ impl std::ops::Deref for CoordinatorInner {
 }
 
 type MaterializedTool = (
-    crate::tools::types::ToolDefinition,
+    rustx_transcript::tools::types::ToolDefinition,
     Arc<dyn crate::tools::executor::ToolExecutor>,
 );
 
@@ -202,9 +204,12 @@ fn select_verified_mcp_tools(
     binding: &crate::tools::mcp::McpServerBinding,
     generation: &McpRuntimeGeneration,
     published: &[crate::tools::mcp::CanonicalMcpTool],
-    selected: &[&crate::capabilities::selected::SelectedSourceTool],
-) -> Result<Vec<MaterializedTool>, crate::capabilities::selected::SelectedMaterializationError> {
-    use crate::capabilities::selected::SelectedMaterializationError;
+    selected: &[&rustx_transcript::capabilities::selected::SelectedSourceTool],
+) -> Result<
+    Vec<MaterializedTool>,
+    rustx_transcript::capabilities::selected::SelectedMaterializationError,
+> {
+    use rustx_transcript::capabilities::selected::SelectedMaterializationError;
     let mut materialized = Vec::with_capacity(selected.len());
     for wanted in selected {
         let Some(candidate) = published.iter().find(|tool| tool.name == wanted.raw_name) else {
@@ -380,11 +385,11 @@ pub struct CapabilityResourceInputs {
 /// neither never fires the observer. The callback fires while the
 /// coordinator synchronization boundary is held, so the observed order is
 /// exactly the commit linearization order. An observer must never call
-/// back into the coordinator; the Runtime Client projection (Issue #37)
+/// back into the coordinator; the session view projection (Issue #37)
 /// treats each callback as one projection fold under its own
 /// synchronization boundary.
 ///
-/// **Exception.** A commit made by the claiming `ConversationRuntime`
+/// **Exception.** A commit made by the claiming `SessionDriver`
 /// (see `CapabilityCoordinator::commit_runtime`) fires no callback at
 /// all. That commit is one half of a runtime configuration publication, and the
 /// runtime publishes the whole generation — capability, availability, and
@@ -537,7 +542,7 @@ impl PreparedCapabilityCandidate {
             }
         }
         let registry = if self.resource_inputs.agent_activation.profile.tools.mode
-            == super::selection::CodeMode::Direct
+            == rustx_declarations::capabilities::selection::CodeMode::Direct
         {
             &self.candidate_registry
         } else {
@@ -547,7 +552,7 @@ impl PreparedCapabilityCandidate {
             .registrations()
             .into_iter()
             .filter(|entry| {
-                entry.definition.origin == crate::tools::ToolOrigin::Builtin
+                entry.definition.origin == rustx_transcript::tools::types::ToolOrigin::Builtin
                     && super::extension_provided_tool(&entry.definition.name).is_some()
                     && !ordinary
                         .iter()
@@ -561,7 +566,7 @@ impl PreparedCapabilityCandidate {
                     .definition
                     .id
                     .as_str()
-                    .starts_with(crate::runtime::workflow::WORKFLOW_TOOL_ID_PREFIX)
+                    .starts_with(rustx_transcript::runtime::workflow::WORKFLOW_TOOL_ID_PREFIX)
             })
             .collect();
         let mut workflow_registry = ToolRegistry::new();
@@ -751,7 +756,7 @@ impl CapabilityCoordinator {
                 }),
                 condvar: Condvar::new(),
                 observer: Mutex::new(None),
-                runtime_client_bound: AtomicBool::new(false),
+                session_view_bound: AtomicBool::new(false),
                 coordinator_claimed: AtomicBool::new(false),
                 #[cfg(test)]
                 commit_hook: Mutex::new(None),
@@ -759,22 +764,20 @@ impl CapabilityCoordinator {
         })
     }
 
-    pub(crate) fn claim_runtime_client(
+    pub(crate) fn claim_session_view(
         &self,
-    ) -> Option<crate::runtime::conversation_runtime::PendingClientClaim<'_>> {
-        crate::runtime::conversation_runtime::PendingClientClaim::acquire(
-            &self.inner.runtime_client_bound,
-        )
+    ) -> Option<crate::runtime::driver::PendingClientClaim<'_>> {
+        crate::runtime::driver::PendingClientClaim::acquire(&self.inner.session_view_bound)
     }
 
     /// Whether this coordinator identity is already bound to a Runtime
     /// Client host.
     #[must_use]
-    pub fn is_runtime_client_bound(&self) -> bool {
-        self.inner.runtime_client_bound.load(Ordering::Acquire)
+    pub fn is_session_view_bound(&self) -> bool {
+        self.inner.session_view_bound.load(Ordering::Acquire)
     }
 
-    pub(crate) fn claim_conversation_runtime(
+    pub(crate) fn claim_driver(
         &self,
         lifecycle: &ConversationLifecycle,
     ) -> Option<RuntimeCapabilityPublication> {
@@ -806,7 +809,7 @@ impl CapabilityCoordinator {
         })
     }
 
-    pub(crate) fn release_conversation_runtime_claim(&self) {
+    pub(crate) fn release_driver_claim(&self) {
         let mut state = self
             .inner
             .state
@@ -830,7 +833,7 @@ impl CapabilityCoordinator {
     /// Whether this coordinator identity is already bound to a conversation
     /// runtime coordinator.
     #[must_use]
-    pub fn is_conversation_runtime_bound(&self) -> bool {
+    pub fn is_driver_bound(&self) -> bool {
         self.inner.coordinator_claimed.load(Ordering::Acquire)
     }
 
@@ -917,7 +920,7 @@ impl CapabilityCoordinator {
         &self,
         inputs: CapabilityResourceInputs,
         skills: Arc<SkillSnapshot>,
-        cancellation: &crate::runtime::cancellation::CancellationSignal,
+        cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
     ) -> Result<PreparedCapabilityCandidate, CapabilityPreparationError> {
         let revision = self.current_snapshot().revision();
         self.prepare_candidate_from_inputs(inputs, true, revision, Some(skills), Some(cancellation))
@@ -928,7 +931,7 @@ impl CapabilityCoordinator {
         &self,
         resources: &crate::runtime::resources::RuntimeResourceSnapshot,
         sources: std::collections::BTreeSet<ToolSourceId>,
-        cancellation: &crate::runtime::cancellation::CancellationSignal,
+        cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
     ) -> Result<PreparedCapabilityCandidate, CapabilityPreparationError> {
         let capability = resources.capability();
         let skills = capability.skills();
@@ -1011,7 +1014,7 @@ impl CapabilityCoordinator {
         force_publish: bool,
         base_revision: CapabilityRevision,
         captured: Option<Arc<SkillSnapshot>>,
-        cancellation: Option<&crate::runtime::cancellation::CancellationSignal>,
+        cancellation: Option<&rustx_transcript::runtime::cancellation::CancellationSignal>,
     ) -> Result<PreparedCapabilityCandidate, CapabilityPreparationError> {
         self.prepare_owned(cancellation, move |coordinator, cancellation| async move {
             coordinator
@@ -1030,11 +1033,13 @@ impl CapabilityCoordinator {
 
     async fn prepare_owned<F, Fut>(
         &self,
-        cancellation: Option<&crate::runtime::cancellation::CancellationSignal>,
+        cancellation: Option<&rustx_transcript::runtime::cancellation::CancellationSignal>,
         prepare: F,
     ) -> Result<PreparedCapabilityCandidate, CapabilityPreparationError>
     where
-        F: FnOnce(Self, crate::runtime::cancellation::CancellationSignal) -> Fut + Send + 'static,
+        F: FnOnce(Self, rustx_transcript::runtime::cancellation::CancellationSignal) -> Fut
+            + Send
+            + 'static,
         Fut: Future<Output = Result<PreparedCapabilityCandidate, CapabilityPreparationError>>
             + Send
             + 'static,
@@ -1045,7 +1050,8 @@ impl CapabilityCoordinator {
             .transpose()
             .map_err(|_| CapabilityPreparationError::ConversationInactive)?;
         let signal = self.inner.preparation_cancellation.child();
-        if cancellation.is_some_and(crate::runtime::cancellation::CancellationSignal::is_cancelled)
+        if cancellation
+            .is_some_and(rustx_transcript::runtime::cancellation::CancellationSignal::is_cancelled)
         {
             signal.cancel();
         }
@@ -1101,7 +1107,7 @@ impl CapabilityCoordinator {
         force_publish: bool,
         base_revision: CapabilityRevision,
         captured: Option<Arc<SkillSnapshot>>,
-        cancellation: &crate::runtime::cancellation::CancellationSignal,
+        cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
         startup: Option<startup::InitialMcpPreparation>,
     ) -> Result<PreparedCapabilityCandidate, CapabilityPreparationError> {
         let skills = if let Some(skills) = captured {
@@ -1111,10 +1117,9 @@ impl CapabilityCoordinator {
             let signal = cancellation.clone();
             let scope = self.inner.mcp_owner.workspace.execution_scope().cloned();
             let discovered = tokio::task::spawn_blocking(move || {
-                let requires_workspace = config
-                    .automatic
-                    .iter()
-                    .any(|root| root.source == crate::skills::SkillSource::Workspace);
+                let requires_workspace = config.automatic.iter().any(|root| {
+                    root.source == rustx_packages::skills::source::SkillSource::Workspace
+                });
                 let discovery = SkillDiscovery::with_config(config).with_cancellation(signal);
                 if let Some(scope) = scope
                     && requires_workspace
@@ -1310,7 +1315,10 @@ impl CapabilityCoordinator {
         let lazy_sources: std::collections::BTreeSet<_> = selection
             .sources
             .keys()
-            .filter(|source| selection.demand(source) == super::selection::SourceDemand::Lazy)
+            .filter(|source| {
+                selection.demand(source)
+                    == rustx_declarations::capabilities::selection::SourceDemand::Lazy
+            })
             .cloned()
             .collect();
         for source in &lazy_sources {
@@ -1461,7 +1469,7 @@ impl CapabilityCoordinator {
         &self,
         demand: &super::source::ToolSourceDemand,
         availability: &mut CapabilityAvailability,
-        cancellation: &crate::runtime::cancellation::CancellationSignal,
+        cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
         prepared: F,
     ) -> Vec<(McpServerId, Result<T, String>)>
     where
@@ -1569,7 +1577,9 @@ impl CapabilityCoordinator {
     /// `.await`: construction is a bounded synchronous `create_dir_all`
     /// sequence.
     #[cfg(test)]
-    fn python_store(&self) -> Result<PythonToolStore, crate::tools::python::PythonToolError> {
+    fn python_store(
+        &self,
+    ) -> Result<PythonToolStore, rustx_declarations::tools::python::PythonToolError> {
         let mut slot = self
             .inner
             .python_store
@@ -1624,7 +1634,7 @@ impl CapabilityCoordinator {
     async fn prepare_mcp_bindings(
         &self,
         bindings: Vec<(McpServerId, crate::tools::mcp::McpServerBinding)>,
-        cancellation: &crate::runtime::cancellation::CancellationSignal,
+        cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
         deadline: Option<&startup::McpStartupDeadline>,
         startup_live_mcp: Option<&std::collections::BTreeSet<ToolSourceId>>,
     ) -> Vec<(McpServerId, McpPreparationOutcome)> {
@@ -1799,8 +1809,8 @@ impl CapabilityCoordinator {
     #[allow(clippy::too_many_lines)] // one coherent selected-only realization pipeline
     pub async fn prepare_selected_candidate(
         &self,
-        plan: &crate::capabilities::selected::SelectedCapabilityPlan,
-        preparation_cancellation: &crate::runtime::cancellation::CancellationSignal,
+        plan: &rustx_transcript::capabilities::selected::SelectedCapabilityPlan,
+        preparation_cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
     ) -> Result<PreparedCapabilityCandidate, CapabilityPreparationError> {
         let plan = plan.clone();
         let (inputs, base_revision) = {
@@ -1833,8 +1843,8 @@ impl CapabilityCoordinator {
         &self,
         inputs: CapabilityResourceInputs,
         base_revision: CapabilityRevision,
-        plan: &crate::capabilities::selected::SelectedCapabilityPlan,
-        preparation_cancellation: &crate::runtime::cancellation::CancellationSignal,
+        plan: &rustx_transcript::capabilities::selected::SelectedCapabilityPlan,
+        preparation_cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
     ) -> Result<PreparedCapabilityCandidate, CapabilityPreparationError> {
         let mut registrations: Vec<ToolRegistration> = inputs.base_tool_registry.registrations();
 
@@ -1849,8 +1859,9 @@ impl CapabilityCoordinator {
         let (lazy, required): (Vec<_>, Vec<_>) =
             plan.required_sources().into_iter().partition(|source| {
                 plan.routes.sources.get(source).is_some_and(|route| {
-                    route.demand == super::selection::SourceDemand::Lazy
-                        && route.script == super::selection::RouteStatus::Pending
+                    route.demand == rustx_declarations::capabilities::selection::SourceDemand::Lazy
+                        && route.script
+                            == rustx_declarations::capabilities::selection::RouteStatus::Pending
                 })
             });
         let mut bindings = Vec::with_capacity(required.len() + lazy.len());
@@ -2106,12 +2117,12 @@ impl CapabilityCoordinator {
     /// [`CapabilityRevision`] advances only when the effective committed
     /// executable capability set changes, so an availability-only change
     /// never fabricates a revision — but it still fires the observer, so
-    /// the Runtime Client projection observes the new state. A rejected
+    /// the session view projection observes the new state. A rejected
     /// candidate (stale, busy, or MCP-invalidated) mutates nothing.
     ///
     /// # Lifecycle (Issue #61)
     ///
-    /// Once a `ConversationRuntime` owns this coordinator, this public
+    /// Once a `SessionDriver` owns this coordinator, this public
     /// standalone commit path is closed permanently. Live capability
     /// mutation must be presented by the runtime's private publication
     /// authority so the matching `RuntimeResourceSnapshot` is published at
@@ -2213,8 +2224,10 @@ impl CapabilityCoordinator {
                 state.snapshot = snapshot;
             })
             .map_err(|refusal| match refusal {
-                crate::runtime::types::NativeAdmissionRefusal::Busy => CapabilityCommitError::Busy,
-                crate::runtime::types::NativeAdmissionRefusal::Closed(_) => {
+                rustx_transcript::runtime::types::NativeAdmissionRefusal::Busy => {
+                    CapabilityCommitError::Busy
+                }
+                rustx_transcript::runtime::types::NativeAdmissionRefusal::Closed(_) => {
                     CapabilityCommitError::ConversationInactive
                 }
             })
@@ -2411,10 +2424,10 @@ impl CapabilityCoordinator {
                 lifecycle
                     .try_admit_running_commit(|_admission| commit())
                     .map_err(|refusal| match refusal {
-                        crate::runtime::types::NativeAdmissionRefusal::Busy => {
+                        rustx_transcript::runtime::types::NativeAdmissionRefusal::Busy => {
                             CapabilityCommitError::Busy
                         }
-                        crate::runtime::types::NativeAdmissionRefusal::Closed(_) => {
+                        rustx_transcript::runtime::types::NativeAdmissionRefusal::Closed(_) => {
                             CapabilityCommitError::ConversationInactive
                         }
                     })?
@@ -2856,10 +2869,9 @@ pub struct AttemptCapabilityLease {
 }
 
 fn grants_background(snapshot: &CapabilitySnapshot) -> bool {
-    if !snapshot
-        .resolved_profile()
-        .is_some_and(|profile| profile.terminal == crate::tools::types::TerminalPolicy::Background)
-    {
+    if !snapshot.resolved_profile().is_some_and(|profile| {
+        profile.terminal == rustx_transcript::tools::types::TerminalPolicy::Background
+    }) {
         return false;
     }
     let native = |name: &str| {
@@ -2868,7 +2880,7 @@ fn grants_background(snapshot: &CapabilitySnapshot) -> bool {
             .into_iter()
             .any(|registry| {
                 registry.definition_refs().any(|tool| {
-                    tool.origin == crate::tools::types::ToolOrigin::Builtin
+                    tool.origin == rustx_transcript::tools::types::ToolOrigin::Builtin
                         && tool.name == name
                         && tool.id.as_str() == id
                 })
@@ -2914,8 +2926,8 @@ impl AttemptCapabilityLease {
 
     pub(crate) fn model_directory(
         &self,
-        declared: &[crate::tools::types::ModelToolDefinition],
-    ) -> rustx_types::context::code_mode::CodeModeDirectory {
+        declared: &[rustx_transcript::tools::types::ModelToolDefinition],
+    ) -> rustx_transcript::context::code_mode::CodeModeDirectory {
         if let Some(directory) = &self.instance_code_directory {
             return directory.guidance(&declared.iter().map(|tool| &tool.id).collect());
         }
@@ -3026,11 +3038,11 @@ mod tests {
 
     use super::test_sync::CommitBoundaryHook;
     use super::{CapabilityCoordinator, CapabilityCoordinatorConfig};
-    use crate::capabilities::CapabilityCommitError;
     use crate::runtime::identity::CapabilityRevision;
     use crate::tools::environment::ToolEnvironment;
     use crate::tools::executor::ToolRegistry;
     use crate::tools::workspace::Workspace;
+    use rustx_transcript::capabilities::error::CapabilityCommitError;
 
     fn coordinator() -> (tempfile::TempDir, CapabilityCoordinator) {
         coordinator_with(ToolEnvironment::new())
@@ -3081,8 +3093,8 @@ body
 
     #[tokio::test]
     async fn background_authority_requires_held_and_current_complete_bundle() {
-        use crate::capabilities::selection::SourceExposure;
         use crate::tools::runtime::ConversationToolRuntime;
+        use rustx_declarations::capabilities::selection::SourceExposure;
         let (dir, coordinator) = coordinator();
         let runtime = ConversationToolRuntime::new(
             coordinator.inner.conversation_id.clone(),
@@ -3141,7 +3153,7 @@ body
             crate::context::assembly::ContextAssembly::new(),
             published,
         );
-        let cancellation = crate::runtime::cancellation::CancellationSignal::new();
+        let cancellation = rustx_transcript::runtime::cancellation::CancellationSignal::new();
         let admitted = coordinator
             .prepare_admitted_sources(&resources, std::collections::BTreeSet::new(), &cancellation)
             .await
@@ -3196,12 +3208,12 @@ body
         assert_eq!(snapshot.skills().catalog_entries().len(), 2);
         let source = CapabilityReadSource::new(
             snapshot.clone(),
-            crate::capabilities::CapabilityAvailability::new(),
+            rustx_declarations::capabilities::availability::CapabilityAvailability::new(),
         );
         let whole = serde_json::to_value(&source).unwrap();
         assert_eq!(source.field_len("skills"), Some(1));
         let row = serde_json::to_value(source.row_at("skills", 0).unwrap()).unwrap();
-        source.prepare();
+
         let header = source.header();
         assert_eq!(row, serde_json::to_value(&header.skills[0]).unwrap());
         assert_eq!(row, whole["skills"][0]);
@@ -3217,8 +3229,8 @@ body
 
     #[tokio::test]
     async fn source_refresh_preserves_frozen_child_skills_without_granting_packages() {
-        use crate::runtime::cancellation::CancellationSignal;
         use crate::skills::SkillSnapshot;
+        use rustx_transcript::runtime::cancellation::CancellationSignal;
         let (_dir, coordinator) = coordinator();
         let initial = prepare(&coordinator).await;
         let skills = initial.skills();
@@ -3282,7 +3294,7 @@ body
     async fn unavailable_source_binding_aba_never_revives_a_refresh_authority() {
         let (_dir, coordinator) = coordinator();
         let id = crate::runtime::identity::McpServerId::new("authority");
-        let source = crate::capabilities::ToolSourceId::Mcp(id.clone());
+        let source = rustx_declarations::capabilities::source::ToolSourceId::Mcp(id.clone());
         let mut staged = Vec::new();
         for endpoint in ["X", "Y", "X", "X"] {
             let mut candidate = prepare(&coordinator).await;
@@ -3292,7 +3304,7 @@ body
                     endpoint: format!("http://127.0.0.1:1/{endpoint}"),
                     headers: std::collections::BTreeMap::new(),
                 },
-                policy: crate::tools::types::ToolInvocationPolicy::default(),
+                policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
                 permissions: None,
                 selection: None,
                 resources: true,
@@ -3318,11 +3330,13 @@ body
                 .sources
                 .insert(
                     source.clone(),
-                    crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
+                    rustx_declarations::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
                 );
             candidate.availability.insert(
                 source.clone(),
-                crate::capabilities::CapabilitySourceState::unavailable("fixture unavailable"),
+                rustx_declarations::capabilities::availability::CapabilitySourceState::unavailable(
+                    "fixture unavailable",
+                ),
             );
             candidate.force_publish = true;
             staged.push(candidate);
@@ -3362,8 +3376,8 @@ body
     async fn runtime_noop_commit_retains_refresh_authority_without_publication() {
         let (_dir, coordinator) = coordinator();
         let initial = coordinator.commit(prepare(&coordinator).await).unwrap();
-        let lifecycle = crate::runtime::types::ConversationLifecycle::new();
-        let publication = coordinator.claim_conversation_runtime(&lifecycle).unwrap();
+        let lifecycle = rustx_transcript::runtime::types::ConversationLifecycle::new();
+        let publication = coordinator.claim_driver(&lifecycle).unwrap();
         assert!(lifecycle.activate());
         let (authority, candidate) = coordinator.prepare_runtime_refresh().await;
         let mut candidate = candidate.unwrap();
@@ -3561,7 +3575,7 @@ body
             .tools
             .native = [(
             "not-a-builtin".into(),
-            crate::capabilities::selection::SourceExposure::Direct,
+            rustx_declarations::capabilities::selection::SourceExposure::Direct,
         )]
         .into();
         let error = coordinator
@@ -3570,7 +3584,7 @@ body
             .expect_err("an unknown builtin fails activation");
         assert!(matches!(
             error,
-            crate::capabilities::CapabilityPreparationError::ToolActivation(_)
+            rustx_transcript::capabilities::error::CapabilityPreparationError::ToolActivation(_)
         ));
         assert_eq!(coordinator.current_snapshot().revision(), first.revision());
     }
@@ -3578,9 +3592,9 @@ body
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn claimed_coordinator_rejects_direct_commit_without_mutating_authority() {
         let (_dir, coordinator) = coordinator();
-        let lifecycle = crate::runtime::types::ConversationLifecycle::new();
+        let lifecycle = rustx_transcript::runtime::types::ConversationLifecycle::new();
         let publication = coordinator
-            .claim_conversation_runtime(&lifecycle)
+            .claim_driver(&lifecycle)
             .expect("runtime publication authority");
         let before = coordinator.current_snapshot();
         let direct = coordinator
@@ -3608,9 +3622,9 @@ body
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn runtime_drain_wins_capability_commit_boundary() {
         let (_dir, coordinator) = coordinator();
-        let lifecycle = crate::runtime::types::ConversationLifecycle::new();
+        let lifecycle = rustx_transcript::runtime::types::ConversationLifecycle::new();
         let publication = coordinator
-            .claim_conversation_runtime(&lifecycle)
+            .claim_driver(&lifecycle)
             .expect("runtime publication authority");
         assert!(lifecycle.activate());
         let candidate = prepare(&coordinator).await;
@@ -3670,7 +3684,10 @@ body
     /// domain (which would restart environment build coalescing).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn python_store_initialization_is_lazy_retryable_and_stable() {
-        use crate::capabilities::{CapabilitySourceState, ToolSourceId};
+        use {
+            rustx_declarations::capabilities::availability::CapabilitySourceState,
+            rustx_declarations::capabilities::source::ToolSourceId,
+        };
 
         let dir = tempfile::tempdir().expect("temp dir");
         let workspace_root = dir
@@ -3704,7 +3721,7 @@ body
                         crate::tools::python::discover_package(
                             &package_root,
                             "demo",
-                            &crate::runtime::CancellationSignal::new(),
+                            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
                         ),
                     )]
                     .into(),
@@ -3749,7 +3766,7 @@ body
                 crate::tools::python::discover_package(
                     &package_root,
                     "demo",
-                    &crate::runtime::CancellationSignal::new(),
+                    &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
                 ),
             )]
             .into(),
@@ -3785,12 +3802,18 @@ body
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[allow(clippy::too_many_lines)]
     async fn source_projection_freezes_at_the_real_candidate_commit_boundary() {
-        use crate::capabilities::selection::{
-            SourceToolResolution, SourceToolSelection, resolve_source,
-        };
-        use crate::capabilities::{AvailableToolCatalog, CapabilitySourceState, ToolSourceId};
         use crate::tools::executor::*;
-        use crate::tools::types::*;
+        use rustx_host::tools::ToolExecutionHandle;
+        use rustx_transcript::tools::types::*;
+        use {
+            crate::capabilities::AvailableToolCatalog,
+            rustx_declarations::capabilities::availability::CapabilitySourceState,
+            rustx_declarations::capabilities::source::ToolSourceId,
+        };
+        use {
+            crate::capabilities::selection::{SourceToolResolution, resolve_source},
+            rustx_declarations::capabilities::selection::SourceToolSelection,
+        };
         struct NeverExecute;
         impl ToolExecutor for NeverExecute {
             fn start<'a>(
@@ -3800,8 +3823,10 @@ body
             ) -> ToolExecutionHandle<'a> {
                 panic!("projection does not execute")
             }
-            fn progress_capability(&self) -> crate::tools::deadline::ToolProgressCapability {
-                crate::tools::deadline::ToolProgressCapability::None
+            fn progress_capability(
+                &self,
+            ) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+                rustx_transcript::tools::deadline::ToolProgressCapability::None
             }
         }
         for source in [
@@ -3921,19 +3946,22 @@ mod mcp_race_tests {
     use std::sync::Arc;
 
     use super::test_sync::CommitBoundaryHook;
-    use super::{CapabilityCommitError, CapabilityCoordinator, CapabilityCoordinatorConfig};
     use crate::runtime::identity::{ConversationId, McpServerId};
     use crate::tools::environment::ToolEnvironment;
     use crate::tools::executor::ToolRegistry;
     use crate::tools::mcp::fixture::{FixtureServer, fixture_spawn_args, serve_if_fixture_mode};
     use crate::tools::mcp::{McpInvalidationState, McpRuntimeGeneration, McpTransportConfig};
     use crate::tools::workspace::Workspace;
+    use {
+        super::{CapabilityCoordinator, CapabilityCoordinatorConfig},
+        rustx_transcript::capabilities::error::CapabilityCommitError,
+    };
 
     #[tokio::test]
     async fn root_attempt_uses_latest_grants_and_frozen_instance_reuses_first_binding() {
-        use crate::capabilities::selection::{SourceExposure, SourcePolicyDocument};
-        use crate::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
-        use crate::runtime::types::CancellationReason;
+        use rustx_declarations::capabilities::selection::{SourceExposure, SourcePolicyDocument};
+        use rustx_transcript::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
+        use rustx_transcript::runtime::types::CancellationReason;
 
         let (_dir, coordinator, fixtures, mut inputs) = http_preparation_fixture(2).await;
         inputs.source_demand.sources.clear();
@@ -3943,7 +3971,7 @@ mod mcp_race_tests {
         policies.clear();
         let code_mode = SourcePolicyDocument {
             exposure: SourceExposure::CodeMode,
-            selection: crate::capabilities::selection::SourceToolSelection::All,
+            selection: rustx_declarations::capabilities::selection::SourceToolSelection::All,
             resources: None,
             resume_code_mode: false,
             resume_code_tools: std::collections::BTreeSet::new(),
@@ -4026,11 +4054,11 @@ mod mcp_race_tests {
 
     #[tokio::test]
     async fn direct_override_prepares_once_and_exact_script_grants_stay_lazy() {
-        use crate::capabilities::selection::{
+        use rustx_declarations::capabilities::selection::{
             CodeMode, SourceExposure, SourcePolicyDocument, SourceToolSelection,
         };
-        use crate::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
-        use crate::runtime::types::CancellationReason;
+        use rustx_transcript::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
+        use rustx_transcript::runtime::types::CancellationReason;
 
         for mode in [CodeMode::Hybrid, CodeMode::CodeOnly] {
             let (_dir, coordinator, fixtures, mut inputs) = http_preparation_fixture(2).await;
@@ -4072,8 +4100,9 @@ mod mcp_race_tests {
                 CancellationSignal::new(),
                 CancellationReason::UserRequested,
             );
-            let path =
-                |source: &crate::capabilities::ToolSourceId, name| [format!("mcp__{source}"), name];
+            let path = |source: &rustx_declarations::capabilities::source::ToolSourceId, name| {
+                [format!("mcp__{source}"), name]
+            };
             let (echo, _) = directory
                 .resolve(&path(&eager, first.echo()), &cancellation)
                 .await
@@ -4130,10 +4159,10 @@ mod mcp_race_tests {
     #[tokio::test]
     async fn direct_exact_admits_from_warm_catalog_and_rejects_a_missing_name() {
         use super::startup::McpStartupDeadline;
-        use crate::capabilities::selection::{
+        use rustx_declarations::capabilities::selection::{
             SourceExposure, SourcePolicyDocument, SourceToolSelection,
         };
-        use crate::runtime::CancellationSignal;
+        use rustx_transcript::runtime::cancellation::CancellationSignal;
 
         let (dir, coordinator, fixtures, mut inputs) = http_preparation_fixture(1).await;
         let fixture = &fixtures[0];
@@ -4201,7 +4230,7 @@ mod mcp_race_tests {
             .unwrap()
             .unwrap_err();
         assert!(
-            matches!(error, super::CapabilityPreparationError::ToolActivation(detail) if detail.contains("ExactToolAbsent"))
+            matches!(error, rustx_transcript::capabilities::error::CapabilityPreparationError::ToolActivation(detail) if detail.contains("ExactToolAbsent"))
         );
         assert_eq!(fixture.control.catalog_reads(), 1);
         assert_eq!(fixture.control.accepted_calls(), 0);
@@ -4216,8 +4245,11 @@ mod mcp_race_tests {
         Vec<crate::tools::mcp::fixture::streamable_http::HttpFixture>,
         super::CapabilityResourceInputs,
     ) {
-        use crate::capabilities::{ToolSourceId, selection::SourcePolicyDocument};
         use crate::tools::mcp::fixture::streamable_http::{HttpFixture, HttpFixtureControl};
+        use {
+            rustx_declarations::capabilities::selection::SourcePolicyDocument,
+            rustx_declarations::capabilities::source::ToolSourceId,
+        };
 
         let dir = tempfile::tempdir().unwrap();
         let (coordinator, _) = coordinator_with_fixture(&dir, "unused", "unused");
@@ -4245,7 +4277,10 @@ mod mcp_race_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn mcp_preparation_overlaps_sources_and_preserves_order_and_failure_isolation() {
-        use crate::capabilities::{CapabilitySourceState, ToolSourceId};
+        use {
+            rustx_declarations::capabilities::availability::CapabilitySourceState,
+            rustx_declarations::capabilities::source::ToolSourceId,
+        };
         let (_dir, coordinator, servers, mut inputs) = http_preparation_fixture(2).await;
         servers[0].control.hold_catalog();
         let failed = McpServerId::new("failed");
@@ -4376,16 +4411,18 @@ mod mcp_race_tests {
             0
         );
         assert!(candidate.mcp_runtimes.is_empty());
-        let source = crate::capabilities::ToolSourceId::Mcp(id);
+        let source = rustx_declarations::capabilities::source::ToolSourceId::Mcp(id);
         assert_eq!(
             candidate.availability.get(&source),
-            Some(&crate::capabilities::CapabilitySourceState::Unprepared)
+            Some(
+                &rustx_declarations::capabilities::availability::CapabilitySourceState::Unprepared
+            )
         );
         candidate.retire_uncommitted().await;
         inputs.source_demand.sources = [source.clone(), source.clone(), source.clone()].into();
         inputs.agent_activation.profile.tools.sources.insert(
             source.clone(),
-            crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
+            rustx_declarations::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
         );
         let candidate = coordinator
             .prepare_candidate_with_inputs(inputs)
@@ -4401,7 +4438,7 @@ mod mcp_race_tests {
         assert_eq!(candidate.mcp_runtimes.len(), 1);
         assert_eq!(
             candidate.availability.get(&source),
-            Some(&crate::capabilities::CapabilitySourceState::Ready)
+            Some(&rustx_declarations::capabilities::availability::CapabilitySourceState::Ready)
         );
         candidate.retire_uncommitted().await;
     }
@@ -4437,7 +4474,7 @@ mod mcp_race_tests {
         inputs
             .source_demand
             .sources
-            .remove(&crate::capabilities::ToolSourceId::Mcp(id.clone()));
+            .remove(&rustx_declarations::capabilities::source::ToolSourceId::Mcp(id.clone()));
         inputs.agent_activation.profile.tools.sources.clear();
         let disabled = coordinator
             .prepare_candidate_with_inputs(inputs)
@@ -4595,7 +4632,7 @@ mod mcp_race_tests {
             inputs
                 .source_demand
                 .sources
-                .remove(&crate::capabilities::ToolSourceId::Mcp(id.clone()));
+                .remove(&rustx_declarations::capabilities::source::ToolSourceId::Mcp(id.clone()));
             inputs.agent_activation.profile.tools.sources.clear();
             let disabled = coordinator
                 .prepare_candidate_with_inputs(inputs)
@@ -4637,7 +4674,7 @@ mod mcp_race_tests {
         let server_id = McpServerId::new(server_id);
         let coordinator = CapabilityCoordinator::new(CapabilityCoordinatorConfig {
             source_demand: crate::capabilities::source::ToolSourceDemand::new(
-                [crate::capabilities::ToolSourceId::Mcp(server_id.clone())],
+                [rustx_declarations::capabilities::source::ToolSourceId::Mcp(server_id.clone())],
                 crate::runtime::resources::ManagedPythonCatalog::default(),
             ),
             conversation_id: ConversationId::new("conv_021d548e-9b03-751b-80f9-68be31c19199"),
@@ -4646,10 +4683,10 @@ mod mcp_race_tests {
             extension_tools: crate::extensions::ExtensionToolPlane::none(),
             agent_activation: crate::capabilities::AgentActivation {
                 profile: crate::local_runtime::config::AgentProfileDocument {
-                    tools: crate::capabilities::selection::ToolSelectionDocument {
+                    tools: rustx_declarations::capabilities::selection::ToolSelectionDocument {
                         sources: [(
-                            crate::capabilities::ToolSourceId::Mcp(server_id.clone()),
-                            crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
+                            rustx_declarations::capabilities::source::ToolSourceId::Mcp(server_id.clone()),
+                            rustx_declarations::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
                         )]
                         .into(),
                         ..Default::default()
@@ -4675,7 +4712,7 @@ mod mcp_race_tests {
                             "1".to_owned(),
                         )]),
                     },
-                    policy: crate::tools::types::ToolInvocationPolicy::default(),
+                    policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
                     permissions: None,
                     selection: None,
                     resources: true,
@@ -4697,7 +4734,7 @@ mod mcp_race_tests {
         test_name: &str,
     ) -> (
         CapabilityCoordinator,
-        crate::runtime::types::ConversationLifecycle,
+        rustx_transcript::runtime::types::ConversationLifecycle,
         Vec<McpServerId>,
     ) {
         let workspace_root = dir.path().join("workspace");
@@ -4723,7 +4760,7 @@ mod mcp_race_tests {
                                 "1".to_owned(),
                             )]),
                         },
-                        policy: crate::tools::types::ToolInvocationPolicy::default(),
+                        policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
                         permissions: None,
                         selection: None,
                         resources: true,
@@ -4739,7 +4776,7 @@ mod mcp_race_tests {
                 mcp_servers
                     .keys()
                     .cloned()
-                    .map(crate::capabilities::ToolSourceId::Mcp),
+                    .map(rustx_declarations::capabilities::source::ToolSourceId::Mcp),
                 crate::runtime::resources::ManagedPythonCatalog::default(),
             ),
             conversation_id: ConversationId::new("conv_14dafca7-8c38-7c20-8ac1-caa3300d9cab"),
@@ -4748,15 +4785,15 @@ mod mcp_race_tests {
             extension_tools: crate::extensions::ExtensionToolPlane::none(),
             agent_activation: crate::capabilities::AgentActivation {
                 profile: crate::local_runtime::config::AgentProfileDocument {
-                    tools: crate::capabilities::selection::ToolSelectionDocument {
+                    tools: rustx_declarations::capabilities::selection::ToolSelectionDocument {
 
                         sources: mcp_servers
                             .keys()
                             .cloned()
                             .map(|id| {
                                 (
-                                    crate::capabilities::ToolSourceId::Mcp(id),
-                                    crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
+                                    rustx_declarations::capabilities::source::ToolSourceId::Mcp(id),
+                                    rustx_declarations::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
                                 )
                             })
                             .collect(),
@@ -4772,8 +4809,8 @@ mod mcp_race_tests {
             environment_store_root: dir.path().join("skill-env"),
         })
         .expect("coordinator");
-        let lifecycle = crate::runtime::types::ConversationLifecycle::new();
-        assert!(coordinator.claim_conversation_runtime(&lifecycle).is_some());
+        let lifecycle = rustx_transcript::runtime::types::ConversationLifecycle::new();
+        assert!(coordinator.claim_driver(&lifecycle).is_some());
         assert!(lifecycle.activate());
         (coordinator, lifecycle, ids)
     }
@@ -4822,7 +4859,7 @@ mod mcp_race_tests {
                     binding.clone(),
                     workspace.clone(),
                     invalidation.clone(),
-                    crate::runtime::cancellation::CancellationSignal::new(),
+                    rustx_transcript::runtime::cancellation::CancellationSignal::new(),
                 ),
                 Some(admission),
                 tokio::runtime::Handle::current(),
@@ -5043,8 +5080,8 @@ mod mcp_race_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn mcp_real_list_changed_notification_rejects_the_prepared_candidate() {
         struct NoProgress;
-        impl crate::tools::executor::ProgressReporter for NoProgress {
-            fn report(&self, _progress: crate::tools::types::ToolProgress) {}
+        impl rustx_host::tools::ProgressReporter for NoProgress {
+            fn report(&self, _progress: rustx_transcript::tools::types::ToolProgress) {}
         }
         if serve_if_fixture_mode(FixtureServer::with_list_changed()).await {
             return;
@@ -5072,7 +5109,7 @@ mod mcp_race_tests {
         let tools = runtime.list_tools().await.expect("tools/list");
         let definitions = crate::tools::mcp::definitions(
             &server_id,
-            crate::tools::types::ToolInvocationPolicy::default(),
+            rustx_transcript::tools::types::ToolInvocationPolicy::default(),
             &runtime,
             tools,
         );
@@ -5091,21 +5128,21 @@ mod mcp_race_tests {
         let progress = NoProgress;
         let result = crate::tools::executor::ToolExecutor::start(
             executor.as_ref(),
-            crate::tools::types::ToolInvocation {
-                id: crate::tools::types::ToolInvocationId::Agent {
+            rustx_transcript::tools::types::ToolInvocation {
+                id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                     call_id: crate::runtime::identity::ToolCallId::new("mutate"),
                 },
                 tool_id: definitions[mutate_index].0.id.clone(),
                 tool_name: "mutate".to_owned(),
-                mode: crate::tools::types::ToolInvocationMode::Foreground,
+                mode: rustx_transcript::tools::types::ToolInvocationMode::Foreground,
                 arguments: serde_json::json!({}),
             },
             crate::tools::executor::ToolExecutionContext::new(
                 runtime_bundle.conversation_id(),
                 None,
-                crate::runtime::ExecutionCancellation::detached(
-                    crate::runtime::CancellationSignal::new(),
-                    crate::runtime::types::CancellationReason::UserRequested,
+                rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+                    rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+                    rustx_transcript::runtime::types::CancellationReason::UserRequested,
                 ),
                 runtime_bundle.workspace(),
                 &progress,
@@ -5118,7 +5155,7 @@ mod mcp_race_tests {
         .await;
         assert!(matches!(
             result.status,
-            crate::tools::types::ToolExecutionStatus::Success
+            rustx_transcript::tools::types::ToolExecutionStatus::Success
         ));
         tokio::time::timeout(
             std::time::Duration::from_secs(5),
@@ -5171,11 +5208,11 @@ mod mcp_race_tests {
         );
         assert_eq!(
             old_registry.definitions(),
-            [] as [crate::tools::types::ToolDefinition; 0]
+            [] as [rustx_transcript::tools::types::ToolDefinition; 0]
         );
         assert_ne!(
             new_snapshot.tool_registry().definitions(),
-            [] as [crate::tools::types::ToolDefinition; 0]
+            [] as [rustx_transcript::tools::types::ToolDefinition; 0]
         );
         coordinator
             .drain_conversation_owned()
@@ -5346,7 +5383,7 @@ mod mcp_race_tests {
         assert_eq!(v1_snapshot.revision().get(), 1);
 
         let frozen_registration = v1_snapshot.available_tools().registrations().iter()
-            .find(|entry| matches!(&entry.definition.origin, crate::tools::types::ToolOrigin::Mcp { server_id: id , .. } if id == &server_id))
+            .find(|entry| matches!(&entry.definition.origin, rustx_transcript::tools::types::ToolOrigin::Mcp { server_id: id , .. } if id == &server_id))
             .expect("available MCP registration").clone();
 
         let old_leases = v1_snapshot

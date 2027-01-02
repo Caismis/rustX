@@ -38,16 +38,15 @@
 //! where the gate registration exposes the exact cancellation signal the
 //! gated step runs under.
 
-use crate::durable::JournalStore;
 use std::sync::Arc;
 
-use crate::events::types::RuntimeEvent;
-use crate::runtime::cancellation::CancellationSignal;
 use crate::runtime::identity::{AgentId, ConversationId};
 use crate::runtime::subagent::{
     ResolvedSubagentSpec, SubagentRegistry, SubagentRegistryConfig, SubagentStartError,
     SubagentStartSpec,
 };
+use rustx_events::types::RuntimeEvent;
+use rustx_transcript::runtime::cancellation::CancellationSignal;
 
 const LIVENESS: std::time::Duration = std::time::Duration::from_mins(1);
 
@@ -75,7 +74,7 @@ fn child_process_entry() {
 struct Lab {
     _dir: tempfile::TempDir,
     registry: SubagentRegistry,
-    store: Arc<crate::durable::SqliteConversationStore>,
+    store: Arc<rustx_session::Session>,
     child_runtime_group: std::path::PathBuf,
     product: crate::runtime::local_storage::ProductRoot,
     ready_marker: std::path::PathBuf,
@@ -119,19 +118,21 @@ impl Lab {
 
         let conversation_id = ConversationId::new("conv_2525f8d8-18aa-7bee-8704-e60e22b8e79b");
         let store = Arc::new(
-            crate::durable::SqliteConversationStore::in_memory(conversation_id.clone())
+            rustx_session::Session::in_memory(conversation_id.clone())
                 .expect("in-memory durable store"),
         );
         let mailbox =
-            crate::runtime::inbound::ConversationInboundMailbox::over_store(store.clone());
+            crate::runtime::inbound::ConversationInboundMailbox::for_session(store.clone());
         let product = crate::runtime::local_storage::ProductRoot::create(&runtime_root)
             .expect("product root");
         let registry = SubagentRegistry::new(SubagentRegistryConfig {
             conversation_id: conversation_id.clone(),
             agent_id: AgentId::new("agent-parent"),
             mailbox,
-            clock: Arc::new(crate::runtime::types::SystemClock),
-            monotonic_clock: Arc::new(crate::runtime::ManualMonotonicClock::new()),
+            clock: Arc::new(rustx_transcript::runtime::types::SystemClock),
+            monotonic_clock: Arc::new(
+                rustx_transcript::runtime::monotonic::ManualMonotonicClock::new(),
+            ),
             spawn: crate::runtime::subagent::SubagentSpawnPlan {
                 session_id: crate::runtime::identity::SessionId::new(
                     "ses_01900000-0000-7000-8000-000000000001",
@@ -159,14 +160,14 @@ impl Lab {
     fn spec() -> SubagentStartSpec {
         let definition = crate::tools::native::subagent_child_definition(
             "read",
-            crate::tools::types::ToolInvocationPolicy::default(),
+            rustx_transcript::tools::types::ToolInvocationPolicy::default(),
         )
         .expect("the child plane implements read");
         SubagentStartSpec {
             task_name: None,
             authority: crate::runtime::subagent::DurableAgentAuthority {
                 title: "Explore task".into(),
-                execution_policy: crate::runtime::subagent::InheritedExecutionPolicy::default(),
+                execution_policy: rustx_events::runtime::subagent::InheritedExecutionPolicy::default(),
                 resolved: ResolvedSubagentSpec {
                     resource_sources: std::collections::BTreeSet::new(),
                     environment: Vec::new(),
@@ -174,7 +175,7 @@ impl Lab {
                     skill_roots: Vec::new(),
 
                     selection: crate::runtime::agent_profile::FrozenAgentSelection::default(),
-                    agent: crate::runtime::subagent::SubagentName::parse("explore").expect("name"),
+                    agent: rustx_events::runtime::subagent::SubagentName::parse("explore").expect("name"),
                     definition_digest: serde_json::from_value::<
                         crate::runtime::subagent::NamedAgentDefinitionDigest,
                     >(serde_json::json!(
@@ -203,14 +204,14 @@ impl Lab {
                 attachments: Vec::new(),
                 task: "inspect the repository".into(),
                 context: None,
-                origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
+                origin: rustx_events::runtime::subagent::AgentActivationOrigin::CreationTool {
                     delivery: None,
-                    invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                    invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                         call_id: crate::runtime::identity::ToolCallId::new("call-1"),
                     },
                 },
                 terminal: crate::runtime::subagent::SubagentTerminalMode::Normal,
-                approval_mode: crate::runtime::types::ApprovalMode::FullAccess,
+                approval_mode: rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
             },
         }
     }
@@ -506,7 +507,7 @@ fn workspace_http_subagent_spec(endpoint: String) -> SubagentStartSpec {
                 String::from("Bearer $CLIENT_TEMPLATE_SECRET"),
             )]),
         },
-        policy: crate::tools::types::ToolInvocationPolicy::default(),
+        policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
         permissions: None,
         selection: None,
         resources: true,
@@ -515,7 +516,7 @@ fn workspace_http_subagent_spec(endpoint: String) -> SubagentStartSpec {
         plugin: None,
     };
     materialization.sources.insert(
-        crate::capabilities::ToolSourceId::Mcp(server_id.clone()),
+        rustx_declarations::capabilities::source::ToolSourceId::Mcp(server_id.clone()),
         binding,
     );
 
@@ -523,16 +524,16 @@ fn workspace_http_subagent_spec(endpoint: String) -> SubagentStartSpec {
         task_name: None,
         authority: crate::runtime::subagent::DurableAgentAuthority {
             title: "Workspace HTTP child".into(),
-            execution_policy: crate::runtime::subagent::InheritedExecutionPolicy::default(),
+            execution_policy: rustx_events::runtime::subagent::InheritedExecutionPolicy::default(),
             resolved: ResolvedSubagentSpec {
                 resource_sources: std::collections::BTreeSet::from([
-                    crate::capabilities::ToolSourceId::Mcp(server_id),
+                    rustx_declarations::capabilities::source::ToolSourceId::Mcp(server_id),
                 ]),
                 environment: Vec::new(),
                 generation: crate::runtime::identity::RuntimeResourceRevision::new(1),
                 skill_roots: Vec::new(),
                 selection: crate::runtime::agent_profile::FrozenAgentSelection::default(),
-                agent: crate::runtime::subagent::SubagentName::parse("inventory-helper")
+                agent: rustx_events::runtime::subagent::SubagentName::parse("inventory-helper")
                     .expect("name"),
                 definition_digest: serde_json::from_value::<
                     crate::runtime::subagent::NamedAgentDefinitionDigest,
@@ -555,14 +556,15 @@ fn workspace_http_subagent_spec(endpoint: String) -> SubagentStartSpec {
             attachments: Vec::new(),
             task: "connect workspace HTTP MCP".into(),
             context: None,
-            origin: crate::runtime::subagent::AgentActivationOrigin::CreationTool {
+            origin: rustx_events::runtime::subagent::AgentActivationOrigin::CreationTool {
                 delivery: None,
-                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                     call_id: crate::runtime::identity::ToolCallId::new("call-http-1"),
                 },
             },
             terminal: crate::runtime::subagent::SubagentTerminalMode::Normal,
-            approval_mode: crate::runtime::types::ApprovalMode::FullAccess,
+            approval_mode:
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
         },
     }
 }
@@ -594,18 +596,19 @@ fn workspace_http_subagent_registry(
 
     let conversation_id = ConversationId::new("conv_2525f8d8-18aa-7bee-8704-e60e22b8e79b");
     let store = Arc::new(
-        crate::durable::SqliteConversationStore::in_memory(conversation_id.clone())
-            .expect("in-memory store"),
+        rustx_session::Session::in_memory(conversation_id.clone()).expect("in-memory store"),
     );
-    let mailbox = crate::runtime::inbound::ConversationInboundMailbox::over_store(store);
+    let mailbox = crate::runtime::inbound::ConversationInboundMailbox::for_session(store);
     let product =
         crate::runtime::local_storage::ProductRoot::create(&runtime_root).expect("product root");
     SubagentRegistry::new(SubagentRegistryConfig {
         conversation_id,
         agent_id: AgentId::new("agent-parent"),
         mailbox,
-        clock: Arc::new(crate::runtime::types::SystemClock),
-        monotonic_clock: Arc::new(crate::runtime::ManualMonotonicClock::new()),
+        clock: Arc::new(rustx_transcript::runtime::types::SystemClock),
+        monotonic_clock: Arc::new(
+            rustx_transcript::runtime::monotonic::ManualMonotonicClock::new(),
+        ),
         spawn: crate::runtime::subagent::SubagentSpawnPlan {
             session_id,
             program: wrapper,

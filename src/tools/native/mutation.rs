@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex};
 use rustx_execution_server::PreparedMutation;
 
 use crate::local_runtime::session_runtime_manager::SessionExecutionScope;
-use crate::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
-use crate::runtime::types::CancellationReason;
+use rustx_transcript::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
+use rustx_transcript::runtime::types::CancellationReason;
 
 /// The Write/Edit mutation claim bound before permission classification:
 /// the logical interpreted target — the permission-UI path — plus the
@@ -66,6 +66,18 @@ impl BoundMutationTarget {
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.logical
+    }
+
+    /// Client-proved file revision before the permission prompt.
+    pub(crate) fn original(&self) -> Option<rustx_execution_protocol::FileStamp> {
+        self.prepared
+            .prepared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .expect("mutation still bound before approval")
+            .original
+            .clone()
     }
 
     pub(crate) fn ready(
@@ -185,7 +197,7 @@ pub(crate) fn commit_error_result(
     path: &str,
     cancellation: &ExecutionCancellation,
     error: &std::io::Error,
-) -> crate::tools::types::ToolExecutionResult {
+) -> rustx_transcript::tools::types::ToolExecutionResult {
     use super::support::{cancelled_result, failed_result};
     if error.kind() == std::io::ErrorKind::Interrupted {
         return cancelled_result(cancellation.reason());
@@ -195,10 +207,10 @@ pub(crate) fn commit_error_result(
             rustx_execution_server::WriteOutcomeUnknown,
         >,
     ) {
-        return crate::tools::types::ToolExecutionResult {
+        return rustx_transcript::tools::types::ToolExecutionResult {
             todo_effects: Vec::new(),
             deliveries: Vec::new(),
-            status: crate::tools::types::ToolExecutionStatus::OutcomeUnknown {
+            status: rustx_transcript::tools::types::ToolExecutionStatus::OutcomeUnknown {
                 detail: format!(
                     "the committed mutation outcome cannot be proven for {path}: {error}"
                 ),

@@ -5,11 +5,14 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use crate::message::types::{MessageBlock, ToolCallOccurrenceRef};
 use crate::runtime::identity::ConversationId;
-use crate::tools::types::{ToolExecutionResult, ToolInvocationId};
+use rustx_transcript::message::types::{MessageBlock, ToolCallOccurrenceRef};
+use rustx_transcript::tools::types::{ToolExecutionResult, ToolInvocationId};
 
-pub use rustx_types::tools::todo::*;
+use rustx_transcript::tools::todo::{
+    TodoChild, TodoEffect, TodoRebuildError, TodoSnapshot, TodoSnapshotError,
+    TodoStatusPresentation, TodoTask, last_snapshot, published_snapshot,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TodoMutationError {
@@ -44,7 +47,8 @@ impl core::fmt::Display for TodoMutationError {
 /// ```
 ///
 /// ```
-/// use rustx::tools::{runtime::ConversationToolRuntime, todo::TodoSnapshot};
+/// use rustx::tools::runtime::ConversationToolRuntime;
+/// use rustx_transcript::tools::todo::TodoSnapshot;
 ///
 /// fn inspect(runtime: &ConversationToolRuntime) -> Option<TodoSnapshot> {
 ///     runtime.todo_snapshot()
@@ -172,7 +176,7 @@ impl TodoBatch {
     pub fn test_writer(&self) -> TodoWriter {
         self.writer(ToolCallOccurrenceRef::new(
             crate::runtime::identity::MessageId::new("assistant"),
-            crate::message::types::ContentBlockIndex::new(0),
+            rustx_transcript::message::types::ContentBlockIndex::new(0),
         ))
     }
 
@@ -230,7 +234,8 @@ impl TodoWriter {
             _ => return Err(TodoMutationError::WrongOccurrence),
         };
         let key = child.as_ref().map(|child| child.child_sequence);
-        let snapshot = TodoSnapshot::new(todos).map_err(TodoMutationError::Invalid)?;
+        let snapshot = rustx_transcript::tools::todo::TodoSnapshot::new(todos)
+            .map_err(TodoMutationError::Invalid)?;
         let mut state = self.list.state();
         if state.open != Some(self.batch) {
             return Err(TodoMutationError::BatchClosed);

@@ -28,7 +28,7 @@ Call start, physical request start, final request/Call settlement and Call-only 
 
 Mandatory request-owner, Call, request and audit indexes are derived in the same transaction as the original Journal facts. Reads and confirmations validate their complete identities and relationships. Exact primary-start replay validates the mandatory owner row against its original Started fact before returning the original receipt; missing or mismatched ownership is rejected without repairing indexes. Missing mandatory index evidence is corruption; missing optional Source, Trace or display material is not proof that execution did not commit.
 
-`ConversationStore::read_auxiliary_call_requests` returns up to 32 local request audit projections for one Call at a captured Journal cut. Requests are ordered by their original start sequence; the last returned `started_sequence` advances the next query, and an empty result ends iteration. Each supplied cursor must name a visible request start in that same local Call. Selection uses the Call/sequence index within one SQLite read transaction and validates the original owner and mandatory audit evidence. The query excludes unrelated Calls and inherited source audit without materializing their history. Global audit pages bound both ends of the dense-offset interval at the captured total, so old final and exhausted pages do not scan later execution history.
+`SessionReader::read_auxiliary_call_requests` returns up to 32 local request audit projections for one Call at a captured Journal cut. Requests are ordered by their original start sequence; the last returned `started_sequence` advances the next query, and an empty result ends iteration. Each supplied cursor must name a visible request start in that same local Call. Selection uses the Call/sequence index within one SQLite read transaction and validates the original owner and mandatory audit evidence. The query excludes unrelated Calls and inherited source audit without materializing their history. Global audit pages bound both ends of the dense-offset interval at the captured total, so old final and exhausted pages do not scan later execution history.
 
 An exact replay returns the original receipt and does not republish events or allocate another Journal sequence. Unsupported envelope metadata and conflicting caller semantics fail explicitly. Local write failure distinguishes a confirmed rollback/no-write path from an unknown commit or rollback outcome. Read-only confirmation returns a known matching commit, a conflict/error, or Unknown when absence cannot prove noncommit. It never creates work. Only actual completed-write evidence can establish noncommit; there is no caller-supplied boolean or fabricated writer-exit token.
 
@@ -58,9 +58,9 @@ Local outcome is separate from observed provider terminal. A locally failed stre
 
 Auxiliary audit uses a Journal-only cut because it reads execution facts without resolving canonical content. Historical input and primary request detail retain their complete native cuts. Later settlement cannot fill an earlier audit view.
 
-Audit pages contain at most 32 records. Call-start metadata is limited to 8 KiB, and each typed audit record is limited to 12 KiB before structural JSON allocation. The Runtime Client checks each complete encoded page item against 16 KiB after adding identity and envelope fields. The 4 KiB headroom covers complete page identity/envelope and exact-u64 decimal expansion: JSON escaping expands a 512-byte request identity by at most 6x, leaving enough room for the repeated request identity, model name, fixed fields and finite integer fields. Physical terminal envelopes retain their 16 KiB limit. A transactionally derived dense audit ordinal supplies real collection counts and advancing offsets. The Journal sequence remains a separate source coordinate. A long unrelated Journal does not manufacture audit items or force a history-wide count for a small page.
+Audit pages contain at most 32 records. Call-start metadata is limited to 8 KiB, and each typed audit record is limited to 12 KiB before structural JSON allocation. The session view checks each complete encoded page item against 16 KiB after adding identity and envelope fields. The 4 KiB headroom covers complete page identity/envelope and exact-u64 decimal expansion: JSON escaping expands a 512-byte request identity by at most 6x, leaving enough room for the repeated request identity, model name, fixed fields and finite integer fields. Physical terminal envelopes retain their 16 KiB limit. A transactionally derived dense audit ordinal supplies real collection counts and advancing offsets. The Journal sequence remains a separate source coordinate. A long unrelated Journal does not manufacture audit items or force a history-wide count for a small page.
 
-The Runtime Client exposes auxiliary.audit through the existing checkpoint page path and current read authority. Cold checkpoints discover retained audit without requiring a new live event. Live auxiliary facts advance their audit domain without changing primary Attempt, Context or Trace state. Optional Source unavailability does not erase mandatory Journal evidence.
+The session view exposes auxiliary.audit through the existing checkpoint page path and current read authority. Cold checkpoints discover retained audit without requiring a new live event. Live auxiliary facts advance their audit domain without changing primary Attempt, Context or Trace state. Optional Source unavailability does not erase mandatory Journal evidence.
 
 Primary occupancy, statistics, recovery answer obligations, request predecessors, retry context, subagent activity and Trace remain owner-scoped. SQL ownership predicates are applied before LIMIT and aggregation, with indexes supporting that scope. Auxiliary Usage cannot hide the latest primary occupancy reading. Pure folds use the explicit owner rather than guessing from absent Attempt fields or an ID prefix.
 
@@ -163,7 +163,7 @@ The model and resources remain frozen. Manual compaction transfers its native
 business tail before the manager lease is released, and a lost observer or
 later checkpoint cannot replace the exact result of the original invocation.
 The transferred reply owns only its native completion handle and receipt
-conversion inputs, never the Runtime Client, Runtime or Store allocation.
+conversion inputs, never the session view, Runtime or Store allocation.
 A completed reply awaiting delivery cannot prevent manager deletion.
 Classification and BTW use the same ordinary admission and shared parent
 capabilities. Their bounded external submission and retained-result contract is
@@ -171,7 +171,7 @@ described in [Auxiliary consumers](auxiliary-consumers.md). Synthetic repair and
 fan-out consumers exercise this ownership without a scheduler or another
 lifecycle owner.
 
-The store requires [Session format 4](durable-sessions.md). Stored facts and read layouts evolve without migrations, fallback readers, data deletion or database reconstruction.
+The store requires [Session format 5](durable-sessions.md). Stored facts and read layouts evolve without migrations, fallback readers, data deletion or database reconstruction.
 
 ## Technical retries and observed usage
 
@@ -219,7 +219,7 @@ zero occupancy or throughput measurement.
 `local_runtime/session_title.rs` installs one root-local task before activation.
 It subscribes before reading the native finite first-Human/model metadata and
 process capacity release signals. No body queue, periodic polling or primary
-Agent permit is involved. `runtime/conversation_runtime/title.rs` freezes the
+Agent permit is involved. `runtime/driver/title.rs` freezes the
 current Title invocation and resource generation at the coordinator boundary;
 Title reserves ordinary capacity and cannot claim Compaction reserves. Native
 shutdown joins the owner through execution settlement and its Catalog tail.

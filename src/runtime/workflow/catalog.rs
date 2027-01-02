@@ -4,7 +4,10 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::{WorkflowId, WorkflowProgram, WorkflowRunError};
+use {
+    super::{WorkflowProgram, WorkflowRunError},
+    rustx_transcript::runtime::workflow::WorkflowId,
+};
 
 /// A discovered source and its generation-owned admission decision.
 #[derive(Debug, Clone)]
@@ -53,7 +56,7 @@ pub enum WorkflowDependencyFailure {
     },
     Agent(crate::runtime::agent_profile::AgentProfileDiagnostic),
     Tool(crate::capabilities::selection::ToolSelectionError),
-    IneligibleTool(crate::capabilities::selection::ExactToolSelector),
+    IneligibleTool(rustx_declarations::capabilities::selection::ExactToolSelector),
 }
 
 impl WorkflowAdmissionDiagnostic {
@@ -83,8 +86,8 @@ impl WorkflowAdmissionDiagnostic {
 /// One immutable catalog; enabled identities are derived, never separately authored.
 #[derive(Debug, Clone, Default)]
 pub struct WorkflowCatalog {
-    pub(crate) plugins: BTreeMap<WorkflowId, rustx_types::plugins::PluginProvenance>,
-    deployment_policy: super::WorkflowPolicy,
+    pub(crate) plugins: BTreeMap<WorkflowId, rustx_declarations::plugins::PluginProvenance>,
+    deployment_policy: rustx_transcript::runtime::workflow::WorkflowPolicy,
     pub(crate) locations: BTreeMap<WorkflowId, crate::runtime::resources::ResourceLocation>,
     pub(crate) discovery_diagnostics: Vec<crate::runtime::resources::RuntimeResourceLoadError>,
     pub(crate) presentation_diagnostics:
@@ -100,7 +103,7 @@ impl WorkflowCatalog {
         &mut self,
         program: WorkflowProgram,
         location: crate::runtime::resources::ResourceLocation,
-        provenance: rustx_types::plugins::PluginProvenance,
+        provenance: rustx_declarations::plugins::PluginProvenance,
     ) {
         self.plugins.insert(program.id.clone(), provenance);
         self.locations.insert(program.id.clone(), location);
@@ -141,7 +144,7 @@ impl WorkflowCatalog {
 
     pub(crate) fn with_policy(
         programs: impl IntoIterator<Item = WorkflowProgram>,
-        deployment_policy: super::WorkflowPolicy,
+        deployment_policy: rustx_transcript::runtime::workflow::WorkflowPolicy,
     ) -> Result<Self, WorkflowCatalogError> {
         let mut entries = BTreeMap::new();
         for program in programs {
@@ -177,7 +180,7 @@ impl WorkflowCatalog {
         })
     }
 
-    pub(crate) fn deployment_policy(&self) -> super::WorkflowPolicy {
+    pub(crate) fn deployment_policy(&self) -> rustx_transcript::runtime::workflow::WorkflowPolicy {
         self.deployment_policy
     }
 
@@ -214,7 +217,7 @@ impl WorkflowCatalog {
     #[must_use]
     pub(crate) fn discovered_exposures(
         &self,
-    ) -> BTreeMap<WorkflowId, crate::capabilities::selection::ToolExposure> {
+    ) -> BTreeMap<WorkflowId, rustx_declarations::capabilities::selection::ToolExposure> {
         self.entries
             .iter()
             .map(|(id, entry)| (id.clone(), entry.source.exposure))
@@ -223,7 +226,7 @@ impl WorkflowCatalog {
 
     pub(crate) fn requestable_exposures(
         &self,
-    ) -> BTreeMap<WorkflowId, crate::capabilities::selection::ToolExposure> {
+    ) -> BTreeMap<WorkflowId, rustx_declarations::capabilities::selection::ToolExposure> {
         self.entries
             .iter()
             .filter_map(|(id, entry)| {
@@ -237,7 +240,7 @@ impl WorkflowCatalog {
     #[must_use]
     pub fn enabled_exposures(
         &self,
-    ) -> BTreeMap<WorkflowId, crate::capabilities::selection::ToolExposure> {
+    ) -> BTreeMap<WorkflowId, rustx_declarations::capabilities::selection::ToolExposure> {
         self.entries
             .iter()
             .filter_map(|(id, entry)| {

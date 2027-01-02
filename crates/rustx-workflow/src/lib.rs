@@ -15,6 +15,7 @@ pub mod list;
 pub mod nav;
 pub mod review;
 pub mod selections;
+pub mod syntax;
 pub mod tool_result;
 pub mod workflow_file;
 

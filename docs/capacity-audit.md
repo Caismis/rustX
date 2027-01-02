@@ -33,7 +33,7 @@ Class A covers total business volume, B covers display or transport windows, C c
 | `src/tools/mcp/catalog_store.rs:269,322,357` | C/F. 128 gates or tickets and 4096 live publication grants, independent of the catalog page count. | Exhaust and release each pool separately. Verify that invalid grants cannot publish and that acquisition succeeds again after weak reference cleanup. |
 | `src/tools/code_mode/mod.rs:271` | A. The set of permitted images stops growing at 4096. | Verify that the 4097th valid reference remains accessible and that unauthorized images are rejected. |
 | `src/capabilities/coordinator.rs:1321,3093` | C. Each generation selects up to 8 stdio MCP and Python instances combined. | Measure the resources needed to discover the 9th instance separately from those needed to start the 9th instance. |
-| `crates/rustx-durable/src/observation/code_mode.rs:6` | B. Each Code Mode observation page holds 20 items. | Verify that the client can continue reading to retrieve item 21. |
+| `crates/rustx-session/src/observation/code_mode.rs:6` | B. Each Code Mode observation page holds 20 items. | Verify that the client can continue reading to retrieve item 21. |
 
 S11 draft warmup has been removed. In T05, Web and TUI clients can already request subsequent catalog pages, but this still depends on complete discovery in the underlying layer. R2 covers observation, refresh, decoding, watching, and cleanup. R4 covers Workflow, shared invocations, processes, and capture. The scan cannot establish that every entry point is covered.
 

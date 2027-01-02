@@ -133,7 +133,7 @@ struct Entry {
     key: ProcessOperationKey,
     process_id: String,
     endpoint: Arc<crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint>,
-    cancellation: crate::runtime::CancellationSignal,
+    cancellation: rustx_transcript::runtime::cancellation::CancellationSignal,
     reconciled: std::sync::atomic::AtomicBool,
     next_input: tokio::sync::Mutex<u64>,
 }
@@ -653,8 +653,8 @@ async fn run(
     process_id: String,
     streaming: bool,
     events: Arc<super::service_events::Events>,
-    cancellation: crate::runtime::CancellationSignal,
-    root_retired: crate::runtime::CancellationSignal,
+    cancellation: rustx_transcript::runtime::cancellation::CancellationSignal,
+    root_retired: rustx_transcript::runtime::cancellation::CancellationSignal,
 ) -> Result<ExecResult, RpcError> {
     let endpoint = entry.endpoint.clone();
     let mut accounting = OutputAccounting::new(spec.pty.is_some(), spec.output_cap);
@@ -963,9 +963,9 @@ async fn run(
 /// Disarming (dropping the sender) without a wake-up sends nothing.
 fn watch_cancellation(
     entry: Arc<Entry>,
-    cancellation: crate::runtime::CancellationSignal,
-    root_retired: crate::runtime::CancellationSignal,
-    closed: crate::runtime::CancellationSignal,
+    cancellation: rustx_transcript::runtime::cancellation::CancellationSignal,
+    root_retired: rustx_transcript::runtime::cancellation::CancellationSignal,
+    closed: rustx_transcript::runtime::cancellation::CancellationSignal,
     disarmed: oneshot::Receiver<()>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {

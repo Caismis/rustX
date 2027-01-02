@@ -2,21 +2,23 @@ use std::sync::OnceLock;
 
 use serde_json::Value;
 
-use crate::message::types::ToolCallOccurrenceRef;
-use crate::runtime::cancellation::{ExecutionCancellation, ExecutionCancellationTrigger};
 use crate::runtime::identity::{AttemptId, ToolId};
-use crate::runtime::interaction::InteractionExecution;
-use crate::tools::deadline::ToolCancellationCause;
 use crate::tools::executor::{ToolExecutionContext, ToolRegistration};
-use crate::tools::types::{ToolDefinition, ToolInvocationId};
+use rustx_events::runtime::interaction::InteractionExecution;
+use rustx_transcript::message::types::ToolCallOccurrenceRef;
+use rustx_transcript::runtime::cancellation::{
+    ExecutionCancellation, ExecutionCancellationTrigger,
+};
+use rustx_transcript::tools::deadline::ToolCancellationCause;
+use rustx_transcript::tools::types::{ToolDefinition, ToolInvocationId};
 
-use super::NativeInvocationFact;
 use super::leaf::{
     InvocationControlFailure, LeafExecutionOptions, LeafInvocationError, LeafInvocationEvent,
     NativeInvocationScope, SettledLeaf, invoke,
 };
+use rustx_transcript::tools::invocation::NativeInvocationFact;
 
-pub(crate) use rustx_types::tools::invocation::{
+use rustx_transcript::tools::invocation::{
     ProgrammaticInvocationResult, ProgrammaticResultContent,
 };
 
@@ -25,7 +27,10 @@ pub(crate) struct ProgrammaticInvocationScope<'a> {
     attempt: &'a AttemptId,
     parent: &'a ToolCallOccurrenceRef,
     deliveries: std::sync::Mutex<
-        std::collections::BTreeMap<u32, Vec<crate::tools::session_files::SessionFileReference>>,
+        std::collections::BTreeMap<
+            u32,
+            Vec<rustx_transcript::tools::session_files::SessionFileReference>,
+        >,
     >,
     stop: ExecutionCancellationTrigger,
     cancellation: ExecutionCancellation,
@@ -52,8 +57,8 @@ impl<'a> ProgrammaticInvocationScope<'a> {
     pub(crate) fn restore_effects(
         &self,
         sequence: u32,
-        todos: Vec<crate::tools::todo::TodoEffect>,
-        deliveries: Vec<crate::tools::session_files::SessionFileReference>,
+        todos: Vec<rustx_transcript::tools::todo::TodoEffect>,
+        deliveries: Vec<rustx_transcript::tools::session_files::SessionFileReference>,
     ) -> Result<(), String> {
         for effect in todos {
             let writer = self
@@ -81,7 +86,9 @@ impl<'a> ProgrammaticInvocationScope<'a> {
         Ok(())
     }
 
-    pub(crate) fn take_deliveries(&self) -> Vec<crate::tools::session_files::SessionFileReference> {
+    pub(crate) fn take_deliveries(
+        &self,
+    ) -> Vec<rustx_transcript::tools::session_files::SessionFileReference> {
         std::mem::take(&mut *self.deliveries.lock().expect("program deliveries"))
             .into_values()
             .flatten()
@@ -136,7 +143,7 @@ impl<'a> ProgrammaticInvocationScope<'a> {
         };
         let stop = || {
             self.stop(ToolCancellationCause::Attempt(
-                crate::runtime::types::CancellationReason::ParentCancelled,
+                rustx_transcript::runtime::types::CancellationReason::ParentCancelled,
             ));
         };
         let control_failed = |reason: &str| {
@@ -212,15 +219,16 @@ impl ProgrammaticOutput {
 
     fn finish(self, settled: SettledLeaf) -> ProgrammaticInvocationResult {
         let (is_error, output) = self.value.into_inner().unwrap_or_else(|| {
-            let output =
-                if settled.result.status == crate::tools::types::ToolExecutionStatus::Success {
-                    ProgrammaticResultContent::Complete {
-                        structured_content: None,
-                        content: settled.result.content,
-                    }
-                } else {
-                    ProgrammaticResultContent::Unavailable
-                };
+            let output = if settled.result.status
+                == rustx_transcript::tools::types::ToolExecutionStatus::Success
+            {
+                rustx_transcript::tools::invocation::ProgrammaticResultContent::Complete {
+                    structured_content: None,
+                    content: settled.result.content,
+                }
+            } else {
+                rustx_transcript::tools::invocation::ProgrammaticResultContent::Unavailable
+            };
             (None, output)
         });
         ProgrammaticInvocationResult {
@@ -230,7 +238,7 @@ impl ProgrammaticOutput {
             managed_output: settled.result.managed_output.filter(|output| {
                 matches!(
                     **output,
-                    crate::tools::types::ManagedOutputContinuation::Complete { .. }
+                    rustx_transcript::tools::types::ManagedOutputContinuation::Complete { .. }
                 )
             }),
             output,

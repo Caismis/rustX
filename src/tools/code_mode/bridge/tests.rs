@@ -7,8 +7,8 @@ use serde_json::json;
 use tokio::sync::{Barrier, Notify};
 
 use super::*;
-use crate::runtime::cancellation::CancellationSignal;
-use crate::runtime::types::CancellationReason;
+use rustx_transcript::runtime::cancellation::CancellationSignal;
+use rustx_transcript::runtime::types::CancellationReason;
 
 #[derive(Default)]
 struct TestController {

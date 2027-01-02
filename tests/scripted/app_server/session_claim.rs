@@ -1,14 +1,15 @@
 #![allow(clippy::too_many_lines)]
 use super::*;
-use crate::durable::CanonicalStore;
 
 async fn seed_branch(
     f: &Fixture,
 ) -> (
-    crate::conversation::SurfaceRevision,
+    rustx_session::working_set::SurfaceRevision,
     crate::runtime::identity::MessageId,
 ) {
-    use crate::message::types::{InboundKind, MessageBlock, UserMessageBlock, UserSource};
+    use rustx_transcript::message::types::{
+        InboundKind, MessageBlock, UserMessageBlock, UserSource,
+    };
     let a = &f.sessions[0];
     let access = f
         .manager
@@ -16,11 +17,9 @@ async fn seed_branch(
         .acquire_session(&a.id, None)
         .await
         .unwrap();
-    let store = crate::durable::SqliteConversationStore::open(
-        a.active_conversation_id.clone(),
-        &access.database_path,
-    )
-    .unwrap();
+    let store =
+        rustx_session::Session::open(a.active_conversation_id.clone(), &access.database_path)
+            .unwrap();
     let boundary = crate::runtime::identity::MessageId::new("branch-boundary");
     store
         .append_canonical(&MessageBlock::User(UserMessageBlock {
@@ -55,7 +54,7 @@ pub(super) async fn second_node(f: &Fixture) -> SessionSnapshot {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cold_node_routes_compose_the_routed_lineage_without_publishing_focus() {
-    bounded(async {
+    Box::pin(bounded(async {
         let f = Fixture::new().await;
         let branch = second_node(&f).await;
         let a = f.sessions[0].clone();
@@ -91,14 +90,14 @@ async fn cold_node_routes_compose_the_routed_lineage_without_publishing_focus() 
             settled_bytes = Some(bytes);
         }
         f.close().await;
-    })
+    }))
     .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cold_loads_never_manufacture_a_projection_for_an_unrenderable_root_subject() {
     bounded(async {
-        use crate::message::types::{
+        use rustx_transcript::message::types::{
             InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
         };
         let user = |id: &str, content: Vec<UserContentBlock>| {
@@ -116,7 +115,7 @@ async fn cold_loads_never_manufacture_a_projection_for_an_unrenderable_root_subj
         let later = crate::runtime::identity::MessageId::new("later-root-text");
         let revision = {
             let access = sessions.acquire_session(&session.id, None).await.unwrap();
-            let store = crate::durable::SqliteConversationStore::open(
+            let store = rustx_session::Session::open(
                 session.active_conversation_id.clone(),
                 &access.database_path,
             )
@@ -137,7 +136,7 @@ async fn cold_loads_never_manufacture_a_projection_for_an_unrenderable_root_subj
                 .append_canonical(&user(
                     "unrenderable-first",
                     vec![UserContentBlock::Image(
-                        crate::message::content::ImageReference {
+                        rustx_transcript::message::content::ImageReference {
                             artifact_id,
                             alt: None,
                         },
@@ -160,7 +159,7 @@ async fn cold_loads_never_manufacture_a_projection_for_an_unrenderable_root_subj
                 .acquire_session(&session.id, Some(&branch_node))
                 .await
                 .unwrap();
-            crate::durable::SqliteConversationStore::open(
+            rustx_session::Session::open(
                 access.node.conversation_id.clone(),
                 &access.database_path,
             )
@@ -338,8 +337,8 @@ async fn retained_client_and_identity_cannot_keep_unloaded_allocation_alive() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn stale_attachment_subscription_and_endpoint_do_not_own_residency() {
     Box::pin(bounded(async {
-        use crate::runtime_client::host::ViewDelivery;
-        use crate::runtime_client::{RequestId, RuntimeClientError, RuntimeClientRequest};
+        use crate::session_view::ViewError;
+        use crate::session_view::host::ViewDelivery;
         let f = Fixture::with_session_count(None, 1).await;
         let identity = f.load(0).await.unwrap().unwrap();
         let client = identity.client();
@@ -350,7 +349,7 @@ async fn stale_attachment_subscription_and_endpoint_do_not_own_residency() {
             let resident = identity.resident.upgrade().unwrap();
             let composition = resident.composition.lock().unwrap();
             let host = composition.as_ref().unwrap().host();
-            (host.endpoint(), host.weak_inner())
+            (host.attach_read_only().unwrap(), host.weak_inner())
         };
         let weak_runtime = identity.inspect_runtime().unwrap().weak_inner();
         f.manager.unload(identity.conversation_id()).await.unwrap();
@@ -370,14 +369,7 @@ async fn stale_attachment_subscription_and_endpoint_do_not_own_residency() {
             "native destructive preflight proves allocation access was released"
         );
         assert_eq!(subscription.next().await, ViewDelivery::Closed);
-        assert_eq!(
-            attachment
-                .handle_request(RuntimeClientRequest::CheckpointGet {
-                    id: RequestId::new(1),
-                })
-                .error,
-            Some(RuntimeClientError::NotAttached)
-        );
+        assert_eq!(attachment.checkpoint().err(), Some(ViewError::NotAttached));
         let replacement = f.load(0).await.unwrap().unwrap();
         assert_ne!(identity.incarnation_id(), replacement.incarnation_id());
         assert_eq!(
@@ -385,15 +377,7 @@ async fn stale_attachment_subscription_and_endpoint_do_not_own_residency() {
             Err(RuntimeManagerError::StaleIncarnation)
         );
         assert_eq!(subscription.try_next(), ViewDelivery::Closed);
-        assert_eq!(
-            endpoint
-                .handle_request(RuntimeClientRequest::Initialize {
-                    id: RequestId::new(2),
-                    protocol_version: crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION,
-                })
-                .error,
-            Some(RuntimeClientError::NotAttached)
-        );
+        assert_eq!(endpoint.checkpoint().err(), Some(ViewError::NotAttached));
         let _new_attachment = replacement.client().attach().unwrap().0;
         f.manager
             .unload(replacement.conversation_id())
@@ -942,7 +926,7 @@ async fn fleet_join_fences_stale_load_deletion_and_native_operations() {
             SessionDeleteResult::Blocked { .. }
         ));
         let loaded = manager.load(&root.id, None).await.unwrap();
-        assert!(manager.begin_switch(&root.id).await.is_err());
+        assert!(manager.begin_switch(&root.id, None).await.is_err());
         assert!(
             manager
                 .archive_thread(root.active_conversation_id.clone(), true)
@@ -1060,7 +1044,7 @@ async fn fleet_join_loses_to_storage_residency_and_switch_claims() {
             .unload(&branch.active_conversation_id)
             .await
             .unwrap();
-        let switch = manager.begin_switch(&branch.id).await.unwrap();
+        let switch = manager.begin_switch(&branch.id, None).await.unwrap();
         assert!(
             agent
                 .manage(&grant, "switch", &revision, invite.clone())
@@ -1106,7 +1090,7 @@ async fn fleet_join_blocks_prepared_branch_publication_but_preserves_fork() {
         let root = &f.sessions[0];
         let (revision, boundary) = seed_branch(&f).await;
         let sessions = &f.manager.sessions;
-        let gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
+        let gate = Arc::new(crate::runtime::driver::Gate::default());
         let release = gate.arm_scoped();
         *sessions.copy_publication_gate.lock().unwrap() = Some(gate.clone());
         let branch = tokio::spawn({
@@ -1136,7 +1120,7 @@ async fn fleet_join_blocks_prepared_branch_publication_but_preserves_fork() {
                 .contains("Fleet")
         );
         let fork = sessions
-            .fork_session(&root.id, None, revision, &boundary)
+            .fork_session(uuid::Uuid::new_v4(), &root.id, None, revision, &boundary)
             .await
             .unwrap()
             .session;

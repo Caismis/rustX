@@ -1,5 +1,5 @@
-use crate::model::SelectedInputManifest;
-use crate::model::projected::{CanonicalMessageRef, DerivedModelMessage, ProjectedMessage};
+use rustx_model::projected::{CanonicalMessageRef, DerivedModelMessage, ProjectedMessage};
+use rustx_model::selected_input::SelectedInputManifest;
 
 fn legacy_materialize(snapshot: &MediaSnapshot, messages: &mut [ModelInputMessage]) {
     snapshot.validate_render_budget(messages.iter()).unwrap();
@@ -9,7 +9,7 @@ fn legacy_materialize(snapshot: &MediaSnapshot, messages: &mut [ModelInputMessag
     count_copy(messages);
     let uploaded = messages.to_vec();
     if let Some(budget) = snapshot.budget {
-        crate::model::images::resolve_and_project(messages, budget, |id| {
+        rustx_model::images::resolve_and_project(messages, budget, |id| {
             Ok(snapshot.images[id].as_bytes().to_vec())
         })
         .unwrap();
@@ -46,13 +46,13 @@ fn legacy_materialize(snapshot: &MediaSnapshot, messages: &mut [ModelInputMessag
 #[test]
 fn selected_media_copy_accounting_distinguishes_passes_items_and_exact_source_bytes() {
     let scope = ConversationId::generate();
-    let file = crate::message::content::UploadedFileRef {
+    let file = rustx_transcript::message::content::UploadedFileRef {
         batch_id: "batch".into(),
         name: "source.txt".into(),
     };
     let snapshot = MediaSnapshot {
         uploads: UploadProjection {
-            files: vec![crate::model::uploads::ResolvedUpload {
+            files: vec![rustx_model::uploads::ResolvedUpload {
                 file: file.clone(),
                 path: "/session/source.txt".into(),
             }],
@@ -183,7 +183,7 @@ fn selected_media_deltas_equal_legacy_upload_image_semantics_and_keep_exact_froz
             uploads: uploads.resolve(&original).unwrap(),
             images: [(
                 id.clone(),
-                crate::model::images::FrozenImage::new(png()).unwrap(),
+                rustx_model::images::FrozenImage::new(png()).unwrap(),
             )]
             .into(),
             budget: Some(if enabled {
@@ -259,7 +259,7 @@ fn selected_media_preserves_inherited_original_scope_and_rejects_a_different_sel
     let ModelInputMessage::Derived(derived) = &actual[0] else {
         panic!("actual upload rendering is Derived")
     };
-    let crate::model::projected::FrozenModelInput::Original(source) = selected.get(0).unwrap()
+    let rustx_model::projected::FrozenModelInput::Original(source) = selected.get(0).unwrap()
     else {
         panic!("original source")
     };
@@ -284,7 +284,7 @@ fn legacy_resource_ids(
         let mut rendered = input.to_vec();
         snapshot.uploads.apply(&mut rendered)?;
         if let Some(budget) = snapshot.budget {
-            crate::model::images::resolve_and_project(&mut rendered, budget, |_| Ok(png()))?;
+            rustx_model::images::resolve_and_project(&mut rendered, budget, |_| Ok(png()))?;
         }
         if snapshot.budget.is_some() {
             ids.extend(image_ids(&rendered));
@@ -294,8 +294,10 @@ fn legacy_resource_ids(
 }
 
 fn tool_image(index: usize, id: &ArtifactId) -> ModelInputMessage {
-    use crate::message::types::{ContentBlockIndex, ToolCallOccurrenceRef, ToolMessageBlock};
     use crate::runtime::identity::{ToolCallId, ToolId};
+    use rustx_transcript::message::types::{
+        ContentBlockIndex, ToolCallOccurrenceRef, ToolMessageBlock,
+    };
     let mut result = crate::scripted_suites::support::fake::success_result("tool result");
     result
         .content

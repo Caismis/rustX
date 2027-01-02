@@ -1,9 +1,7 @@
 use super::delivery::DELIVERED;
 use super::*;
-use crate::durable::CanonicalStore;
-use crate::durable::JournalStore;
-use crate::durable::ObservationStore;
-use crate::observation::content::CanonicalContentLocator;
+
+use rustx_observation::content::CanonicalContentLocator;
 
 fn giant_selected_delivery(
     child: &ChildDelivery,
@@ -32,8 +30,8 @@ fn giant_selected_delivery(
         tool_id: call.tool_id,
         result: ToolExecutionResult {
             status: ToolExecutionStatus::Success,
-            content: vec![crate::tools::types::ToolResultContent::Text(
-                crate::message::content::TextBlock {
+            content: vec![rustx_transcript::tools::types::ToolResultContent::Text(
+                rustx_transcript::message::content::TextBlock {
                     text: "giant-child-original-result🙂".repeat(80_000),
                 },
             )],
@@ -53,53 +51,56 @@ fn giant_selected_delivery(
     let receipt = child.store.append_canonical(&original).unwrap();
     (
         CanonicalContentLocator::ByLedgerPosition {
-            position: receipt.observation.last_position,
+            position: receipt.ledger_position,
         },
         original,
     )
 }
 
 fn assert_selected_child_span(
-    host: &crate::runtime_client::RuntimeClientHost,
+    host: &crate::session_view::ViewHost,
     child: &ChildDelivery,
     locator: &CanonicalContentLocator,
     file: &SessionFileReference,
     foreign_message: &MessageId,
 ) {
-    crate::durable::SqliteConversationStore::trace_read_work();
-    let opens = crate::durable::sqlite::conversation_store_opens_on_this_thread();
+    rustx_session::Session::trace_read_work();
+    let opens = rustx_session::sqlite::conversation_store_opens_on_this_thread();
     let selected = host
         .inner
         .agent_file_reference(&child.agent, locator, 0)
         .unwrap();
     assert_eq!(
-        crate::durable::sqlite::conversation_store_opens_on_this_thread() - opens,
+        rustx_session::sqlite::conversation_store_opens_on_this_thread() - opens,
         1,
         "only Registry's authorized original Store is opened"
     );
-    assert_eq!(
-        crate::durable::SqliteConversationStore::trace_read_work(),
-        (0, 0)
-    );
+    assert_eq!(rustx_session::Session::trace_read_work(), (0, 0));
 
     assert_eq!(&selected, file);
     assert_eq!(
-        crate::tools::session_files::read_authorized(&child.workspace, &selected, || Ok(()))
-            .unwrap(),
+        rustx_transcript::tools::session_files::read_authorized(
+            &child.workspace,
+            &selected,
+            || Ok(())
+        )
+        .unwrap(),
         DELIVERED
     );
-    let denied = crate::tools::session_files::read_authorized(&child.workspace, &selected, || {
-        Err(std::io::ErrorKind::PermissionDenied.into())
-    })
+    let denied = rustx_transcript::tools::session_files::read_authorized(
+        &child.workspace,
+        &selected,
+        || Err(std::io::ErrorKind::PermissionDenied.into()),
+    )
     .unwrap_err();
     assert_eq!(
-        crate::tools::session_files::read_failure(&denied),
+        rustx_transcript::tools::session_files::read_failure(&denied),
         SessionFileReadFailure::Unauthorized
     );
     assert!(matches!(
         host.inner
             .agent_file_reference(&AgentId::new("foreign-selected-child"), locator, 0),
-        Err(crate::runtime_client::RuntimeClientError::UnknownAgent { .. })
+        Err(crate::session_view::ViewError::UnknownAgent { .. })
     ));
     assert!(
         host.inner
@@ -123,13 +124,13 @@ fn assert_selected_child_span(
             },
             0
         ),
-        Err(crate::runtime_client::RuntimeClientError::InvalidState { .. })
+        Err(crate::session_view::ViewError::InvalidState { .. })
     ));
 }
 
 async fn selected_child_delivery_with_trace_fault() {
     let child = ChildDelivery::with_delivery(false).await;
-    let file = crate::tools::session_files::declare(
+    let file = rustx_transcript::tools::session_files::declare(
         &child.workspace,
         child.store.conversation_id(),
         "child-report.md",
@@ -175,19 +176,19 @@ async fn selected_child_delivery_with_trace_fault() {
             |row| row.get(0),
         )
         .unwrap();
-    let (sequence, header): (u64, Vec<u8>) = connection.query_row(
-        "SELECT wire_sequence,event_json_digest FROM entries WHERE conversation_id=?1 AND observation_kind='attempt_started' ORDER BY wire_sequence LIMIT 1",
+    let (sequence, header): (u64, String) = connection.query_row(
+        "SELECT wire_sequence,event_json FROM entries WHERE conversation_id=?1 AND kind='attempt_started' ORDER BY wire_sequence LIMIT 1",
         [conversation],
         |row|Ok((row.get(0)?,row.get(1)?)),
     ).unwrap();
-    assert_ne!(header, [] as [u8; 0]);
+    assert_ne!(header, "");
     let facts = child
         .store
         .observation_trace_facts(
             &cut,
-            &crate::durable::observation::TraceFactQuery {
-                scope: crate::durable::observation::TraceFactScope::All,
-                kinds: vec![crate::durable::observation::TraceFactKind::AttemptStarted],
+            &rustx_session::observation::TraceFactQuery {
+                scope: rustx_session::observation::TraceFactScope::All,
+                kinds: vec![rustx_session::observation::TraceFactKind::AttemptStarted],
                 before: Some(sequence + 1),
                 after: sequence.saturating_sub(1),
                 ascending: true,
@@ -200,7 +201,7 @@ async fn selected_child_delivery_with_trace_fault() {
     assert_eq!(
         connection
             .execute(
-                "UPDATE entries SET event_json_digest=zeroblob(32) WHERE conversation_id=?1 AND wire_sequence=?2",
+                "UPDATE entries SET event_json=json_set(event_json,'$.timestamp','not-a-time') WHERE conversation_id=?1 AND wire_sequence=?2",
                 rusqlite::params![conversation, sequence]
             )
             .unwrap(),
@@ -208,7 +209,7 @@ async fn selected_child_delivery_with_trace_fault() {
     );
     let broken = registry.transcript_store(&activation.subagent_id).unwrap();
     assert!(
-        crate::runtime_client::RuntimeClientHost::new_durable(std::sync::Arc::new(broken)).is_err(),
+        crate::session_view::ViewHost::new_durable(&broken).is_err(),
         "the unrelated own Trace header really prevents whole historical Host construction"
     );
 
@@ -222,10 +223,7 @@ async fn selected_child_delivery_with_trace_fault() {
         agent.latest_activation
     );
     assert_eq!(child.store.observation_read_cut().unwrap(), cut);
-    assert_eq!(
-        serde_json::to_vec(&child.store.read_events(Some(0), 64).unwrap().events).unwrap(),
-        journal
-    );
+    assert!(child.store.read_events(Some(0), 64).is_err());
     assert_eq!(
         child
             .store
@@ -241,11 +239,15 @@ async fn selected_child_delivery_with_trace_fault() {
     assert_eq!(
         connection
             .execute(
-                "UPDATE entries SET event_json_digest=?1 WHERE conversation_id=?2 AND wire_sequence=?3",
+                "UPDATE entries SET event_json=?1 WHERE conversation_id=?2 AND wire_sequence=?3",
                 rusqlite::params![header, conversation, sequence]
             )
             .unwrap(),
         1
+    );
+    assert_eq!(
+        serde_json::to_vec(&child.store.read_events(Some(0), 64).unwrap().events).unwrap(),
+        journal
     );
     drop(connection);
     child.close().await;

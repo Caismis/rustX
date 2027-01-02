@@ -134,12 +134,12 @@ boundary. No queue, timer, distributed worker, or retention policy is introduced
 
 App Server v35 owns the public `session/deletePreview`, `session/delete`
 (`session_id` + `expected_target_revision` only), and `session/recoverDeletion` methods.
-Runtime Client v58 has no Session request, result, or error surface, including
+session view v58 has no Session request, result, or error surface, including
 preview. `app_server::session_deletion` owns `SessionDeletePreview`,
 `SessionDeletionBlocker`, and `SessionDeletionResult`, and its `project` function
 adapts native `local_runtime::session::deletion::SessionDeleteResult` to that
 bounded public representation. Schema annotations preserve the current v35
-definition names without retaining Runtime Client types or aliases. Native
+definition names without retaining session view types or aliases. Native
 Session deletion authority remains in `local_runtime::session::deletion`.
 
 The frozen deletion workset is recovery authority, not public control-plane data.
@@ -176,7 +176,7 @@ pre-commit failures use a bounded protocol error without private storage paths.
 | `not_found` | No live Session or pending record, including completed deletion |
 
 The TUI consumes these deletion DTOs from the generated App Server
-`protocol/app-server/v108.ts` contract. There is no separate deletion SDK. Shared Rust/TypeScript
+`protocol/app-server/v109.ts` contract. There is no separate deletion SDK. Shared Rust/TypeScript
 fixtures validate the wire contract, not deletion persistence. Interactive deletion
 UX consumes these authoritative outcomes; retention policy remains independent.
 
@@ -244,4 +244,4 @@ recovery uses existing idempotent cleanup/finalization and idempotent fence rele
 
 A client-side unknown outcome requires authoritative observation, not cleanup
 recovery or mutation replay. Only server-confirmed committed outcomes grant the
-explicit recovery action. At that review, App Server v11 and native Runtime Client v44 were unchanged.
+explicit recovery action. At that review, App Server v11 and native session view v44 were unchanged.

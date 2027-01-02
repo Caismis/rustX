@@ -2,7 +2,7 @@ import type { ServerCallbacks } from '../../../protocol/app-server/callbacks';
 import { interactionBody, interactionRange, interactionPage, type InteractionPage } from '../../../protocol/app-server/interaction';
 import { OutcomeUncertain } from './errors';
 import { interactionKey, type ClientView, type SessionView, type ConnectionRequest } from './contracts';
-import type { AttachmentTarget, InteractionRef, InteractionResponse, RuntimeClientInteractionHeader } from '../../../protocol/app-server/v108';
+import type { AttachmentTarget, InteractionRef, InteractionResponse, ViewInteractionHeader } from '../../../protocol/app-server/v109';
 import type { SessionLifecycles } from './session-lifecycle/system';
 export interface InteractionPort {
   request: ConnectionRequest;
@@ -24,12 +24,12 @@ export class Interactions {
     return view?.target ? this.port.callbacks.headers(view.target.conversation_id) : [];
   }
 
-  interactionBody(id: string, header: RuntimeClientInteractionHeader) {
+  interactionBody(id: string, header: ViewInteractionHeader) {
     const target = this.port.state().views[id]?.target;
     return target ? this.port.callbacks.bodies.get(header, target) : interactionBody(header);
   }
 
-  private reader(id: string, header: RuntimeClientInteractionHeader) {
+  private reader(id: string, header: ViewInteractionHeader) {
     const observation = this.port.observe(id);
     if (!observation || !this.port.callbacks.owns(observation.target.conversation_id, header)) throw Error('Interaction is no longer pending.');
     const { target } = observation;
@@ -44,12 +44,12 @@ export class Interactions {
     return { target, read };
   }
 
-  async loadInteractionBody(id: string, header: RuntimeClientInteractionHeader) {
+  async loadInteractionBody(id: string, header: ViewInteractionHeader) {
     const { target, read } = this.reader(id, header);
     return this.port.callbacks.bodies.load(header, target, read);
   }
 
-  async nextApprovalPage(id: string, header: RuntimeClientInteractionHeader, page: InteractionPage) {
+  async nextApprovalPage(id: string, header: ViewInteractionHeader, page: InteractionPage) {
     if (page.next === undefined) throw Error('Approval input is complete.');
     return interactionPage(await this.reader(id, header).read(page.next), page);
   }

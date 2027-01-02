@@ -4,7 +4,7 @@ Live WorkflowRun/WorkflowRuntime owns execution. Its process-local
 WorkflowReadModel commits bounded native read records directly at execution
 boundaries. No Event Journal entry is input to this read model. The journal
 continues to own evidence/history and durable workspace recovery facts.
-RuntimeClientProjection publishes the latest Workflow snapshot to display
+LiveProjection publishes the latest Workflow snapshot to display
 subscribers. The TUI owns formatting, expansion, focus and navigation.
 
 ## Identity and state
@@ -81,7 +81,7 @@ certification of current files.
 
 ## Synchronization
 
-WorkflowRevision, EventJournalSequence and RuntimeClientCursor are independent
+WorkflowRevision, EventJournalSequence and ViewCursor are independent
 domains. No conversion or ordering comparison crosses those domains.
 
 Each native read mutation installs a new WorkflowRevision and a complete bounded
@@ -90,7 +90,7 @@ wakeup. No callbacks into other execution owners or client locks occur there.
 The watch carries no execution data; execution never waits for a subscriber.
 
 The [native read model](../src/runtime/workflow/read_model.rs) retains
-a bounded chain of revisions. The [projection](../src/runtime_client/projection/observe.rs)
+a bounded chain of revisions. The [projection](../src/session_view/projection/observe.rs)
 installs newer cuts and correlates coordinator waits by run, block, node
 and visit. A settled row stays settled. The worker subscribes before
 waiting for changes. Concurrent requests can also read the native cuts.
@@ -109,7 +109,7 @@ Journal.
 | Settled rows per run | 128 |
 | Serialized run record | 256 KiB |
 | Native coherent cuts | 128 and 8 MiB, whichever is reached first |
-| Runtime Client delivery | One in-flight view and a wakeup for the latest version per subscriber |
+| session view delivery | One in-flight view and a wakeup for the latest version per subscriber |
 | Program block nesting | existing maximum 8 |
 
 Finished rows retire first, then other rows if necessary to
@@ -129,7 +129,7 @@ card just because its native detailed run was retired. The native outer Tool
 executor therefore attaches `ToolExecutionResult.workflow`: configured Workflow
 ID and immutable admitted program digest. This is typed runtime metadata, not
 tool-owned content, and is excluded from the model-facing result projection.
-Runtime Client carries it with the existing canonical result/foreground
+session view carries it with the existing canonical result/foreground
 settlement; it does not reconstruct it from journal events or catalog names.
 
 The full native run view wins when available. Otherwise the card identifies a
@@ -183,7 +183,7 @@ attempt/invocation identities reject stale old-run observations and references.
 
 The [read-model tests](../src/runtime/workflow/read_model.rs) gate a prepared
 snapshot across node completion and check that the later cut remains visible.
-The [projection test](../src/runtime_client/projection/tests.rs) publishes
+The [projection test](../src/session_view/projection/tests.rs) publishes
 revisions 37 and 41. Both views must match a fresh checkpoint. A read of
 the previous run collection must fail once its revision changes.
 
@@ -194,7 +194,7 @@ recorded Review decision. Separate identity
 tests reject old runs, blocks, iterations and visits; a coordinator projection
 test rejects a queued old Review against a settled native row.
 
-Rust and TypeScript share `tests/fixtures/runtime-client/workflow-v22.json`.
+Rust and TypeScript share `tests/fixtures/session-view/workflow-v22.json`.
 The TUI projection tests prove replacement/snapshot convergence, pure rendering,
 concurrent waits, nested layout, orphan visibility after truncation, historical
 acceptance and honest cancellation/exhaustion text. One real stdio integration

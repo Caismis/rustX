@@ -383,7 +383,7 @@ fn mcp_destination_replacement_drops_lower_secrets_and_headers() {
 
 #[test]
 fn workspace_cannot_raise_permission() {
-    use crate::runtime::ApprovalMode;
+    use rustx_declarations::runtime::permission::mode::ExecutionPermissionMode as ApprovalMode;
     let project = "approval_mode = 'full_access'";
     for (value, mode) in [
         ("", ApprovalMode::Plan),

@@ -19,14 +19,14 @@ import type {
   CheckpointValueChunk,
   ContentChunk,
   ContentRef,
-  RuntimeClientInteractionHeader,
+  ViewInteractionHeader,
   TraceRecord,
   WorkflowFileDocument,
   WorkflowInstanceView,
   WorkflowRunId,
   WorkflowRunView,
   WorkflowTraceNode,
-} from '../../../protocol/app-server/v108';
+} from '../../../protocol/app-server/v109';
 import type { TraceCache } from '../../src/client/trace';
 import { applyTheme } from '../../src/app/appearance';
 import { WorkflowRunPanel } from '../../src/app/agent/WorkflowRunPanel';
@@ -451,7 +451,7 @@ function App() {
     };
   }
 
-  const interactions: RuntimeClientInteractionHeader[] = [];
+  const interactions: ViewInteractionHeader[] = [];
 
   return (
     <main style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>

@@ -79,7 +79,7 @@ for (const width of [1440, 390]) test(`dual-sidebar primary routes preserve the 
   const delta = (await page.evaluate(() => window.sessionFixture.requests())).slice(requests.length);
   expect(delta.flatMap(row => row.method === 'session/detach' ? [row.params.target] : [])).toEqual(released);
   expect(delta.flatMap(row => row.method === 'thread/resume' ? [row.params.threadId] : [])).toEqual(released.map(target => target.conversation_id));
-  expect(delta.filter(row => /^(turn\/|thread\/(start|fork)$|inbound\/(queue|edit|remove)$|session\/(submissionIntent|switchNode|uploadPrepare)$)/.test(row.method))).toEqual([]);
+  expect(delta.filter(row => /^(turn\/|thread\/(start|fork)$|inbound\/(queue|edit|remove)$|session\/(switchNode|uploadPrepare)$)/.test(row.method))).toEqual([]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
   expect(errors).toEqual([]);
 });

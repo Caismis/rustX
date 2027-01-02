@@ -1,6 +1,6 @@
 use super::UserConfigManager;
 use crate::local_runtime::configuration::settings::{SettingsError, SourceTarget};
-use crate::model::catalog::{ModelProfileId, ModelRef};
+use rustx_declarations::model::catalog::{ModelProfileId, ModelRef};
 use serde::{Deserialize, Serialize};
 
 const PAGE_SIZE: usize = 32;

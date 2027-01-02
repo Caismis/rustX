@@ -1,5 +1,5 @@
 use super::*;
-use crate::observation::structural_json::plan::{Plan, Unsigned};
+use rustx_observation::structural_json::plan::{Plan, Unsigned};
 use std::collections::HashSet;
 
 fn resolve<'a>(schema: &'a Value, root: &'a Value) -> &'a Value {

@@ -1,6 +1,6 @@
 //! Shared protocol projections and bounded Skill reads.
-use crate::package_io::PackageDirectory;
 pub use rustx_confined_fs::{DirectoryEntry, DirectoryPage, FileChunk, FileMetadata};
+use rustx_packages::package_io::PackageDirectory;
 use std::io;
 use std::path::Path;
 

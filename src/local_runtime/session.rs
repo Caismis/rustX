@@ -3,7 +3,7 @@
 //! A product `Session` is deliberately above the conversation runtime. Its
 //! graph contains nodes, and every node points at exactly one independent
 //! durable [`ConversationId`]. Conversation tables therefore remain linear;
-//! this module never adds branch columns or teaches `ConversationSurface`
+//! this module never adds branch columns or teaches `WorkingSet`
 //! about siblings.
 //!
 //! The catalog is Rust-owned durable product metadata. It is not a TUI cache,
@@ -30,7 +30,6 @@
 //! remains a monotonic usage classifier; unused Sessions are still listed and
 //! are never implicitly reused. See docs/durable-sessions.md for ownership.
 
-use catalog_file::PublishedCatalog;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self};
 
@@ -42,11 +41,11 @@ use std::sync::Mutex;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::conversation::SurfaceRevision;
-use crate::durable::{ConversationStoreError, LineageSeed, SqliteConversationStore};
-use crate::message::types::{MessageBlock, UserContentBlock, UserMessageBlock};
 use crate::model::session::SessionModelConfig;
 use crate::runtime::identity::{ConversationId, MessageId};
+use rustx_session::working_set::SurfaceRevision;
+use rustx_session::{LineageSeed, Session, StoreError};
+use rustx_transcript::message::types::{MessageBlock, UserContentBlock, UserMessageBlock};
 
 /// The largest display name a Session may carry.
 pub const SESSION_NAME_LIMIT: usize = 120;
@@ -117,7 +116,7 @@ pub enum SessionNodeOrigin {
         /// Exact selected source message.
         source_message: MessageId,
         /// Exact immutable canonical location, captured by the Fork owner before publication.
-        source_locator: crate::observation::content::CanonicalContentLocator,
+        source_locator: rustx_observation::content::CanonicalContentLocator,
         /// Explicit retained side of the selected message.
         side: LineageSide,
     },
@@ -131,6 +130,15 @@ pub enum LineageSide {
     Before,
     /// Include the completed Assistant response; leave the editor empty.
     After,
+}
+
+/// An input belongs to one durable lineage, independent of any live subscription.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionInputTarget {
+    pub session_id: SessionId,
+    pub node_id: SessionNodeId,
+    pub conversation_id: ConversationId,
 }
 
 /// One node in the native Session graph.
@@ -148,7 +156,7 @@ pub struct SessionNode {
     pub id: SessionNodeId,
     /// Parent node within the same Session, when this is a tree branch.
     pub parent: Option<SessionNodeId>,
-    /// The one independent linear `ConversationRuntime` lineage of this node.
+    /// The one independent linear `SessionDriver` lineage of this node.
     pub conversation_id: ConversationId,
     /// Immutable product-level origin metadata.
     pub origin: SessionNodeOrigin,
@@ -266,27 +274,9 @@ pub struct SessionUserMessageBoundary {
 
 /// A source lineage captured at native authority (Surface revision R, read cut C).
 ///
-/// Its structural selection needs three views, which are not the same set of facts:
-///
-/// ```text
-/// messages         what the model sees there  -- the Surface at that revision
-/// canonical        what the conversation is   -- the Ledger, retired facts included
-/// surface_history  how it came to see that    -- the retained operations through it
-/// ```
-///
-/// Compaction is the transition that separates them. It retires results from
-/// the Surface and leaves them canonical, so conversation-owned state derived
-/// from canonical history — the task list is the first, and will not be the
-/// last — outlives its own model-visible record. A snapshot carrying only
-/// `messages` would make a copy of a compacted conversation mean something
-/// different from a copy of the same conversation one moment earlier, which
-/// is a lineage semantics that changes behind the user's back.
-///
-/// `surface_history` is the third part for the reason one step further out.
-/// `messages` and `canonical` together fix what the copy *is*; neither
-/// records its append boundaries. `projections` independently preserves every
-/// eligible historical activation, including distinct activations at one Ledger
-/// frontier, so later fork/tree reads retain the source semantics — see `lineage_cut`.
+/// Canonical order defines append boundaries, including retired messages.
+/// Projection checkpoints preserve historical visibility and distinguish
+/// activations at the same append frontier.
 ///
 /// Native `read_lineage_cut(R)` freezes authority (R, C): R selects structural
 /// history/canonical closure, C selects temporal execution-derived meaning.
@@ -295,7 +285,7 @@ pub struct SessionUserMessageBoundary {
 /// This is a lineage input, not a complete execution snapshot: it excludes
 /// executable Attempt/request state, Event Journal facts, `RequestSnapshots`,
 /// Pending Inbound, and execution-derived Todo reminder progress or heads.
-pub use crate::durable::reading::LineageReadCut;
+pub use rustx_session::reading::LineageReadCut;
 
 /// Deliberate Session-owned intent. Effective configuration is never persisted.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -314,6 +304,15 @@ pub struct SessionPersistentState {
     pub model: Option<SessionModelConfig>,
 }
 impl SessionPersistentState {
+    fn validate(&self) -> Result<(), SessionError> {
+        if !self.cwd.is_absolute() {
+            return Err(SessionError::Catalog {
+                detail: "durable Session context paths must be absolute".into(),
+            });
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn from_input(input: &super::configuration::SessionConfigInput) -> Self {
         Self {
@@ -349,8 +348,9 @@ struct RetiredIdentities {
 struct CatalogDocument {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     spawns: BTreeMap<uuid::Uuid, spawn::SpawnReceipt>,
+    #[serde(default, skip_serializing_if = "imbl::OrdMap::is_empty")]
+    forks: imbl::OrdMap<uuid::Uuid, fork::ForkReceipt>,
     retired: RetiredIdentities,
-    private_sessions: BTreeSet<SessionId>,
     generation: u64,
     deletions: BTreeMap<SessionId, deletion::DeletionRecord>,
     next_session_ordinal: u64,
@@ -361,6 +361,7 @@ struct CatalogDocument {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 struct PersistedSession {
+    #[serde(skip)]
     ownership_generation: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     workspace_id: Option<uuid::Uuid>,
@@ -374,11 +375,10 @@ struct PersistedSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     display_preview: Option<String>,
     created_at: DateTime<Utc>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip)]
     last_prompt_at: Option<DateTime<Utc>>,
     updated_at: DateTime<Utc>,
-    active_node: SessionNodeId,
-    nodes: BTreeMap<SessionNodeId, SessionNode>,
+    tree: tree::SessionTree,
     state: SessionPersistentState,
     settings_revision: u64,
 }
@@ -386,16 +386,20 @@ struct PersistedSession {
 mod artifacts;
 mod catalog_commit;
 mod creation;
-pub use rustx_types::local_runtime::session::invalidations;
+pub mod invalidations;
 mod lineage;
+pub(crate) use lineage::BranchWrite;
+mod fork;
 mod metadata;
 mod projection;
+mod tree;
+pub(crate) use fork::{ForkPoint, ForkSource};
 mod spawn;
 pub(crate) use spawn::SpawnSettings;
 
 #[derive(Debug, Serialize)]
 pub(crate) struct SpawnEnvironment {
-    pub mode: crate::runtime::ApprovalMode,
+    pub mode: rustx_declarations::runtime::permission::mode::ExecutionPermissionMode,
     pub fingerprint: String,
 }
 pub mod threads;
@@ -422,6 +426,7 @@ struct LiveSessionEntry {
     database_path: PathBuf,
     active_node: SessionNodeId,
     active_conversation_id: ConversationId,
+    active_archived: bool,
     conversation_to_node: BTreeMap<ConversationId, SessionNodeId>,
 }
 
@@ -444,11 +449,12 @@ impl CatalogLiveIndex {
             if deleted_or_retired.contains(id) {
                 continue;
             }
-            let Some(active) = session.nodes.get(&session.active_node) else {
+            let Some(active) = session.tree.nodes.get(&session.tree.active_node) else {
                 continue;
             };
             ordered.push((session.ordinal, id.clone()));
             let conversation_to_node = session
+                .tree
                 .nodes
                 .iter()
                 .map(|(node_id, node)| (node.conversation_id.clone(), node_id.clone()))
@@ -470,8 +476,9 @@ impl CatalogLiveIndex {
                     workspace: session.state.cwd.to_string_lossy().into_owned(),
                     ownership_generation: session.ownership_generation,
                     database_path: creation::session_database_path(sessions_root, id),
-                    active_node: session.active_node.clone(),
+                    active_node: session.tree.active_node.clone(),
                     active_conversation_id: active.conversation_id.clone(),
+                    active_archived: active.archived,
                     conversation_to_node,
                 },
             );
@@ -482,6 +489,12 @@ impl CatalogLiveIndex {
             live_sessions,
             deleted_or_retired,
         }
+    }
+
+    pub(super) fn peer_identity(&self, id: &SessionId) -> Option<(&ConversationId, u64)> {
+        let entry = self.live_sessions.get(id)?;
+        (!entry.active_archived)
+            .then_some((&entry.active_conversation_id, entry.ownership_generation))
     }
 
     pub(crate) fn is_session_live(&self, id: &SessionId) -> bool {
@@ -537,18 +550,43 @@ pub struct SessionCatalog {
     document: CatalogDocument,
     node_observation_index: Arc<BTreeMap<SessionId, Vec<SessionNodeId>>>,
     live_index: Arc<std::sync::RwLock<Arc<CatalogLiveIndex>>>,
-    published: Option<Arc<PublishedCatalog>>,
+    publication: Arc<std::sync::Mutex<u64>>,
     lifecycle: Option<std::sync::Arc<crate::runtime::local_storage::ProductController>>,
     #[cfg(test)]
     write_fault: Arc<Mutex<Option<CatalogWriteFault>>>,
     #[cfg(test)]
-    write_gate: Option<Arc<crate::runtime::conversation_runtime::Gate>>,
+    write_gate: Option<Arc<crate::runtime::driver::Gate>>,
     #[cfg(test)]
-    classification_gate: Option<Arc<crate::runtime::conversation_runtime::Gate>>,
+    classification_gate: Option<Arc<crate::runtime::driver::Gate>>,
     summary_invalidations: Arc<SessionSummaryInvalidations>,
 }
 
 impl SessionCatalog {
+    pub(crate) fn history_target(
+        &self,
+        id: &SessionId,
+    ) -> Result<(SessionSnapshot, u64), SessionError> {
+        let snapshot = self.snapshot(id)?;
+        Ok((snapshot, self.document.sessions[id].ownership_generation))
+    }
+
+    pub(super) fn check_branch_source(
+        &self,
+        id: &SessionId,
+        node: &SessionNodeId,
+        ownership_generation: &str,
+    ) -> Result<&ConversationId, SessionError> {
+        let (source, _) = self.selected_lineage(id, Some(node))?;
+        if source.archived
+            || self.document.sessions[id].ownership_generation.to_string() != ownership_generation
+        {
+            return Err(SessionError::Catalog {
+                detail: "Branch source retired".into(),
+            });
+        }
+        Ok(&source.conversation_id)
+    }
+
     pub(super) fn require_unbound(&self, id: &SessionId) -> Result<(), SessionError> {
         if super::fleet::binding(&self.product, id)
             .map_err(|detail| SessionError::Catalog { detail })?
@@ -628,6 +666,7 @@ impl SessionCatalog {
             return Ok(None);
         };
         let root = session
+            .tree
             .nodes
             .values()
             .find(|node| node.parent.is_none())
@@ -648,7 +687,7 @@ impl SessionCatalog {
     }
 
     pub(crate) fn is_published(&self) -> bool {
-        self.published.is_some()
+        self.document.generation != 0
     }
     pub(crate) fn empty(
         controller: &crate::runtime::local_storage::ProductController,
@@ -666,15 +705,15 @@ impl SessionCatalog {
             live_index: Arc::new(std::sync::RwLock::new(Arc::default())),
             document: CatalogDocument {
                 spawns: BTreeMap::new(),
+                forks: imbl::OrdMap::new(),
                 retired: RetiredIdentities::default(),
                 generation: 0,
                 deletions: BTreeMap::new(),
-                private_sessions: BTreeSet::new(),
                 next_session_ordinal: 1,
                 next_node_ordinal: 1,
                 sessions: imbl::OrdMap::new(),
             },
-            published: None,
+            publication: Arc::default(),
             lifecycle: None,
             #[cfg(test)]
             write_fault: Arc::new(Mutex::new(None)),
@@ -713,6 +752,7 @@ impl SessionCatalog {
             .ok_or_else(|| SessionError::UnknownSession {
                 session_id: id.clone(),
             })?
+            .tree
             .nodes
             .get(node)
             .ok_or_else(|| SessionError::UnknownNode {
@@ -747,6 +787,7 @@ impl SessionCatalog {
             .ok_or_else(|| SessionError::UnknownSession {
                 session_id: id.clone(),
             })?
+            .tree
             .nodes
             .get(node)
             .ok_or_else(|| SessionError::UnknownNode {
@@ -760,6 +801,31 @@ impl SessionCatalog {
         }
         Ok(())
     }
+    fn retain_allocation(
+        &self,
+        id: &SessionId,
+        path: &std::path::Path,
+    ) -> Result<crate::runtime::local_storage::ConversationAccess, SessionError> {
+        crate::runtime::local_storage::ConversationAccess::existing_for_catalog_read(
+            self.controller()?,
+            path,
+            || {
+                let live = self.live_index.read().expect("Session directory");
+                if live.is_session_live(id) {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "Session is retired",
+                    ))
+                }
+            },
+        )
+        .map_err(|e| SessionError::Catalog {
+            detail: e.to_string(),
+        })
+    }
+
     pub(crate) fn acquire_read(
         &self,
         id: &SessionId,
@@ -775,14 +841,7 @@ impl SessionCatalog {
         let (node, _) = self.selected_lineage(id, selected)?;
         let path = self.database_path(id);
         let allocation_path = self.allocation_path(id, &node.conversation_id);
-        let allocation =
-            crate::runtime::local_storage::ConversationAccess::existing_for_controller(
-                self.controller()?,
-                &allocation_path,
-            )
-            .map_err(|error| SessionError::Catalog {
-                detail: error.to_string(),
-            })?;
+        let allocation = self.retain_allocation(id, &allocation_path)?;
         Ok((
             node,
             super::session_controller::SessionReadAccess {
@@ -813,7 +872,7 @@ impl SessionCatalog {
                 detail: "Node has no immutable fork origin".into(),
             });
         };
-        if !matches!(source_locator, crate::observation::content::CanonicalContentLocator::ByLedgerPosition { position } if *position > 0)
+        if !matches!(source_locator, rustx_observation::content::CanonicalContentLocator::ByLedgerPosition { position } if *position > 0)
         {
             return Err(SessionError::Catalog {
                 detail: "Fork origin requires a finite native ledger position".into(),
@@ -837,20 +896,7 @@ impl SessionCatalog {
         let (node, settings) = self.lineage(id, node)?;
         let path = self.database_path(id);
         let allocation_path = self.allocation_path(id, &node.conversation_id);
-        let controller = self
-            .lifecycle
-            .clone()
-            .ok_or_else(|| SessionError::Catalog {
-                detail: "allocation admission requires retained ProductController".into(),
-            })?;
-        let allocation =
-            crate::runtime::local_storage::ConversationAccess::existing_for_controller(
-                controller,
-                &allocation_path,
-            )
-            .map_err(|e| SessionError::Catalog {
-                detail: e.to_string(),
-            })?;
+        let allocation = self.retain_allocation(id, &allocation_path)?;
         Ok(super::session_controller::SessionAccess {
             session: self.snapshot(id)?,
             settings_revision: self.settings_revision(id)?,
@@ -872,16 +918,16 @@ impl SessionCatalog {
         &self,
         session: &SessionId,
         id: ConversationId,
-    ) -> Result<SqliteConversationStore, ConversationStoreError> {
+    ) -> Result<Session, StoreError> {
         use crate::runtime::local_storage::ConversationAccess;
         let path = self
             .product
             .confined(&self.database_path(session))
-            .map_err(|e| ConversationStoreError::Storage(e.to_string()))?;
+            .map_err(|e| StoreError::Storage(e.to_string()))?;
         let access =
             ConversationAccess::existing(&self.product, &self.allocation_path(session, &id))
-                .map_err(|e| ConversationStoreError::Storage(e.to_string()))?;
-        SqliteConversationStore::open_existing(id, &path)
+                .map_err(|e| StoreError::Storage(e.to_string()))?;
+        Session::open_existing(id, &path)
             .map(|store| store.with_lifecycle(std::sync::Arc::new(access)))
     }
 
@@ -899,6 +945,7 @@ impl SessionCatalog {
                 })?;
         let database = self.database_path(session_id);
         let mut pending: Vec<_> = record
+            .tree
             .nodes
             .values()
             .map(|node| (node.conversation_id.clone(), None))
@@ -914,16 +961,11 @@ impl SessionCatalog {
                 guard.clone(),
                 &self.allocation_path(session_id, id),
             )
-            .map_err(|error| {
-                SessionError::Store(ConversationStoreError::Storage(error.to_string()))
-            })
+            .map_err(|error| SessionError::Store(StoreError::Storage(error.to_string())))
         };
-        let store = SqliteConversationStore::recover_existing(
-            root.clone(),
-            &database,
-            std::sync::Arc::new(access(root)?),
-        )
-        .map_err(SessionError::Store)?;
+        let store =
+            Session::recover_existing(root.clone(), &database, std::sync::Arc::new(access(root)?))
+                .map_err(SessionError::Store)?;
         let mut parents = BTreeMap::new();
         let mut children = BTreeMap::<_, Vec<_>>::new();
         for row in store.session_conversations().map_err(SessionError::Store)? {
@@ -949,11 +991,16 @@ impl SessionCatalog {
         }
         Ok(())
     }
-    pub(crate) fn ownership_nodes(&self) -> BTreeMap<SessionId, Vec<SessionNode>> {
+    pub(crate) fn ownership_nodes(
+        &self,
+    ) -> Result<BTreeMap<SessionId, Vec<SessionNode>>, SessionError> {
         self.document
             .sessions
             .iter()
-            .map(|(id, session)| (id.clone(), session.nodes.values().cloned().collect()))
+            .map(|(id, session)| {
+                session.tree.require_loaded()?;
+                Ok((id.clone(), session.tree.nodes.values().cloned().collect()))
+            })
             .collect()
     }
 
@@ -989,6 +1036,30 @@ impl SessionCatalog {
     pub(crate) fn read_under_guard(
         guard: &crate::runtime::local_storage::ProductRoot,
     ) -> Result<Option<Self>, SessionError> {
+        Self::open_directory(guard, rustx_session::SessionReader::read_tree)
+    }
+
+    pub(crate) fn start(
+        controller: &crate::runtime::local_storage::ProductController,
+    ) -> Result<Option<Self>, SessionError> {
+        let _admission = controller
+            .ownership_mutation()
+            .map_err(|e| SessionError::Catalog {
+                detail: e.to_string(),
+            })?;
+        Self::open_directory(controller, Session::recover_tree)
+    }
+
+    fn open_directory(
+        guard: &crate::runtime::local_storage::ProductRoot,
+        load: fn(
+            &Path,
+            &SessionId,
+        ) -> Result<
+            rustx_session::sqlite::tree::StoredTree<SessionNode>,
+            rustx_session::StoreError,
+        >,
+    ) -> Result<Option<Self>, SessionError> {
         let root = guard.root().join("sessions");
         let path = guard
             .confined(&root.join("catalog.json"))
@@ -1004,7 +1075,15 @@ impl SessionCatalog {
             path: path.clone(),
             detail: error.to_string(),
         })?;
-        let document = catalog_file::decode(&bytes, &path)?;
+        let mut document: CatalogDocument =
+            serde_json::from_slice(&bytes).map_err(|error| SessionError::Catalog {
+                detail: format!(
+                    "Invalid or incompatible Session catalog at {}. If this directory came from another rustX build, open it with that build or choose a new runtime root. {error}",
+                    path.display()
+                ),
+            })?;
+        document.load_trees(&root, guard, load)?;
+        validate_document(&document)?;
         let live_index = Arc::new(std::sync::RwLock::new(Arc::new(
             CatalogLiveIndex::from_document(&root, &document),
         )));
@@ -1015,10 +1094,7 @@ impl SessionCatalog {
             path,
             node_observation_index: Arc::new(observation::node_index(&document)),
             live_index,
-            published: Some(Arc::new(PublishedCatalog {
-                generation: document.generation,
-                bytes,
-            })),
+            publication: Arc::new(std::sync::Mutex::new(document.generation)),
             document,
             lifecycle: None,
             #[cfg(test)]
@@ -1053,7 +1129,7 @@ pub enum SessionError {
     /// The catalog or its graph is malformed.
     Catalog { detail: String },
     /// Durable conversation storage rejected a seed or validation read.
-    Store(ConversationStoreError),
+    Store(StoreError),
     /// Historical materialization or identity remapping rejected the source.
     Seed { detail: String },
     /// A requested Session does not exist.
@@ -1143,5 +1219,3 @@ impl SessionError {
 
 #[cfg(test)]
 pub(crate) mod tests;
-
-mod catalog_file;

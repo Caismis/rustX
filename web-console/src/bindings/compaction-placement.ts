@@ -1,12 +1,12 @@
-import type { RuntimeClientProjectionHeadView, RuntimeClientTranscriptEntry, RuntimeClientTranscriptPage } from '../../../protocol/app-server/v108';
+import type { LiveProjectionHeadView, ViewTranscriptEntry, ViewTranscriptPage } from '../../../protocol/app-server/v109';
 import type { TranscriptCache } from '../client/transcript';
 import type { TurnNode } from './turn-presentation';
 
 /** The native T boundary seats a checkpoint after the corresponding response
  * tail. Ledger positions, Journal sequences and arrival time are different
  * domains. A checkpoint outside the reading window has no seat in that window. */
-export function compactionPlacement<T extends { head: RuntimeClientProjectionHeadView }>(nodes: TurnNode[], markers: readonly T[], entries: readonly RuntimeClientTranscriptEntry[], page: RuntimeClientTranscriptPage, history?: TranscriptCache): (TurnNode | { kind: 'compaction'; marker: T })[] {
-  const contains = (rows: readonly RuntimeClientTranscriptEntry[], pages: readonly RuntimeClientTranscriptPage[], before: string | null | undefined, anchor: bigint) => {
+export function compactionPlacement<T extends { head: LiveProjectionHeadView }>(nodes: TurnNode[], markers: readonly T[], entries: readonly ViewTranscriptEntry[], page: ViewTranscriptPage, history?: TranscriptCache): (TurnNode | { kind: 'compaction'; marker: T })[] {
+  const contains = (rows: readonly ViewTranscriptEntry[], pages: readonly ViewTranscriptPage[], before: string | null | undefined, anchor: bigint) => {
     const positions = [...rows.map(row => BigInt(row.cursor)), ...pages.flatMap(page => (page.deferred_entries ?? []).map(row => BigInt(row.offset)))];
     const first = positions.reduce((min, position) => position < min ? position : min, positions[0]);
     const last = positions.reduce((max, position) => position > max ? position : max, positions[0]);

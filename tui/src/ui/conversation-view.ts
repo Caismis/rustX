@@ -1,7 +1,7 @@
 import {threadStatusText} from '../../../protocol/app-server/thread-status.ts';
-import type {ThreadStatusEntry} from '../../../protocol/app-server/v108.ts';
+import type {ThreadStatusEntry} from '../../../protocol/app-server/v109.ts';
 import { Container, Loader, Spacer, Text, type TUI } from "@earendil-works/pi-tui";
-import type { CodeModeObservation, CollectionFrontier } from "../../../protocol/app-server/v108.ts";
+import type { CodeModeObservation, CollectionFrontier } from "../../../protocol/app-server/v109.ts";
 import type { PresentationState } from "../presentation/state.ts";
 import { correlateTools } from "../presentation/tools.ts";
 import { selectTodos } from "../presentation/todos.ts";
@@ -26,7 +26,7 @@ import { role, style } from "./theme.ts";
 export interface ConversationRenderContext {
   boundaries?: readonly InputBoundary[];
   threadStatus?:ThreadStatusEntry;
-  compactions?: readonly import('../protocol/app-server.ts').RuntimeClientProjectionHeadView[];
+  compactions?: readonly import('../protocol/app-server.ts').LiveProjectionHeadView[];
   preferences: PresentationPreferences;
   sessionInfo: SessionView | undefined;
   workspace: string | undefined;

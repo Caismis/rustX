@@ -1,26 +1,27 @@
 mod tests {
-    use crate::durable::model::snapshot::*;
-    use rustx_conversation::surface::SurfaceRevision;
     use rustx_identity::CapabilityRevision;
-    use rustx_types::context::assembly::ContextGeneration;
-    use rustx_types::model::input::ModelInputMessage;
-    use rustx_types::model::projected::{ProjectedMessage, SemanticTransformation};
-    use rustx_types::model::types::ModelRequest;
-    use rustx_types::runtime::identity::RequestId;
-    use rustx_types::runtime::identity::{AttemptId, ConversationId, TurnId};
+    use rustx_identity::RequestId;
+    use rustx_identity::{AttemptId, ConversationId, TurnId};
+    use rustx_model::input::ModelInputMessage;
+    use rustx_model::projected::{ProjectedMessage, SemanticTransformation};
+    use rustx_model::snapshot::RequestIdentity;
+    use rustx_model::types::ModelRequest;
+    use rustx_session::model::snapshot::*;
+    use rustx_session::working_set::SurfaceRevision;
+    use rustx_transcript::context::assembly::ContextGeneration;
 
     fn frozen(request: &ModelRequest) -> RequestSnapshot {
         let mut snapshot = RequestSnapshot::new(
-            rustx_types::runtime::types::ApprovalMode::FullAccess,
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
             RequestIdentity {
                 attempt_id: AttemptId::new("attempt-frozen"),
                 turn: TurnId::new("1"),
                 retry_number: 0,
             },
-            rustx_types::context::resources::LedgerFrontier((SurfaceRevision::new(1)).get()),
+            rustx_model::context::resources::LedgerFrontier((SurfaceRevision::new(1)).get()),
             request.effective_system_prompt.clone(),
             vec![],
-            rustx_types::runtime::identity::RuntimeResourceRevision::new(1),
+            rustx_identity::RuntimeResourceRevision::new(1),
             request.invocation.clone(),
             128_000,
             None,
@@ -44,11 +45,11 @@ mod tests {
 
     #[test]
     fn structured_contract_survives_snapshot_reconstruction() {
-        use rustx_types::model::structured::{
+        use rustx_model::structured::{
             PreparedResponseSchema, ResponseSchema, StructuredOutputStrategy,
         };
-        let mut request = crate::durable::sqlite::test_support::simple_request(
-            rustx_types::model::types::ModelProtocol::OpenAiChatCompletions,
+        let mut request = rustx_session::sqlite::test_support::simple_request(
+            rustx_declarations::model::protocol::ModelProtocol::OpenAiChatCompletions,
             "test",
             "source",
         );
@@ -83,8 +84,8 @@ mod tests {
 
     #[test]
     fn primary_snapshot_retains_request_identity_serialization() {
-        let request = crate::durable::sqlite::test_support::simple_request(
-            rustx_types::model::types::ModelProtocol::OpenAiChatCompletions,
+        let request = rustx_session::sqlite::test_support::simple_request(
+            rustx_declarations::model::protocol::ModelProtocol::OpenAiChatCompletions,
             "test",
             "input",
         );
@@ -104,17 +105,20 @@ mod tests {
     #[test]
     #[allow(clippy::too_many_lines)]
     fn frozen_tool_associations_equal_captured_adapter_wire_and_reconstruction() {
-        use crate::model::{ModelProtocol, projected::CanonicalMessageRef};
-        use rustx_types::message::types::{
+        use rustx_identity::{MessageId, ToolCallId, ToolId};
+        use rustx_model::accepted::AcceptedOutputContinuationSource;
+        use rustx_transcript::message::types::{
             AssistantContentBlock, AssistantMessageBlock, ContentBlockIndex, MessageBlock,
             ReasoningBlock, ToolCallOccurrenceRef, ToolMessageBlock,
         };
-        use rustx_types::runtime::continuation::{
-            AcceptedOutputContinuationSource, AnthropicContinuation, OpenAiResponsesContinuation,
-            ProviderContinuationState,
+        use rustx_transcript::runtime::continuation::{
+            AnthropicContinuation, OpenAiResponsesContinuation, ProviderContinuationState,
         };
-        use rustx_types::runtime::identity::{MessageId, ToolCallId, ToolId};
-        use rustx_types::tools::types::ToolCall;
+        use rustx_transcript::tools::types::ToolCall;
+        use {
+            rustx_declarations::model::protocol::ModelProtocol,
+            rustx_model::projected::CanonicalMessageRef,
+        };
         let scope = ConversationId::new("conv_5cdad274-a06f-7a35-8b6c-e0beb9470e1f");
         for protocol in [
             ModelProtocol::OpenAiChatCompletions,
@@ -127,12 +131,12 @@ mod tests {
                 }
                 for derived_call in [false, true] {
                     for derived_result in [false, true] {
-                        let mut request = crate::durable::sqlite::test_support::simple_request(
+                        let mut request = rustx_session::sqlite::test_support::simple_request(
                             protocol, "test", "history",
                         );
                         if mode >= 2 {
                             request.invocation.compat.responses_storage =
-                                rustx_types::model::capabilities::ResponsesStorageMode::Stateless;
+                                rustx_model::capabilities::ResponsesStorageMode::Stateless;
                         }
                         for batch in 0..2 {
                             let assistant_id = MessageId::new(format!("assistant-{batch}"));
@@ -213,7 +217,7 @@ mod tests {
                                         ),
                                         tool_id: ToolId::new("tool"),
                                         result:
-                                            crate::durable::sqlite::test_support::success_result(
+                                            rustx_session::sqlite::test_support::success_result(
                                                 "result",
                                             )
                                             .into(),
@@ -244,16 +248,16 @@ mod tests {
                         for message in &mut request.messages {
                             let convert = matches!(
                                 message.view(),
-                                rustx_types::model::projected::ModelMessageView::Assistant(_)
+                                rustx_model::projected::ModelMessageView::Assistant(_)
                             ) && derived_call
                                 || matches!(
                                     message.view(),
-                                    rustx_types::model::projected::ModelMessageView::Tool(_, _)
+                                    rustx_model::projected::ModelMessageView::Tool(_, _)
                                 ) && derived_result;
                             if convert {
                                 let original = message.as_canonical().unwrap();
                                 *message = ModelInputMessage::Derived(
-                                    rustx_types::model::projected::DerivedModelMessage {
+                                    rustx_model::projected::DerivedModelMessage {
                                         message: ProjectedMessage::from(original),
                                         sources: [CanonicalMessageRef::of(&scope, original)].into(),
                                         checkpoint_sources: [].into(),
@@ -264,14 +268,14 @@ mod tests {
                         }
                         snapshot.freeze_input(&scope, &request).unwrap();
                         snapshot.tool_associations = associations.clone();
-                        let history = crate::durable::projection::HistoricalModelInput {
+                        let history = rustx_session::projection::HistoricalModelInput {
                             tool_associations: snapshot
                                 .tool_associations
                                 .iter()
                                 .map(|a| {
                                     let message =
                                         &request.messages[a.call.message.item_index as usize];
-                                    let rustx_types::model::projected::ModelMessageView::Assistant(
+                                    let rustx_model::projected::ModelMessageView::Assistant(
                                         content,
                                     ) = message.view()
                                     else {
@@ -282,17 +286,17 @@ mod tests {
                                     else {
                                         unreachable!()
                                     };
-                                    crate::durable::model::occurrence::HistoricalToolAssociation {
+                                    rustx_session::model::occurrence::HistoricalToolAssociation {
                                         call_message: a.call.message.item_index,
                                         call_block: a.call.block.0,
                                         result_message: a.result.item_index,
                                         source: a.source.clone(),
                                         wire_id: Some(
-                                            crate::durable::model::occurrence::ProviderWireCorrelationId(
+                                            rustx_session::model::occurrence::ProviderWireCorrelationId(
                                                 call.id.to_string(),
                                             ),
                                         ),
-                                        native_origins: crate::durable::model::occurrence::native_origins(
+                                        native_origins: rustx_session::model::occurrence::native_origins(
                                             &message.view(),
                                         ),
                                     }
@@ -307,7 +311,7 @@ mod tests {
                         for insertion in [None, Some(0), Some(request.messages.len())] {
                             let mut actual = request.clone();
                             if let Some(at) = insertion {
-                                actual.messages.insert(at,rustx_types::model::input::ModelInputMessage::RequestOnly(rustx_types::model::input::RequestOnlyModelContext::AuxiliaryQuestion{text:"request-only oracle".into()}));
+                                actual.messages.insert(at,rustx_model::input::ModelInputMessage::RequestOnly(rustx_model::input::RequestOnlyModelContext::AuxiliaryQuestion{text:"request-only oracle".into()}));
                             }
                             for retry in 0..3 {
                                 if retry == 2 {
@@ -315,11 +319,13 @@ mod tests {
                                         Some("different-replay-origin".into());
                                 }
                                 let id = RequestId::new(format!("oracle-request-{retry}"));
-                                let frozen = crate::durable::model::occurrence::freeze_associations(
+                                let frozen = rustx_session::model::occurrence::freeze_associations(
                                     &history, &id, &actual, insertion,
                                 );
                                 let labels =
-                                    rustx_types::model::adapter::correlation::compute_labels_at_boundary(&actual);
+                                    rustx_model::adapter::correlation::compute_labels_at_boundary(
+                                        &actual,
+                                    );
                                 let Ok(labels) = labels else {
                                     assert!(frozen.is_err());
                                     continue;
@@ -342,7 +348,7 @@ mod tests {
                                     a.wire_id = labels
                                         .get(&(a.call.message.item_index, a.call.block.0))
                                         .cloned()
-                                        .map(crate::durable::model::occurrence::ProviderWireCorrelationId);
+                                        .map(rustx_session::model::occurrence::ProviderWireCorrelationId);
                                 }
                                 let encoded = serde_json::to_vec(&frozen).unwrap();
                                 assert!(frozen.encoded_len_upper_bound().unwrap() >= encoded.len());
@@ -354,22 +360,19 @@ mod tests {
                             }
                         }
                         let translate = |input: &ModelRequest| {
-                            let tools = crate::model::adapter::validation::validate_request(
-                                input, protocol,
+                            let prepared = rustx_host::adapter::validation::prepare_request(
+                                input.clone(),
+                                protocol,
                             )
                             .unwrap();
-                            match protocol {
-                                ModelProtocol::OpenAiChatCompletions => serde_json::to_value(crate::model::adapter::openai::chat_completions::translate_request(input,&tools).unwrap()).unwrap(),
-                                ModelProtocol::OpenAiResponses => serde_json::to_value(crate::model::adapter::openai::responses::translate_request(input,&tools,input.invocation.compat.responses_storage).unwrap()).unwrap(),
-                                ModelProtocol::AnthropicMessages => serde_json::to_value(crate::model::adapter::anthropic::mapping::translate_request(input,&tools).unwrap()).unwrap(),
-                            }
+                            serde_json::from_slice::<serde_json::Value>(prepared.encoded_body())
+                                .unwrap()
                         };
                         let mut captured = translate(&request);
-                        let actual =
-                            rustx_types::model::adapter::correlation::observed_correlations(
-                                &mut captured,
-                                protocol,
-                            );
+                        let actual = rustx_model::adapter::correlation::observed_correlations(
+                            &mut captured,
+                            protocol,
+                        );
                         let mut ordered = snapshot.tool_associations.clone();
                         ordered.sort_by_key(|a| (a.call.message.item_index, a.call.block.0));
                         let calls: Vec<_> = ordered
@@ -408,17 +411,18 @@ mod tests {
 
     #[test]
     fn frozen_derived_input_reconstructs_without_dynamic_selection() {
-        let mut request = crate::durable::sqlite::test_support::simple_request(
-            rustx_types::model::types::ModelProtocol::OpenAiChatCompletions,
+        let mut request = rustx_session::sqlite::test_support::simple_request(
+            rustx_declarations::model::protocol::ModelProtocol::OpenAiChatCompletions,
             "test",
             "original",
         );
         let source = request.messages[0].as_canonical().unwrap().clone();
-        if let ModelInputMessage::Canonical(rustx_types::message::types::MessageBlock::User(user)) =
-            &mut request.messages[0]
+        if let ModelInputMessage::Canonical(rustx_transcript::message::types::MessageBlock::User(
+            user,
+        )) = &mut request.messages[0]
         {
-            user.content = vec![rustx_types::message::types::UserContentBlock::Text(
-                rustx_types::message::content::TextBlock {
+            user.content = vec![rustx_transcript::message::types::UserContentBlock::Text(
+                rustx_transcript::message::content::TextBlock {
                     text: "frozen upload path /workspace/input.csv".into(),
                 },
             )];
@@ -439,14 +443,14 @@ mod tests {
             request
         );
         assert!(
-            matches!(&decoded.input[0], rustx_types::model::projected::FrozenModelInput::Derived(m) if matches!(m.message, ProjectedMessage::User { .. }))
+            matches!(&decoded.input[0], rustx_model::projected::FrozenModelInput::Derived(m) if matches!(m.message, ProjectedMessage::User { .. }))
         );
     }
 
     #[test]
     fn missing_original_or_redacted_derived_bytes_are_non_reconstructible() {
-        let request = crate::durable::sqlite::test_support::simple_request(
-            rustx_types::model::types::ModelProtocol::OpenAiChatCompletions,
+        let request = rustx_session::sqlite::test_support::simple_request(
+            rustx_declarations::model::protocol::ModelProtocol::OpenAiChatCompletions,
             "test",
             "required bytes",
         );
@@ -471,8 +475,8 @@ mod tests {
 
     #[test]
     fn semantic_fingerprint_ignores_occurrence_identity_but_includes_materialized_input() {
-        let request = crate::durable::sqlite::test_support::simple_request(
-            rustx_types::model::types::ModelProtocol::OpenAiChatCompletions,
+        let request = rustx_session::sqlite::test_support::simple_request(
+            rustx_declarations::model::protocol::ModelProtocol::OpenAiChatCompletions,
             "test",
             "unchanged",
         );
@@ -490,24 +494,20 @@ mod tests {
         assert_ne!(other.semantic_input_fingerprint(), fingerprint);
         other = request.clone();
         other.images.insert(
-            rustx_types::runtime::identity::ArtifactId::new("image"),
+            rustx_identity::ArtifactId::new("image"),
             serde_json::from_str("[1,2,3]").unwrap(),
         );
         assert_ne!(other.semantic_input_fingerprint(), fingerprint);
     }
     #[test]
     fn frozen_image_route_and_variants_round_trip_above_four_mib() {
-        use rustx_types::message::{
-            content::ImageReference,
-            types::{MessageBlock, UserContentBlock},
-        };
-        use rustx_types::model::{
-            capabilities::Modality,
-            images::{FrozenImage, ImageRequestBudget},
-        };
-        use rustx_types::runtime::identity::ArtifactId;
-        let mut request = crate::durable::sqlite::test_support::simple_request(
-            rustx_types::model::types::ModelProtocol::OpenAiChatCompletions,
+        use rustx_identity::ArtifactId;
+        use rustx_model::capabilities::Modality;
+        use rustx_model::images::{FrozenImage, ImageRequestBudget};
+        use rustx_transcript::message::content::ImageReference;
+        use rustx_transcript::message::types::{MessageBlock, UserContentBlock};
+        let mut request = rustx_session::sqlite::test_support::simple_request(
+            rustx_declarations::model::protocol::ModelProtocol::OpenAiChatCompletions,
             "test",
             "images",
         );
@@ -570,15 +570,15 @@ mod tests {
 
     #[test]
     fn frozen_original_integrity_includes_provenance_metadata() {
-        let request = crate::durable::sqlite::test_support::simple_request(
-            rustx_types::model::types::ModelProtocol::OpenAiChatCompletions,
+        let request = rustx_session::sqlite::test_support::simple_request(
+            rustx_declarations::model::protocol::ModelProtocol::OpenAiChatCompletions,
             "test",
             "same provider text",
         );
         let snapshot = frozen(&request);
         let mut changed = request.messages[0].as_canonical().unwrap().clone();
-        if let rustx_types::message::types::MessageBlock::User(user) = &mut changed {
-            user.source = rustx_types::message::types::UserSource::Runtime;
+        if let rustx_transcript::message::types::MessageBlock::User(user) = &mut changed {
+            user.source = rustx_transcript::message::types::UserSource::Runtime;
         }
         assert!(
             snapshot
@@ -591,18 +591,19 @@ mod tests {
 
     #[test]
     fn frozen_input_preserves_selected_bodies_and_large_provenance() {
-        let request = crate::durable::sqlite::test_support::simple_request(
-            rustx_types::model::types::ModelProtocol::OpenAiChatCompletions,
+        let request = rustx_session::sqlite::test_support::simple_request(
+            rustx_declarations::model::protocol::ModelProtocol::OpenAiChatCompletions,
             "test",
             "original",
         );
         let source = request.messages[0].as_canonical().unwrap().clone();
         let mut oversized = request.clone();
-        if let ModelInputMessage::Canonical(rustx_types::message::types::MessageBlock::User(user)) =
-            &mut oversized.messages[0]
+        if let ModelInputMessage::Canonical(rustx_transcript::message::types::MessageBlock::User(
+            user,
+        )) = &mut oversized.messages[0]
         {
-            user.content = vec![rustx_types::message::types::UserContentBlock::Text(
-                rustx_types::message::content::TextBlock {
+            user.content = vec![rustx_transcript::message::types::UserContentBlock::Text(
+                rustx_transcript::message::content::TextBlock {
                     text: "x".repeat(8 * 1024 * 1024),
                 },
             )];
@@ -619,10 +620,10 @@ mod tests {
         assert_eq!(rebuilt.messages, oversized.messages);
         let mut provenance = request.clone();
         provenance.messages[0] =
-            ModelInputMessage::Derived(rustx_types::model::projected::DerivedModelMessage {
+            ModelInputMessage::Derived(rustx_model::projected::DerivedModelMessage {
                 message: ProjectedMessage::from(&source),
                 sources: std::iter::repeat_n(
-                    rustx_types::model::projected::CanonicalMessageRef::of(&scope, &source),
+                    rustx_model::projected::CanonicalMessageRef::of(&scope, &source),
                     1025,
                 )
                 .collect(),
@@ -638,7 +639,7 @@ mod tests {
     fn auxiliary_request_ids_use_a_distinct_uuid_domain() {
         #[derive(Debug)]
         struct FixedUuid(uuid::Uuid);
-        impl rustx_types::runtime::identity::UuidV7Generator for FixedUuid {
+        impl rustx_identity::UuidV7Generator for FixedUuid {
             fn next_uuid(&self) -> uuid::Uuid {
                 self.0
             }
@@ -646,23 +647,19 @@ mod tests {
 
         let generator =
             FixedUuid(uuid::Uuid::parse_str("36524fd8-f674-7fc2-8125-06d01fee0e18").unwrap());
-        let request_id =
-            rustx_types::runtime::identity::RequestId::generate_auxiliary(&generator).unwrap();
+        let request_id = rustx_identity::RequestId::generate_auxiliary(&generator).unwrap();
         assert_eq!(
             request_id.as_str(),
             "req_36524fd8-f674-7fc2-8125-06d01fee0e18"
         );
         let primary = RequestIdentity {
-            attempt_id: rustx_types::runtime::identity::AttemptId::new("attempt-1"),
-            turn: rustx_types::runtime::identity::TurnId::new("turn-1"),
+            attempt_id: rustx_identity::AttemptId::new("attempt-1"),
+            turn: rustx_identity::TurnId::new("turn-1"),
             retry_number: 0,
         }
         .request_id();
         assert_eq!(primary.as_str(), "request:9:attempt-1:6:turn-1:0");
         assert_ne!(request_id, primary);
-        assert!(
-            rustx_types::runtime::identity::AuxiliaryCallId::parse(request_id.into_string())
-                .is_err()
-        );
+        assert!(rustx_identity::AuxiliaryCallId::parse(request_id.into_string()).is_err());
     }
 }

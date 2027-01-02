@@ -1,3 +1,4 @@
+import {inputTarget} from '../../protocol/app-server/attachment-identity.ts';
 import {applicationReceipt} from './support/fixtures.ts';
 import {readCut} from './support/fixtures.ts';
 import { inputIdOf } from "./support/app-server-peer.ts";
@@ -16,7 +17,7 @@ import { mergeTranscriptPage, replaceFromSnapshot } from "../src/presentation/pr
 import { stateOf, transcriptString, plain } from "./support/render.ts";
 import { harness, nextRequest } from "./support/app-server-harness.ts";
 import { snapshot, attemptView, assistantMessage, userMessage } from "./support/fixtures.ts";
-import type { RuntimeClientSnapshot, UserInputBlock, MethodParams } from "../src/protocol/app-server.ts";
+import type { ViewSnapshot, UserInputBlock, MethodParams } from "../src/protocol/app-server.ts";
 
 function terminal(columns = 80, rows = 24): TUI {
   return new TUI({ columns, rows, write() {}, start() {}, stop() {}, hideCursor() {}, showCursor() {}, moveBy() {}, clearLine() {}, clearFromCursor() {}, clearScreen() {}, setTitle() {} } as unknown as ConstructorParameters<typeof TUI>[0]);
@@ -39,7 +40,7 @@ test("Composer idle Enter, running Enter and running Tab issue exactly one nativ
     editor.onQueue = text => submit(text, true);
     editor.setText("draft"); editor.handleInput(key);
     const request = await nextRequest(h, method, 0);
-    assert.deepEqual(request.params, {inputId: inputIdOf(request), ...(method==='turn/steer'?{expectedTurnId:'a1'}:{}), target: h.target, content: [{ type: "text", text: "draft" }] });
+    assert.deepEqual(request.params, {inputId: inputIdOf(request), ...(method==='turn/steer'?{expectedTurnId:'a1'}:{}), target: inputTarget(h.target), content: [{ type: "text", text: "draft" }] });
     h.transport.respond(request.id, method!=='inbound/queue' ? {type:"turn_input_accepted",turnId:"a1",disposition: method==='turn/start' ? 'started' : 'steered',message_id:"m",inbound_sequence:"10"} : { type: "inbound_accepted", message_id: "m", inbound_sequence: "10" });
     await done;
     assert.equal(h.transport.transportCount("turn/start") + h.transport.transportCount("inbound/queue") + h.transport.transportCount("turn/steer"), 1);
@@ -122,7 +123,7 @@ test("upload returns native receipts, preserves ordered blocks, never submits a 
   assert.throws(() => editorSubmission(blocks, "ambiguous edit"), /ordering/);
   const sending = h.session.submitInbound(blocks);
   const sent = await nextRequest(h, "inbound/queue", 0);
-  assert.deepEqual(sent.params, {inputId: inputIdOf(sent), target: h.target, content: blocks });
+  assert.deepEqual(sent.params, {inputId: inputIdOf(sent), target: inputTarget(h.target), content: blocks });
   h.transport.respond(sent.id, { type: "inbound_accepted", message_id: "m", inbound_sequence: "1" }); await sending;
   assert.ok(!JSON.stringify(sent.params).includes("local-path"));
   h.client.close();
@@ -223,7 +224,7 @@ test("exact historical completed_response drives tails and whole-conversation st
   const message = assistantMessage("answer", "historical response");
   const response = { closing_locator:{type:"by_message_id" as const,message_id:"answer"},deferred_fields:[],closing_message_id: "answer", origin: {attempt_id_source:null, conversation_id: "origin", attempt_id: "old", closing_message_id: "answer" }, completed_at: "2026-01-01T00:00:00Z", surface_revision: "4", usage: { input_tokens: "100", output_tokens: "20", total_tokens: "120" }, timing: { total_duration_ms: 18000 } };
   const statistics = { turns: "1", steps: "1", completed_responses: "50", model_requests: "100", requests_with_usage: "99", reported_usage: { input_tokens: "10000", output_tokens: "2000", total_tokens: "12000" } };
-  const native: RuntimeClientSnapshot = snapshot({ transcript: { entries: [{ cursor: "4", item: { type: "message", message }, completed_response: response }], statistics }, attempt: attemptView({ last_usage: { input_tokens: "999", output_tokens: "999", total_tokens: "1998" } }) });
+  const native: ViewSnapshot = snapshot({ transcript: { entries: [{ cursor: "4", item: { type: "message", message }, completed_response: response }], statistics }, attempt: attemptView({ last_usage: { input_tokens: "999", output_tokens: "999", total_tokens: "1998" } }) });
   const state = replaceFromSnapshot(native, "10");
   assert.match(transcriptString(state), /120 tok · 18.0s/); assert.doesNotMatch(transcriptString(state), /1,998 tok/);
   const paged = mergeTranscriptPage(state, { entries: [{ cursor: "1", item: { type: "message", message: userMessage("old", "older") } }], statistics: { ...statistics, model_requests: "1" } });

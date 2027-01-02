@@ -1,11 +1,11 @@
 use super::index::{PLUGIN_COLLECTION, PLUGIN_REFRESH_STATE, evidence};
 use super::reader::{CollectionAccess, ReadBudget};
-use super::{PluginBindingKey, PluginRef, PluginRelease};
 use crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint;
-use crate::runtime::CancellationSignal;
 use rustx_bounded_file::MAX_RESOURCE_BYTES;
 use rustx_confined_fs::{Expectation, PackageDirectory, WriteTarget};
+use rustx_declarations::plugins::{PluginBindingKey, PluginRef, PluginRelease};
 use rustx_execution_protocol::EntryKind;
+use rustx_transcript::runtime::cancellation::CancellationSignal;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -204,7 +204,7 @@ pub fn force_local_plugin_refresh(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugins::{PluginSourceId, PluginSourceScope};
+    use rustx_declarations::plugins::{PluginSourceId, PluginSourceScope};
     use std::fs;
 
     #[test]

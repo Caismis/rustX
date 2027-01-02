@@ -4,34 +4,36 @@ use support::user;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rustx::agent::{
-    AgentCancellation, AgentExecution, AgentExecutionObserver, AgentExecutionRequest,
-};
-use rustx::context::{
-    AgentStatusEngine, CompactionBudgets, ContextConfig, ContextEngine, ContextRuntime,
-    DefaultTokenEstimator, ModelBackedSummarizer, SummaryRequest,
-};
-use rustx::conversation::ConversationState;
-use rustx::events::types::{AttemptFailure, AttemptOutcome, RuntimeEvent};
-use rustx::message::content::TextBlock;
-use rustx::message::types::{ContentBlockIndex, MessageBlock, UserContentBlock};
-use rustx::model::adapter::ModelStreamItem;
-use rustx::model::deadline::{
+use rustx::runtime::driver::{ConversationContextConfig, SessionConfig, SessionDriver};
+use rustx::runtime::identity::{AgentId, AttemptId, ConversationId, ToolCallId, ToolId};
+use rustx::tools::executor::ToolRegistry;
+use rustx_events::types::{AttemptFailure, AttemptOutcome, RuntimeEvent};
+use rustx_model::deadline::{
     ModelDeadlinePhase, ModelProgress, ModelRequestDeadline, ModelTimeoutPolicy,
 };
-use rustx::model::event::ModelEvent;
-use rustx::model::finish::ModelFinishReason;
-use rustx::model::types::ModelUsage;
-use rustx::runtime::continuation::{AnthropicContinuation, ProviderContinuationState};
-use rustx::runtime::conversation_runtime::{
-    ConversationContextConfig, ConversationRuntime, RuntimeConversationConfig,
-};
-use rustx::runtime::identity::{AgentId, AttemptId, ConversationId, ToolCallId, ToolId};
-use rustx::runtime::{ManualMonotonicClock, MonotonicClock};
-use rustx::tools::executor::ToolRegistry;
-use rustx::tools::types::ToolCallStart;
+use rustx_model::event::ModelEvent;
+use rustx_model::stream::ModelStreamItem;
+use rustx_model::types::ModelUsage;
+use rustx_session::working_set::WorkingSet;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{ContentBlockIndex, MessageBlock, UserContentBlock};
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::runtime::continuation::{AnthropicContinuation, ProviderContinuationState};
+use rustx_transcript::runtime::monotonic::{ManualMonotonicClock, MonotonicClock};
+use rustx_transcript::tools::types::ToolCallStart;
 use support::context::{FakeContextSummarizer, FakeSummaryStep, ScriptedEstimator};
 use support::fake::{FakeModel, FakeStep, fake_model, model_release};
+use {
+    rustx::agent::{AgentExecution, AgentExecutionRequest, ExecutionCapture},
+    rustx_host::cancellation::AgentCancellation,
+};
+use {
+    rustx::context::{
+        AgentStatusEngine, ContextEngine, ContextRuntime, ModelBackedSummarizer, SummaryRequest,
+    },
+    rustx_host::tokens::DefaultTokenEstimator,
+    rustx_model::context::engine::{CompactionBudgets, ContextConfig},
+};
 
 const CONVERSATION: &str = "conv_27183d89-efe9-768e-8a3d-58ea962d8013";
 
@@ -50,7 +52,7 @@ fn request(attempt: &str, model: &Arc<FakeModel>) -> AgentExecutionRequest {
         agent_id: AgentId::new("agent-135"),
         conversation_id: conversation(),
         attempt_id: AttemptId::new(attempt),
-        conversation: ConversationState::from_messages(vec![user("seed", "hello")])
+        conversation: WorkingSet::from_messages(vec![user("seed", "hello")])
             .expect("valid fixture conversation"),
         initial_turn_trigger: rustx::runtime::inbound::InitialTurnTrigger::Continuation,
         model: support::attempt_model_with_window(model.clone(), "fake-model", 10_000_000, 512),
@@ -92,14 +94,15 @@ async fn make_execution<'a>(
             asynchronous: None,
             workspace_changes: None,
             subagent_context: None,
-            workflow_output: None,
+            role: crate::runtime::ConversationRole::Root,
             model_timeout_policy: policy,
-            tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
+            tool_deadline_policy:
+                rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy::default(),
             monotonic_clock: Arc::clone(&clock) as Arc<dyn MonotonicClock>,
             last_permission_reminder_mode: None,
             permission_task_message: None,
-            recovered_permission_task_message: None,
-            approval_mode: rustx::runtime::ApprovalMode::FullAccess,
+            approval_mode:
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
         },
         runtime(),
         tool_runtime,
@@ -107,7 +110,7 @@ async fn make_execution<'a>(
     )
     .expect("conversation identity matches the tool runtime");
     execution.install_publication_policy(
-        rustx::publication::CoalescePolicy::default(),
+        rustx_host::coalescer::CoalescePolicy::default(),
         clock as Arc<dyn MonotonicClock>,
     );
     execution.install_model_timeout_policy(policy);
@@ -178,20 +181,17 @@ async fn runtime_with_manual_clock(
     scripts: Vec<Vec<FakeStep>>,
     policy: ModelTimeoutPolicy,
     clock: Arc<ManualMonotonicClock>,
-) -> (tempfile::TempDir, ConversationRuntime, Arc<FakeModel>) {
+) -> (tempfile::TempDir, SessionDriver, Arc<FakeModel>) {
     let dir = tempfile::tempdir().expect("temp dir");
     let conversation_id = ConversationId::new(conversation_id);
     let workspace = dir.path().join("workspace");
     std::fs::create_dir_all(&workspace).expect("workspace");
     let tool_runtime = rustx::tools::runtime::ConversationToolRuntime::from_config(
         conversation_id.clone(),
-        rustx::tools::runtime::ConversationRuntimeConfig::new(
-            &workspace,
-            dir.path().join("artifacts"),
-        )
-        .with_extensions(rustx::extensions::NativeAgentExtensions::with_agent_status(
-            rustx::context::AgentStatusConfig::default(),
-        )),
+        rustx::tools::runtime::ToolRuntimeConfig::new(&workspace, dir.path().join("artifacts"))
+            .with_extensions(rustx::extensions::NativeAgentExtensions::with_agent_status(
+                rustx::context::AgentStatusConfig::default(),
+            )),
     )
     .expect("tool runtime");
     let capability = rustx::capabilities::CapabilityCoordinator::new(
@@ -216,7 +216,7 @@ async fn runtime_with_manual_clock(
     capability.commit(candidate).expect("capability commit");
 
     let model = fake_model(scripts);
-    let adapter: Arc<dyn rustx::model::ModelAdapter> = model.clone();
+    let adapter: Arc<dyn rustx_host::adapter::ModelAdapter> = model.clone();
     let resources = Arc::new(rustx::runtime::RuntimeResourceSnapshot::new(
         rustx::runtime::RuntimeResourceRevision::new(1),
         Vec::new(),
@@ -224,14 +224,16 @@ async fn runtime_with_manual_clock(
         rustx::context::ContextAssembly::new(),
         capability.current_snapshot(),
     ));
-    let runtime = ConversationRuntime::with_test_monotonic_clock(
-        RuntimeConversationConfig {
+    let runtime = SessionDriver::with_test_monotonic_clock(
+        SessionConfig {
             explicit_model: true,
             agent_id: AgentId::new("agent-135-shared-clock"),
             model: support::model::scripted_session_model(adapter),
-            approval_mode: rustx::runtime::ApprovalMode::FullAccess,
+            approval_mode:
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
             model_timeout_policy: policy,
-            tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
+            tool_deadline_policy:
+                rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy::default(),
             context: ConversationContextConfig {
                 status_clock: std::sync::Arc::new(rustx::context::SystemClock),
                 estimator: Arc::new(DefaultTokenEstimator),
@@ -243,7 +245,7 @@ async fn runtime_with_manual_clock(
             clock: None,
             initial_messages,
             subagents: None,
-            role: crate::runtime::conversation_runtime::ConversationRole::Root,
+            role: crate::runtime::ConversationRole::Root,
         },
         Arc::clone(&clock) as Arc<dyn MonotonicClock>,
     )
@@ -263,7 +265,7 @@ async fn run_first_timeout(
     script.push(FakeStep::ParkUntilReleased(release_rx));
     let model = fake_model(vec![script]);
     let cancellation =
-        AgentCancellation::new(rustx::runtime::types::CancellationReason::UserRequested);
+        AgentCancellation::new(rustx_transcript::runtime::types::CancellationReason::UserRequested);
     let tool_runtime = common::tool_runtime(CONVERSATION);
     let publication = common::RecordingPublicationObserver::default();
     let clock = Arc::new(ManualMonotonicClock::new());
@@ -324,7 +326,7 @@ fn timeout_failures(
 ) -> Vec<(
     rustx::runtime::identity::RequestId,
     ModelUsage,
-    rustx::model::ModelErrorKind,
+    rustx_model::error::ModelErrorKind,
 )> {
     audit
         .event_history
@@ -420,7 +422,7 @@ async fn started_and_silence_reaches_response_start_timeout() {
     assert_eq!(model.requests().len(), 1);
     let failures = timeout_failures(&audit);
     assert_eq!(failures.len(), 1);
-    assert_eq!(failures[0].2, rustx::model::ModelErrorKind::Timeout);
+    assert_eq!(failures[0].2, rustx_model::error::ModelErrorKind::Timeout);
     assert_eq!(failures[0].0, audit.snapshot_history()[0].request_id);
 }
 
@@ -440,10 +442,10 @@ async fn a_timeout_carries_its_phase_as_a_typed_fact() {
             _ => None,
         })
         .expect("one durable timeout failure");
-    assert_eq!(failure.kind, rustx::model::ModelErrorKind::Timeout);
+    assert_eq!(failure.kind, rustx_model::error::ModelErrorKind::Timeout);
     assert_eq!(
         failure.timeout_phase,
-        Some(rustx::model::ModelTimeoutPhase::ResponseStart)
+        Some(rustx_model::deadline::ModelTimeoutPhase::ResponseStart)
     );
     assert!(
         failure.generation.is_none(),
@@ -451,7 +453,7 @@ async fn a_timeout_carries_its_phase_as_a_typed_fact() {
     );
     assert_eq!(
         failure.retry_disposition,
-        rustx::model::ModelRetryDisposition::Transient,
+        rustx_model::error::ModelRetryDisposition::Transient,
         "transport liveness keeps the existing transient retry architecture"
     );
 
@@ -471,7 +473,7 @@ async fn a_timeout_carries_its_phase_as_a_typed_fact() {
         .expect("one durable timeout failure");
     assert_eq!(
         failure.timeout_phase,
-        Some(rustx::model::ModelTimeoutPhase::StreamIdle)
+        Some(rustx_model::deadline::ModelTimeoutPhase::StreamIdle)
     );
     assert!(failure.generation.is_none());
 }
@@ -482,12 +484,12 @@ fn a_terminal_deadline_cannot_produce_a_timeout_fact() {
     let mut deadline = ModelRequestDeadline::new(timeout_policy(10, 20), clock.now_millis());
     assert_eq!(
         deadline.pending().map(|(phase, _)| phase),
-        Some(rustx::model::ModelTimeoutPhase::ResponseStart)
+        Some(rustx_model::deadline::ModelTimeoutPhase::ResponseStart)
     );
     deadline.observe(&ModelStreamItem::Event(text("partial")), clock.now_millis());
     assert_eq!(
         deadline.pending().map(|(phase, _)| phase),
-        Some(rustx::model::ModelTimeoutPhase::StreamIdle)
+        Some(rustx_model::deadline::ModelTimeoutPhase::StreamIdle)
     );
 
     deadline.observe(&ModelStreamItem::Event(completed()), clock.now_millis());
@@ -520,7 +522,7 @@ async fn early_usage_and_continuation_still_reach_response_start_timeout() {
                 .iter()
                 .find(|event| matches!(event, RuntimeEvent::ModelRequestFailed { .. })),
             Some(RuntimeEvent::ModelRequestFailed { error, .. })
-                if error.kind == rustx::model::ModelErrorKind::Timeout
+                if error.kind == rustx_model::error::ModelErrorKind::Timeout
         ));
     }
 }
@@ -556,7 +558,7 @@ async fn late_adapter_terminal_after_timeout_cannot_create_a_second_outcome() {
         FakeStep::Emit(completed()),
     ]]);
     let cancellation =
-        AgentCancellation::new(rustx::runtime::types::CancellationReason::UserRequested);
+        AgentCancellation::new(rustx_transcript::runtime::types::CancellationReason::UserRequested);
     let tool_runtime = common::tool_runtime(CONVERSATION);
     let publication = common::RecordingPublicationObserver::default();
     let clock = Arc::new(ManualMonotonicClock::new());
@@ -618,14 +620,14 @@ impl OrderingObserver {
     }
 }
 
-impl AgentExecutionObserver for OrderingObserver {
+impl ExecutionCapture for OrderingObserver {
     fn observe_event(
         &self,
         _attempt_id: &AttemptId,
         event: &RuntimeEvent,
         _journal_sequence: u64,
-        _tool_occurrence: Option<&rustx::events::types::ToolObservationOccurrence>,
-        _receipt: Option<&rustx::durable::observation::NativeObservationBatch>,
+        _tool_occurrence: Option<&rustx_events::types::ToolObservationOccurrence>,
+        _receipt: Option<&rustx_session::observation::NativeObservationBatch>,
     ) {
         if matches!(event, RuntimeEvent::ModelRequestFailed { .. }) {
             self.order
@@ -639,29 +641,29 @@ impl AgentExecutionObserver for OrderingObserver {
         &self,
         _attempt_id: &AttemptId,
         _block: &MessageBlock,
-        _receipt: &rustx::durable::TranscriptCommitReceipt,
+        _receipt: &rustx_session::TranscriptCommitReceipt,
     ) {
     }
 
     fn observe_status(
         &self,
         _observation: &rustx::agent::AgentStatusObservation,
-        _source: Option<&rustx::durable::StatusObservationSource>,
+        _source: Option<&rustx_session::StatusObservationSource>,
     ) {
     }
 
     fn observe_publication_opened(
         &self,
         _attempt_id: &AttemptId,
-        _start: &rustx::publication::PublicationStreamStart,
+        _start: &rustx_session::stream::PublicationStreamStart,
     ) {
     }
 
     fn observe_publication(
         &self,
         _attempt_id: &AttemptId,
-        _frame: &rustx::publication::PublicationFrame,
-        _receipt: &rustx::publication::PublicationFrameReceipt,
+        _frame: &rustx_session::stream::PublicationFrame,
+        _receipt: &rustx_session::stream::ReleasedOutput,
     ) {
         self.order
             .lock()
@@ -679,7 +681,7 @@ async fn publication_flush_wins_before_timeout_at_the_same_cut_and_does_not_rese
         FakeStep::ParkUntilReleased(release_rx),
     ]]);
     let cancellation =
-        AgentCancellation::new(rustx::runtime::types::CancellationReason::UserRequested);
+        AgentCancellation::new(rustx_transcript::runtime::types::CancellationReason::UserRequested);
     let tool_runtime = common::tool_runtime(CONVERSATION);
     let clock = Arc::new(ManualMonotonicClock::new());
     let (event_pause, mut reached, event_release) =
@@ -695,14 +697,15 @@ async fn publication_flush_wins_before_timeout_at_the_same_cut_and_does_not_rese
             asynchronous: None,
             workspace_changes: None,
             subagent_context: None,
-            workflow_output: None,
+            role: crate::runtime::ConversationRole::Root,
             model_timeout_policy: timeout_policy(100, 5),
-            tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
+            tool_deadline_policy:
+                rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy::default(),
             monotonic_clock: Arc::clone(&clock) as Arc<dyn MonotonicClock>,
             last_permission_reminder_mode: None,
             permission_task_message: None,
-            recovered_permission_task_message: None,
-            approval_mode: rustx::runtime::ApprovalMode::FullAccess,
+            approval_mode:
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
         },
         runtime(),
         &tool_runtime,
@@ -710,7 +713,7 @@ async fn publication_flush_wins_before_timeout_at_the_same_cut_and_does_not_rese
     )
     .expect("conversation identity matches the tool runtime");
     execution.install_publication_policy(
-        rustx::publication::CoalescePolicy {
+        rustx_host::coalescer::CoalescePolicy {
             max_bytes: 1_000,
             max_latency_millis: 5,
         },
@@ -766,7 +769,7 @@ async fn publication_flush_wins_before_timeout_at_the_same_cut_and_does_not_rese
     assert!(audit.event_history.iter().any(|event| matches!(
         event,
         RuntimeEvent::ModelRequestFailed { error, .. }
-            if error.kind == rustx::model::ModelErrorKind::Timeout
+            if error.kind == rustx_model::error::ModelErrorKind::Timeout
     )));
 }
 
@@ -776,11 +779,11 @@ async fn provider_progress_wins_when_ready_with_response_timeout() {
     let model = fake_model(vec![vec![
         FakeStep::Emit(started()),
         FakeStep::ParkUntilReleased(provider_release_rx),
-        FakeStep::Progress(rustx::model::ModelStreamProgress::Generation),
+        FakeStep::Progress(rustx_model::stream::ModelStreamProgress::Generation),
         FakeStep::Emit(completed()),
     ]]);
     let cancellation =
-        AgentCancellation::new(rustx::runtime::types::CancellationReason::UserRequested);
+        AgentCancellation::new(rustx_transcript::runtime::types::CancellationReason::UserRequested);
     let tool_runtime = common::tool_runtime(CONVERSATION);
     let clock = Arc::new(ManualMonotonicClock::new());
     let (event_pause, mut reached, event_release) =
@@ -796,14 +799,15 @@ async fn provider_progress_wins_when_ready_with_response_timeout() {
             asynchronous: None,
             workspace_changes: None,
             subagent_context: None,
-            workflow_output: None,
+            role: crate::runtime::ConversationRole::Root,
             model_timeout_policy: timeout_policy(10, 100),
-            tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
+            tool_deadline_policy:
+                rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy::default(),
             monotonic_clock: Arc::clone(&clock) as Arc<dyn MonotonicClock>,
             last_permission_reminder_mode: None,
             permission_task_message: None,
-            recovered_permission_task_message: None,
-            approval_mode: rustx::runtime::ApprovalMode::FullAccess,
+            approval_mode:
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
         },
         runtime(),
         &tool_runtime,
@@ -811,7 +815,7 @@ async fn provider_progress_wins_when_ready_with_response_timeout() {
     )
     .expect("conversation identity matches the tool runtime");
     execution.install_publication_policy(
-        rustx::publication::CoalescePolicy::default(),
+        rustx_host::coalescer::CoalescePolicy::default(),
         clock.clone() as Arc<dyn MonotonicClock>,
     );
     execution.install_model_timeout_policy(timeout_policy(10, 100));
@@ -871,7 +875,7 @@ async fn cancellation_wins_same_cut_and_retains_cancellation_provenance() {
         FakeStep::ParkUntilReleased(release_rx),
     ]]);
     let cancellation =
-        AgentCancellation::new(rustx::runtime::types::CancellationReason::UserRequested);
+        AgentCancellation::new(rustx_transcript::runtime::types::CancellationReason::UserRequested);
     let tool_runtime = common::tool_runtime(CONVERSATION);
     let clock = Arc::new(ManualMonotonicClock::new());
     let (event_pause, mut reached, event_release) =
@@ -887,14 +891,15 @@ async fn cancellation_wins_same_cut_and_retains_cancellation_provenance() {
             asynchronous: None,
             workspace_changes: None,
             subagent_context: None,
-            workflow_output: None,
+            role: crate::runtime::ConversationRole::Root,
             model_timeout_policy: timeout_policy(10, 20),
-            tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
+            tool_deadline_policy:
+                rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy::default(),
             monotonic_clock: Arc::clone(&clock) as Arc<dyn MonotonicClock>,
             last_permission_reminder_mode: None,
             permission_task_message: None,
-            recovered_permission_task_message: None,
-            approval_mode: rustx::runtime::ApprovalMode::FullAccess,
+            approval_mode:
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
         },
         runtime(),
         &tool_runtime,
@@ -902,7 +907,7 @@ async fn cancellation_wins_same_cut_and_retains_cancellation_provenance() {
     )
     .expect("conversation identity matches the tool runtime");
     execution.install_publication_policy(
-        rustx::publication::CoalescePolicy::default(),
+        rustx_host::coalescer::CoalescePolicy::default(),
         clock.clone() as Arc<dyn MonotonicClock>,
     );
     execution.install_model_timeout_policy(timeout_policy(10, 20));
@@ -968,7 +973,7 @@ async fn repeated_runtime_timeouts_use_the_bounded_generic_retry_budget_without_
     }
     let model = fake_model(scripts);
     let cancellation =
-        AgentCancellation::new(rustx::runtime::types::CancellationReason::UserRequested);
+        AgentCancellation::new(rustx_transcript::runtime::types::CancellationReason::UserRequested);
     let tool_runtime = common::tool_runtime(CONVERSATION);
     let publication = common::RecordingPublicationObserver::default();
     let clock = Arc::new(ManualMonotonicClock::new());
@@ -1037,14 +1042,14 @@ async fn repeated_runtime_timeouts_use_the_bounded_generic_retry_budget_without_
     assert_eq!(timeout_failures(&audit).len(), 4);
     for event in &audit.event_history {
         if let RuntimeEvent::ModelRequestFailed { error, .. } = event {
-            assert_eq!(error.kind, rustx::model::ModelErrorKind::Timeout);
+            assert_eq!(error.kind, rustx_model::error::ModelErrorKind::Timeout);
             assert_eq!(
                 error.timeout_phase,
-                Some(rustx::model::ModelTimeoutPhase::ResponseStart)
+                Some(rustx_model::deadline::ModelTimeoutPhase::ResponseStart)
             );
             assert_eq!(
                 error.retry_disposition,
-                rustx::model::ModelRetryDisposition::Transient
+                rustx_model::error::ModelRetryDisposition::Transient
             );
         }
     }
@@ -1061,7 +1066,7 @@ async fn repeated_runtime_timeouts_use_the_bounded_generic_retry_budget_without_
         audit.outcome,
         AttemptOutcome::Failed {
             error: AttemptFailure::Model { ref error }
-        } if error.kind == rustx::model::ModelErrorKind::Timeout
+        } if error.kind == rustx_model::error::ModelErrorKind::Timeout
     ));
 }
 
@@ -1128,7 +1133,7 @@ async fn model_backed_summarizer_uses_the_same_deadlines_across_bounded_auxiliar
                         .collect(),
                     ..Default::default()
                 },
-                rustx::runtime::CancellationSignal::new(),
+                rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             ),
         )
         .await
@@ -1137,7 +1142,7 @@ async fn model_backed_summarizer_uses_the_same_deadlines_across_bounded_auxiliar
         controller.await.expect("summary controller completes");
         assert_eq!(
             error.kind,
-            rustx::context::ContextErrorKind::AuxiliaryDeadlineExceeded
+            rustx_model::context::error::ContextErrorKind::AuxiliaryDeadlineExceeded
         );
         assert!(error.message.contains(expected));
         assert_eq!(model.requests().len(), 3, "auxiliary retries are bounded");
@@ -1172,12 +1177,12 @@ async fn model_backed_summarizer_discards_a_degenerate_or_truncated_summary() {
     for (script, expected_kind, expected) in [
         (
             degenerate,
-            rustx::context::ContextErrorKind::SummaryFailed,
+            rustx_model::context::error::ContextErrorKind::SummaryFailed,
             "degenerated",
         ),
         (
             truncated,
-            rustx::context::ContextErrorKind::SummaryOutputExhausted,
+            rustx_model::context::error::ContextErrorKind::SummaryOutputExhausted,
             "total output was exhausted",
         ),
     ] {
@@ -1197,7 +1202,7 @@ async fn model_backed_summarizer_discards_a_degenerate_or_truncated_summary() {
                         .collect(),
                     ..Default::default()
                 },
-                rustx::runtime::CancellationSignal::new(),
+                rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             ),
         )
         .await
@@ -1266,8 +1271,8 @@ async fn runtime_composition_shares_one_clock_between_primary_and_summarizer() {
         .expect_err("summary must time out");
     assert!(matches!(
         summary_error,
-        rustx::runtime::conversation_runtime::ManualCompactionError::Context(error)
-            if error.kind == rustx::context::ContextErrorKind::AuxiliaryDeadlineExceeded
+        rustx::runtime::driver::ManualCompactionError::Context(error)
+            if error.kind == rustx_model::context::error::ContextErrorKind::AuxiliaryDeadlineExceeded
     ));
     drop(summary_release);
 
@@ -1315,9 +1320,9 @@ async fn runtime_composition_shares_one_clock_between_primary_and_summarizer() {
             .filter(|event| matches!(
                 event.event,
                 RuntimeEvent::ModelRequestFailed {
-                    owner: rustx::model::ModelRequestOwner::Agent { .. },
+                    owner: rustx_model::snapshot::ModelRequestOwner::Agent { .. },
                     ref error, ..
-                } if error.kind == rustx::model::ModelErrorKind::Timeout
+                } if error.kind == rustx_model::error::ModelErrorKind::Timeout
             ))
             .count(),
         1,

@@ -7,12 +7,12 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use rustx_code_mode_protocol::Output;
 use serde_json::Value;
 
-use crate::message::content::{ImageReference, TextBlock};
-use crate::model::images::prepare_image;
 use crate::tools::ToolExecutionContext;
-use crate::tools::limits::NATIVE_FILE_TOOL_MAX_BYTES;
 use crate::tools::managed_import::{Writer, publish_bytes_with_mime};
-use crate::tools::types::{
+use rustx_model::images::prepare_image;
+use rustx_transcript::message::content::{ImageReference, TextBlock};
+use rustx_transcript::tools::limits::NATIVE_FILE_TOOL_MAX_BYTES;
+use rustx_transcript::tools::types::{
     ManagedOutputContinuation, ToolExecutionResult, ToolResultContent, TruncationState,
 };
 

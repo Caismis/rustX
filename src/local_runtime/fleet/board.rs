@@ -1,7 +1,7 @@
 use super::{
     Connection, ConversationId, Deserialize, Failure, FleetAction, FleetCommand, FleetMember,
     JsonSchema, OptionalExtension, ProductRoot, Serialize, SessionId, TransactionBehavior,
-    database, open, params, receipt,
+    database, existing, open, params, receipt,
 };
 use crate::runtime::identity::AttemptId;
 
@@ -327,11 +327,13 @@ pub(super) fn read_page(
 }
 
 pub(crate) fn head(root: &ProductRoot) -> Result<i64, String> {
-    open(&root.root().join("fleet.sqlite3"))?
-        .query_row("SELECT coalesce(max(seq),0) FROM board", [], |row| {
-            row.get(0)
-        })
-        .map_err(database)
+    let Some(db) = existing(root)? else {
+        return Ok(0);
+    };
+    db.query_row("SELECT coalesce(max(seq),0) FROM board", [], |row| {
+        row.get(0)
+    })
+    .map_err(database)
 }
 
 pub(crate) fn pending(
@@ -415,7 +417,9 @@ impl Closing {
 }
 
 pub(crate) fn closing(root: &ProductRoot) -> Result<Vec<Closing>, String> {
-    let db = open(&root.root().join("fleet.sqlite3"))?;
+    let Some(db) = existing(root)? else {
+        return Ok(Vec::new());
+    };
     db.prepare("SELECT closing FROM fleets WHERE closing IS NOT NULL")
         .map_err(database)?
         .query_map([], |r| r.get::<_, String>(0))

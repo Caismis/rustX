@@ -29,27 +29,30 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
     };
     use super::thread_status::{ThreadActiveFlag, ThreadStatus, ThreadStatusEntry};
     const EXACT: u64 = 9_007_199_254_740_993;
-    use crate::events::interaction::{
+    use crate::runtime::identity::ConversationId;
+    use rustx_events::interaction::{
         ExactInteger, FiniteNumber, IntegerAnswer, NumberAnswer, QuestionnaireAnswer,
         QuestionnaireAnswerEntry, QuestionnaireResponse, QuestionnaireSubmission,
     };
-    use crate::runtime::identity::ConversationId;
     let target = AttachmentTarget {
+        node_id: crate::local_runtime::session::SessionNodeId::new(
+            "node_00000000-0000-7000-8000-000000000001",
+        ),
         session_id: crate::local_runtime::session::SessionId::new(
             "ses_00000000-0000-7000-8000-000000000001",
         ),
         conversation_id: ConversationId::new("conv_00000000-0000-7000-8000-000000000001"),
         runtime_incarnation: serde_json::from_str("9007199254740993").expect("incarnation fixture"),
-        attachment_id: crate::runtime_client::types::AttachmentId::new("attachment-fixture"),
+        attachment_id: crate::session_view::types::AttachmentId::new("attachment-fixture"),
     };
-    let reading_cut = crate::durable::reading::ConversationReadCut {
+    let reading_cut = rustx_session::reading::ConversationReadCut {
         conversation_id: target.conversation_id.clone(),
         through: EXACT,
         journal: EXACT,
         transcript: EXACT,
         mutation_revision: EXACT,
         ledger_through: 0,
-        surface_revision: crate::conversation::SurfaceRevision::INITIAL,
+        surface_revision: rustx_session::working_set::SurfaceRevision::INITIAL,
         transcript_total: 0,
         pending_through: 0,
         pending_total: 0,
@@ -60,7 +63,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         attempt_id_source: None,
     };
     let status_target = target.clone();
-    let mut view = crate::runtime_client::projection::RuntimeClientProjection::new(
+    let mut view = crate::session_view::projection::LiveProjection::new(
         target.conversation_id.clone(),
         Vec::new(),
         crate::observation::capability_source::CapabilityView {
@@ -74,7 +77,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
     )
     .checkpoint_candidate()
     .expect("empty view");
-    view.cursor = crate::runtime_client::RuntimeClientCursor::new(9_007_199_254_740_993);
+    view.cursor = crate::session_view::ViewCursor::new(9_007_199_254_740_993);
     let mut fixtures = vec![
         ProtocolMessage::ServerMessage(super::protocol::ServerMessage::Request(super::protocol::ServerRequest {
             jsonrpc: JsonRpcVersion::V2,
@@ -139,13 +142,12 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         ProtocolMessage::Request(Box::new(Request {
             jsonrpc: JsonRpcVersion::V2,
             id: RequestId::String("create-with-initial-model".into()),
-            call: Method::SessionCreate { input_references: None, dynamic_tools: DynamicTools::default(), submission: false,
-                settings: crate::local_runtime::session::SessionPersistentState {
+            call: Method::SessionCreate { input_references: None, dynamic_tools: DynamicTools::default(), settings: crate::local_runtime::session::SessionPersistentState {
                     session_config: None,
                     session_resources: None,
                     cwd: "/workspace".into(),
                     model: Some(crate::model::session::SessionModelConfig::of(
-                        crate::model::catalog::ModelRef::parse("provider/selected").unwrap(),
+                        rustx_declarations::model::catalog::ModelRef::parse("provider/selected").unwrap(),
                     )),
                 },
             },
@@ -153,8 +155,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         ProtocolMessage::Request(Box::new(Request {
             jsonrpc: JsonRpcVersion::V2,
             id: RequestId::String("create-with-native-default".into()),
-            call: Method::SessionCreate { input_references: None, dynamic_tools: DynamicTools::default(), submission: false,
-                settings: crate::local_runtime::session::SessionPersistentState {
+            call: Method::SessionCreate { input_references: None, dynamic_tools: DynamicTools::default(), settings: crate::local_runtime::session::SessionPersistentState {
                     session_config: None,
                     session_resources: None,
                     cwd: "/workspace".into(),
@@ -183,16 +184,6 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         }))),
         ProtocolMessage::Request(Box::new(Request {
             jsonrpc: JsonRpcVersion::V2,
-            id: RequestId::String("first-submission-create".into()),
-            call: Method::SessionCreate {
-                input_references: None,
-                dynamic_tools: DynamicTools::default(),
-                settings: crate::local_runtime::session::SessionPersistentState { session_config: None, session_resources: None, cwd: "/workspace".into(), model: None },
-                submission: true,
-            },
-        })),
-        ProtocolMessage::Request(Box::new(Request {
-            jsonrpc: JsonRpcVersion::V2,
             id: RequestId::String("explicit-initialization-retry".into()),
             call: Method::SessionRetryInitialization { session_id: target.session_id.clone(), node_id: None },
         })),
@@ -204,21 +195,20 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
                 node_id: Some(crate::local_runtime::session::SessionNodeId::new("node_00000000-0000-7000-8000-000000000001")),
             },
         })),
-        ProtocolMessage::Request(Box::new(Request {
-            jsonrpc: JsonRpcVersion::V2,
-            id: RequestId::String("first-submission-before-attachment".into()),
-            call: Method::SessionSubmissionIntent {
-                session_id: target.session_id.clone(),
-                node_id: crate::local_runtime::session::SessionNodeId::new(
-                    "node_00000000-0000-7000-8000-000000000001",
-                ),
-            },
-        })),
         ProtocolMessage::Response(Response::Success(Box::new(Success {
             jsonrpc: JsonRpcVersion::V2,
-            id: RequestId::String("first-submission-before-attachment".into()),
-            result: MethodResult::SubmissionIntentAccepted {},
+            id: RequestId::String("explicit-node-initialization-retry".into()),
+            result: MethodResult::InitializationRetryAccepted {},
         }))),
+        ProtocolMessage::Request(Box::new(Request {
+            jsonrpc: JsonRpcVersion::V2,
+            id: RequestId::String("send-before-attachment".into()),
+            call: Method::TurnStart {
+                target: target.input_target(),
+                input_id: "send-before-attachment".into(),
+                content: vec![super::protocol::UserInputBlock::Text(rustx_transcript::message::content::TextBlock { text: "Hello".into() })],
+            },
+        })),
         ProtocolMessage::Request(Box::new(Request {
             jsonrpc: JsonRpcVersion::V2,
             id: RequestId::String("exact-session-summary".into()),
@@ -313,7 +303,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         ProtocolMessage::ClientReply(super::protocol::ClientReply::Success(super::protocol::ClientSuccess {
             jsonrpc: JsonRpcVersion::V2,
             id: RequestId::String("server-incarnation:3".into()),
-            result: serde_json::to_value(crate::runtime::interaction::InteractionResponse::Questionnaire {
+            result: serde_json::to_value(rustx_events::runtime::interaction::InteractionResponse::Questionnaire {
                 response: QuestionnaireResponse::Submitted(QuestionnaireSubmission { answers: vec![
                     QuestionnaireAnswerEntry { question_index: 0, answer: QuestionnaireAnswer::Integer(IntegerAnswer { value: ExactInteger::new(9_007_199_254_740_993) }) },
                     QuestionnaireAnswerEntry { question_index: 1, answer: QuestionnaireAnswer::Number(NumberAnswer { value: FiniteNumber::try_new(1.25).expect("finite") }) },
@@ -352,7 +342,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
             jsonrpc: JsonRpcVersion::V2,
             id: RequestId::String("read".into()),
             result: MethodResult::Session {
-                idle_history: true,
+                idle_history_generation: Some("1".into()),
                 session: crate::local_runtime::session::SessionSnapshot {
                     id: crate::local_runtime::session::SessionId::new(
                         "ses_00000000-0000-7000-8000-000000000001",
@@ -391,12 +381,12 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         }))
         .expect("bounded Tool protocol fixture"),
     );
-    let job = crate::tools::background::JobSnapshot {
+    let job = rustx_transcript::tools::background::JobSnapshot {
         id: crate::runtime::identity::JobId::FIRST,
         owner_agent_id: crate::runtime::identity::AgentId::new("agent-fixture"),
         kind: "bash".into(),
         label: "Run checks".into(),
-        status: crate::tools::background::JobStatus::Running,
+        status: rustx_transcript::tools::background::JobStatus::Running,
         started_at: chrono::DateTime::from_timestamp(1, 0),
         finished_at: None,
         exit_code: None,
@@ -404,12 +394,12 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         full_output_path: None,
         detail: None,
     };
-    let tool_locator = crate::runtime_client::trace::TraceToolLocator {
-        occurrence: crate::observation::tool::RuntimeClientToolOccurrence {
-            locator: crate::observation::content::CanonicalContentLocator::ByMessageId {
+    let tool_locator = crate::session_view::trace::TraceToolLocator {
+        occurrence: crate::observation::tool::ViewToolOccurrence {
+            locator: rustx_observation::content::CanonicalContentLocator::ByMessageId {
                 message_id: crate::runtime::identity::MessageId::new("assistant-fixture"),
             },
-            block_index: crate::message::types::ContentBlockIndex::new(2),
+            block_index: rustx_transcript::message::types::ContentBlockIndex::new(2),
         },
         call_id: Some(crate::runtime::identity::ToolCallId::new("call-fixture")),
         tool_id: Some(crate::runtime::identity::ToolId::new("tool-bash")),
@@ -434,7 +424,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         },
         Method::SessionSubscribe {
             target: target.clone(),
-            after_cursor: crate::runtime_client::RuntimeClientCursor::new(EXACT),
+            after_cursor: crate::session_view::ViewCursor::new(EXACT),
         },
         Method::Trace {
             records: Vec::new(),
@@ -447,11 +437,11 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         Method::FsReadToolFile {
             target: target.clone(),
             agent_id: None,
-            occurrence: crate::observation::tool::RuntimeClientToolOccurrence {
-                locator: crate::observation::content::CanonicalContentLocator::ByMessageId {
+            occurrence: crate::observation::tool::ViewToolOccurrence {
+                locator: rustx_observation::content::CanonicalContentLocator::ByMessageId {
                     message_id: crate::runtime::identity::MessageId::new("assistant-fixture"),
                 },
-                block_index: crate::message::types::ContentBlockIndex::new(2),
+                block_index: rustx_transcript::message::types::ContentBlockIndex::new(2),
             },
             child_sequence: Some(3),
             path: "/tmp/preview.docx".into(),
@@ -477,18 +467,20 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
             locator: tool_locator,
         },
         Method::SessionHistory {
+            statistics: false,
             session_id: target.session_id.clone(),
             node_id: None,
-            at: crate::durable::reading::ConversationWindowAt::Older {
+            at: rustx_session::reading::ConversationWindowAt::Older {
                 cut: None,
-                before: crate::durable::TranscriptCursor::new(EXACT),
+                before: rustx_transcript::durable::canonical::TranscriptCursor::new(EXACT),
             },
             limit: 32,
         },
         Method::SessionHistory {
+            statistics: false,
             session_id: target.session_id.clone(),
             node_id: None,
-            at: crate::durable::reading::ConversationWindowAt::Message {
+            at: rustx_session::reading::ConversationWindowAt::Message {
                 id: crate::runtime::identity::MessageId::new("source-message-fixture"),
                 cut: None,
             },
@@ -497,7 +489,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         Method::ModelSet {
             target: target.clone(),
             config: Box::new(crate::model::session::SessionModelConfig::of(
-                crate::model::catalog::ModelRef::parse("local/replacement").unwrap(),
+                rustx_declarations::model::catalog::ModelRef::parse("local/replacement").unwrap(),
             )),
             recover_unavailable_auxiliary: Some(true),
         },
@@ -525,21 +517,32 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
             attempt_id: crate::runtime::identity::AttemptId::new("attempt-fixture"),
             index: 0,
         },
+        Method::SessionForkReceipt {
+            correlation: "d18e994c-ec7c-4918-b6ed-fe7ad0340c91".into(),
+            session_id: target.session_id.clone(),
+        },
         Method::SessionFork {
+            numbered_title: false,
+            correlation: "d18e994c-ec7c-4918-b6ed-fe7ad0340c91".into(),
             session_id: target.session_id.clone(),
             node_id: None,
-            surface_revision: crate::conversation::surface::SurfaceRevision::new(EXACT),
-            boundary: crate::observation::content::CanonicalContentLocator::ByLedgerPosition {
+            surface_revision: rustx_session::working_set::SurfaceRevision::new(EXACT),
+            boundary: rustx_observation::content::CanonicalContentLocator::ByLedgerPosition {
                 position: 128,
             },
             side: crate::local_runtime::session::LineageSide::Before,
         },
-        Method::SessionMessageBoundary {
+        Method::SessionBranchReceipt {
             session_id: target.session_id.clone(),
-            node_id: crate::runtime::identity::SessionNodeId::new(
-                "node_01942a9d-1800-7000-8000-000000000002",
-            ),
-            boundary: crate::observation::content::CanonicalContentLocator::ByLedgerPosition {
+            correlation: "retry-1".into(),
+        },
+        Method::SessionSubmitBranch {
+            target: target.input_target(),
+            ownership_generation: "1".into(),
+            surface_revision: None,
+            correlation: "retry-1".into(),
+            replacement: Some("Revised".into()),
+            boundary: rustx_observation::content::CanonicalContentLocator::ByLedgerPosition {
                 position: 128,
             },
         },
@@ -554,7 +557,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         Method::InboundEdit {
             target: target.clone(),
             edit_id: "01942a9d-1800-7000-8000-000000000008".into(),
-            expected: crate::durable::PendingInboundRef {
+            expected: rustx_session::PendingInboundRef {
                 sequence: crate::runtime::inbound::InboundSequence::new(EXACT),
                 revision: EXACT,
             },
@@ -562,7 +565,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         },
         Method::InboundRemove {
             target: target.clone(),
-            expected: crate::durable::PendingInboundRef {
+            expected: rustx_session::PendingInboundRef {
                 sequence: crate::runtime::inbound::InboundSequence::new(EXACT),
                 revision: EXACT,
             },
@@ -570,8 +573,8 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         Method::InboundSteer {
             target: target.clone(),
             expected_turn_id: crate::runtime::identity::AttemptId::new("attempt-fixture"),
-            scope: crate::durable::PendingSteerScope::Row {
-                expected: crate::durable::PendingInboundRef {
+            scope: rustx_session::PendingSteerScope::Row {
+                expected: rustx_session::PendingInboundRef {
                     sequence: crate::runtime::inbound::InboundSequence::new(EXACT),
                     revision: EXACT,
                 },
@@ -580,7 +583,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         Method::InboundSteer {
             target: target.clone(),
             expected_turn_id: crate::runtime::identity::AttemptId::new("attempt-fixture"),
-            scope: crate::durable::PendingSteerScope::All {
+            scope: rustx_session::PendingSteerScope::All {
                 through: crate::runtime::inbound::InboundSequence::new(EXACT),
             },
         },
@@ -618,8 +621,8 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         Method::AgentTranscript {
             target: target.clone(),
             agent_id: crate::runtime::identity::AgentId::new("agent-fixture"),
-            at: crate::durable::reading::ConversationWindowAt::Older {
-                before: crate::durable::TranscriptCursor::new(EXACT),
+            at: rustx_session::reading::ConversationWindowAt::Older {
+                before: rustx_transcript::durable::canonical::TranscriptCursor::new(EXACT),
                 cut: None,
             },
             limit: 32,
@@ -632,12 +635,12 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         },
         Method::Goal {
             target: target.clone(),
-            control: crate::goal::GoalControl::Mutate {
-                expected: crate::goal::GoalRef {
+            control: rustx_events::goal_lifecycle::GoalControl::Mutate {
+                expected: rustx_transcript::goal::GoalRef {
                     id: "goal-fixture".into(),
                     revision: EXACT,
                 },
-                mutation: crate::goal::GoalMutation::Block {
+                mutation: rustx_events::goal_lifecycle::GoalMutation::Block {
                     reason: "Waiting for input".into(),
                 },
             },
@@ -672,9 +675,9 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
             },
         },
         MethodResult::SessionFileBytes {
-            file: crate::tools::session_files::SessionFileReference {
+            file: rustx_transcript::tools::session_files::SessionFileReference {
                 snapshot: None,
-                scope: crate::tools::session_files::SessionFileScope {
+                scope: rustx_transcript::tools::session_files::SessionFileScope {
                     conversation_id: target.conversation_id.clone(),
                     device: "1".into(),
                     inode: "2".into(),
@@ -691,7 +694,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
             next_offset: None,
         },
         MethodResult::JobOutput {
-            result: Box::new(crate::tools::background::JobOutput {
+            result: Box::new(rustx_transcript::tools::background::JobOutput {
                 job: job.clone(),
                 output: "live output".into(),
                 truncated: false,
@@ -701,17 +704,17 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
             }),
         },
         MethodResult::JobKill {
-            result: Box::new(crate::tools::background::JobKill {
-                job: crate::tools::background::JobSnapshot {
-                    status: crate::tools::background::JobStatus::Cancelled,
+            result: Box::new(rustx_transcript::tools::background::JobKill {
+                job: rustx_transcript::tools::background::JobSnapshot {
+                    status: rustx_transcript::tools::background::JobStatus::Cancelled,
                     finished_at: chrono::DateTime::from_timestamp(2, 0),
                     ..job
                 },
-                outcome: crate::tools::background::JobKillOutcome::Stopped,
+                outcome: rustx_transcript::tools::background::JobKillOutcome::Stopped,
             }),
         },
         MethodResult::DomainPage {
-            page: crate::runtime_client::checkpoint::CheckpointPage {
+            page: crate::session_view::checkpoint::CheckpointPage {
                 collections: Vec::new(),
 
                 read_cut: crate::observation::cut::ViewSources {
@@ -734,7 +737,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
             metrics: crate::observation::statistics::AgentStatistics::default(),
         },
         MethodResult::InboundMutation {
-            outcome: crate::durable::PendingMutationOutcome::Conflict,
+            outcome: rustx_session::PendingMutationOutcome::Conflict,
         },
         MethodResult::ConfigurationReceipt {
             scope: "session-fixture".into(),
@@ -748,7 +751,9 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
                 turns: vec![crate::observation::turn::ObservedTurn {
                     id: reading_id,
                     ordinal: 1,
-                    cursor: Some(crate::durable::TranscriptCursor::new(EXACT)),
+                    cursor: Some(rustx_transcript::durable::canonical::TranscriptCursor::new(
+                        EXACT,
+                    )),
                     prompt: "Native prompt".into(),
                     response: "Native response".into(),
                 }],
@@ -756,16 +761,17 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         },
         MethodResult::SessionHistory {
             conversation_id: target.conversation_id.clone(),
-            window: crate::runtime_client::snapshot::ConversationWindow {
+            window: crate::session_view::snapshot::ConversationWindow {
+                occupancy: None,
                 statuses: Vec::new(),
-                cut: crate::durable::reading::ConversationReadCut {
+                cut: rustx_session::reading::ConversationReadCut {
                     conversation_id: target.conversation_id.clone(),
                     through: 0,
                     journal: 0,
                     transcript: 0,
                     mutation_revision: 0,
                     ledger_through: 0,
-                    surface_revision: crate::conversation::SurfaceRevision::INITIAL,
+                    surface_revision: rustx_session::working_set::SurfaceRevision::INITIAL,
                     transcript_total: 0,
                     pending_through: 0,
                     pending_total: 0,
@@ -773,14 +779,14 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
                 newer_cursor: None,
                 target: None,
                 target_cursor: None,
-                page: crate::observation::transcript::RuntimeClientTranscriptPage {
+                page: crate::observation::transcript::ViewTranscriptPage {
                     model_recovery: None,
                     source_cut: None,
                     content: Vec::new().into(),
                     collections: Vec::new().into(),
                     deferred_entries: Vec::new().into(),
                     inherited_through: Some(
-                        crate::observation::transcript::RuntimeClientTranscriptCursor::new(0),
+                        crate::observation::transcript::ViewTranscriptCursor::new(0),
                     ),
                     entries: Vec::new().into(),
                     next_cursor: None,
@@ -812,7 +818,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
             }),
         },
     })));
-    let run = crate::runtime::workflow::WorkflowRunId {
+    let run = rustx_transcript::runtime::workflow::WorkflowRunId {
         conversation_id: target.conversation_id.clone(),
         origin: (crate::runtime::identity::AttemptId::new("attempt-fixture")).into(),
         invocation: EXACT,
@@ -834,7 +840,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         runs: vec![crate::runtime::workflow::read_model::WorkflowRunView {
             deadline: None,
             id: run.clone(),
-            workflow_id: crate::runtime::WorkflowId::parse("workflow-fixture")
+            workflow_id: rustx_transcript::runtime::workflow::WorkflowId::parse("workflow-fixture")
                 .expect("workflow fixture"),
             program_digest: "digest-fixture".into(),
             resource_revision: crate::runtime::identity::RuntimeResourceRevision::new(EXACT),
@@ -859,7 +865,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
     }));
     for data in [
         super::protocol::ErrorData::SessionFileRead {
-            reason: crate::tools::session_files::SessionFileReadFailure::Unavailable,
+            reason: rustx_transcript::tools::session_files::SessionFileReadFailure::Unavailable,
         },
         super::protocol::ErrorData::UnknownAgent {
             agent_id: crate::runtime::identity::AgentId::new("agent-fixture"),
@@ -1076,7 +1082,7 @@ fn reasoning_order_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
         .expect("typed Model fixture");
         model.reasoning_profile_order = order.map(|ids| {
             ids.into_iter()
-                .map(crate::model::catalog::ModelProfileId::new)
+                .map(rustx_declarations::model::catalog::ModelProfileId::new)
                 .collect()
         });
         fixtures.push(ProtocolMessage::Request(Box::new(Request {
@@ -1112,9 +1118,11 @@ fn workflow_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
         WorkflowFileSummary, WorkflowLibrary, WorkflowSource, WorkflowStructure,
         WorkflowVocabulary,
     };
-    use crate::runtime::workflow::{WorkflowId, WorkflowProgram};
     use crate::workflow_file::WorkflowFileDocument;
     use sha2::Digest;
+    use {
+        crate::runtime::workflow::WorkflowProgram, rustx_transcript::runtime::workflow::WorkflowId,
+    };
     const EXAMPLES: [(&str, &str); 7] = [
         (
             "typed_agent",
@@ -1211,7 +1219,8 @@ fn workflow_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
             choices: crate::local_runtime::workflow_authoring::WorkflowModelChoices::Models {
                 revision: "source-model-cut".into(),
                 models: vec![
-                    crate::model::ModelRef::parse("fixture/model").expect("model fixture"),
+                    rustx_declarations::model::catalog::ModelRef::parse("fixture/model")
+                        .expect("model fixture"),
                 ],
                 next_offset: None,
             },
@@ -1262,7 +1271,9 @@ fn workflow_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
                 files: examples
                     .iter()
                     .map(|(id, definition, revision, length)| WorkflowFileSummary {
-                        exposure: Some(crate::capabilities::selection::ToolExposure::Direct),
+                        exposure: Some(
+                            rustx_declarations::capabilities::selection::ToolExposure::Direct,
+                        ),
                         file_name: format!("{id}.yaml"),
                         id: Some(id.clone()),
                         relative_path: format!(".agents/workflows/{id}.yaml"),
@@ -1311,7 +1322,7 @@ fn workflow_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
                         resources: None,
                         agent_nodes: Vec::new(),
                         profiles: vec![
-                            crate::runtime::subagent::SubagentName::parse("reviewer")
+                            rustx_events::runtime::subagent::SubagentName::parse("reviewer")
                                 .expect("profile fixture"),
                         ],
                         builtin_tools: crate::runtime::workflow::selectable_builtin_tools(),
@@ -1473,6 +1484,9 @@ fn workflow_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
         },
     })));
     let attachment_target = AttachmentTarget {
+        node_id: crate::local_runtime::session::SessionNodeId::new(
+            "node_00000000-0000-7000-8000-000000000001",
+        ),
         session_id: crate::local_runtime::session::SessionId::new(
             "ses_00000000-0000-7000-8000-000000000001",
         ),
@@ -1480,11 +1494,11 @@ fn workflow_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
             "conv_00000000-0000-7000-8000-000000000001",
         ),
         runtime_incarnation: serde_json::from_str("9007199254740993").expect("incarnation fixture"),
-        attachment_id: crate::runtime_client::types::AttachmentId::new("attachment-fixture"),
+        attachment_id: crate::session_view::types::AttachmentId::new("attachment-fixture"),
     };
-    let run_id = crate::runtime::workflow::WorkflowRunId {
+    let run_id = rustx_transcript::runtime::workflow::WorkflowRunId {
         conversation_id: attachment_target.conversation_id.clone(),
-        origin: crate::runtime::workflow::WorkflowRunOrigin::Tool {
+        origin: rustx_transcript::runtime::workflow::WorkflowRunOrigin::Tool {
             occurrence: None,
             attempt_id: crate::runtime::identity::AttemptId::new("attempt-run-fixture"),
         },
@@ -1585,10 +1599,10 @@ fn workflow_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
             limit: crate::runtime::workflow::WORKFLOW_SNAPSHOT_CHUNK_BYTES,
         },
     ));
-    let node_instance = crate::runtime::workflow::WorkflowNodeInstance {
-        block: crate::runtime::workflow::WorkflowBlockInstance {
+    let node_instance = rustx_transcript::runtime::workflow::WorkflowNodeInstance {
+        block: rustx_transcript::runtime::workflow::WorkflowBlockInstance {
             run: run_id,
-            definition: crate::runtime::workflow::WorkflowDefinitionPath {
+            definition: rustx_transcript::runtime::workflow::WorkflowDefinitionPath {
                 workflow_id: id.clone(),
                 blocks: Vec::new(),
             },
@@ -1618,11 +1632,11 @@ fn workflow_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
     fixtures.push(success(
         "workflow-trace-node",
         MethodResult::WorkflowTraceNode {
-            node: Some(crate::durable::observation::WorkflowTraceNode {
+            node: Some(rustx_session::observation::WorkflowTraceNode {
                 id: "workflow-node:1".into(),
                 instance: node_instance,
                 kind: None,
-                state: crate::durable::observation::WorkflowNodeTraceState::Incomplete,
+                state: rustx_session::observation::WorkflowNodeTraceState::Incomplete,
                 timing: crate::observation::trace::TraceTiming {
                     started_at: chrono::DateTime::UNIX_EPOCH,
                     ended_at: None,
@@ -2131,7 +2145,7 @@ mod tests {
 
     #[test]
     fn finite_number_scalar_schema_equals_serde_domain() {
-        use crate::events::interaction::FiniteNumber;
+        use rustx_events::interaction::FiniteNumber;
         let schema = protocol_schema();
         let validator = jsonschema::validator_for(&schema["$defs"]["FiniteNumber"]).unwrap();
         for text in [
@@ -2177,7 +2191,7 @@ mod tests {
 
     #[test]
     fn exact_integer_scalar_schema_equals_serde_domain() {
-        use crate::events::interaction::ExactInteger;
+        use rustx_events::interaction::ExactInteger;
         let schema = protocol_schema();
         let validator = jsonschema::validator_for(&schema["$defs"]["ExactInteger"]).unwrap();
         for text in [
@@ -2272,9 +2286,9 @@ mod tests {
             })
             .collect();
         generations.sort();
-        assert_eq!(generations, ["v108.schema.json", "v108.ts"]);
+        assert_eq!(generations, ["v109.schema.json", "v109.ts"]);
         assert_eq!(
-            std::fs::read_to_string(root.join("v108.schema.json")).unwrap(),
+            std::fs::read_to_string(root.join("v109.schema.json")).unwrap(),
             format!(
                 "{}\n",
                 serde_json::to_string_pretty(&protocol_schema()).unwrap()
@@ -2305,20 +2319,23 @@ mod tests {
     }
 
     #[test]
-    fn submission_intent_requires_an_exact_node() {
+    fn direct_input_requires_an_exact_node() {
         let wire = fixtures()
             .into_iter()
             .map(|fixture| serde_json::to_value(fixture).unwrap())
-            .find(|wire| wire["method"] == "session/submissionIntent")
+            .find(|wire| wire["method"] == "turn/start")
             .unwrap();
         assert!(serde_json::from_value::<ProtocolMessage>(wire.clone()).is_ok());
         let validator = jsonschema::validator_for(&protocol_schema()).unwrap();
         for omit in [false, true] {
             let mut invalid = wire.clone();
             if omit {
-                invalid["params"].as_object_mut().unwrap().remove("node_id");
+                invalid["params"]["target"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("node_id");
             } else {
-                invalid["params"]["node_id"] = serde_json::Value::Null;
+                invalid["params"]["target"]["node_id"] = serde_json::Value::Null;
             }
             assert!(serde_json::from_value::<ProtocolMessage>(invalid.clone()).is_err());
             assert!(!validator.is_valid(&invalid));

@@ -19,7 +19,7 @@ async fn sub258_ownership_commit_records_the_frozen_effective_profile_digest() {
     let committed = events(&plane)
         .into_iter()
         .find_map(|event| match event {
-            crate::events::types::RuntimeEvent::SubagentOwnershipCommitted {
+            rustx_events::types::RuntimeEvent::SubagentOwnershipCommitted {
                 subagent_id,
                 definition_digest,
                 profile_digest,
@@ -78,7 +78,7 @@ async fn sub258_a_workflow_owned_child_commits_the_same_profile_identity() {
     let committed = events(&plane)
         .into_iter()
         .find_map(|event| match event {
-            crate::events::types::RuntimeEvent::SubagentOwnershipCommitted {
+            rustx_events::types::RuntimeEvent::SubagentOwnershipCommitted {
                 subagent_id,
                 profile_digest,
                 ownership,
@@ -90,7 +90,7 @@ async fn sub258_a_workflow_owned_child_commits_the_same_profile_identity() {
     assert_eq!(
         committed,
         (
-            crate::events::types::SubagentOwnershipKind::Workflow,
+            rustx_events::types::SubagentOwnershipKind::Workflow,
             expected.as_str().to_owned()
         )
     );
@@ -111,8 +111,7 @@ async fn sub258_recovery_restores_the_committed_profile_identity_without_recompu
     let subagent_id = SubagentId::for_conversation(&plane.conversation_id, 7);
     let committed_profile = format!("sha256:{}", "a".repeat(64));
     let committed_definition = format!("sha256:{}", "b".repeat(64));
-    let evidence = crate::runtime::recovery::SubagentEvidence {
-        expires_at: chrono::Utc::now() + chrono::TimeDelta::hours(1),
+    let evidence = rustx_session::work::SubagentEvidence {
         subagent_id: subagent_id.clone(),
         child_agent_id: crate::runtime::identity::AgentId::new("agent-recovered"),
         child_conversation_id: crate::runtime::identity::ConversationId::new(
@@ -120,21 +119,21 @@ async fn sub258_recovery_restores_the_committed_profile_identity_without_recompu
         ),
         origin: AgentActivationOrigin::CreationTool {
             delivery: None,
-            invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+            invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new("call-recovered"),
             },
         },
         agent: "explore".to_owned(),
         definition_digest: committed_definition.clone(),
         profile_digest: committed_profile.clone(),
-        ownership: crate::events::types::SubagentOwnershipKind::Normal,
+        ownership: rustx_events::types::SubagentOwnershipKind::Normal,
         started_at: chrono::Utc::now(),
         workspace: plane.dir.path().join("workspace"),
     };
     let restored = SubagentRecord::recovered(
         plane.registry.config.agent_id.clone(),
         &evidence,
-        Some(rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap()),
+        Some(rustx_events::runtime::subagent::AgentTaskName::parse("explore_1").unwrap()),
     )
     .expect("the recovery-projected record")
     .snapshot();

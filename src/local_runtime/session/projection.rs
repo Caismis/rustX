@@ -11,18 +11,17 @@ use super::SessionPersistentState;
 use super::SessionSnapshot;
 use super::SessionSummary;
 use super::creation::{conversation_allocation_path, session_database_path};
-use crate::conversation::SurfaceRevision;
-use crate::durable::CanonicalStore;
-use crate::durable::InboxStore;
-use crate::durable::LineageSeed;
-use crate::durable::preview::preview_of;
-use crate::message::types::InboundKind;
-use crate::message::types::MessageBlock;
+use rustx_session::working_set::SurfaceRevision;
+
 use crate::runtime::identity::ConversationId;
 use crate::runtime::identity::SessionId;
 use crate::runtime::identity::SessionNodeId;
 use chrono::DateTime;
 use chrono::Utc;
+use rustx_session::LineageSeed;
+use rustx_session::preview::preview_of;
+use rustx_transcript::message::types::InboundKind;
+use rustx_transcript::message::types::MessageBlock;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -57,7 +56,12 @@ impl SessionCatalog {
         let mut matching = 0_usize;
         let mut page = Vec::with_capacity(limit);
         let mut has_more = false;
-        let mut ordered: Vec<_> = self.document.sessions.values().collect();
+        let mut ordered: Vec<_> = self
+            .document
+            .sessions
+            .values()
+            .filter(|s| s.tree.unavailable.is_none())
+            .collect();
         ordered.sort_by(|a, b| {
             activity_at(b)
                 .cmp(&activity_at(a))
@@ -121,6 +125,7 @@ impl SessionCatalog {
                 .ok_or_else(|| SessionError::UnknownSession {
                     session_id: id.clone(),
                 })?;
+        session.tree.require_loaded()?;
         Ok(project_summary(session))
     }
 
@@ -148,6 +153,7 @@ impl SessionCatalog {
                 .ok_or_else(|| SessionError::UnknownSession {
                     session_id: id.clone(),
                 })?;
+        session.tree.require_loaded()?;
         self.is_unused(session)
     }
 
@@ -164,7 +170,7 @@ impl SessionCatalog {
     /// - that conversation has never committed a durable inbound acceptance.
     ///
     /// The last condition is the monotonic usage fact owned by the
-    /// conversation's durable authority (`ConversationStore::has_accepted_inbound`),
+    /// conversation's durable authority (`rustx_session::Session::has_accepted_inbound`),
     /// not a pair of independently changing projections. Reading the current
     /// Surface head and the current Pending Inbox separately could assemble a
     /// state that never existed — a pre-adoption head plus a post-adoption
@@ -184,10 +190,10 @@ impl SessionCatalog {
     /// Returns [`SessionError`] when the Session's durable conversation
     /// cannot be read.
     pub(super) fn is_unused(&self, session: &PersistedSession) -> Result<bool, SessionError> {
-        if session.nodes.len() != 1 {
+        if session.tree.nodes.len() != 1 {
             return Ok(false);
         }
-        let Some(node) = session.nodes.values().next() else {
+        let Some(node) = session.tree.nodes.values().next() else {
             return Ok(false);
         };
         if node.parent.is_some() || node.origin != SessionNodeOrigin::New {
@@ -210,8 +216,8 @@ impl SessionCatalog {
     #[cfg(test)]
     pub(crate) fn arm_classification_gate(
         &mut self,
-    ) -> std::sync::Arc<crate::runtime::conversation_runtime::Gate> {
-        let gate = std::sync::Arc::new(crate::runtime::conversation_runtime::Gate::default());
+    ) -> std::sync::Arc<crate::runtime::driver::Gate> {
+        let gate = std::sync::Arc::new(crate::runtime::driver::Gate::default());
         gate.arm();
         self.classification_gate = Some(gate.clone());
         gate
@@ -236,6 +242,7 @@ impl SessionCatalog {
                 .ok_or_else(|| SessionError::UnknownSession {
                     session_id: id.clone(),
                 })?;
+        session.tree.require_loaded()?;
         snapshot_of(session)
     }
 
@@ -253,7 +260,8 @@ impl SessionCatalog {
                 .ok_or_else(|| SessionError::UnknownSession {
                     session_id: session_id.clone(),
                 })?;
-        let mut ordered: Vec<_> = session.nodes.values().collect();
+        session.tree.require_loaded()?;
+        let mut ordered: Vec<_> = session.tree.nodes.values().collect();
         ordered.sort_by_key(|node| node.ordinal);
         let nodes = ordered
             .into_iter()
@@ -262,7 +270,7 @@ impl SessionCatalog {
             .cloned()
             .collect::<Vec<_>>();
         let next_offset =
-            (offset + nodes.len() < session.nodes.len()).then_some(offset + nodes.len());
+            (offset + nodes.len() < session.tree.nodes.len()).then_some(offset + nodes.len());
         Ok(SessionNodePage { nodes, next_offset })
     }
 
@@ -296,8 +304,10 @@ impl SessionCatalog {
                 .ok_or_else(|| SessionError::UnknownSession {
                     session_id: session_id.clone(),
                 })?;
-        let node_id = node_id.unwrap_or(&session.active_node);
+        session.tree.require_loaded()?;
+        let node_id = node_id.unwrap_or(&session.tree.active_node);
         let node = session
+            .tree
             .nodes
             .get(node_id)
             .ok_or_else(|| SessionError::UnknownNode {
@@ -315,6 +325,7 @@ impl SessionCatalog {
         self.snapshot(session_id)?;
         let session = &self.document.sessions[session_id];
         let node = session
+            .tree
             .nodes
             .values()
             .find(|node| node.conversation_id == *conversation_id)
@@ -333,6 +344,7 @@ impl SessionCatalog {
         for (id, session) in &self.document.sessions {
             if !self.document.deletions.contains_key(id)
                 && let Some(node) = session
+                    .tree
                     .nodes
                     .values()
                     .find(|node| &node.conversation_id == conversation)
@@ -368,7 +380,7 @@ impl SessionCatalog {
         self.document
             .sessions
             .values()
-            .flat_map(|session| session.nodes.values())
+            .flat_map(|session| session.tree.nodes.values())
             .any(|node| node.conversation_id == *conversation)
     }
 
@@ -400,29 +412,29 @@ fn project_summary(session: &PersistedSession) -> SessionSummary {
         generated_title: session.generated_title.clone(),
         preview: session.display_preview.clone(),
         updated_at: activity_at(session),
-        active_node: session.active_node.clone(),
-        has_branches: session.nodes.len() > 1,
+        active_node: session.tree.active_node.clone(),
+        has_branches: session.tree.nodes.len() > 1,
     }
 }
 
 fn snapshot_of(session: &PersistedSession) -> Result<SessionSnapshot, SessionError> {
-    let active_node =
-        session
-            .nodes
-            .get(&session.active_node)
-            .ok_or_else(|| SessionError::UnknownNode {
-                session_id: session.id.clone(),
-                node_id: session.active_node.clone(),
-            })?;
+    let active_node = session
+        .tree
+        .nodes
+        .get(&session.tree.active_node)
+        .ok_or_else(|| SessionError::UnknownNode {
+            session_id: session.id.clone(),
+            node_id: session.tree.active_node.clone(),
+        })?;
     Ok(SessionSnapshot {
         id: session.id.clone(),
         name: session.name.clone(),
         generated_title: session.generated_title.clone(),
         created_at: session.created_at,
         updated_at: session.updated_at,
-        active_node: session.active_node.clone(),
+        active_node: session.tree.active_node.clone(),
         active_conversation_id: active_node.conversation_id.clone(),
-        node_count: session.nodes.len(),
+        node_count: session.tree.nodes.len(),
     })
 }
 
@@ -458,19 +470,13 @@ impl SessionCatalog {
         policies: &Policies,
     ) -> Option<Peer> {
         let session = self.document.sessions.get(id)?;
-        let node = session.nodes.get(&session.active_node)?;
-        if node.archived
-            || self.document.private_sessions.contains(id)
-            || self.document.deletions.contains_key(id)
-        {
+        let node = session.tree.nodes.get(&session.tree.active_node)?;
+        if node.archived || self.document.deletions.contains_key(id) {
             return None;
         }
         let policy = policies.get(id)?;
         let conversation = &node.conversation_id;
-        let address = format!(
-            "ses_{}",
-            peer::digest((id, conversation, session.ownership_generation, policy.epoch))
-        );
+        let address = peer::address(id, conversation, session.ownership_generation, policy.epoch);
         Some(Peer {
             id: id.clone(),
             conversation: conversation.clone(),

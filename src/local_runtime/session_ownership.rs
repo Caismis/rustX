@@ -4,9 +4,9 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 
 use super::session::{SessionCatalog, SessionId, SessionNode};
-use crate::durable::SqliteConversationStore;
 use crate::runtime::identity::{AgentId, ConversationId};
 use crate::runtime::local_storage::{OwnershipSnapshot, ProductRoot};
+use rustx_session::Session;
 
 /// A lineage and its exclusive private allocation, never a workspace allocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,7 +62,7 @@ struct SessionDirectory {
 }
 
 impl SessionDirectory {
-    fn read(store: &SqliteConversationStore) -> Result<Self, Error> {
+    fn read(store: &Session) -> Result<Self, Error> {
         let mut directory = Self {
             parents: BTreeMap::new(),
             children: BTreeMap::new(),
@@ -90,7 +90,7 @@ impl SessionOwnership {
         catalog: &SessionCatalog,
         check: impl Fn() -> std::io::Result<()>,
     ) -> Result<Self, Error> {
-        let nodes = catalog.ownership_nodes();
+        let nodes = catalog.ownership_nodes().map_err(|_| Error::Invalid)?;
         let mut pending = VecDeque::new();
         let mut directories = BTreeMap::new();
         for (session, roots) in &nodes {
@@ -104,9 +104,7 @@ impl SessionOwnership {
             let path = root
                 .confined(&catalog.database_path(session))
                 .map_err(|_| Error::Invalid)?;
-            if let Ok(store) =
-                SqliteConversationStore::open_existing(root_node.conversation_id.clone(), &path)
-            {
+            if let Ok(store) = Session::open_existing(root_node.conversation_id.clone(), &path) {
                 directories.insert(session.clone(), SessionDirectory::read(&store)?);
             }
         }

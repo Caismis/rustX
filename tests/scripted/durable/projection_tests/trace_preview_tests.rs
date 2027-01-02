@@ -1,17 +1,13 @@
 use super::*;
-use crate::durable::observation::EnvelopeNativeObservation;
-use crate::durable::observation::bounded::decode_domain_value;
-use crate::durable::observation::cut::ViewSources;
-use crate::durable::observation::trace::{TraceKind, TraceState};
-use crate::durable::projection::ProjectionCommitReceipt;
-use crate::durable::{CanonicalStore, JournalStore, ProjectionStore};
-use crate::runtime_client::trace::{TraceInspectionHead, TraceProjection};
+use rustx_session::observation::EnvelopeNativeObservation;
+use rustx_session::observation::bounded::decode_domain_value;
+use rustx_session::observation::cut::ViewSources;
+use rustx_session::observation::trace::{TraceKind, TraceState};
+use rustx_session::projection::ProjectionCommitReceipt;
 
-fn compact_with_trace(
-    store: &SqliteConversationStore,
-    id: &str,
-    text: &str,
-) -> (u64, ProjectionCommitReceipt) {
+use crate::session_view::trace::{TraceInspectionHead, TraceProjection};
+
+fn compact_with_trace(store: &Session, id: &str, text: &str) -> (u64, ProjectionCommitReceipt) {
     let input = commit_input(
         store,
         id,
@@ -19,7 +15,7 @@ fn compact_with_trace(
         &CancellationSignal::new(),
     );
     let started = store
-        .append_event(RuntimeEventEnvelope {
+        .append_fixture_event(RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
             event_id: EventId::new(format!("trace-start-{id}")),
@@ -30,18 +26,14 @@ fn compact_with_trace(
             timestamp: chrono::Utc::now(),
             event: RuntimeEvent::CompactionStarted {
                 operation_id: input.operation_id.clone(),
-                mode: crate::context::operation::CompactionMode::Blocking,
+                mode: rustx_events::context::operation::CompactionMode::Blocking,
             },
         })
         .unwrap();
     (started.sequence, store.commit_projection(input).unwrap())
 }
-fn inspected_compaction(
-    store: &SqliteConversationStore,
-    cut: &ViewSources,
-    start: u64,
-) -> TraceInspectionHead {
-    let page = crate::runtime_client::trace_observation::history_detail(
+fn inspected_compaction(store: &Session, cut: &ViewSources, start: u64) -> TraceInspectionHead {
+    let page = crate::session_view::trace_observation::history_detail(
         store,
         cut,
         &format!("trace:{start}"),
@@ -118,6 +110,7 @@ fn t08_t14_t19_compaction_trace_preview_stays_with_original_completed_j_after_ne
 #[test]
 fn t08_t14_compaction_trace_preview_preserves_original_utf8_bound_and_truncation() {
     let store = store();
+    store.observe_commits();
     store.initialize(&[message(1)]).unwrap();
     let original = "# Long original\n\n水🙂  exact spacing\n".repeat(400);
     let (started, receipt) = compact_with_trace(&store, "preview-long", &original);
@@ -129,7 +122,7 @@ fn t08_t14_compaction_trace_preview_preserves_original_utf8_bound_and_truncation
     assert!(original.starts_with(&preview.text));
     assert!(original.is_char_boundary(preview.text.len()));
     let batch = receipt.completed.observation.native_batch().unwrap();
-    let crate::durable::observation::NativeObservationTransition::Single(witness) =
+    let rustx_session::observation::NativeObservationTransition::Single(witness) =
         &batch.transition
     else {
         panic!("original completion");
@@ -154,7 +147,7 @@ fn t08_t14_compaction_trace_preview_preserves_original_utf8_bound_and_truncation
 
 #[test]
 fn overlapping_compaction_completion_belongs_to_its_exact_start() {
-    use crate::context::operation::{
+    use rustx_events::context::operation::{
         CompactionMode, CompactionOperationPhase, CompactionOperationStatus,
     };
     let store = store();
@@ -178,7 +171,7 @@ fn overlapping_compaction_completion_belongs_to_its_exact_start() {
         event,
     };
     let first = store
-        .append_event(envelope(
+        .append_fixture_event(envelope(
             "overlap-start-first",
             RuntimeEvent::CompactionStarted {
                 operation_id: input.operation_id.clone(),

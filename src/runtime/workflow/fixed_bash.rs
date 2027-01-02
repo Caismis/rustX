@@ -88,12 +88,12 @@ pub(super) fn validate(arguments: &WorkflowValue) -> Result<(), WorkflowCompileE
 }
 
 pub(super) fn requested(
-    selector: &crate::capabilities::selection::ExactToolSelector,
+    selector: &rustx_declarations::capabilities::selection::ExactToolSelector,
     arguments: &crate::tools::invocation::FixedLeafArguments,
-    node: &super::WorkflowNodeInstance,
+    node: &rustx_transcript::runtime::workflow::WorkflowNodeInstance,
 ) -> Result<Option<Duration>, super::WorkflowRunError> {
-    use crate::capabilities::selection::ExactToolSelector;
     use crate::tools::invocation::FixedLeafArguments;
+    use rustx_declarations::capabilities::selection::ExactToolSelector;
     match (selector, arguments) {
         (ExactToolSelector::Builtin { name }, FixedLeafArguments::Native(value))
             if name == crate::tools::native::BASH_TOOL_NAME =>
@@ -107,7 +107,7 @@ pub(super) fn requested(
 }
 
 pub(super) fn deadline(
-    policy: crate::tools::deadline::ToolExecutionDeadlinePolicy,
+    policy: rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy,
     requested: Duration,
     remaining: Option<Duration>,
 ) -> super::read_model::BashDeadline {

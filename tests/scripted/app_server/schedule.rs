@@ -1,9 +1,9 @@
 #![allow(clippy::too_many_lines, clippy::large_futures)]
 use super::*;
-use crate::durable::{InboxStore, JournalStore};
-use crate::runtime::types::RuntimeClock;
+
 use crate::scheduler::*;
 use chrono::{DateTime, Duration, Utc};
+use rustx_transcript::runtime::types::RuntimeClock;
 #[derive(Debug)]
 struct Clock(Mutex<DateTime<Utc>>);
 impl Clock {
@@ -129,7 +129,7 @@ async fn pending(f: &Fixture, session: &SessionSnapshot) -> usize {
         .acquire_session(&session.id, Some(&session.active_node))
         .await
         .unwrap();
-    crate::durable::SqliteConversationStore::open_existing(
+    rustx_session::Session::open_existing(
         access.node.conversation_id.clone(),
         &access.database_path,
     )
@@ -202,7 +202,7 @@ async fn cold_registration_wins_load_and_caller_cancellation_keeps_the_flight_ow
     .await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn pending_creation_reserves_runtime_capacity_independently_of_cold_storage() {
+async fn cold_creation_does_not_reserve_runtime_capacity() {
     bounded(async {
         let mut f = Fixture::new().await;
         f.manager
@@ -225,7 +225,6 @@ async fn pending_creation_reserves_runtime_capacity_independently_of_cold_storag
                 parked.send(()).unwrap();
                 waiting.recv().unwrap();
             });
-        let submission = crate::local_runtime::composition::SubmissionIntent::now();
         let manager = f.manager.clone();
         let settings = SessionPersistentState {
             session_config: None,
@@ -233,18 +232,12 @@ async fn pending_creation_reserves_runtime_capacity_independently_of_cold_storag
             cwd: f.workspaces[1].clone(),
             model: None,
         };
-        let creation = tokio::spawn(async move {
-            manager
-                .create_session_submitted(settings, Vec::new(), submission)
-                .await
-        });
+        let creation =
+            tokio::spawn(async move { manager.create_thread(settings, Vec::new()).await });
         entered.await.unwrap();
         assert_eq!(f.manager.diagnostics().storage_only, 1);
-        assert_eq!(f.manager.registry.0.lock().unwrap().pending_creations, 1);
-        assert_eq!(
-            f.load(1).await.unwrap().unwrap_err(),
-            RuntimeManagerError::ResidencyCapacity
-        );
+        assert_eq!(f.manager.diagnostics().loading, 0);
+        assert_eq!(f.manager.diagnostics().loaded, 0);
         release.send(()).unwrap();
         let created = creation.await.unwrap().unwrap();
         f.sessions.push(created.session.clone());
@@ -583,9 +576,7 @@ async fn failed_close_keeps_the_writer_reserved_but_preserves_the_committed_rece
             .acquire_session(&f.sessions[0].id, None)
             .await
             .unwrap();
-        let store =
-            crate::durable::SqliteConversationStore::open_existing(id, &access.database_path)
-                .unwrap();
+        let store = rustx_session::Session::open_existing(id, &access.database_path).unwrap();
         assert_eq!(
             store.schedule_summary().unwrap().pending,
             vec![created.trigger]
@@ -622,11 +613,11 @@ fn manual_driver(
     f: &mut Fixture,
 ) -> (
     Arc<Clock>,
-    Arc<crate::runtime::monotonic::ManualMonotonicClock>,
+    Arc<rustx_transcript::runtime::monotonic::ManualMonotonicClock>,
     watch::Receiver<u64>,
 ) {
     let utc = Clock::new();
-    let monotonic = Arc::new(crate::runtime::monotonic::ManualMonotonicClock::new());
+    let monotonic = Arc::new(rustx_transcript::runtime::monotonic::ManualMonotonicClock::new());
     f.manager.schedule_clock = utc.clone();
     f.manager.clock = monotonic.clone();
     let (waiting, receiver) = watch::channel(u64::MAX);
@@ -639,8 +630,8 @@ async fn driver_scans_empty_inventory_without_activating_ordinary_runtime_or_hum
         let mut f = Fixture::new().await;
         let (_utc, _monotonic, mut waiting) = manual_driver(&mut f);
         for (index, source) in [
-            (0, crate::message::types::UserSource::Human),
-            (1, crate::message::types::UserSource::Runtime),
+            (0, rustx_transcript::message::types::UserSource::Human),
+            (1, rustx_transcript::message::types::UserSource::Runtime),
         ] {
             let session = &f.sessions[index];
             let access = f
@@ -649,16 +640,16 @@ async fn driver_scans_empty_inventory_without_activating_ordinary_runtime_or_hum
                 .acquire_session(&session.id, None)
                 .await
                 .unwrap();
-            let store = crate::durable::SqliteConversationStore::open(
+            let store = rustx_session::Session::open(
                 access.node.conversation_id.clone(),
                 &access.database_path,
             )
             .unwrap();
             store
-                .accept_inbound(crate::durable::InboundDraft {
+                .accept_inbound(rustx_session::InboundDraft {
                     message_id: None,
                     source,
-                    kind: crate::message::types::InboundKind::Message,
+                    kind: rustx_transcript::message::types::InboundKind::Message,
                     content: input("scheduler: spoofed text"),
                     timestamp: Utc::now(),
                     correlation: None,
@@ -764,7 +755,7 @@ async fn activation_rechecks_adopted_native_target_before_composition() {
             .acquire_session(&session.id, None)
             .await
             .unwrap();
-        let store = crate::durable::SqliteConversationStore::open(
+        let store = rustx_session::Session::open(
             access.node.conversation_id.clone(),
             &access.database_path,
         )
@@ -790,8 +781,10 @@ async fn activation_rechecks_adopted_native_target_before_composition() {
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fork_reads_the_same_product_definition_without_copying_it() {
-    use crate::durable::{CanonicalStore, SqliteConversationStore};
-    use crate::message::types::{InboundKind, MessageBlock, UserMessageBlock, UserSource};
+    use rustx_session::Session;
+    use rustx_transcript::message::types::{
+        InboundKind, MessageBlock, UserMessageBlock, UserSource,
+    };
 
     bounded(async {
         let f = Fixture::with_session_count(None, 1).await;
@@ -803,7 +796,7 @@ async fn fork_reads_the_same_product_definition_without_copying_it() {
             .acquire_session(&source.id, None)
             .await
             .unwrap();
-        let store = SqliteConversationStore::open(
+        let store = Session::open(
             access.node.conversation_id.clone(),
             &access.database_path,
         )
@@ -824,7 +817,7 @@ async fn fork_reads_the_same_product_definition_without_copying_it() {
         let forked = f
             .manager
             .sessions
-            .fork_session(&source.id, Some(&source.active_node), revision, &boundary)
+            .fork_session(uuid::Uuid::new_v4(), &source.id, Some(&source.active_node), revision, &boundary)
             .await
             .unwrap()
             .session;
@@ -1034,7 +1027,7 @@ async fn prepared_live_read_rechecks_tombstoned_residue_after_allocation_lock() 
             .unwrap();
         let database = plan.database_path.clone();
         let revision = super::deletion::deletion_revision(&f, 0).await;
-        let gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
+        let gate = Arc::new(crate::runtime::driver::Gate::default());
         let release = gate.arm_scoped();
         f.manager.sessions.install_delete_cleanup_gate(gate.clone());
         let sessions = f.manager.sessions.clone();
@@ -1269,11 +1262,8 @@ async fn archived_cold_trigger_keeps_its_receipt_without_admitting_execution() {
             .acquire_session(&session.id, Some(&session.active_node))
             .await
             .unwrap();
-        let store = crate::durable::SqliteConversationStore::open_existing(
-            id.clone(),
-            &access.database_path,
-        )
-        .unwrap();
+        let store =
+            rustx_session::Session::open_existing(id.clone(), &access.database_path).unwrap();
         let trigger = store.schedule_summary().unwrap().ready[0].clone();
         let accepted = store
             .lookup_inbound(&trigger.correlation())
@@ -1303,12 +1293,10 @@ async fn archived_cold_trigger_keeps_its_receipt_without_admitting_execution() {
         let loaded = f.manager.load(&session.id, None).await.unwrap();
         assert!(loaded.client().validate().is_ok());
         f.gates[0].wait_entered().await;
-        let store =
-            crate::durable::SqliteConversationStore::open_existing(id.clone(), &database_path)
-                .unwrap();
+        let store = rustx_session::Session::open_existing(id.clone(), &database_path).unwrap();
         assert_eq!(
             store.load_pending().unwrap(),
-            [] as [crate::durable::inbox::PendingInboundItem; 0]
+            [] as [rustx_session::inbox::PendingInboundItem; 0]
         );
         assert_eq!(
             store.lookup_inbound(&trigger.correlation()).unwrap(),

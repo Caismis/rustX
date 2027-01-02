@@ -226,7 +226,7 @@ native historical actions as described below; it never derives canonical history
 
 ## Native Tool projection
 
-`RuntimeClientTranscriptEntry.tool_calls` contains native `ForegroundToolExecution`
+`ViewTranscriptEntry.tool_calls` contains native `ForegroundToolExecution`
 records in the Assistant's block order. The durable owner resolves each result
 through the persisted canonical occurrence/result-message index, even when the
 result lies beyond the requested page. Provider call IDs may repeat across Attempts.
@@ -265,7 +265,7 @@ those are `snapshot.todos`, `snapshot.goal`, `snapshot.inbound` and the native l
 projections. `snapshot.statuses` is the runtime's bounded window of past
 compositions in composition order, oldest first — a list, not a latest value.
 
-The Runtime Client already publishes where each composition belongs, so the browser
+The session view already publishes where each composition belongs, so the browser
 never infers a position (Issue #194):
 
 ```text
@@ -356,7 +356,7 @@ reassign that ownership. No timeout or sleep determines layout correctness.
 Ordinary User rows expose Copy and their persisted timestamp when present. They
 have no primary Fork/Branch/Retry toolbar. Final Assistant content has at most one
 completed-response tail, tied to the native destination `closing_message_id` and explicit original execution `origin`.
-For local responses, the Runtime Client joins canonical acceptance with a successful Attempt terminal;
+For local responses, the session view joins canonical acceptance with a successful Attempt terminal;
 provider completion and intermediate tool/model requests do not create tails.
 
 Branch and Fork preserve finalized historical responses through immutable native
@@ -389,15 +389,13 @@ uploads in the inherited prefix before publication; in-Session Branch (`/branch`
 shares the Session's upload ownership.
 
 Command discovery retains explicit pre-input boundary selection for native draft
-restoration. Retry uses `side: before`, the input in the final request's frozen
-Surface, and native returned editor content. These are distinct from the tail's
-post-response continuation cut.
-
-Retry is `session/branch` → authoritative destination identity → unload the idle
-source runtime → attach the exact new node → `turn/start` with the returned
-`editor_content` **once**. The User message is not duplicated: it was excluded from
-the copied prefix. Original Assistant responses remain canonical in the original
-node; no response text is replaced and no browser alternate-response store exists.
+restoration. Retry and inline edits submit one `session/submitBranch` command.
+The server resolves the input boundary, retains native uploads, applies any
+replacement text and publishes the new branch with its pending input. Runtime
+activation continues if the browser closes. The browser resumes the returned
+Conversation and follows its accepted MessageId. It retains the reading prefix
+until the new transcript includes the accepted input. Original Assistant responses
+remain canonical in the original node.
 The Session tree button reads native nodes and can reopen the original lineage.
 Branch, Retry and tree switching require `lineageSwitchSafe(view)`: the existing
 `executionIdle(view)` observation plus no unresolved inbound transport request on
@@ -415,8 +413,8 @@ a known rejection clears it without inventing a submission. Connection loss mark
 sent mutations uncertain and invalidates the generation; reconnect rereads authority
 and does not retain old transport counts or replay requests. No timer or React
 send-button flag declares idle.
-The guard is checked again after branch publication, before unload: if work arrived,
-the committed node remains discoverable in Session tree, but no switch/retry occurs.
+Plain `/branch` checks the guard again before unload. If work arrived, the committed
+node remains discoverable in Session tree and the source stays selected.
 Fork does not unload the independent source and remains available during execution.
 Native admission and shutdown remain the final authority; this product guard does
 not turn an observation into a server-side idle reservation.
@@ -426,7 +424,7 @@ Editable Fork/Branch restore accepts only `Upload*` followed by at most one
 blocks, or an empty Text block that the flat sender would drop) produce a visible
 refusal and disabled composer before decomposition. No blocks are reordered or
 sent; the committed lineage is unaffected. Use an ordered-block client for those
-inputs. Retry is not restricted by this editor: it sends returned blocks directly.
+inputs. Retry preserves the ordered native blocks on the server.
 Restored upload rows use `(batch_id, token)`, not batch alone, as React identity.
 
 Explicit model choice belongs to Session intent. Approval policy belongs to the
@@ -436,8 +434,8 @@ The browser never copies its cached model/policy values into a new runtime.
 
 Navigation, dismissal or reconnect can obsolete a continuation after the native
 mutation committed. It then neither redirects the user nor starts another step.
-Response loss at branch, unload, attach or turn admission stops the flow without
-replay. Reconnect and Session list/tree inspection repair observable state; when
+After a lost Retry acknowledgement the browser queries `session/branchReceipt`
+with the original correlation and never resends the command. Reconnect and Session list/tree inspection repair observable state; when
 the exact outcome is unknown, retain uncertainty. Original node navigation intent
 is retained after reading its authoritative tree identity, so reconnect does not
 silently substitute a different default node.
@@ -472,9 +470,9 @@ no-overwrite rules, mutable file semantics, fork copies and deletion recovery.
 
 ## WEB-02 review corrections
 
-The mandatory App Server vocabulary is v108 (`rustx.app-server.v108` and generated
-`protocol/app-server/v108.ts` / `v108.schema.json`). Initialization and WebSocket
-offers require v108. The independently versioned Runtime Client is v101.
+The mandatory App Server vocabulary is v109 (`rustx.app-server.v109` and generated
+`protocol/app-server/v109.ts` / `v109.schema.json`). Initialization and WebSocket
+offers require v109. The independently versioned session view is v101.
 
 Foreground, background and canonical Tool results all expose their typed
 artifact galleries. Subagents and Workflows remain current/live adjuncts, with
@@ -518,7 +516,7 @@ remap the occurrence owner and retain the provider correlation ID. See the
 
 ## Response usage and conversation statistics
 
-`RuntimeClientTranscriptEntry.completed_response` is a derived, client-neutral
+`ViewTranscriptEntry.completed_response` is a derived, client-neutral
 read model. The journal read is bounded to the native published snapshot frontier.
 Inherited bootstrap provenance joins the same projection without execution events.
 Only requested page identities retain summaries; canonical content remains in the
@@ -526,7 +524,7 @@ Ledger. Request usage is summed across the exact Attempt only when all actual
 requests reported usage. Optional cache/reasoning buckets survive only when every
 included report supplies them. Missing facts remain absent, including timing.
 
-`RuntimeClientTranscriptPage.statistics` reports whole-Conversation execution totals
+`ViewTranscriptPage.statistics` reports whole-Conversation execution totals
 from the durable journal, with explicit request/report coverage. The composer reads
 these native totals from the newest snapshot. Older page responses never replace
 newer totals. Compaction does not erase journal usage. Fork/Branch create fresh

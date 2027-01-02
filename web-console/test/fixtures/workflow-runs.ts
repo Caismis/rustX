@@ -1,9 +1,9 @@
-import type { ForegroundToolExecution, MessageBlock, RuntimeClientSnapshot, TurnProcessView } from '../../../protocol/app-server/v108';
+import type { ForegroundToolExecution, MessageBlock, ViewSnapshot, TurnProcessView } from '../../../protocol/app-server/v109';
 import type { Server } from '../fixture';
 import { workflowRun } from '../workflow-data';
 
 /** Two explicit native calls, as in the reported completed/cancelled history. */
-export function workflowRunsFixture(server: Server, current: RuntimeClientSnapshot) {
+export function workflowRunsFixture(server: Server, current: ViewSnapshot) {
   const owner: TurnProcessView = { conversation_id: current.conversation_id, attempt_id: 'workflow-attempt', attempt_id_source: null,
     final_message_id: 'workflow-answer', final_message_locator: { type: 'by_message_id', message_id: 'workflow-answer' }, final_message_id_deferred: false,
     final_message_id_source: null, outcome: 'completed', control_cursor: '2', message_count: 2, tool_call_count: 2 };

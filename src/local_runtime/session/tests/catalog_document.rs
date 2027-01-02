@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn incompatible_catalog_reports_how_to_reopen_the_original_without_rewriting_it() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("sessions");
+    std::fs::create_dir(&directory).unwrap();
+    let file = directory.join("catalog.json");
+    let original = br#"{"private_sessions":[]}"#;
+    std::fs::write(&file, original).unwrap();
+
+    let Err(SessionError::Catalog { detail }) = SessionCatalog::open_existing(root.path()) else {
+        panic!("an incompatible catalog must not open as an empty runtime");
+    };
+    assert!(detail.contains("incompatible Session catalog"));
+    assert!(detail.contains("another rustX build"));
+    assert!(detail.contains("new runtime root"));
+    assert_eq!(std::fs::read(file).unwrap(), original);
+}
+
+#[test]
 fn accepted_model_configuration_is_catalog_metadata_for_runtime_replacement() {
     let (directory, mut catalog, _config) = open_catalog();
     let mut model = config().initial_model().clone().clone();
@@ -244,4 +262,66 @@ fn issue419_creation_invalidation_tracks_visibility_even_with_durability_diagnos
     );
     assert_eq!(log.next_after(frontier).unwrap().1, prepared.session_id);
     assert!(log.next_after(frontier).unwrap().2);
+}
+
+#[test]
+fn invalid_settings_cannot_poison_reopen() {
+    let (directory, mut catalog, _) = open_catalog();
+    let id = first_session(&catalog);
+    let (_, mut settings) = catalog.lineage(&id, None).unwrap();
+    let original = settings.cwd.clone();
+    settings.cwd = std::path::PathBuf::from("relative");
+    let before = fs::read(&catalog.path).unwrap();
+    assert!(
+        catalog
+            .replace_settings(&id, catalog.settings_revision(&id).unwrap(), settings)
+            .is_err()
+    );
+    assert_eq!(fs::read(&catalog.path).unwrap(), before);
+    assert_eq!(
+        reopen_catalog(directory.path())
+            .lineage(&id, None)
+            .unwrap()
+            .1
+            .cwd,
+        original
+    );
+}
+
+#[test]
+fn stale_directory_cannot_republish_old_thread_or_reuse_its_ordinal() {
+    let (directory, mut catalog, _) = open_catalog();
+    let id = first_session(&catalog);
+    let current = catalog.snapshot(&id).unwrap();
+    let mut stale = catalog.clone();
+    let unused = stale.prepare_session(&state(), &[]).unwrap();
+    let plan = stale.plan_session(&unused, SessionNodeOrigin::New).unwrap();
+    let db = catalog.database_path(&id);
+    catalog
+        .update_thread(
+            &current.active_conversation_id,
+            super::super::threads::ThreadUpdate::Name(Some("committed".into())),
+        )
+        .unwrap();
+    assert!(stale.rename(&id, "stale").is_err());
+    assert!(catalog.commit_planned(plan).is_err());
+    assert!(
+        stale
+            .update_thread(
+                &current.active_conversation_id,
+                super::super::threads::ThreadUpdate::Name(Some("stale".into()))
+            )
+            .is_err()
+    );
+    stale.discard_prepared_session(&unused).unwrap();
+    let reopened = reopen_catalog(directory.path());
+    assert_eq!(reopened.database_path(&id), db);
+    assert_eq!(
+        reopened
+            .thread(&current.active_conversation_id)
+            .unwrap()
+            .name
+            .as_deref(),
+        Some("committed")
+    );
 }

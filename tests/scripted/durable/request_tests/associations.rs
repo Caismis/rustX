@@ -1,24 +1,26 @@
 use super::manifest_store::{selected_snapshot, selected_tool_batch};
 use super::*;
-use crate::durable::sqlite::request::snapshot::load_request_snapshot_bounded;
+use crate::scripted_suites::durable::prepare_numbered_turn;
+use rustx_session::sqlite::request::snapshot::load_request_snapshot_bounded;
 
 #[test]
 fn frozen_associations_survive_real_sqlite_reopen_and_new_append() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("associations.sqlite");
     let conversation = ConversationId::new("conv_7ac87de2-c758-7b2a-8ba9-000000000002");
-    let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+    let store = Session::open(conversation.clone(), &path).unwrap();
     store.initialize(&[]).unwrap();
     store.projected_history().unwrap();
     store
         .append_canonical_batch(&selected_tool_batch("reopen-first"))
         .unwrap();
     let (first, request) = selected_snapshot(&store, 1);
+    store.open_request_turn(&first).unwrap();
     store
         .commit_model_turn_start(&[], &first, Utc::now())
         .unwrap();
     drop(store);
-    let store = SqliteConversationStore::open(conversation, &path).unwrap();
+    let store = Session::open(conversation, &path).unwrap();
     assert_eq!(
         store.load_request_snapshot(&first.request_id).unwrap(),
         first
@@ -31,6 +33,7 @@ fn frozen_associations_survive_real_sqlite_reopen_and_new_append() {
         .append_canonical_batch(&selected_tool_batch("reopen-second"))
         .unwrap();
     let (second, request) = selected_snapshot(&store, 2);
+    prepare_numbered_turn(&store, &second);
     store
         .commit_model_turn_start(&[], &second, Utc::now())
         .unwrap();
@@ -53,10 +56,11 @@ fn compaction_replaces_associations_without_changing_old_request_cuts() {
         .append_canonical_batch(&selected_tool_batch("before-compaction"))
         .unwrap();
     let (old, old_request) = selected_snapshot(&store, 1);
+    store.open_request_turn(&old).unwrap();
     store
         .commit_model_turn_start(&[], &old, Utc::now())
         .unwrap();
-    let candidate = crate::durable::sqlite::test_support::checkpoint_fixture(
+    let candidate = rustx_session::sqlite::test_support::checkpoint_fixture(
         &store,
         "association-checkpoint",
         2,
@@ -64,13 +68,16 @@ fn compaction_replaces_associations_without_changing_old_request_cuts() {
     );
     store
         .commit_projection(
-            crate::durable::sqlite::test_support::checkpoint_commit_fixture(
-                &store, candidate, None,
+            rustx_session::sqlite::test_support::checkpoint_commit_fixture(
+                &store,
+                candidate,
+                Some(old.identity.attempt_id.clone()),
             ),
         )
         .unwrap();
     let (compacted, compacted_request) = selected_snapshot(&store, 2);
     assert!(compacted.tool_associations.is_empty());
+    prepare_numbered_turn(&store, &compacted);
     store
         .commit_model_turn_start(&[], &compacted, Utc::now())
         .unwrap();
@@ -79,6 +86,7 @@ fn compaction_replaces_associations_without_changing_old_request_cuts() {
         .unwrap();
     let (tail, tail_request) = selected_snapshot(&store, 3);
     assert_eq!(tail.tool_associations.len(), 1);
+    prepare_numbered_turn(&store, &tail);
     store
         .commit_model_turn_start(&[], &tail, Utc::now())
         .unwrap();
@@ -120,10 +128,11 @@ fn oversized_raw_wire_ids_preserve_the_original_flat_snapshot_byte_budget() {
     result.tool_call_id = raw;
     store.append_canonical_batch(&messages).unwrap();
     let (snapshot, request) = selected_snapshot(&store, 1);
+    store.open_request_turn(&snapshot).unwrap();
     store
         .commit_model_turn_start(&[], &snapshot, Utc::now())
         .unwrap();
-    let expected = crate::durable::model::occurrence::canonical_associations(
+    let expected = rustx_session::model::occurrence::canonical_associations(
         store.conversation_id(),
         &snapshot.request_id,
         &request,
@@ -179,10 +188,8 @@ fn tool_association_storage_budget_includes_request_bound_flat_array() {
     let connection = store.lock().unwrap();
     assert_eq!(
         connection
-            .query_row("SELECT count(*) FROM document_revisions", [], |row| row
-                .get::<_, usize>(
-                0
-            ))
+            .query_row("SELECT count(*) FROM documents", [], |row| row
+                .get::<_, usize>(0))
             .unwrap(),
         0,
     );
@@ -197,10 +204,11 @@ fn rejected_bounded_association_read_never_materializes_the_flat_array() {
         .collect();
     store.append_canonical_batch(&messages).unwrap();
     let (snapshot, _) = selected_snapshot(&store, 1);
+    store.open_request_turn(&snapshot).unwrap();
     store
         .commit_model_turn_start(&[], &snapshot, Utc::now())
         .unwrap();
-    crate::durable::model::occurrence::MATERIALIZATIONS.with(|work| work.set(0));
+    rustx_session::model::occurrence::MATERIALIZATIONS.with(|work| work.set(0));
     assert!(
         load_request_snapshot_bounded(
             &store.lock().unwrap(),
@@ -211,7 +219,7 @@ fn rejected_bounded_association_read_never_materializes_the_flat_array() {
         .is_err()
     );
     assert_eq!(
-        crate::durable::model::occurrence::MATERIALIZATIONS.with(std::cell::Cell::get),
+        rustx_session::model::occurrence::MATERIALIZATIONS.with(std::cell::Cell::get),
         0,
         "the reader must enforce its byte budget before cloning every request-bound association"
     );
@@ -220,15 +228,15 @@ fn rejected_bounded_association_read_never_materializes_the_flat_array() {
 #[test]
 #[allow(clippy::too_many_lines)]
 fn large_assistant_preserves_associations_across_reload_retry_continuation_and_archive() {
-    use rustx_types::message::types::ReasoningBlock;
-    use rustx_types::model::replay::ReplayOrigin;
-    use rustx_types::runtime::continuation::{
+    use rustx_transcript::message::types::ReasoningBlock;
+    use rustx_transcript::model::replay::ReplayOrigin;
+    use rustx_transcript::runtime::continuation::{
         OpenAiResponsesContinuation, ProviderContinuationState,
     };
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("large-origins.sqlite");
     let conversation = ConversationId::new("conv_7ac87de2-c758-7b2a-8ba9-000000000003");
-    let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+    let store = Session::open(conversation.clone(), &path).unwrap();
     store.initialize(&[]).unwrap();
     let mut content: Vec<_> = (0..1024)
         .map(|origin| {
@@ -276,16 +284,17 @@ fn large_assistant_preserves_associations_across_reload_retry_continuation_and_a
     messages.extend(results);
     store.append_canonical_batch(&messages).unwrap();
     let (snapshot, request) = selected_snapshot(&store, 1);
-    crate::model::adapter::validation::validate_request(
+    rustx_host::adapter::validation::validate_request(
         &request,
         ModelProtocol::OpenAiChatCompletions,
     )
     .unwrap();
+    store.open_request_turn(&snapshot).unwrap();
     store
         .commit_model_turn_start(&[], &snapshot, Utc::now())
         .unwrap();
     drop(store);
-    let store = SqliteConversationStore::open(conversation, &path).unwrap();
+    let store = Session::open(conversation, &path).unwrap();
     let reloaded = store.load_request_snapshot(&snapshot.request_id).unwrap();
     assert_eq!(reloaded, snapshot);
     assert_eq!(
@@ -295,13 +304,12 @@ fn large_assistant_preserves_associations_across_reload_retry_continuation_and_a
         request
     );
     let before = store.presentation_frontier().unwrap();
-    let retried = store
-        .commit_model_turn_start(&[], &snapshot, Utc::now())
-        .unwrap();
-    assert_eq!(
-        retried.disposition,
-        crate::durable::ModelTurnStartCommitDisposition::IdempotentReplay
+    assert!(
+        store
+            .commit_model_turn_start(&[], &snapshot, Utc::now())
+            .is_err()
     );
+
     assert_eq!(store.presentation_frontier().unwrap(), before);
 
     let output = MessageBlock::Assistant(AssistantMessageBlock {
@@ -317,20 +325,19 @@ fn large_assistant_preserves_associations_across_reload_retry_continuation_and_a
             )),
         })],
     });
-    let source =
-        rustx_types::runtime::continuation::AcceptedOutputContinuationSource::from_accepted_output(
-            snapshot.request_id.clone(),
-            store.conversation_id(),
-            request.messages.semantic_fingerprint(),
-            &output,
-        )
-        .unwrap();
+    let source = rustx_model::accepted::AcceptedOutputContinuationSource::from_accepted_output(
+        snapshot.request_id.clone(),
+        store.conversation_id(),
+        request.messages.semantic_fingerprint(),
+        &output,
+    )
+    .unwrap();
     store.append_canonical(&output).unwrap();
     let (mut next, mut next_request) = selected_snapshot(&store, 2);
     next_request.continuation = Some(source.native_state.clone());
     next_request.continuation_source = Some(source);
     next.continuation = next_request.continuation.clone();
-    next.tool_associations = crate::durable::model::occurrence::freeze_associations(
+    next.tool_associations = rustx_session::model::occurrence::freeze_associations(
         &store.projected_history().unwrap(),
         &next.request_id,
         &next_request,
@@ -343,6 +350,7 @@ fn large_assistant_preserves_associations_across_reload_retry_continuation_and_a
         &store.projected_history().unwrap().input_manifest,
     )
     .unwrap();
+    prepare_numbered_turn(&store, &next);
     store
         .commit_model_turn_start(&[], &next, Utc::now())
         .unwrap();

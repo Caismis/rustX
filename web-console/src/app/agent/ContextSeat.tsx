@@ -1,4 +1,4 @@
-import type { RuntimeClientContextView, RuntimeClientCompactionOperation, CompactionMode } from '../../../../protocol/app-server/v108';
+import type { ViewContext, ViewCompactionOperation, CompactionMode } from '../../../../protocol/app-server/v109';
 import type { AppServerClient } from '../../client/app-server';
 import { compactionNoticeKey } from '../../client/compaction-notices';
 import type { CompactionRequestEvidence } from '../../client/contracts';
@@ -8,7 +8,7 @@ import { CompactionMessage } from '../../presentation/agent/Message';
 import { TextShimmer } from '../../presentation/primitives/TextShimmer';
 
 /** Request evidence never substitutes for an authoritative native lifecycle. */
-export function compactionPresentation(context?: RuntimeClientContextView, request?: CompactionRequestEvidence) {
+export function compactionPresentation(context?: ViewContext, request?: CompactionRequestEvidence) {
   if (context?.compaction_in_progress) return { state: 'running' as const };
   if (request?.status === 'submitting') return { state: 'submitting' as const };
   if (request?.status === 'uncertain') return { state: 'uncertain' as const };
@@ -34,9 +34,9 @@ type RunningCopy = 'agent:context.running' | 'agent:context.blocking' | 'agent:c
 export type CompactionSeatNode =
   | { placement: 'center'; kind: 'running'; title: 'agent:context.command-title' | 'agent:context.summary-title';
       copy: RunningCopy; operationId?: string; uncertain: boolean }
-  | { placement: 'center'; kind: 'failed'; operation: RuntimeClientCompactionOperation }
+  | { placement: 'center'; kind: 'failed'; operation: ViewCompactionOperation }
   | { placement: 'center'; kind: 'command'; state: 'running' | 'submitting' | 'uncertain' | 'failed' | 'skipped' | 'cancelled' | 'succeeded'; diagnostic?: string }
-  | { placement: 'periphery'; kind: 'background'; operation: RuntimeClientCompactionOperation };
+  | { placement: 'periphery'; kind: 'background'; operation: ViewCompactionOperation };
 
 const runningCopy = (mode: CompactionMode | undefined): RunningCopy => mode === 'blocking' ? 'agent:context.blocking'
   : mode === 'overflow' ? 'agent:context.overflow'
@@ -44,7 +44,7 @@ const runningCopy = (mode: CompactionMode | undefined): RunningCopy => mode === 
       : 'agent:context.running';
 
 /** Map native compaction facts to the closed set of seats the Chat view renders. */
-export function projectCompactionSeat(context: RuntimeClientContextView | undefined,
+export function projectCompactionSeat(context: ViewContext | undefined,
   request: CompactionRequestEvidence | undefined,
   dismissed: ReadonlySet<string> | undefined): readonly CompactionSeatNode[] {
   const operations = context?.compaction_operations ?? [];

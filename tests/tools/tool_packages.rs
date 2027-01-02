@@ -5,14 +5,15 @@ use std::sync::Arc;
 
 use crate::common::discover_python_packages;
 use rustx::runtime::identity::ToolId;
-use rustx::tools::ToolProgressCapability;
 use rustx::tools::Workspace;
-use rustx::tools::executor::{
-    ToolExecutionContext, ToolExecutionHandle, ToolExecutor, ToolRegistry,
-};
-use rustx::tools::types::{
+use rustx_transcript::tools::deadline::ToolProgressCapability;
+use rustx_transcript::tools::types::{
     ToolDefinition, ToolExecutionPolicy, ToolExecutionResult, ToolInvocation, ToolInvocationPolicy,
     ToolOrigin, ToolReplayPolicy,
+};
+use {
+    rustx::tools::executor::{ToolExecutionContext, ToolExecutor, ToolRegistry},
+    rustx_host::tools::ToolExecutionHandle,
 };
 
 struct NoopExecutor;
@@ -28,7 +29,7 @@ impl ToolExecutor for NoopExecutor {
                 ToolExecutionResult {
                     todo_effects: Vec::new(),
                     deliveries: Vec::new(),
-                    status: rustx::tools::types::ToolExecutionStatus::Failed {
+                    status: rustx_transcript::tools::types::ToolExecutionStatus::Failed {
                         error: "noop".to_owned(),
                     },
                     content: Vec::new(),
@@ -119,7 +120,7 @@ fn python_discovery_rejects_a_self_pinning_package_in_place() {
     let discovered = discover_python_packages(&workspace).expect("discover");
     assert_eq!(discovered.len(), 1);
     assert_eq!(discovered[0].server_id.as_str(), "python:selfpinning");
-    let Err(rustx::tools::python::PythonToolError::InvalidPackage(message)) =
+    let Err(rustx_declarations::tools::python::PythonToolError::InvalidPackage(message)) =
         &discovered[0].outcome
     else {
         panic!(
@@ -154,7 +155,7 @@ fn python_discovery_rejects_symlinked_package_content() {
     assert!(
         matches!(
             &discovered[0].outcome,
-            Err(rustx::tools::python::PythonToolError::InvalidPackage(message))
+            Err(rustx_declarations::tools::python::PythonToolError::InvalidPackage(message))
                 if message.contains("symlink")
         ),
         "the symlinked package is rejected in place: {:?}",
@@ -196,12 +197,12 @@ fn composed_registry_rejects_global_name_collisions() {
 fn external_policy_and_progress_are_provider_neutral() {
     let policy = ToolInvocationPolicy::new(ToolExecutionPolicy::BackgroundOnly);
     assert_eq!(policy.execution, ToolExecutionPolicy::BackgroundOnly);
-    let progress = rustx::tools::types::ToolProgress {
+    let progress = rustx_transcript::tools::types::ToolProgress {
         message: Some("fractional".to_owned()),
         completed: Some(1.5),
         total: Some(2.25),
     };
-    let round_trip: rustx::tools::types::ToolProgress =
+    let round_trip: rustx_transcript::tools::types::ToolProgress =
         serde_json::from_value(serde_json::to_value(progress).expect("progress json"))
             .expect("progress round trip");
     assert_eq!(round_trip.completed, Some(1.5));

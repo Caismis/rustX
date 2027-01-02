@@ -1,14 +1,19 @@
 use crate::launch_fixture::LaunchFixture;
 use std::sync::Arc;
 
-use rustx::local_runtime::composition::{LocalConversationRuntime, LocalRuntimeDependencies};
-use rustx::model::catalog::{MapCredentialEnvironment, ModelCatalog, ModelRef};
+use rustx::local_runtime::composition::{LocalRuntimeDependencies, LocalSessionDriver};
 use rustx::model::invocation::ModelBindingRegistry;
 use rustx::model::session::SessionModelConfig;
 use rustx::runtime::RuntimeResourceSnapshot;
-use rustx::runtime::subagent::{
-    ResolvedSubagentSpec, SubagentName, SubagentResolution, SubagentResolutionError,
-    SubagentResolver,
+use {
+    rustx::model::catalog::{MapCredentialEnvironment, ModelCatalog},
+    rustx_declarations::model::catalog::ModelRef,
+};
+use {
+    rustx::runtime::subagent::{
+        ResolvedSubagentSpec, SubagentResolution, SubagentResolutionError, SubagentResolver,
+    },
+    rustx_events::runtime::subagent::SubagentName,
 };
 
 const KEY_ENV: &str = "RUSTX_BUILTINS_KEY";
@@ -120,7 +125,7 @@ impl Lab {
         }
     }
 
-    async fn compose(&self) -> LocalConversationRuntime {
+    async fn compose(&self) -> LocalSessionDriver {
         (self.paths())
             .compose(&dependencies())
             .await

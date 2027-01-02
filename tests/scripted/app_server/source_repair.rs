@@ -90,7 +90,7 @@ async fn source_field<T: serde::de::DeserializeOwned + schemars::JsonSchema>(
     } else {
         field.value.clone().expect("inline source field")
     };
-    crate::observation::structural_json::decode(value).unwrap()
+    rustx_observation::structural_json::decode(value).unwrap()
 }
 
 fn workspace(f: &Fixture, index: usize) -> SourceTarget {
@@ -264,8 +264,7 @@ async fn session_creation_repairs_both_sources_before_resolution() {
         let MethodResult::SessionTransition { .. } = call(
             &creator,
             1,
-            Method::SessionCreate { input_references: None, dynamic_tools: crate::app_server::protocol::DynamicTools::default(), submission: false,
-                settings: SessionPersistentState::from_input(&SessionConfigInput::new(
+            Method::SessionCreate { input_references: None, dynamic_tools: crate::app_server::protocol::DynamicTools::default(), settings: SessionPersistentState::from_input(&SessionConfigInput::new(
                     f.workspaces[0].clone(),
                 )),
             },
@@ -436,7 +435,6 @@ async fn an_unrepairable_workspace_is_announced_and_manual_repair_clears_it() {
                 call: Method::SessionCreate {
                     input_references: None,
                     dynamic_tools: crate::app_server::protocol::DynamicTools::default(),
-                    submission: false,
                     settings: SessionPersistentState::from_input(&SessionConfigInput::new(
                         f.workspaces[1].clone(),
                     )),
@@ -750,7 +748,6 @@ async fn session_creation_admits_the_selected_workspace_before_any_repair() {
                     call: Method::SessionCreate {
                         input_references: None,
                         dynamic_tools: crate::app_server::protocol::DynamicTools::default(),
-                        submission: false,
                         settings: SessionPersistentState::from_input(&SessionConfigInput::new(
                             selected.clone(),
                         )),
@@ -848,7 +845,6 @@ async fn a_valid_selected_workspace_repairs_both_sources_independently() {
             Method::SessionCreate {
                 input_references: None,
                 dynamic_tools: crate::app_server::protocol::DynamicTools::default(),
-                submission: false,
                 settings: SessionPersistentState::from_input(&SessionConfigInput::new(
                     f.workspaces[1].clone(),
                 )),
@@ -927,7 +923,6 @@ async fn an_unresolvable_session_workspace_repairs_no_source() {
                 call: Method::SessionCreate {
                     input_references: None,
                     dynamic_tools: crate::app_server::protocol::DynamicTools::default(),
-                    submission: false,
                     settings: SessionPersistentState::from_input(&SessionConfigInput::new(missing)),
                 },
             })
@@ -2004,9 +1999,9 @@ async fn source_reads_are_physically_bound_and_trigger_nothing() {
         // Runtime composition schedules Python preparation asynchronously.
         // Let the Client finish any workspace writes before the snapshot.
         let scope = f.manager.execution_scope(&f.sessions[0].id);
-        let cancellation = crate::runtime::ExecutionCancellation::detached(
-            crate::runtime::CancellationSignal::new(),
-            crate::runtime::types::CancellationReason::UserRequested,
+        let cancellation = rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+            rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+            rustx_transcript::runtime::types::CancellationReason::UserRequested,
         );
         while matches!(
             scope.workspace_python_status(&cancellation).await.unwrap(),

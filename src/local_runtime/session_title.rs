@@ -1,17 +1,20 @@
 use std::sync::{Arc, Weak};
 
-use crate::agent::AgentCancellation;
-use crate::context::{ContextError, ContextErrorKind};
-use crate::durable::store::canonical::FirstHumanSource;
-use crate::model::{
-    AuxiliaryAttribution, AuxiliaryBusinessSource, AuxiliaryCallStart, AuxiliaryFingerprint,
-    AuxiliaryInputEvidence, ModelRequest,
-};
 use crate::runtime::auxiliary::executor::{AuxiliaryDispatchCheck, FrozenCall};
 use crate::runtime::auxiliary::external::AuxiliaryInvocationKind;
-use crate::runtime::conversation_runtime::ConversationRuntime;
+use crate::runtime::driver::SessionDriver;
 use crate::runtime::identity::{AuxiliaryCallId, ConversationId, SessionId};
-use crate::runtime::types::{CancellationReason, ConversationLifecycleState};
+use rustx_host::cancellation::AgentCancellation;
+use rustx_model::context::error::{ContextError, ContextErrorKind};
+use rustx_session::canonical::FirstHumanSource;
+use rustx_transcript::runtime::types::{CancellationReason, ConversationLifecycleState};
+use {
+    rustx_model::auxiliary::{
+        AuxiliaryAttribution, AuxiliaryBusinessSource, AuxiliaryCallStart, AuxiliaryFingerprint,
+        AuxiliaryInputEvidence,
+    },
+    rustx_model::types::ModelRequest,
+};
 
 use super::session::SessionCatalog;
 
@@ -50,7 +53,7 @@ fn closed() -> ContextError {
 pub(crate) fn arm(
     catalog: Weak<tokio::sync::Mutex<SessionCatalog>>,
     session_id: &SessionId,
-    runtime: &ConversationRuntime,
+    runtime: &SessionDriver,
 ) {
     let Ok(metadata) = runtime.session_observation_metadata() else {
         tracing::warn!(%session_id, "Title source subscription unavailable");
@@ -78,11 +81,8 @@ pub(crate) fn arm(
 }
 
 pub(crate) fn first_title_source(
-    runtime: &ConversationRuntime,
-) -> Result<
-    Option<crate::durable::store::canonical::FirstHumanSource>,
-    crate::durable::ConversationStoreError,
-> {
+    runtime: &SessionDriver,
+) -> Result<Option<rustx_session::canonical::FirstHumanSource>, rustx_session::StoreError> {
     #[cfg(test)]
     if let Some(reads) = runtime
         .coordinator_probe()
@@ -97,9 +97,9 @@ pub(crate) fn first_title_source(
 }
 
 pub(crate) fn title_zero_request_settled(
-    runtime: &ConversationRuntime,
+    runtime: &SessionDriver,
     call_id: &AuxiliaryCallId,
-) -> Result<bool, crate::durable::ConversationStoreError> {
+) -> Result<bool, rustx_session::StoreError> {
     let store = runtime.store();
     let cut = store.auxiliary_audit_cut()?;
     let Some(call) = store.load_auxiliary_call(call_id, cut)? else {
@@ -111,13 +111,13 @@ pub(crate) fn title_zero_request_settled(
             .is_empty())
 }
 
-pub(crate) fn recover_title_source(runtime: &ConversationRuntime) -> Result<(), ()> {
+pub(crate) fn recover_title_source(runtime: &SessionDriver) -> Result<(), ()> {
     let store = runtime.store();
     if let Some(source) = store.first_human_source().map_err(|_| ())?
-        && let Some(binding) = crate::durable::auxiliary::AuxiliaryTitleSourceBinding::new(&source)
+        && let Some(binding) = rustx_session::auxiliary::AuxiliaryTitleSourceBinding::new(&source)
     {
         store
-            .recover_auxiliary_title_source(&binding, runtime.clock().now())
+            .recover_title_source(&binding, runtime.clock().now())
             .map_err(|_| ())?;
     }
     Ok(())
@@ -127,15 +127,15 @@ struct PreparedTitle {
     reservation: crate::runtime::auxiliary::executor::AuxiliaryReservation,
     scope: Arc<crate::runtime::auxiliary::executor::AuxiliaryScope>,
     invocation: crate::model::ResolvedModelInvocation,
-    timeout: crate::model::ModelTimeoutPolicy,
+    timeout: rustx_model::deadline::ModelTimeoutPolicy,
     resource_revision: u64,
-    _admission: crate::runtime::types::LifecycleAdmission,
+    _admission: rustx_transcript::runtime::types::LifecycleAdmission,
     _resources: Arc<crate::runtime::resources::RuntimeResourceSnapshot>,
 }
 
 fn prepare_title(
-    runtime: &ConversationRuntime,
-    cancellation: &crate::runtime::cancellation::CancellationSignal,
+    runtime: &SessionDriver,
+    cancellation: &rustx_transcript::runtime::cancellation::CancellationSignal,
 ) -> Result<PreparedTitle, ContextError> {
     let admitted = runtime.external_auxiliary().admit_auxiliary_work(
         AuxiliaryInvocationKind::Title,
@@ -159,7 +159,7 @@ fn prepare_title(
 pub(crate) fn owner(
     catalog: Weak<tokio::sync::Mutex<SessionCatalog>>,
     session_id: SessionId,
-    runtime: &ConversationRuntime,
+    runtime: &SessionDriver,
     mut metadata: tokio::sync::watch::Receiver<
         crate::runtime::observation::SessionObservationMetadata,
     >,
@@ -198,7 +198,7 @@ pub(crate) fn owner(
                 let Some(inner) = weak_runtime.upgrade() else {
                     return;
                 };
-                let runtime = ConversationRuntime { inner };
+                let runtime = SessionDriver { inner };
                 match generate(&catalog, &session_id, &runtime).await {
                     TitleProgress::Finished => return,
                     TitleProgress::Waiting => {
@@ -264,7 +264,7 @@ fn consume_own_capacity_release(
 async fn generate(
     weak_catalog: &Weak<tokio::sync::Mutex<SessionCatalog>>,
     session_id: &SessionId,
-    runtime: &ConversationRuntime,
+    runtime: &SessionDriver,
 ) -> TitleProgress {
     let Some(catalog) = weak_catalog.upgrade() else {
         return TitleProgress::Finished;
@@ -287,7 +287,7 @@ async fn generate(
     if !source.eligible {
         return TitleProgress::Finished;
     }
-    let Some(binding) = crate::durable::auxiliary::AuxiliaryTitleSourceBinding::new(&source) else {
+    let Some(binding) = rustx_session::auxiliary::AuxiliaryTitleSourceBinding::new(&source) else {
         return TitleProgress::Finished;
     };
     let Some(text) = source.text.as_deref() else {
@@ -382,7 +382,7 @@ async fn generate(
 pub(crate) async fn generate_for_test(
     weak_catalog: &Weak<tokio::sync::Mutex<SessionCatalog>>,
     session_id: &SessionId,
-    runtime: &ConversationRuntime,
+    runtime: &SessionDriver,
 ) {
     let _ = generate(weak_catalog, session_id, runtime).await;
 }
@@ -391,7 +391,7 @@ async fn after_execution_failure(
     error: &ContextError,
     catalog: &tokio::sync::Mutex<SessionCatalog>,
     session_id: &SessionId,
-    runtime: &ConversationRuntime,
+    runtime: &SessionDriver,
     source: &FirstHumanSource,
     call_id: &AuxiliaryCallId,
 ) -> TitleProgress {
@@ -470,19 +470,19 @@ fn title_start(
 }
 
 fn title_request(text: &str, invocation: &crate::model::ResolvedModelInvocation) -> ModelRequest {
-    use crate::message::{
-        content::TextBlock,
-        types::{UserContentBlock, UserSource},
+    use rustx_model::projected::{DerivedModelMessage, ProjectedMessage, ProjectedUserKind};
+    use {
+        rustx_transcript::message::content::TextBlock,
+        rustx_transcript::message::types::{UserContentBlock, UserSource},
     };
-    use crate::model::projected::{DerivedModelMessage, ProjectedMessage, ProjectedUserKind};
     ModelRequest {
             prompt_fallback_authorization:
-                crate::model::types::PromptFallbackAuthorization::default(),
+                rustx_model::types::PromptFallbackAuthorization::default(),
         response_schema: None,
         response_byte_limit: None,
         images: std::collections::BTreeMap::new(),
         invocation: invocation.invocation_config(),
-        messages: vec![crate::model::input::ModelInputMessage::Derived(DerivedModelMessage {
+        messages: vec![rustx_model::input::ModelInputMessage::Derived(DerivedModelMessage {
             message: ProjectedMessage::User {
                 content: vec![UserContentBlock::Text(TextBlock { text: text.to_owned() })],
                 source: UserSource::Runtime,
@@ -503,7 +503,7 @@ fn title_request(text: &str, invocation: &crate::model::ResolvedModelInvocation)
 #[cfg(test)]
 mod tests {
     use super::consume_own_capacity_release;
-    use crate::runtime::auxiliary::capacity::ProcessCapacity;
+    use rustx_transcript::runtime::auxiliary::capacity::ProcessCapacity;
 
     #[test]
     fn zero_request_cleanup_preserves_other_calls_coalesced_capacity_wakes() {

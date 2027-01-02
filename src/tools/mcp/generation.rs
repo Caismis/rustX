@@ -22,7 +22,7 @@
 use std::sync::{Arc, Mutex, Weak};
 
 use crate::runtime::identity::McpServerId;
-use crate::runtime::types::LifecycleAdmission;
+use rustx_transcript::runtime::types::LifecycleAdmission;
 
 use super::connection;
 

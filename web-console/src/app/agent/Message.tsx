@@ -5,14 +5,14 @@ import { InboundMessage, isUserBubble } from './InboundMessage';
 import { AgentConversationContext } from './subagent-context';
 import { useConversationPreferences } from '../conversation-preferences';
 import { useTranslation } from '../../locale/react';
-import type { RuntimeClientTranscriptEntry, MessageBlock, UserContentBlock, AssistantContentBlock, InFlightBlock } from '../../../../protocol/app-server/v108';
+import type { ViewTranscriptEntry, MessageBlock, UserContentBlock, AssistantContentBlock, InFlightBlock } from '../../../../protocol/app-server/v109';
 import { AssistantMarkdown } from '../../presentation/markdown/AssistantMarkdown';
 import { Artifact } from '../components/Artifact';
 import { UserMessage, AssistantMessage, MessageFile } from '../../presentation/agent/Message';
 import { Reasoning } from '../../presentation/agent/Reasoning';
 import { Tool } from './Tool';
 import { CanonicalTool } from './CanonicalTool';
-import type { ForegroundToolExecution } from '../../../../protocol/app-server/v108';
+import type { ForegroundToolExecution } from '../../../../protocol/app-server/v109';
 import { Fragment, useContext, type ReactNode } from 'react';
 import { messageContentBinding, useContentSource } from './ObservationSource';
 import { SourceContent } from './SourceContent';
@@ -57,7 +57,7 @@ function MessageText({ messageId, index, text, markdown, streaming, aborted, ren
   const deferred = binding && (binding.deferred || new TextEncoder().encode(text).length !== binding.content_ref.readable_end);
   return <SourceContent bindings={binding ? [{ ...binding, deferred: !!deferred }] : []} owned={source?.owned ?? (() => false)} read={source ? read : undefined} presentationOwner={presentation?.owner} aborted={aborted} inlineText={deferred ? undefined : text} fallback={render(text)}>{render}</SourceContent>;
 }
-export function Message({ message, inbound, tools = [], actions, editor, streaming = false, stopped = false, blocks, reasoningHidden = false, include }: { inbound?: RuntimeClientTranscriptEntry['inbound']; reasoningHidden?: boolean; message: MessageBlock; tools?: ForegroundToolExecution[]; actions?: ReactNode; editor?: ReactNode; streaming?: boolean; stopped?: boolean; blocks?: (AssistantContentBlock | InFlightBlock)[]; include?: readonly number[] }) {
+export function Message({ message, inbound, tools = [], actions, editor, streaming = false, stopped = false, blocks, reasoningHidden = false, include }: { inbound?: ViewTranscriptEntry['inbound']; reasoningHidden?: boolean; message: MessageBlock; tools?: ForegroundToolExecution[]; actions?: ReactNode; editor?: ReactNode; streaming?: boolean; stopped?: boolean; blocks?: (AssistantContentBlock | InFlightBlock)[]; include?: readonly number[] }) {
   const tx = useTranslation(), receiver = useContext(AgentConversationContext);
   // Results belong to the native call projection; Context injections are
   // Harness hidden rows, whose content Trace keeps.

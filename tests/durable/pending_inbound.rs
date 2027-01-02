@@ -1,7 +1,7 @@
 //! Issue #63 — durable pending inbound inbox: backend-independent conformance
 //! and deterministic crash/transaction regressions over the `SQLite` backend.
 //!
-//! Every test here speaks to the public `rustx::durable` domain operations
+//! Every test here speaks to the public `rustx_session` domain operations
 //! (`accept_inbound`, `select_pending_batch`, `adopt_pending_batch`,
 //! `load_pending`, `load_canonical`) so a future M11 `PostgreSQL` backend can
 //! share the same observable contract. Durability regressions reopen a
@@ -9,18 +9,16 @@
 //! died here" boundary — no sleeps and no timing assumptions participate.
 
 use chrono::{DateTime, TimeZone, Utc};
-use rustx::conversation::SurfaceOp;
-use rustx::durable::{
-    AcceptedInbound, ConversationStoreError, InboundDraft, LineageSeed, SqliteConversationStore,
-};
-use rustx::durable::{CanonicalStore, InboxStore, JournalStore, ProjectionStore};
-use rustx::message::content::TextBlock;
-use rustx::message::types::{
+use rustx_session::working_set::SurfaceOp;
+use rustx_session::{AcceptedInbound, InboundDraft, LineageSeed, Session, StoreError};
+
+use rustx::runtime::identity::{AgentId, ConversationId, MessageId, ToolCallId, ToolId};
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
     AssistantContentBlock, AssistantMessageBlock, InboundKind, MessageBlock, ToolMessageBlock,
     UserContentBlock, UserSource,
 };
-use rustx::runtime::identity::{AgentId, ConversationId, MessageId, ToolCallId, ToolId};
-use rustx::tools::types::{ToolExecutionResult, ToolExecutionStatus};
+use rustx_transcript::tools::types::{ToolExecutionResult, ToolExecutionStatus};
 use std::sync::Arc;
 use tempfile::tempdir;
 
@@ -63,10 +61,10 @@ fn agent(text: &str) -> InboundDraft {
     }
 }
 
-fn file_store() -> (SqliteConversationStore, std::path::PathBuf) {
+fn file_store() -> (Session, std::path::PathBuf) {
     let dir = tempdir().expect("temp dir");
     let path = dir.path().join("inbound.db");
-    let store = SqliteConversationStore::open(
+    let store = Session::open(
         ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
         &path,
     )
@@ -93,7 +91,7 @@ fn accepted_inbound_survives_reopen_before_adoption() {
     );
     drop(store);
 
-    let reopened = SqliteConversationStore::open(
+    let reopened = Session::open(
         ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
         &path,
     )
@@ -135,7 +133,7 @@ fn mixed_provenance_uses_one_durable_sequence_domain() {
     store.accept_inbound(agent("c")).expect("agent");
     drop(store);
 
-    let reopened = SqliteConversationStore::open(
+    let reopened = Session::open(
         ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
         &path,
     )
@@ -164,7 +162,7 @@ fn mixed_provenance_uses_one_durable_sequence_domain() {
 #[test]
 fn finite_watermark_excludes_post_watermark_arrivals() {
     let store = Arc::new(
-        SqliteConversationStore::in_memory(ConversationId::new(
+        Session::in_memory(ConversationId::new(
             "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
         ))
         .expect("in-memory"),
@@ -208,7 +206,7 @@ fn adoption_is_atomic_and_exactly_once_across_reopen() {
     assert_eq!(adopted.items.len(), 2);
     drop(store);
 
-    let reopened = SqliteConversationStore::open(
+    let reopened = Session::open(
         ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
         &path,
     )
@@ -222,7 +220,7 @@ fn adoption_is_atomic_and_exactly_once_across_reopen() {
     assert_eq!(
         canonical
             .iter()
-            .map(rustx::conversation::message_id_of)
+            .map(rustx_session::working_set::message_id_of)
             .collect::<Vec<_>>(),
         vec![
             MessageId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18-inbound-1"),
@@ -243,7 +241,7 @@ fn adoption_is_atomic_and_exactly_once_across_reopen() {
 #[test]
 fn producer_correlation_retry_is_exactly_once() {
     let store = Arc::new(
-        SqliteConversationStore::in_memory(ConversationId::new(
+        Session::in_memory(ConversationId::new(
             "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
         ))
         .expect("in-memory"),
@@ -293,7 +291,7 @@ fn producer_correlation_retry_is_exactly_once() {
 #[test]
 fn failed_acceptance_leaves_nothing() {
     let store = Arc::new(
-        SqliteConversationStore::in_memory(ConversationId::new(
+        Session::in_memory(ConversationId::new(
             "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
         ))
         .expect("in-memory"),
@@ -304,7 +302,7 @@ fn failed_acceptance_leaves_nothing() {
     };
     assert!(matches!(
         store.accept_inbound(empty),
-        Err(ConversationStoreError::EmptyContent)
+        Err(StoreError::EmptyContent)
     ));
     store.accept_inbound(human("ok")).expect("ok");
     let duplicate = InboundDraft {
@@ -315,7 +313,7 @@ fn failed_acceptance_leaves_nothing() {
     };
     assert!(matches!(
         store.accept_inbound(duplicate),
-        Err(ConversationStoreError::DuplicateMessageId(_))
+        Err(StoreError::DuplicateMessageId(_))
     ));
     assert_eq!(store.load_pending().expect("load").len(), 1);
     let next = store.accept_inbound(human("next")).expect("next");
@@ -328,9 +326,9 @@ fn failed_acceptance_leaves_nothing() {
 
 fn tool_block(id: &str) -> MessageBlock {
     MessageBlock::Tool(ToolMessageBlock {
-        occurrence: rustx::message::types::ToolCallOccurrenceRef::new(
+        occurrence: rustx_transcript::message::types::ToolCallOccurrenceRef::new(
             rustx::runtime::identity::MessageId::new("assistant-1"),
-            rustx::message::types::ContentBlockIndex::new(0),
+            rustx_transcript::message::types::ContentBlockIndex::new(0),
         ),
         id: MessageId::new(id),
         tool_call_id: ToolCallId::new("call-1"),
@@ -355,14 +353,14 @@ fn tool_block(id: &str) -> MessageBlock {
 fn store_identity_binds_on_create_and_rejects_a_mismatched_reopen() {
     let dir = tempdir().expect("temp dir");
     let path = dir.path().join("inbound.db");
-    let store = SqliteConversationStore::open(
+    let store = Session::open(
         ConversationId::new("conv_9daa9c30-9f88-76a8-833e-4cfe6b80c7ae"),
         &path,
     )
     .expect("open");
     store.accept_inbound(human("hi")).expect("accept");
     drop(store);
-    let reopened = SqliteConversationStore::open_existing(
+    let reopened = Session::open_existing(
         ConversationId::new("conv_9daa9c30-9f88-76a8-833e-4cfe6b80c7ae"),
         &path,
     )
@@ -371,10 +369,10 @@ fn store_identity_binds_on_create_and_rejects_a_mismatched_reopen() {
     drop(reopened);
     let missing = ConversationId::new("conv_530bdfb5-8243-79aa-8d17-20f3da5355fc");
     assert!(matches!(
-        SqliteConversationStore::open_existing(missing.clone(), &path),
-        Err(ConversationStoreError::InvalidReference(detail)) if detail.contains(missing.as_str())
+        Session::open_existing(missing.clone(), &path),
+        Err(StoreError::InvalidReference(detail)) if detail.contains(missing.as_str())
     ));
-    let again = SqliteConversationStore::open_existing(
+    let again = Session::open_existing(
         ConversationId::new("conv_9daa9c30-9f88-76a8-833e-4cfe6b80c7ae"),
         &path,
     )
@@ -390,14 +388,14 @@ fn store_identity_binds_on_create_and_rejects_a_mismatched_reopen() {
 fn canonical_ledger_preserves_intervening_assistant_and_tool_facts_across_reopen() {
     let dir = tempdir().expect("temp dir");
     let path = dir.path().join("inbound.db");
-    let store = SqliteConversationStore::open(
+    let store = Session::open(
         ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
         &path,
     )
     .expect("open");
     store
         .initialize(&[MessageBlock::User(
-            rustx::message::types::UserMessageBlock {
+            rustx_transcript::message::types::UserMessageBlock {
                 id: MessageId::new("msg-user-0"),
                 content: text_blocks("start"),
                 source: UserSource::Human,
@@ -415,7 +413,7 @@ fn canonical_ledger_preserves_intervening_assistant_and_tool_facts_across_reopen
             aborted: false,
             id: MessageId::new("assistant-1"),
             content: vec![AssistantContentBlock::ToolCall(
-                rustx::tools::types::ToolCall {
+                rustx_transcript::tools::types::ToolCall {
                     id: ToolCallId::new("call-1"),
                     tool_id: ToolId::new("tool-a"),
                     name: "alpha".into(),
@@ -432,7 +430,7 @@ fn canonical_ledger_preserves_intervening_assistant_and_tool_facts_across_reopen
         .expect("adopt B");
     drop(store);
 
-    let reopened = SqliteConversationStore::open(
+    let reopened = Session::open(
         ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
         &path,
     )
@@ -440,7 +438,7 @@ fn canonical_ledger_preserves_intervening_assistant_and_tool_facts_across_reopen
     let canonical = reopened.load_canonical().expect("load canonical");
     let ids: Vec<String> = canonical
         .iter()
-        .map(|block| rustx::conversation::message_id_of(block).into_string())
+        .map(|block| rustx_session::working_set::message_id_of(block).into_string())
         .collect();
     assert_eq!(
         ids,
@@ -464,7 +462,7 @@ fn initialize_verifies_the_initial_history() {
     let dir = tempdir().expect("temp dir");
     let path = dir.path().join("inbound.db");
     let initial = [MessageBlock::User(
-        rustx::message::types::UserMessageBlock {
+        rustx_transcript::message::types::UserMessageBlock {
             id: MessageId::new("msg-user-0"),
             content: text_blocks("start"),
             source: UserSource::Human,
@@ -472,7 +470,7 @@ fn initialize_verifies_the_initial_history() {
             timestamp: None,
         },
     )];
-    let store = SqliteConversationStore::open(
+    let store = Session::open(
         ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
         &path,
     )
@@ -480,7 +478,7 @@ fn initialize_verifies_the_initial_history() {
     store.initialize(&initial).expect("seed");
     drop(store);
 
-    let reopened = SqliteConversationStore::open(
+    let reopened = Session::open(
         ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
         &path,
     )
@@ -488,13 +486,13 @@ fn initialize_verifies_the_initial_history() {
     reopened.initialize(&initial).expect("matching seed");
     drop(reopened);
 
-    let reopened = SqliteConversationStore::open(
+    let reopened = Session::open(
         ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
         &path,
     )
     .expect("reopen");
     let mismatch = reopened.initialize(&[MessageBlock::User(
-        rustx::message::types::UserMessageBlock {
+        rustx_transcript::message::types::UserMessageBlock {
             id: MessageId::new("msg-user-OTHER"),
             content: text_blocks("different"),
             source: UserSource::Human,
@@ -502,16 +500,13 @@ fn initialize_verifies_the_initial_history() {
             timestamp: None,
         },
     )]);
-    assert!(matches!(
-        mismatch,
-        Err(ConversationStoreError::InitialHistoryMismatch)
-    ));
+    assert!(matches!(mismatch, Err(StoreError::InitialHistoryMismatch)));
 }
 
 #[test]
 fn a_seeded_lineage_retains_projection_dependencies_after_source_deletion() {
     let user = |id: &str, text: &str| {
-        MessageBlock::User(rustx::message::types::UserMessageBlock {
+        MessageBlock::User(rustx_transcript::message::types::UserMessageBlock {
             id: MessageId::new(id),
             content: text_blocks(text),
             source: UserSource::Human,
@@ -522,7 +517,7 @@ fn a_seeded_lineage_retains_projection_dependencies_after_source_deletion() {
     let directory = tempdir().unwrap();
     let path = directory.path().join("source.sqlite");
     let source_id = ConversationId::generate();
-    let source = SqliteConversationStore::open(source_id.clone(), &path).unwrap();
+    let source = Session::open(source_id.clone(), &path).unwrap();
     let canonical = vec![
         user("retired-a", "A"),
         user("retired-b", "B"),
@@ -533,18 +528,19 @@ fn a_seeded_lineage_retains_projection_dependencies_after_source_deletion() {
     let destination_id = ConversationId::generate();
     let mut copied = receipt.checkpoint;
     copied.candidate.read_cut.conversation_id = destination_id.clone();
-    copied.candidate.read_cut.journal = rustx::context::resources::JournalFrontier(0);
-    copied.candidate.read_cut.transcript = rustx::durable::TranscriptCursor::new(0);
+    copied.candidate.read_cut.journal = rustx_model::context::resources::JournalFrontier(0);
+    copied.candidate.read_cut.transcript =
+        rustx_transcript::durable::canonical::TranscriptCursor::new(0);
     copied.activation.destination_installation = Some(
         rustx::runtime::identity::LineageInstallationId::new("installation:copied"),
     );
     copied.candidate.items.edit_fixture(|items| {
         for item in items {
             match &mut item.message {
-                rustx::context::checkpoint::CheckpointMessage::Original(reference) => {
+                rustx_model::context::checkpoint::CheckpointMessage::Original(reference) => {
                     reference.conversation_id = destination_id.clone();
                 }
-                rustx::context::checkpoint::CheckpointMessage::Derived(derived) => {
+                rustx_model::context::checkpoint::CheckpointMessage::Derived(derived) => {
                     for reference in derived.sources.fixture_mut() {
                         reference.conversation_id = destination_id.clone();
                     }
@@ -557,8 +553,7 @@ fn a_seeded_lineage_retains_projection_dependencies_after_source_deletion() {
         .with_projections(vec![copied.clone()].try_into().unwrap())
         .unwrap();
     let destination_path = directory.path().join("destination.sqlite");
-    let destination =
-        SqliteConversationStore::open(destination_id.clone(), &destination_path).unwrap();
+    let destination = Session::open(destination_id.clone(), &destination_path).unwrap();
     destination.initialize_lineage(&seed).unwrap();
     drop(source);
     std::fs::remove_file(&path).unwrap();
@@ -581,10 +576,10 @@ fn a_seeded_lineage_retains_projection_dependencies_after_source_deletion() {
     destination.projected_history().unwrap();
     assert_eq!(
         destination.read_events(None, 64).unwrap().events,
-        [] as [rustx::events::RuntimeEventEnvelope; 0]
+        [] as [rustx_events::types::RuntimeEventEnvelope; 0]
     );
     drop(destination);
-    let reopened = SqliteConversationStore::open(destination_id, &destination_path).unwrap();
+    let reopened = Session::open(destination_id, &destination_path).unwrap();
     reopened.initialize(seed.canonical()).unwrap();
     assert_eq!(reopened.load_canonical().unwrap(), canonical);
     assert_eq!(reopened.projection_head().unwrap().unwrap(), copied);
@@ -593,7 +588,7 @@ fn a_seeded_lineage_retains_projection_dependencies_after_source_deletion() {
 
 #[test]
 fn a_seeded_surface_history_must_replay_against_the_seeded_ledger() {
-    let live = MessageBlock::User(rustx::message::types::UserMessageBlock {
+    let live = MessageBlock::User(rustx_transcript::message::types::UserMessageBlock {
         id: MessageId::new("msg-live"),
         content: text_blocks("C"),
         source: UserSource::Human,
@@ -607,7 +602,7 @@ fn a_seeded_surface_history_must_replay_against_the_seeded_ledger() {
                 message_id: MessageId::new("msg-absent"),
             }]
         ),
-        Err(ConversationStoreError::InvalidReference(_))
+        Err(StoreError::InvalidReference(_))
     ));
     assert!(matches!(
         LineageSeed::replayed(
@@ -621,7 +616,7 @@ fn a_seeded_surface_history_must_replay_against_the_seeded_ledger() {
                 },
             ]
         ),
-        Err(ConversationStoreError::InvalidReference(_))
+        Err(StoreError::InvalidReference(_))
     ));
     assert!(matches!(
         LineageSeed::replayed(
@@ -633,7 +628,7 @@ fn a_seeded_surface_history_must_replay_against_the_seeded_ledger() {
                 2
             ],
         ),
-        Err(ConversationStoreError::InvalidReference(_))
+        Err(StoreError::InvalidReference(_))
     ));
     assert!(
         serde_json::from_value::<SurfaceOp>(
@@ -647,7 +642,7 @@ fn a_seeded_surface_history_must_replay_against_the_seeded_ledger() {
 #[test]
 fn a_seeded_lineage_must_introduce_its_ledger_in_ledger_order() {
     let user = |id: &str, text: &str| {
-        MessageBlock::User(rustx::message::types::UserMessageBlock {
+        MessageBlock::User(rustx_transcript::message::types::UserMessageBlock {
             id: MessageId::new(id),
             content: text_blocks(text),
             source: UserSource::Human,
@@ -669,7 +664,7 @@ fn a_seeded_lineage_must_introduce_its_ledger_in_ledger_order() {
                     },
                 ]
             ),
-            Err(ConversationStoreError::InvalidReference(_))
+            Err(StoreError::InvalidReference(_))
         ),
         "a seeded Ledger ordered against its own operation history is refused"
     );
@@ -682,7 +677,7 @@ fn a_seeded_lineage_must_introduce_its_ledger_in_ledger_order() {
                     message_id: MessageId::new("msg-a"),
                 }]
             ),
-            Err(ConversationStoreError::InvalidReference(_))
+            Err(StoreError::InvalidReference(_))
         ),
         "a canonical row no Surface operation ever introduced is refused"
     );
@@ -691,7 +686,7 @@ fn a_seeded_lineage_must_introduce_its_ledger_in_ledger_order() {
 #[test]
 fn initial_history_identity_is_exact() {
     let user = |id: &str, text: &str| {
-        MessageBlock::User(rustx::message::types::UserMessageBlock {
+        MessageBlock::User(rustx_transcript::message::types::UserMessageBlock {
             id: MessageId::new(id),
             content: text_blocks(text),
             source: UserSource::Human,
@@ -703,7 +698,7 @@ fn initial_history_identity_is_exact() {
     let path = dir.path().join("inbound.db");
     let original = vec![user("msg-a", "A"), user("msg-b", "B")];
 
-    let store = SqliteConversationStore::open(
+    let store = Session::open(
         ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
         &path,
     )
@@ -715,7 +710,7 @@ fn initial_history_identity_is_exact() {
         .expect("adopt C");
     drop(store);
 
-    let reopened = SqliteConversationStore::open(
+    let reopened = Session::open(
         ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
         &path,
     )
@@ -727,33 +722,33 @@ fn initial_history_identity_is_exact() {
     assert!(
         matches!(
             reopened.initialize(&original[..1]),
-            Err(ConversationStoreError::InitialHistoryMismatch)
+            Err(StoreError::InitialHistoryMismatch)
         ),
         "a shorter prefix of the original bootstrap must be rejected"
     );
     assert!(
         matches!(
             reopened.initialize(&[]),
-            Err(ConversationStoreError::InitialHistoryMismatch)
+            Err(StoreError::InitialHistoryMismatch)
         ),
         "an empty replacement of a non-empty bootstrap must be rejected"
     );
     assert!(
         matches!(
             reopened.initialize(&[user("msg-a", "changed"), user("msg-b", "B")]),
-            Err(ConversationStoreError::InitialHistoryMismatch)
+            Err(StoreError::InitialHistoryMismatch)
         ),
         "changed content under the same identities must be rejected"
     );
     assert!(
         matches!(
             reopened.initialize(&[user("msg-a", "A"), user("msg-b", "B"), user("msg-c", "C")]),
-            Err(ConversationStoreError::InitialHistoryMismatch)
+            Err(StoreError::InitialHistoryMismatch)
         ),
         "a superset of the original bootstrap must be rejected"
     );
     drop(reopened);
-    let reopened = SqliteConversationStore::open(
+    let reopened = Session::open(
         ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
         &path,
     )
@@ -766,7 +761,7 @@ fn initial_history_identity_is_exact() {
 #[test]
 fn empty_initial_history_is_an_explicit_bootstrap_identity() {
     let user = |id: &str, text: &str| {
-        MessageBlock::User(rustx::message::types::UserMessageBlock {
+        MessageBlock::User(rustx_transcript::message::types::UserMessageBlock {
             id: MessageId::new(id),
             content: text_blocks(text),
             source: UserSource::Human,
@@ -777,7 +772,7 @@ fn empty_initial_history_is_an_explicit_bootstrap_identity() {
     let dir = tempdir().expect("temp dir");
     let path = dir.path().join("inbound.db");
 
-    let store = SqliteConversationStore::open(
+    let store = Session::open(
         ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
         &path,
     )
@@ -787,7 +782,7 @@ fn empty_initial_history_is_an_explicit_bootstrap_identity() {
         .expect("an empty initial history is a valid bootstrap");
     drop(store);
 
-    let reopened = SqliteConversationStore::open(
+    let reopened = Session::open(
         ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
         &path,
     )
@@ -798,7 +793,7 @@ fn empty_initial_history_is_an_explicit_bootstrap_identity() {
     assert!(
         matches!(
             reopened.initialize(&[user("msg-a", "A")]),
-            Err(ConversationStoreError::InitialHistoryMismatch)
+            Err(StoreError::InitialHistoryMismatch)
         ),
         "a non-empty re-supply over an empty bootstrap must be rejected"
     );
@@ -808,7 +803,7 @@ fn empty_initial_history_is_an_explicit_bootstrap_identity() {
 fn ledger_without_bootstrap_identity_fails_closed() {
     let dir = tempdir().expect("temp dir");
     let path = dir.path().join("inbound.db");
-    let store = SqliteConversationStore::open(
+    let store = Session::open(
         ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
         &path,
     )
@@ -820,10 +815,7 @@ fn ledger_without_bootstrap_identity_fails_closed() {
     assert_eq!(store.load_canonical().expect("load").len(), 1);
 
     assert!(
-        matches!(
-            store.initialize(&[]),
-            Err(ConversationStoreError::Storage(_))
-        ),
+        matches!(store.initialize(&[]), Err(StoreError::Storage(_))),
         "an orphan canonical Ledger fails closed"
     );
 }
@@ -831,7 +823,7 @@ fn ledger_without_bootstrap_identity_fails_closed() {
 #[test]
 fn correlation_conflict_is_rejected_typed() {
     let store = Arc::new(
-        SqliteConversationStore::in_memory(ConversationId::new(
+        Session::in_memory(ConversationId::new(
             "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
         ))
         .expect("in-memory"),
@@ -853,16 +845,16 @@ fn correlation_conflict_is_rejected_typed() {
         .expect_err("conflicting payload must be rejected");
     assert!(matches!(
         conflict,
-        ConversationStoreError::CorrelationConflict { ref correlation } if correlation == "background-terminal:exec_1"
+        StoreError::CorrelationConflict { ref correlation } if correlation == "background-terminal:exec_1"
     ));
     assert_eq!(store.load_pending().expect("load").len(), 1);
 }
 
 #[test]
 fn recovery_safety_fails_closed_on_incomplete_or_compacted_prefixes() {
-    use rustx::conversation::recovery_safety;
+    use rustx_session::working_set::recovery_safety;
     let user = |id: &str| {
-        MessageBlock::User(rustx::message::types::UserMessageBlock {
+        MessageBlock::User(rustx_transcript::message::types::UserMessageBlock {
             id: MessageId::new(id),
             content: text_blocks("hi"),
             source: UserSource::Human,
@@ -874,7 +866,7 @@ fn recovery_safety_fails_closed_on_incomplete_or_compacted_prefixes() {
         aborted: false,
         id: MessageId::new("assistant-1"),
         content: vec![AssistantContentBlock::ToolCall(
-            rustx::tools::types::ToolCall {
+            rustx_transcript::tools::types::ToolCall {
                 id: rustx::runtime::identity::ToolCallId::new("call-1"),
                 tool_id: rustx::runtime::identity::ToolId::new("tool-a"),
                 name: "alpha".to_owned(),
@@ -889,7 +881,7 @@ fn recovery_safety_fails_closed_on_incomplete_or_compacted_prefixes() {
 
     assert!(matches!(
         recovery_safety(&[user("u0"), assistant.clone()]),
-        Err(rustx::conversation::RecoverySafetyError::IncompleteToolTurn { .. })
+        Err(rustx_session::working_set::RecoverySafetyError::IncompleteToolTurn { .. })
     ));
 
     assert!(serde_json::from_value::<MessageBlock>(serde_json::json!({"role":"user","id":"summary","source":"runtime","kind":{"compaction_summary":{}},"content":[]})).is_err());
@@ -899,8 +891,8 @@ fn recovery_safety_fails_closed_on_incomplete_or_compacted_prefixes() {
 // Forced concurrent claim/mutation writer orders live in
 // durable::sqlite::inbox::tests::pending_transaction; these public-contract tests
 // require no test hooks. No mailbox, transport, or browser mutex is involved.
-fn pending_ref(item: &AcceptedInbound) -> rustx::durable::PendingInboundRef {
-    rustx::durable::PendingInboundRef {
+fn pending_ref(item: &AcceptedInbound) -> rustx_session::PendingInboundRef {
+    rustx_session::PendingInboundRef {
         sequence: item.sequence,
         revision: 0,
     }
@@ -908,7 +900,7 @@ fn pending_ref(item: &AcceptedInbound) -> rustx::durable::PendingInboundRef {
 
 #[test]
 fn mutation_edit_before_claim_uses_committed_content_and_exact_obligation() {
-    use rustx::durable::PendingMutationOutcome as Outcome;
+    use rustx_session::PendingMutationOutcome as Outcome;
     let (store, _) = file_store();
     let accepted = store.accept_inbound(human("old")).unwrap();
     let selection = store.select_pending_batch().unwrap().unwrap();
@@ -926,12 +918,12 @@ fn mutation_edit_before_claim_uses_committed_content_and_exact_obligation() {
         vec![MessageBlock::User(receipt.items[0].message.clone())]
     );
     let events = store.read_events(None, 64).unwrap().events;
-    assert!(events.iter().any(|event| matches!(&event.event, rustx::events::types::RuntimeEvent::InboundTurnAdopted { message_ids } if message_ids == &vec![accepted.message_id.clone()])));
+    assert!(events.iter().any(|event| matches!(&event.event, rustx_events::types::RuntimeEvent::InboundTurnAdopted { message_ids } if message_ids == &vec![accepted.message_id.clone()])));
 }
 
 #[test]
 fn mutation_claim_before_edit_or_remove_is_permanently_stale() {
-    use rustx::durable::PendingMutationOutcome as Outcome;
+    use rustx_session::PendingMutationOutcome as Outcome;
     let (store, _) = file_store();
     let accepted = store.accept_inbound(human("original")).unwrap();
     store.adopt_pending_batch(accepted.sequence, None).unwrap();
@@ -949,7 +941,7 @@ fn mutation_claim_before_edit_or_remove_is_permanently_stale() {
 
 #[test]
 fn mutation_remove_after_selection_excludes_obligation_and_transcript() {
-    use rustx::durable::PendingMutationOutcome as Outcome;
+    use rustx_session::PendingMutationOutcome as Outcome;
     let (store, _) = file_store();
     let removed = store.accept_inbound(human("remove")).unwrap();
     let retained = store.accept_inbound(human("retain")).unwrap();
@@ -964,7 +956,7 @@ fn mutation_remove_after_selection_excludes_obligation_and_transcript() {
     assert_eq!(receipt.items.len(), 1);
     assert_eq!(receipt.items[0].message_id, retained.message_id);
     let events = store.read_events(None, 64).unwrap().events;
-    assert!(events.iter().any(|event| matches!(&event.event, rustx::events::types::RuntimeEvent::InboundTurnAdopted { message_ids } if message_ids == &vec![retained.message_id.clone()])));
+    assert!(events.iter().any(|event| matches!(&event.event, rustx_events::types::RuntimeEvent::InboundTurnAdopted { message_ids } if message_ids == &vec![retained.message_id.clone()])));
     let page = store.load_transcript_page(None, 64).unwrap();
     assert!(!format!("{page:?}").contains(removed.message_id.as_str()));
 }
@@ -980,36 +972,36 @@ fn mutation_remove_entire_selection_claims_nothing_and_creates_no_obligation() {
             .adopt_pending_batch(selection.watermark, None)
             .unwrap()
             .items,
-        [] as [rustx::durable::PendingInboundItem; 0]
+        [] as [rustx_session::PendingInboundItem; 0]
     );
     assert_eq!(
         store.read_events(None, 64).unwrap().events,
-        [] as [rustx::events::RuntimeEventEnvelope; 0]
+        [] as [rustx_events::types::RuntimeEventEnvelope; 0]
     );
     assert_eq!(
         store.load_canonical().unwrap(),
-        [] as [rustx::message::MessageBlock; 0]
+        [] as [rustx_transcript::message::types::MessageBlock; 0]
     );
     assert_eq!(
         store.load_pending().unwrap(),
-        [] as [rustx::durable::PendingInboundItem; 0]
+        [] as [rustx_session::PendingInboundItem; 0]
     );
     assert_eq!(
         store.load_transcript_page(None, 64).unwrap().entries,
-        [] as [rustx::durable::TranscriptEntry; 0]
+        [] as [rustx_session::TranscriptEntry; 0]
     );
 }
 
 #[test]
 fn mutation_competing_edits_have_one_cas_winner_across_connections() {
-    use rustx::durable::PendingMutationOutcome as Outcome;
+    use rustx_session::PendingMutationOutcome as Outcome;
     let (store, path) = file_store();
     let accepted = store.accept_inbound(human("old")).unwrap();
     let barrier = Arc::new(std::sync::Barrier::new(3));
     let threads: Vec<_> = ["A", "B"]
         .into_iter()
         .map(|text| {
-            let store = SqliteConversationStore::open(
+            let store = Session::open(
                 ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
                 &path,
             )
@@ -1046,7 +1038,7 @@ fn mutation_competing_edits_have_one_cas_winner_across_connections() {
 
 #[test]
 fn mutation_edit_remove_and_duplicate_remove_obey_cas_order() {
-    use rustx::durable::PendingMutationOutcome as Outcome;
+    use rustx_session::PendingMutationOutcome as Outcome;
     for edit_first in [true, false] {
         let (store, _) = file_store();
         let accepted = store.accept_inbound(human("old")).unwrap();
@@ -1057,7 +1049,7 @@ fn mutation_edit_remove_and_duplicate_remove_obey_cas_order() {
                 Ok(Outcome::Applied { .. })
             ));
             assert_eq!(store.remove_pending(&expected), Ok(Outcome::Conflict));
-            let updated = rustx::durable::PendingInboundRef {
+            let updated = rustx_session::PendingInboundRef {
                 revision: 1,
                 ..expected.clone()
             };
@@ -1093,7 +1085,7 @@ fn mutation_edit_remove_and_duplicate_remove_obey_cas_order() {
 
 #[test]
 fn mutation_response_loss_and_reopen_expose_exact_committed_outcome() {
-    use rustx::durable::PendingMutationOutcome as Outcome;
+    use rustx_session::PendingMutationOutcome as Outcome;
     let (store, path) = file_store();
     let edited = store.accept_inbound(human("old")).unwrap();
     let removed = store.accept_inbound(human("gone")).unwrap();
@@ -1102,7 +1094,7 @@ fn mutation_response_loss_and_reopen_expose_exact_committed_outcome() {
         .unwrap();
     let _ = store.remove_pending(&pending_ref(&removed)).unwrap();
     drop(store);
-    let reopened = SqliteConversationStore::open(
+    let reopened = Session::open(
         ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
         &path,
     )
@@ -1139,9 +1131,9 @@ fn mutation_failed_sql_transaction_changes_neither_payload_nor_revision() {
 
 #[test]
 fn mutation_exact_identity_isolates_conversations_and_edits_text_blocks() {
-    use rustx::durable::PendingMutationOutcome as Outcome;
+    use rustx_session::PendingMutationOutcome as Outcome;
     let (store, _) = file_store();
-    let other = SqliteConversationStore::in_memory(ConversationId::new(
+    let other = Session::in_memory(ConversationId::new(
         "conv_d9298a10-d1b0-7358-87dc-4bd85dac641b",
     ))
     .unwrap();
@@ -1190,18 +1182,18 @@ fn mutation_exact_identity_isolates_conversations_and_edits_text_blocks() {
     ));
     assert_eq!(
         other.load_pending().unwrap(),
-        [] as [rustx::durable::PendingInboundItem; 0]
+        [] as [rustx_session::PendingInboundItem; 0]
     );
     assert_eq!(store.load_pending().unwrap()[0].message, accepted.message);
 }
 
 #[test]
 fn mutation_concurrent_edit_remove_and_two_removes_have_one_winner() {
-    use rustx::durable::PendingMutationOutcome as Outcome;
+    use rustx_session::PendingMutationOutcome as Outcome;
     for edit in [true, false] {
         let (store, path) = file_store();
         let accepted = store.accept_inbound(human("old")).unwrap();
-        let other = SqliteConversationStore::open(
+        let other = Session::open(
             ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
             &path,
         )
@@ -1243,11 +1235,11 @@ fn mutation_concurrent_edit_remove_and_two_removes_have_one_winner() {
 
 #[test]
 fn mutation_uploaded_reference_is_never_flattened_by_text_edit() {
-    use rustx::durable::PendingMutationOutcome as Outcome;
+    use rustx_session::PendingMutationOutcome as Outcome;
     let (store, _) = file_store();
     let mut draft = human("keep upload");
     draft.content.push(UserContentBlock::UploadedFile(
-        rustx::message::content::UploadedFileRef {
+        rustx_transcript::message::content::UploadedFileRef {
             batch_id: "session-owned-batch".into(),
             name: "report.pdf".into(),
         },

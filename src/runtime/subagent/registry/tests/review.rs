@@ -1,5 +1,5 @@
 use super::*;
-use crate::durable::ConversationInboundCapability;
+
 use crate::runtime::ToolCallId;
 
 #[tokio::test]
@@ -20,7 +20,7 @@ async fn admitting_generation_is_interruptible_and_waitable_before_owner_task_ru
         "next",
         AgentActivationOrigin::ClientControl,
         crate::runtime::subagent::ActivationPermissions::new(
-            crate::runtime::types::ApprovalMode::FullAccess,
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
             &std::collections::BTreeMap::new(),
         ),
         CancellationSignal::new(),
@@ -81,7 +81,7 @@ async fn resume_success_requires_exact_child_canonical_input_acknowledgement() {
         let mut child = stage_exit0(&plane);
         let message_origin = AgentActivationOrigin::MessageTool {
             delivery: None,
-            invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+            invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new("send-call"),
             },
         };
@@ -90,7 +90,7 @@ async fn resume_success_requires_exact_child_canonical_input_acknowledgement() {
             "resume input",
             message_origin.clone(),
             crate::runtime::subagent::ActivationPermissions::new(
-                crate::runtime::types::ApprovalMode::FullAccess,
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                 &std::collections::BTreeMap::new(),
             ),
             CancellationSignal::new(),
@@ -244,7 +244,6 @@ async fn create_listed_agent(plane: &TestPlane) -> AgentId {
 
 #[tokio::test]
 async fn list_agents_reports_all_identities_and_isolates_unavailable_stores() {
-    use crate::durable::CanonicalStore;
     use crate::runtime::subagent::{child_conversation_allocation_path, session_store_path};
     let plane = plane(4);
     let registry = &plane.registry;
@@ -259,7 +258,7 @@ async fn list_agents_reports_all_identities_and_isolates_unavailable_stores() {
         &current.child_conversation_id,
     ))
     .unwrap();
-    crate::durable::SqliteConversationStore::open(
+    rustx_session::Session::open(
         current.child_conversation_id.clone(),
         &session_store_path(&plane.runtime_root, session),
     )
@@ -357,7 +356,7 @@ async fn fixed_resume_identity_conflict_attempts_exactly_once() {
             "resume",
             AgentActivationOrigin::ClientControl,
             crate::runtime::subagent::ActivationPermissions::new(
-                crate::runtime::types::ApprovalMode::FullAccess,
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                 &std::collections::BTreeMap::new(),
             ),
             CancellationSignal::new(),
@@ -394,7 +393,7 @@ async fn caller_cancellation_before_resume_commit_rolls_back_owned_reservation()
         "cancelled input",
         AgentActivationOrigin::ClientControl,
         crate::runtime::subagent::ActivationPermissions::new(
-            crate::runtime::types::ApprovalMode::FullAccess,
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
             &std::collections::BTreeMap::new(),
         ),
         signal.child(),
@@ -450,7 +449,7 @@ async fn resume_control_loss_before_delegate_never_reports_input_accepted() {
             "never delivered",
             AgentActivationOrigin::ClientControl,
             crate::runtime::subagent::ActivationPermissions::new(
-                crate::runtime::types::ApprovalMode::FullAccess,
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                 &std::collections::BTreeMap::new(),
             ),
             CancellationSignal::new(),
@@ -495,7 +494,7 @@ async fn failed_resume_rollback_retains_stopping_generation_and_fails_controls_c
                     "unproven",
                     AgentActivationOrigin::ClientControl,
                     crate::runtime::subagent::ActivationPermissions::new(
-                        crate::runtime::types::ApprovalMode::FullAccess,
+                        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                         &std::collections::BTreeMap::new(),
                     ),
                     signal,
@@ -545,7 +544,7 @@ async fn failed_resume_rollback_retains_stopping_generation_and_fails_controls_c
                 "must reject",
                 AgentActivationOrigin::ClientControl,
                 crate::runtime::subagent::ActivationPermissions::new(
-                    crate::runtime::types::ApprovalMode::FullAccess,
+                    rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                     &std::collections::BTreeMap::new()
                 ),
                 CancellationSignal::new()
@@ -571,7 +570,7 @@ async fn unpublished_memory_reservation_never_exposes_an_unconsumed_activation_i
                     "unpublished allocation",
                     AgentActivationOrigin::ClientControl,
                     crate::runtime::subagent::ActivationPermissions::new(
-                        crate::runtime::types::ApprovalMode::FullAccess,
+                        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                         &std::collections::BTreeMap::new(),
                     ),
                     CancellationSignal::new(),
@@ -624,7 +623,7 @@ async fn unpublished_memory_reservation_never_exposes_an_unconsumed_activation_i
             ));
             assert!(!events(&plane).iter().any(|event| matches!(
                 event,
-                crate::events::types::RuntimeEvent::AgentActivationAdmission { .. }
+                rustx_events::types::RuntimeEvent::AgentActivationAdmission { .. }
             )));
         } else {
             for result in [waiting.await.unwrap(), interrupting.await.unwrap()] {
@@ -665,10 +664,7 @@ async fn active_guidance_uses_real_child_durable_acceptance_and_ack_evidence() {
         let child = stage_exit0(&plane);
         let admitted = start(&plane, &spec("initial input")).await;
         let child_store = Arc::new(
-            crate::durable::SqliteConversationStore::in_memory(
-                admitted.child_conversation_id.clone(),
-            )
-            .unwrap(),
+            rustx_session::Session::in_memory(admitted.child_conversation_id.clone()).unwrap(),
         );
         let model = Arc::new(FakeModel::new(vec![vec![FakeStep::ParkUntilCancelled]]));
         let mut parked = model.parked();
@@ -736,7 +732,7 @@ async fn active_guidance_uses_real_child_durable_acceptance_and_ack_evidence() {
             "exactly once guidance",
             AgentActivationOrigin::ClientControl,
             crate::runtime::subagent::ActivationPermissions::new(
-                crate::runtime::types::ApprovalMode::FullAccess,
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
                 &std::collections::BTreeMap::new(),
             ),
             CancellationSignal::new(),
@@ -782,8 +778,11 @@ async fn active_guidance_uses_real_child_durable_acceptance_and_ack_evidence() {
             .unwrap();
         let mut expected = pending;
         for item in &mut expected {
-            assert_eq!(item.message.kind, crate::message::InboundKind::Message);
-            item.message.kind = crate::message::InboundKind::QueuedMessage;
+            assert_eq!(
+                item.message.kind,
+                rustx_transcript::message::types::InboundKind::Message
+            );
+            item.message.kind = rustx_transcript::message::types::InboundKind::QueuedMessage;
         }
         assert_eq!(
             child_store.load_pending().unwrap(),
@@ -804,7 +803,7 @@ async fn explicit_guidance_refusal_remains_refusal() {
         "refused",
         AgentActivationOrigin::ClientControl,
         crate::runtime::subagent::ActivationPermissions::new(
-            crate::runtime::types::ApprovalMode::FullAccess,
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
             &std::collections::BTreeMap::new(),
         ),
         CancellationSignal::new(),
@@ -858,7 +857,7 @@ async fn guidance_control_queue_loss_before_write_is_not_delivered() {
         "never written",
         AgentActivationOrigin::ClientControl,
         crate::runtime::subagent::ActivationPermissions::new(
-            crate::runtime::types::ApprovalMode::FullAccess,
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
             &std::collections::BTreeMap::new(),
         ),
         CancellationSignal::new(),
@@ -888,4 +887,67 @@ async fn guidance_control_queue_loss_before_write_is_not_delivered() {
         .wait_until_settled(&admitted.subagent_id)
         .await
         .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reopened_history_pages_and_resumes_an_agent_outside_the_initial_window() {
+    let mut plane = plane(4);
+    let oldest = create_inactive_agent(&plane, "first").await;
+    for _ in 0..33 {
+        create_inactive_agent(&plane, "another").await;
+    }
+    plane.registry = recovered_registry(&plane);
+    let registry = &plane.registry;
+    let cut = registry.observation_cut();
+    assert_eq!(cut.total, 34);
+    assert_eq!(
+        registry.resolve_agent("/root/explore_1").unwrap(),
+        oldest.child_agent_id
+    );
+    let page = registry.observation_sources_page(cut, 32, 2).unwrap();
+    assert_eq!(page.items.len(), 2);
+    page.items[1].with_value(|source| assert_eq!(source.agent_id, &oldest.child_agent_id));
+    assert_eq!(registry.observation_cut(), cut);
+    let before = registry.agent_page(None, true, 33);
+    let cursor = registry
+        .agent_cursor(&before.agents[32].0.agent_id)
+        .unwrap();
+    let last = registry.agent_page(Some(cursor), true, 2);
+    assert_eq!(last.matched, 34);
+    assert_eq!(last.agents.len(), 1);
+    assert_eq!(last.agents[0].0.agent_id, oldest.child_agent_id);
+    let mut child = stage_exit0(&plane);
+    let mut send = Box::pin(registry.send_message(
+        &oldest.child_agent_id,
+        "resume input",
+        AgentActivationOrigin::ClientControl,
+        crate::runtime::subagent::ActivationPermissions::new(
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
+            &std::collections::BTreeMap::new(),
+        ),
+        CancellationSignal::new(),
+    ));
+    assert!(futures_util::poll!(&mut send).is_pending());
+    child.accept_delegate().await;
+    let resumed = send.await.unwrap();
+    assert_ne!(resumed.activation_id, oldest.subagent_id);
+    child
+        .send_result(ChildResultStatus::Succeeded, Some("done"))
+        .await;
+    drop(child);
+    registry
+        .wait_until_settled(&resumed.activation_id)
+        .await
+        .unwrap();
+    let reopened = recovered_registry(&plane);
+    let agent = reopened.agent_snapshot(&oldest.child_agent_id).unwrap();
+    assert_eq!(agent.latest_activation, resumed.activation_id);
+    assert_eq!(
+        reopened
+            .snapshot(&oldest.subagent_id)
+            .unwrap()
+            .child_conversation_id,
+        oldest.child_conversation_id
+    );
+    assert_eq!(reopened.observation_cut().total, 34);
 }

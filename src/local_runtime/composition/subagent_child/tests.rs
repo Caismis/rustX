@@ -1,19 +1,17 @@
-use crate::capabilities::selection::{
+use rustx_declarations::capabilities::selection::{
     CodeMode, SourceExposure, SourcePolicyDocument, SourceToolSelection,
 };
-use crate::durable::CanonicalStore;
-use crate::durable::ConversationInboundCapability;
-use crate::durable::JournalStore;
+
 use std::sync::Arc;
 
 use super::super::{ChildPreparation, LocalConversationCore, LocalRuntimeDependencies};
 use crate::model::catalog::MapCredentialEnvironment;
 use crate::runtime::identity::{AgentId, ConversationId, SubagentId, ToolId};
 use crate::runtime::resources::ProjectContextFile;
-use crate::runtime::subagent::catalog::SubagentName;
 use crate::runtime::subagent::ipc::{SUBAGENT_IPC_VERSION, SubagentChildSpec};
 use crate::runtime::subagent::resolver::{ResolvedSubagentSpec, ResolvedSubagentTool};
-use crate::tools::types::{
+use rustx_events::runtime::subagent::SubagentName;
+use rustx_transcript::tools::types::{
     ToolDefinition, ToolExecutionPolicy, ToolInvocationPolicy, ToolOrigin, ToolReplayPolicy,
 };
 
@@ -170,9 +168,11 @@ fn spec_with_extensions(
                 crate::runtime::subagent::resolver::ResolvedSubagentMaterialization::default(),
             extensions,
         },
-        approval_mode: crate::runtime::ApprovalMode::FullAccess,
-        model_timeout_policy: crate::model::ModelTimeoutPolicy::default(),
-        tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
+        approval_mode:
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
+        model_timeout_policy: rustx_model::deadline::ModelTimeoutPolicy::default(),
+        tool_deadline_policy:
+            rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy::default(),
         execution: None,
         workspace: root.join("workspace"),
         incarnation: "incarnation-test".to_owned(),
@@ -183,8 +183,11 @@ fn spec_with_extensions(
 }
 
 fn freeze_selection(child: &mut SubagentChildSpec, mode: CodeMode, background: bool) {
-    use crate::capabilities::{AvailableToolCatalog, CapabilitySourceState};
     use crate::runtime::agent_profile::{AgentProfileAuthority, AgentScope, resolve_agent_profile};
+    use {
+        crate::capabilities::AvailableToolCatalog,
+        rustx_declarations::capabilities::availability::CapabilitySourceState,
+    };
     let resolved = &mut child.resolved;
     let mut profile = crate::local_runtime::config::builtin_root_profile()
         .lower()
@@ -260,7 +263,7 @@ fn freeze_selection(child: &mut SubagentChildSpec, mode: CodeMode, background: b
 
 #[tokio::test]
 async fn foreground_child_has_identical_limits_in_direct_and_script_registries() {
-    use crate::tools::types::TerminalPolicy;
+    use rustx_transcript::tools::types::TerminalPolicy;
     let dir = lab();
     let mut shell = builtin("bash");
     let ResolvedSubagentTool::Builtin { definition, .. } = &mut shell else {
@@ -343,24 +346,24 @@ async fn only_child_routes_bash_jobs_and_todo_without_parent_controls_or_recursi
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn child_binding_gates_historical_guidance_before_activation() {
-    use crate::message::{content::TextBlock, types::UserContentBlock};
+    use {
+        rustx_transcript::message::content::TextBlock,
+        rustx_transcript::message::types::UserContentBlock,
+    };
 
     let dir = lab();
     let child_spec = spec(dir.path(), Vec::new(), Vec::new(), Vec::new());
     let path = crate::runtime::subagent::session_store_path(dir.path(), &child_spec.session_id);
-    let store = crate::durable::SqliteConversationStore::open(
-        child_spec.child_conversation_id.clone(),
-        &path,
-    )
-    .unwrap();
-    let accepted = crate::durable::ConversationInboundCapability::accept_inbound(
+    let store =
+        rustx_session::Session::open(child_spec.child_conversation_id.clone(), &path).unwrap();
+    let accepted = rustx_session::Session::accept_inbound(
         &store,
-        crate::durable::InboundDraft {
+        rustx_session::InboundDraft {
             message_id: None,
-            source: crate::message::types::UserSource::Agent {
+            source: rustx_transcript::message::types::UserSource::Agent {
                 agent_id: child_spec.parent_agent_id.clone(),
             },
-            kind: crate::message::types::InboundKind::Message,
+            kind: rustx_transcript::message::types::InboundKind::Message,
             content: vec![UserContentBlock::Text(TextBlock {
                 text: "historical guidance".into(),
             })],
@@ -399,7 +402,7 @@ async fn child_binding_gates_historical_guidance_before_activation() {
     );
     assert_eq!(
         store.load_canonical().unwrap(),
-        [] as [crate::message::types::MessageBlock; 0]
+        [] as [rustx_transcript::message::types::MessageBlock; 0]
     );
     assert!(
         !store
@@ -409,7 +412,7 @@ async fn child_binding_gates_historical_guidance_before_activation() {
             .iter()
             .any(|event| matches!(
                 event.event,
-                crate::events::types::RuntimeEvent::AttemptStarted { .. }
+                rustx_events::types::RuntimeEvent::AttemptStarted { .. }
             ))
     );
     child.shutdown().await.unwrap();
@@ -420,7 +423,7 @@ async fn child_binding_gates_historical_guidance_before_activation() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[allow(clippy::too_many_lines)]
 async fn ext259_parent_and_concurrent_child_todo_lists_never_alias() {
-    use crate::tools::todo::{TodoStatus, TodoTask};
+    use rustx_transcript::tools::todo::{TodoStatus, TodoTask};
 
     let dir = lab();
     let parent_dir = tempfile::tempdir().expect("parent lab");
@@ -428,7 +431,7 @@ async fn ext259_parent_and_concurrent_child_todo_lists_never_alias() {
 
     let parent = crate::tools::runtime::ConversationToolRuntime::from_config(
         ConversationId::new("conv_8248c2d2-79e3-70b0-8093-f6299e1fc8be"),
-        crate::tools::runtime::ConversationRuntimeConfig::new(
+        crate::tools::runtime::ToolRuntimeConfig::new(
             parent_dir.path().join("workspace"),
             parent_dir.path().join("artifacts"),
         )
@@ -475,7 +478,7 @@ async fn ext259_parent_and_concurrent_child_todo_lists_never_alias() {
     };
     assert_eq!(
         parent.todo_snapshot().expect("parent list").todos,
-        [] as [crate::tools::todo::TodoTask; 0]
+        [] as [rustx_transcript::tools::todo::TodoTask; 0]
     );
     for child in &children {
         assert!(
@@ -503,7 +506,7 @@ async fn ext259_parent_and_concurrent_child_todo_lists_never_alias() {
         );
     }
 
-    let subjects = |snapshot: &crate::tools::todo::TodoSnapshot| {
+    let subjects = |snapshot: &rustx_transcript::tools::todo::TodoSnapshot| {
         snapshot
             .todos
             .iter()
@@ -531,33 +534,37 @@ async fn ext259_parent_and_concurrent_child_todo_lists_never_alias() {
 
 fn todo_result_message(
     id: &str,
-    snapshot: &crate::tools::todo::TodoSnapshot,
-) -> crate::message::types::MessageBlock {
-    crate::message::types::MessageBlock::Tool(crate::message::types::ToolMessageBlock {
-        occurrence: crate::message::types::ToolCallOccurrenceRef::new(
-            crate::runtime::identity::MessageId::new("assistant"),
-            crate::message::types::ContentBlockIndex::new(0),
-        ),
-        id: crate::runtime::identity::MessageId::new(format!("message-{id}")),
-        tool_call_id: crate::runtime::identity::ToolCallId::new(format!("call-{id}")),
-        tool_id: crate::runtime::identity::ToolId::new(crate::tools::todo::TODO_TOOL_ID),
-        result: crate::tools::types::ToolExecutionResult {
-            deliveries: Vec::new(),
-            status: crate::tools::types::ToolExecutionStatus::Success,
-            todo_effects: vec![crate::tools::todo::TodoEffect {
-                child: None,
-                snapshot: snapshot.clone().into(),
-            }],
-            content: Vec::new(),
-            duration_ms: 0,
-            exit_code: None,
-            artifacts: Vec::new(),
-            truncation: None,
-            workflow: None,
-            managed_output: None,
-        }
-        .into(),
-    })
+    snapshot: &rustx_transcript::tools::todo::TodoSnapshot,
+) -> rustx_transcript::message::types::MessageBlock {
+    rustx_transcript::message::types::MessageBlock::Tool(
+        rustx_transcript::message::types::ToolMessageBlock {
+            occurrence: rustx_transcript::message::types::ToolCallOccurrenceRef::new(
+                crate::runtime::identity::MessageId::new("assistant"),
+                rustx_transcript::message::types::ContentBlockIndex::new(0),
+            ),
+            id: crate::runtime::identity::MessageId::new(format!("message-{id}")),
+            tool_call_id: crate::runtime::identity::ToolCallId::new(format!("call-{id}")),
+            tool_id: crate::runtime::identity::ToolId::new(
+                rustx_transcript::tools::todo::TODO_TOOL_ID,
+            ),
+            result: rustx_transcript::tools::types::ToolExecutionResult {
+                deliveries: Vec::new(),
+                status: rustx_transcript::tools::types::ToolExecutionStatus::Success,
+                todo_effects: vec![rustx_transcript::tools::todo::TodoEffect {
+                    child: None,
+                    snapshot: snapshot.clone().into(),
+                }],
+                content: Vec::new(),
+                duration_ms: 0,
+                exit_code: None,
+                artifacts: Vec::new(),
+                truncation: None,
+                workflow: None,
+                managed_output: None,
+            }
+            .into(),
+        },
+    )
 }
 
 fn lab() -> tempfile::TempDir {
@@ -579,8 +586,8 @@ fn lab() -> tempfile::TempDir {
 }
 
 fn child_projection(
-    child: &super::super::LocalConversationRuntime,
-) -> Option<crate::runtime_client::settings::EffectivePlugins> {
+    child: &super::super::LocalSessionDriver,
+) -> Option<crate::session_view::settings::EffectivePlugins> {
     child
         .host()
         .checkpoint()
@@ -593,7 +600,7 @@ fn child_projection(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[allow(clippy::too_many_lines)]
 async fn ext256_a_child_projects_only_its_frozen_extension_composition() {
-    use crate::runtime_client::settings::{
+    use crate::session_view::settings::{
         EffectiveAgentStatusExtension, EffectiveBackgroundStatus, EffectivePlugins,
         EffectiveTimeStatus,
     };
@@ -627,7 +634,7 @@ timezone = "America/New_York"
             },
             background: EffectiveBackgroundStatus { enabled: false },
         }),
-        todo: Some(crate::runtime_client::settings::EffectiveTodoExtension {}),
+        todo: Some(crate::session_view::settings::EffectiveTodoExtension {}),
     };
 
     let child = LocalConversationCore::compose_subagent_child(
@@ -644,7 +651,7 @@ timezone = "America/New_York"
     .await
     .expect("the child composes")
     .into_bound()
-    .expect("the child binds its own Runtime Client host");
+    .expect("the child binds its own session view host");
     let (snapshot, _) = child
         .host()
         .checkpoint()
@@ -672,7 +679,7 @@ timezone = "America/New_York"
     assert!(!status.background.enabled);
     assert_eq!(
         snapshot.settings_evidence,
-        crate::runtime_client::settings::SettingsEvidence::FrozenChild
+        crate::session_view::settings::SettingsEvidence::FrozenChild
     );
 
     drop(child);
@@ -690,7 +697,7 @@ timezone = "America/New_York"
     .await
     .expect("the child composes")
     .into_bound()
-    .expect("the child binds its own Runtime Client host");
+    .expect("the child binds its own session view host");
     assert_eq!(
         child_projection(&bare),
         Some(EffectivePlugins {
@@ -720,7 +727,7 @@ timezone = "America/New_York"
     .await
     .expect("the child composes")
     .into_bound()
-    .expect("the child binds its own Runtime Client host");
+    .expect("the child binds its own session view host");
     assert_eq!(child_projection(&staged), Some(expected_r1));
 }
 
@@ -968,7 +975,7 @@ async fn the_final_report_rule_is_runtime_owned_and_terminal_mode_aware() {
             .expect("child runtime")
             .submit_parent_guidance(
                 "guidance:test:1".into(),
-                crate::message::types::UserSource::Agent {
+                rustx_transcript::message::types::UserSource::Agent {
                     agent_id: crate::runtime::identity::AgentId::new("agent-parent"),
                 },
                 Vec::new(),
@@ -1077,7 +1084,7 @@ async fn frozen_skill_definitions_keep_live_locations_without_copying_assets() {
                 skill_id: package.id().clone(),
                 version_id: package.version_id().clone(),
             },
-            catalog_entry: crate::skills::SkillCatalogEntry {
+            catalog_entry: rustx_transcript::context::code_mode::SkillCatalogEntry {
                 name: "selected".into(),
                 description: "Frozen summary".into(),
                 location: package.location().into(),
@@ -1172,7 +1179,7 @@ async fn a_child_composes_with_no_model_catalog_on_disk() {
 /// preparation reports settled.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn attempt_cancellation_settles_a_long_preparation() {
-    let cancellation = crate::runtime::cancellation::CancellationSignal::new();
+    let cancellation = rustx_transcript::runtime::cancellation::CancellationSignal::new();
     let (parent, child) = tokio::net::UnixStream::pair().expect("control pair");
     let (_observation_parent, observation_child) =
         tokio::net::UnixStream::pair().expect("observation pair");
@@ -1188,7 +1195,7 @@ async fn attempt_cancellation_settles_a_long_preparation() {
             signal.cancelled().await;
             settled.store(true, std::sync::atomic::Ordering::SeqCst);
             Err::<(), _>(
-                crate::capabilities::CapabilityPreparationError::PreparationSettled(
+                rustx_transcript::capabilities::error::CapabilityPreparationError::PreparationSettled(
                     "the step settled its owned work".to_owned(),
                 ),
             )
@@ -1199,7 +1206,7 @@ async fn attempt_cancellation_settles_a_long_preparation() {
     assert!(
         matches!(
             outcome,
-            Err(crate::capabilities::CapabilityPreparationError::PreparationSettled(_))
+            Err(rustx_transcript::capabilities::error::CapabilityPreparationError::PreparationSettled(_))
         ),
         "cancellation settles the preparation: {outcome:?}"
     );
@@ -1225,7 +1232,7 @@ async fn parent_loss_settles_a_long_preparation() {
         crate::local_runtime::dispatcher::ChildControlDispatcher::start(child, observation_child);
     let handle = dispatcher.handle();
     let preparation = ChildPreparation::new(
-        crate::runtime::cancellation::CancellationSignal::new(),
+        rustx_transcript::runtime::cancellation::CancellationSignal::new(),
         handle.clone(),
     );
     // The step parks on the preparation's one authority: only the
@@ -1238,7 +1245,7 @@ async fn parent_loss_settles_a_long_preparation() {
             signal.cancelled().await;
             settled.store(true, std::sync::atomic::Ordering::SeqCst);
             Err::<(), _>(
-                crate::capabilities::CapabilityPreparationError::PreparationSettled(
+                rustx_transcript::capabilities::error::CapabilityPreparationError::PreparationSettled(
                     "the step settled its owned work".to_owned(),
                 ),
             )
@@ -1253,7 +1260,7 @@ async fn parent_loss_settles_a_long_preparation() {
     assert!(
         matches!(
             outcome,
-            Err(crate::capabilities::CapabilityPreparationError::PreparationSettled(_))
+            Err(rustx_transcript::capabilities::error::CapabilityPreparationError::PreparationSettled(_))
         ),
         "parent loss settles the preparation: {outcome:?}"
     );
@@ -1275,7 +1282,7 @@ async fn an_uninterrupted_preparation_returns_its_result() {
     let dispatcher =
         crate::local_runtime::dispatcher::ChildControlDispatcher::start(child, observation_child);
     let preparation = ChildPreparation::new(
-        crate::runtime::cancellation::CancellationSignal::new(),
+        rustx_transcript::runtime::cancellation::CancellationSignal::new(),
         dispatcher.handle(),
     );
     let outcome = preparation.guard(std::future::ready(Ok(7u32))).await;
@@ -1285,7 +1292,7 @@ async fn an_uninterrupted_preparation_returns_its_result() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_step_completing_after_cancellation_is_not_publishable() {
-    let cancellation = crate::runtime::cancellation::CancellationSignal::new();
+    let cancellation = rustx_transcript::runtime::cancellation::CancellationSignal::new();
     let (parent, child) = tokio::net::UnixStream::pair().expect("control pair");
     let (_observation_parent, observation_child) =
         tokio::net::UnixStream::pair().expect("observation pair");
@@ -1297,7 +1304,7 @@ async fn a_step_completing_after_cancellation_is_not_publishable() {
     assert!(
         matches!(
             outcome,
-            Err(crate::capabilities::CapabilityPreparationError::PreparationSettled(_))
+            Err(rustx_transcript::capabilities::error::CapabilityPreparationError::PreparationSettled(_))
         ),
         "a cancelled preparation never publishes: {outcome:?}"
     );
@@ -1396,7 +1403,7 @@ async fn a_child_materializes_exactly_the_selected_mcp_tool() {
     let identity = crate::tools::mcp::identity::definition_identity(&definition)
         .expect("an MCP definition has an MCP identity");
     let mcp = ResolvedSubagentTool::Source {
-        source_id: crate::capabilities::ToolSourceId::Mcp(server_id.clone()),
+        source_id: rustx_declarations::capabilities::source::ToolSourceId::Mcp(server_id.clone()),
         tool_id: definition.id.clone(),
         name: definition.name.clone(),
         identity,
@@ -1408,11 +1415,10 @@ async fn a_child_materializes_exactly_the_selected_mcp_tool() {
         Vec::new(),
         Vec::new(),
     );
-    child_spec
-        .resolved
-        .materialization
-        .sources
-        .insert(crate::capabilities::ToolSourceId::Mcp(server_id), binding);
+    child_spec.resolved.materialization.sources.insert(
+        rustx_declarations::capabilities::source::ToolSourceId::Mcp(server_id),
+        binding,
+    );
 
     let core = LocalConversationCore::compose_subagent_child(
         &child_spec,
@@ -1455,7 +1461,7 @@ async fn a_changed_mcp_definition_fails_before_the_child_is_ready() {
     let identity = crate::tools::mcp::identity::definition_identity(&definition)
         .expect("an MCP definition has an MCP identity");
     let mcp = ResolvedSubagentTool::Source {
-        source_id: crate::capabilities::ToolSourceId::Mcp(server_id.clone()),
+        source_id: rustx_declarations::capabilities::source::ToolSourceId::Mcp(server_id.clone()),
         tool_id: definition.id.clone(),
         name: definition.name.clone(),
         identity,
@@ -1467,11 +1473,10 @@ async fn a_changed_mcp_definition_fails_before_the_child_is_ready() {
         Vec::new(),
         Vec::new(),
     );
-    child_spec
-        .resolved
-        .materialization
-        .sources
-        .insert(crate::capabilities::ToolSourceId::Mcp(server_id), binding);
+    child_spec.resolved.materialization.sources.insert(
+        rustx_declarations::capabilities::source::ToolSourceId::Mcp(server_id),
+        binding,
+    );
 
     let error = LocalConversationCore::compose_subagent_child(
         &child_spec,
@@ -1523,7 +1528,7 @@ async fn a_missing_mcp_definition_fails_before_the_child_is_ready() {
         },
     };
     let mcp = ResolvedSubagentTool::Source {
-        source_id: crate::capabilities::ToolSourceId::Mcp(server_id.clone()),
+        source_id: rustx_declarations::capabilities::source::ToolSourceId::Mcp(server_id.clone()),
         tool_id: definition.id.clone(),
         name: definition.name.clone(),
         identity: crate::tools::mcp::identity::definition_identity(&definition)
@@ -1536,11 +1541,10 @@ async fn a_missing_mcp_definition_fails_before_the_child_is_ready() {
         Vec::new(),
         Vec::new(),
     );
-    child_spec
-        .resolved
-        .materialization
-        .sources
-        .insert(crate::capabilities::ToolSourceId::Mcp(server_id), binding);
+    child_spec.resolved.materialization.sources.insert(
+        rustx_declarations::capabilities::source::ToolSourceId::Mcp(server_id),
+        binding,
+    );
 
     let error = LocalConversationCore::compose_subagent_child(
         &child_spec,
@@ -1575,7 +1579,7 @@ async fn an_unreachable_required_mcp_server_fails_child_composition() {
         },
     };
     let mcp = ResolvedSubagentTool::Source {
-        source_id: crate::capabilities::ToolSourceId::Mcp(server_id.clone()),
+        source_id: rustx_declarations::capabilities::source::ToolSourceId::Mcp(server_id.clone()),
         tool_id: definition.id.clone(),
         name: definition.name.clone(),
         identity: crate::tools::mcp::identity::definition_identity(&definition)
@@ -1589,7 +1593,7 @@ async fn an_unreachable_required_mcp_server_fails_child_composition() {
         Vec::new(),
     );
     child_spec.resolved.materialization.sources.insert(
-        crate::capabilities::ToolSourceId::Mcp(server_id),
+        rustx_declarations::capabilities::source::ToolSourceId::Mcp(server_id),
         crate::tools::mcp::McpServerBinding {
             credentials: crate::credentials::SourceCredentials::default(),
             transport: crate::tools::mcp::McpTransportConfig::Stdio {
@@ -1640,7 +1644,7 @@ async fn a_missing_frozen_mcp_binding_is_never_rediscovered() {
         },
     };
     let mcp = ResolvedSubagentTool::Source {
-        source_id: crate::capabilities::ToolSourceId::Mcp(server_id),
+        source_id: rustx_declarations::capabilities::source::ToolSourceId::Mcp(server_id),
         tool_id: definition.id.clone(),
         name: definition.name.clone(),
         identity: crate::tools::mcp::identity::definition_identity(&definition)

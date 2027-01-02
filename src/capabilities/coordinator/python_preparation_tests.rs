@@ -9,17 +9,20 @@ use std::time::Duration;
 use tokio::sync::{Semaphore, mpsc};
 
 use super::{CapabilityCoordinator, CapabilityCoordinatorConfig};
-use crate::capabilities::availability::CapabilityAvailability;
-use crate::capabilities::source::{ToolSourceDemand, ToolSourceId};
 use crate::runtime::identity::ConversationId;
 use crate::runtime::resources::ManagedPythonCatalog;
 use crate::tools::environment::ToolEnvironment;
 use crate::tools::executor::ToolRegistry;
 use crate::tools::python::PythonToolStore;
 use crate::tools::workspace::Workspace;
+use rustx_declarations::capabilities::availability::CapabilityAvailability;
 use rustx_process_supervisor::process_runner::{
     CapturedProcessResult, ProcessOutcomeIntent, RunnerTestControl, SupervisedCommandSpec,
     SupervisedProcessRunner,
+};
+use {
+    crate::capabilities::source::ToolSourceDemand,
+    rustx_declarations::capabilities::source::ToolSourceId,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -173,7 +176,7 @@ impl PreparationFixture {
                 crate::tools::python::discover_package(
                     &root,
                     name,
-                    &crate::runtime::CancellationSignal::new(),
+                    &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
                 ),
             );
         }
@@ -190,7 +193,7 @@ impl PreparationFixture {
             .map(|source| {
                 (
                     source,
-                    crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
+                    rustx_declarations::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
                 )
             })
             .collect();
@@ -378,10 +381,8 @@ async fn overlapping_python_preparations_coalesce_identical_fingerprints() {
 async fn coordinator_cancellation_retains_python_build_slots_until_physical_settlement() {
     let mut fixture = PreparationFixture::new(&["a", "b", "c", "d", "e"]);
     let coordinator = fixture.coordinator.clone();
-    let lifecycle = crate::runtime::types::ConversationLifecycle::new();
-    let _publication = coordinator
-        .claim_conversation_runtime(&lifecycle)
-        .expect("runtime claim");
+    let lifecycle = rustx_transcript::runtime::types::ConversationLifecycle::new();
+    let _publication = coordinator.claim_driver(&lifecycle).expect("runtime claim");
     assert!(lifecycle.activate());
     let preparation = tokio::spawn(async move { coordinator.prepare_candidate().await });
     let mut entered = Vec::new();
@@ -525,7 +526,7 @@ async fn dropping_one_candidate_preserves_another_candidates_shared_python_build
         candidate
             .availability()
             .get(&ToolSourceId::ManagedPython("demo".into())),
-        Some(&crate::capabilities::CapabilitySourceState::Ready)
+        Some(&rustx_declarations::capabilities::availability::CapabilitySourceState::Ready)
     );
     assert!(
         candidate
@@ -534,7 +535,7 @@ async fn dropping_one_candidate_preserves_another_candidates_shared_python_build
             .iter()
             .any(|tool| tool.name == "echo"
                 && matches!(&tool.origin,
-            crate::tools::types::ToolOrigin::ManagedPython { package } if package == "demo"))
+            rustx_transcript::tools::types::ToolOrigin::ManagedPython { package } if package == "demo"))
     );
     let transport = candidate.mcp_runtimes[0]
         .connection()

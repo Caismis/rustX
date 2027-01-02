@@ -2,13 +2,13 @@
 use crate::local_runtime::session_runtime_manager::{
     LocalExecutionEndpoint, SessionExecutionScope,
 };
-use crate::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
 use crate::runtime::identity::AttemptId;
-use crate::runtime::types::CancellationReason;
 use crate::tools::workspace::Workspace;
 use rustx_execution_protocol::changes::{ChangeReply, ChangeRequest};
 pub use rustx_execution_protocol::changes::{ChangesSummary, FileComparison};
 use rustx_execution_protocol::process::{OperationId, ProcessOperationKey};
+use rustx_transcript::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
+use rustx_transcript::runtime::types::CancellationReason;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -1,15 +1,18 @@
 use self::WorkflowListOperator as O;
-use super::{
-    BTreeMap, BTreeSet, MAX_REFERENCE_COMPONENTS, MAX_VALUE_BYTES, SchemaMap, Value,
-    WorkflowClassifierClass, WorkflowCompileError, WorkflowModelErrorStrategy,
-    WorkflowModelMessage, WorkflowModelOutput, WorkflowModelPolicy, WorkflowModelProgram,
-    WorkflowModelRole, WorkflowRunError, WorkflowValue, is_reserved_port, schema_type,
-    schemas_compatible, valid_local_key, value_schema,
-};
 use serde::Serialize;
 use serde_json::json;
 use std::cmp::Ordering;
 use std::io::{self, Write};
+use {
+    super::{
+        BTreeMap, BTreeSet, SchemaMap, Value, WorkflowClassifierClass, WorkflowCompileError,
+        WorkflowModelErrorStrategy, WorkflowModelMessage, WorkflowModelOutput, WorkflowModelPolicy,
+        WorkflowModelProgram, WorkflowModelRole, WorkflowRunError, WorkflowValue, is_reserved_port,
+        schema_type, schemas_compatible, valid_local_key, value_schema,
+    },
+    rustx_transcript::runtime::workflow::MAX_VALUE_BYTES,
+    rustx_workflow::syntax::MAX_REFERENCE_COMPONENTS,
+};
 
 mod template_worker;
 pub(super) use template_worker::{render_isolated, run_worker};

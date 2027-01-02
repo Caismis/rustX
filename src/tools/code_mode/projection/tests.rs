@@ -3,11 +3,16 @@ use rustx_code_mode_protocol::Output;
 use serde_json::json;
 
 use super::{Projection, block, preview};
-use crate::runtime::{CancellationSignal, ExecutionCancellation, types::CancellationReason};
 use crate::scripted_suites::common;
 use crate::tools::ToolExecutionContext;
-use crate::tools::invocation::terminal;
-use crate::tools::types::{ManagedOutputContinuation, ToolExecutionStatus, ToolResultContent};
+use rustx_host::tools::terminal;
+use rustx_transcript::tools::types::{
+    ManagedOutputContinuation, ToolExecutionStatus, ToolResultContent,
+};
+use {
+    rustx_transcript::runtime::cancellation::{CancellationSignal, ExecutionCancellation},
+    rustx_transcript::runtime::types::CancellationReason,
+};
 
 fn context(fixture: &common::NativeFixture) -> ToolExecutionContext<'_> {
     let runtime = &fixture.runtime;

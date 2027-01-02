@@ -2,15 +2,15 @@
 //! unchanged. The same Rust-derived schemas drive the codec and code generation:
 //! unbounded uint64 domains are exact text; explicitly bounded quantities and
 //! platform-sized collection indices are safe JSON integers.
-use crate::observation::structural_json::{codec, plan::View};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use {rustx_observation::structural_json::codec, rustx_observation::structural_json::plan::View};
 
 const SAFE: u64 = 9_007_199_254_740_991;
 
 fn exact(schema: &Value) -> bool {
-    crate::observation::structural_json::plan::unsigned(schema)
-        == crate::observation::structural_json::plan::Unsigned::Decimal
+    rustx_observation::structural_json::plan::unsigned(schema)
+        == rustx_observation::structural_json::plan::Unsigned::Decimal
 }
 
 fn pattern() -> String {
@@ -48,7 +48,7 @@ fn encode_defaults(node: &mut Value, root: &Value) {
         Value::Object(object) => {
             if let Some(mut default) = object.remove("default") {
                 let subschema = Value::Object(object.clone());
-                let plan = crate::observation::structural_json::plan::Plan::new(&subschema, root);
+                let plan = rustx_observation::structural_json::plan::Plan::new(&subschema, root);
                 let _ = plan.root().convert_wire(&mut default, true);
                 object.insert("default".to_owned(), default);
             }
@@ -153,7 +153,7 @@ fn convert(value: &mut Value, schema: &Value, root: &Value, encode: bool) -> Res
         return Ok(());
     }
     if schema["format"] == "seconds" {
-        return crate::observation::structural_json::plan::convert_seconds(value, encode)
+        return rustx_observation::structural_json::plan::convert_seconds(value, encode)
             .map_err(str::to_owned);
     }
     if schema["format"] == "uint64"
@@ -340,7 +340,7 @@ fn request_numbers_are_exact_in(json: &str, schema: View<'_>) -> bool {
                 }) {
                     at += 1;
                 }
-                if !crate::model::invocation::exact_json_number(&json[start..at]) {
+                if !rustx_bounded_json::exact_json_number(&json[start..at]) {
                     let path = stack
                         .iter()
                         .map(|frame| match *frame {
@@ -415,7 +415,7 @@ fn requires_exact_number(schema: View<'_>, path: &[Segment]) -> bool {
 }
 
 pub(super) trait Envelope: schemars::JsonSchema + 'static {
-    fn codec() -> &'static std::sync::Arc<crate::observation::structural_json::plan::Plan>;
+    fn codec() -> &'static std::sync::Arc<rustx_observation::structural_json::plan::Plan>;
     fn serialize_native<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error>;
 }
 
@@ -449,7 +449,7 @@ pub(super) fn bounded_envelope<T: Envelope>(value: &T) -> impl Serialize + '_ {
     impl<T: Envelope> Serialize for Wire<'_, T> {
         fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
             let schema = T::codec();
-            crate::observation::structural_json::serialize_wire(&Native(self.0), schema, serializer)
+            rustx_observation::structural_json::serialize_wire(&Native(self.0), schema, serializer)
         }
     }
     Wire(value)
@@ -463,8 +463,8 @@ pub(super) fn take_native_passes() -> usize {
 }
 pub(super) fn interaction_response_from_value(
     mut value: Value,
-) -> Result<crate::runtime::interaction::InteractionResponse, String> {
-    codec::<crate::runtime::interaction::InteractionResponse>()
+) -> Result<rustx_events::runtime::interaction::InteractionResponse, String> {
+    codec::<rustx_events::runtime::interaction::InteractionResponse>()
         .root()
         .convert_wire(&mut value, false)?;
     serde_json::from_value(value).map_err(|error| error.to_string())
@@ -531,12 +531,12 @@ pub(crate) fn workflow_check_report_from_json(
 macro_rules! envelope {
     ($ty:ty, $name:ident) => {
         impl Envelope for $ty {
-            fn codec() -> &'static std::sync::Arc<crate::observation::structural_json::plan::Plan> {
+            fn codec() -> &'static std::sync::Arc<rustx_observation::structural_json::plan::Plan> {
                 static PLAN: std::sync::OnceLock<
-                    std::sync::Arc<crate::observation::structural_json::plan::Plan>,
+                    std::sync::Arc<rustx_observation::structural_json::plan::Plan>,
                 > = std::sync::OnceLock::new();
                 PLAN.get_or_init(|| {
-                    crate::observation::structural_json::codec_from_bytes::<$ty>(include_bytes!(
+                    rustx_observation::structural_json::codec_from_bytes::<$ty>(include_bytes!(
                         concat!("wire/codecs/", stringify!($name), ".mpk")
                     ))
                 })
@@ -578,7 +578,7 @@ macro_rules! envelope {
         mod $name {
             fn generated() -> Vec<u8> {
                 let schema = serde_json::to_value(schemars::schema_for!($ty)).unwrap();
-                crate::observation::structural_json::plan::Plan::new(&schema, &schema).to_bytes()
+                rustx_observation::structural_json::plan::Plan::new(&schema, &schema).to_bytes()
             }
             #[test]
             fn descriptor_matches_rust_schema() {
@@ -591,7 +591,7 @@ macro_rules! envelope {
                 assert_eq!(<$ty as super::Envelope>::codec().to_bytes(), generated);
                 assert!(std::sync::Arc::ptr_eq(
                     <$ty as super::Envelope>::codec(),
-                    &crate::observation::structural_json::codec::<$ty>()
+                    &rustx_observation::structural_json::codec::<$ty>()
                 ));
             }
             #[test]
@@ -616,7 +616,7 @@ envelope!(crate::app_server::product_host::FileRead, file_read);
 pub(crate) fn numeric_codec_assets() -> Vec<(&'static str, Vec<u8>)> {
     fn bytes<T: schemars::JsonSchema>() -> Vec<u8> {
         let schema = serde_json::to_value(schemars::schema_for!(T)).unwrap();
-        crate::observation::structural_json::plan::Plan::new(&schema, &schema).to_bytes()
+        rustx_observation::structural_json::plan::Plan::new(&schema, &schema).to_bytes()
     }
     vec![
         ("request", bytes::<crate::app_server::protocol::Request>()),
@@ -642,11 +642,11 @@ pub(super) fn protocol_schema() -> Value {
     let mut generator = schemars::SchemaGenerator::default();
     let _ = generator.subschema_for::<crate::workflow_file::WorkflowFileDocument>();
     let _ = generator.subschema_for::<crate::observation::trace::TraceDetail>();
-    let _ = generator.subschema_for::<crate::runtime_client::trace::TraceInspectionHead>();
-    let _ = generator.subschema_for::<crate::durable::observation::WorkflowTraceNode>();
-    let _ = generator.subschema_for::<crate::runtime_client::RuntimeClientModelName>();
-    let _ = generator.subschema_for::<crate::runtime::interaction::RoutedInteraction>();
-    let _ = generator.subschema_for::<crate::runtime::interaction::InteractionResponse>();
+    let _ = generator.subschema_for::<crate::session_view::trace::TraceInspectionHead>();
+    let _ = generator.subschema_for::<rustx_session::observation::WorkflowTraceNode>();
+    let _ = generator.subschema_for::<crate::session_view::ViewModelName>();
+    let _ = generator.subschema_for::<rustx_events::runtime::interaction::RoutedInteraction>();
+    let _ = generator.subschema_for::<rustx_events::runtime::interaction::InteractionResponse>();
     let _ = generator.subschema_for::<super::protocol::HostToolResponse>();
     let _ = generator.subschema_for::<super::protocol::ServerOutput>();
     let _ = generator.root_schema_for::<super::protocol::ProtocolMessage>();
@@ -668,10 +668,10 @@ mod tests {
 
     #[test]
     fn claimed_review_reply_decodes_exact_native_identity_and_rejects_noncanonical_values() {
-        use crate::events::review::ReviewSpecification;
-        use crate::runtime::interaction::InteractionResponse;
+        use rustx_events::review::ReviewSpecification;
+        use rustx_events::runtime::interaction::InteractionResponse;
         const EXACT: u64 = 9_007_199_254_740_993;
-        let mut instance = crate::runtime::workflow::test_instance("review", "human");
+        let mut instance = rustx_transcript::runtime::workflow::test_instance("review", "human");
         instance.block.run.invocation = EXACT;
         instance.block.invocations = vec![u32::MAX];
         instance.visit = u32::MAX;
@@ -708,7 +708,7 @@ mod tests {
         use super::super::product_host::FileRead;
         let mut value = serde_json::json!({
             "target": {"session_id": "ses_00000000-0000-7000-8000-000000000001", "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
-                "runtime_incarnation": "1", "attachment_id": "a"},
+                "node_id":"node_00000000-0000-7000-8000-000000000001","runtime_incarnation": "1", "attachment_id": "a"},
             "source": {"kind": "session_file", "locator": {"type":"by_message_id","message_id":"m"}, "delivery_index": 0}, "roots": ["/workspace"],
             "read": {"kind":"bytes","max_bytes":33_554_432}
         });
@@ -729,11 +729,11 @@ mod tests {
     fn referenced_and_nested_defaults_use_the_public_exact_domain() {
         let public = super::protocol_schema();
         assert_eq!(
-            public["$defs"]["RuntimeClientResourcesView"]["properties"]["revision"]["default"],
+            public["$defs"]["ViewResources"]["properties"]["revision"]["default"],
             "0"
         );
         assert_eq!(
-            public["$defs"]["RuntimeClientSnapshot"]["properties"]["resources"]["default"]["revision"],
+            public["$defs"]["ViewSnapshot"]["properties"]["resources"]["default"]["revision"],
             "0"
         );
     }
@@ -816,13 +816,13 @@ mod tests {
             "the complete nested public surface was audited"
         );
         let types = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("protocol/app-server/v108.ts"),
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("protocol/app-server/v109.ts"),
         )
         .unwrap();
         for domain in [
             "RuntimeIncarnationId",
-            "RuntimeClientCursor",
-            "RuntimeClientTranscriptCursor",
+            "ViewCursor",
+            "ViewTranscriptCursor",
             "SurfaceRevision",
             "RuntimeResourceRevision",
             "InboundSequence",
@@ -836,7 +836,7 @@ mod tests {
 
     fn set_model(params: &str) -> String {
         format!(
-            r#"{{"jsonrpc":"2.0","id":1,"method":"session/setModel","params":{{"target":{{"session_id":"s","conversation_id":"c","runtime_incarnation":"1","attachment_id":"a"}},"config":{{"model":"p/m","requestParams":{params}}}}}}}"#
+            r#"{{"jsonrpc":"2.0","id":1,"method":"session/setModel","params":{{"target":{{"session_id":"s","conversation_id":"c","node_id":"node_00000000-0000-7000-8000-000000000001","runtime_incarnation":"1","attachment_id":"a"}},"config":{{"model":"p/m","requestParams":{params}}}}}}}"#
         )
     }
 
@@ -1007,14 +1007,14 @@ mod tests {
             revision: EXACT,
             ..Default::default()
         });
-        native_round_trip(&crate::observation::head::RuntimeClientCompactionView {
+        native_round_trip(&crate::observation::head::ViewCompaction {
             operation_id: crate::runtime::identity::CompactionOperationId::new("summary-operation"),
             generation: EXACT,
             checkpoint_id: crate::runtime::identity::CheckpointId::new("summary"),
-            activation_id: crate::context::checkpoint::ProjectionActivationId(EXACT),
-            tokens_before: crate::runtime::types::TokenMeasurement {
+            activation_id: rustx_model::context::checkpoint::ProjectionActivationId(EXACT),
+            tokens_before: rustx_transcript::runtime::types::TokenMeasurement {
                 input_tokens: 100,
-                source: crate::runtime::types::TokenMeasurementSource::ProviderReported,
+                source: rustx_transcript::runtime::types::TokenMeasurementSource::ProviderReported,
             },
             estimated_tokens_after: 50,
         });
@@ -1022,7 +1022,7 @@ mod tests {
 
     #[test]
     fn todo_round_trips_with_numeric_counts_and_no_task_ids() {
-        use crate::tools::todo::{TodoSnapshot, TodoStatus, TodoTask};
+        use rustx_transcript::tools::todo::{TodoSnapshot, TodoStatus, TodoTask};
         let snapshot = TodoSnapshot::new(vec![TodoTask {
             content: "fixture".into(),
             status: TodoStatus::InProgress,
@@ -1047,14 +1047,18 @@ mod tests {
 
     #[test]
     fn independent_compaction_admission_generation_is_lossless() {
-        native_round_trip(&crate::context::operation::CompactionOperationStatus {
-            operation_id: crate::runtime::identity::CompactionOperationId::new("summary-operation"),
-            admission_generation: 9_007_199_254_740_993,
-            triggering_attempt_id: Some(crate::runtime::identity::AttemptId::new("trigger")),
-            waiting_attempt_id: None,
-            phase: crate::context::operation::CompactionOperationPhase::Ready,
-            accepted_fragments: 13,
-            diagnostic: None,
-        });
+        native_round_trip(
+            &rustx_events::context::operation::CompactionOperationStatus {
+                operation_id: crate::runtime::identity::CompactionOperationId::new(
+                    "summary-operation",
+                ),
+                admission_generation: 9_007_199_254_740_993,
+                triggering_attempt_id: Some(crate::runtime::identity::AttemptId::new("trigger")),
+                waiting_attempt_id: None,
+                phase: rustx_events::context::operation::CompactionOperationPhase::Ready,
+                accepted_fragments: 13,
+                diagnostic: None,
+            },
+        );
     }
 }

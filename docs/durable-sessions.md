@@ -12,7 +12,7 @@ Snapshot; keyed owner reads and terminal checks reject missing or contradictory
 evidence. Ownership is not inferred from an ID prefix or absent fields. The store
 combines Scheduler definitions and Human-request mutation budgets with frozen
 request fingerprints that include the native JSON Schema capability and optional
-prepared response schema. SQLite Session format 4 freezes each request's
+prepared response schema. SQLite Session format 5 freezes each request's
 image bindings by digest. The same transaction stores the exact provider-ready
 PNG bytes once per Session. Replay verifies the digest and size without reopening
 the original file or converting it again. Checkpoint and Trace summary reads use
@@ -22,11 +22,16 @@ that created them, or start a new Session. There is no migration. Bounded `Workf
 reserved Auxiliary Call identities live beside the original node input/output
 facts and their data-node kinds. The Event envelope carries no version field.
 
-The catalog owns identity, manual name, generated title/provenance, timestamps,
-graph, Session-local `active_node`
-(the default node inside that graph), explicit settings, settings revision,
-lineage origins, and pending deletion authority. This node pointer does not
-identify a globally open Session. The catalog also owns the bounded derived
+The catalog records Session membership, root node identity, manual name,
+generated title and provenance, persistent settings and their revision,
+Fork receipts and pending deletion. Each Session database owns its graph.
+`tree_node` holds individual versions. `tree_head` identifies the current
+selection and its revision. Opening a specific node for inspection leaves
+that selection alone. At startup the controller reads each graph and its
+latest committed human activity in one snapshot. A failed graph read
+makes that Session unavailable and leaves other Sessions usable.
+
+The catalog also holds a bounded
 display projection (`display_preview`). The projection is display metadata,
 not canonical history: canonical history is never reconstructed from it, and
 the catalog never re-derives it while listing. It reaches the catalog through
@@ -129,13 +134,18 @@ publication. Preparation occurs outside the controller metadata mutex. A
 preparation gate serializes identity allocation, independently of metadata reads.
 Blocking preparation retains that guard even when its async caller is cancelled;
 unpublished private storage is never mistaken for a completed Session.
-The catalog writes/fsyncs a temporary document, compares the persisted generation
-under the native publication lock, and renames the document. Rename is visibility
-for create, rename, graph changes, settings CAS and logical deletion. Directory
-fsync is the subsequent durability barrier. Before visibility, readers see the
-old complete document; afterwards they see the new complete document, even if the
-durability barrier fails. Committed uncertainty must not be retried as though
-nothing happened.
+The root owner checks the catalog generation under its publication lock.
+It writes and syncs a temporary document before renaming it over the
+catalog. That rename publishes creation, a new independent Fork, metadata,
+settings or logical deletion. A directory sync failure after rename leaves
+a visible operation with uncertain durability. Inspect its receipt before
+trying again.
+
+Within a Session, a SQLite transaction checks the tree revision, updates
+the selected node and commits any new node and accepted input. An edit
+references the parent at the chosen boundary. It copies no prefix and
+rewrites no catalog. A configured submission hook evaluates the input on
+a private branch before publication.
 
 Settings use a per-Session revision. `replace_settings(id, expected, settings)`
 compares and advances it in the same publication. A stale edit cannot overwrite a
@@ -149,8 +159,15 @@ activations at the same frontier remain distinct through repeated copies. Source
 origin and destination installation are recorded separately; destination-owned
 canonical dependencies, checkpoint bodies and authorized Artifacts survive source
 deletion. `session/forkProjection` selects that exact historical boundary through
-the existing lineage lifecycle. A fork prompt remains unaccepted editor content
-until explicitly submitted to the destination.
+the same Fork operation. The owner creates a marker under `pending-forks/`
+before copying files. Catalog publication records the source, operation ID,
+destination and child name together. Web requests the next unused numbered
+title. TUI keeps the inherited name and generated title. Changing the naming
+choice under the same ID is a conflict. Query `session/forkReceipt` with the
+source Session and operation ID to recover from a lost reply.
+A repeated operation resolves to that destination even
+after the source disappears. An operation whose target was deleted reports
+that target as missing. A fork prompt stays in the editor until submitted.
 
 
 The runtime manager fences Session admission and retires managed writers before
@@ -164,7 +181,7 @@ record. Recovery never rediscovers a new deletion workset.
 Deletion preview, execution, and recovery on `SessionController` remain
 crate-private. `DeletionScope`, `DeletionRecord`, previews, blockers, and internal
 results are not public native DTOs: their frozen scopes are cleanup authority.
-App Server v35 exposes bounded public control-plane projections. Compile-fail API
+App Server v109 exposes bounded public control-plane projections. Compile-fail API
 regressions enforce this boundary.
 
 ## Conversation identity reservation (Issue #387)
@@ -174,8 +191,8 @@ and from canonical conversation history:
 
 ```text
 conversation-reservations/<ConversationId>   this ID is consumed, once, forever
-Session Catalog / Session graph             published Session/Conversation ownership
-ConversationStore conversation.sqlite       canonical history and semantic durability
+sessions/catalog.json                       Session membership and Fork receipts
+sessions/<SessionId>/store.sqlite           version tree, history and unfinished work
 ```
 
 ### The exclusive operation (A)
@@ -199,7 +216,7 @@ Every allocation caller uses this same primitive:
 | --- | --- |
 | new root Session | `SessionCatalog::allocate_ids` |
 | independent fork | `SessionCatalog::allocate_ids` |
-| branch/tree node | `SessionCatalog::prepare_tree_node` |
+| branch/tree node | `SessionCatalog::prepare_branch` |
 | first Session | `SessionCatalog::create_unpublished_with_identities` |
 | child/subagent Conversation | `PhysicalChildRuntimeRoot::allocate` |
 
@@ -217,9 +234,8 @@ observed failures before reporting success.
 
 ```text
 exclusive ConversationId allocation (create-new marker)   linearization point
-marker file sync                                          fallible completion
 reservation-namespace directory sync                      marker entry completion
-product-root directory sync                               namespace entry completion
+first product-root sync per owner                        namespace entry completion
 owned product-root sync (ProductRoot::create)               root completion
 ```
 
@@ -228,16 +244,16 @@ reservation/publication errors and preserve existing failure classifications;
 they do not establish a product-wide machine-failure durability guarantee. The
 list names logical calls, not a syscall budget or physical device traffic.
 
-A later caller re-establishes the product-root barrier whenever it observes the
-namespace. Initialization that failed or died before completion, visible residue,
-and retry do not permit inferring successful completion from directory existence.
+The marker is empty. Each creation syncs its directory. A root owner retains
+the namespace path only after its root-directory barrier succeeds. A new
+owner or a retry after a failed barrier must establish it again.
 A successful reservation survives process death and ordinary restart on the same
 healthy filesystem. Tests exercise that fault model, not physical power loss.
 See the [archived finite synchronization audit](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-480/durability.md).
 
 ### Result and retained state on persistence failure (C)
 
-If the marker create or its fsync fails, no reservation success is reported and
+If marker creation or the directory sync fails, no reservation success is reported and
 no allocation is published. If a reservation succeeds but a **later**
 initialization, validation, publication, cancellation, or cleanup step fails,
 the marker is retained: the identity stays consumed. rustX never unlinks a
@@ -283,7 +299,7 @@ inventing client focus or runtime residency.
 
 See [Shared workspace uploads](session-uploads.md) for receipt admission, model paths, shared mutable batches and last-owner cleanup.
 
-## Session lifecycle (App Server v35)
+## Session lifecycle
 
 Create, open/resume, switch, fork/branch, and delete operate on durable Sessions.
 Opening implicitly reuses or composes a runtime. Close view releases an attachment

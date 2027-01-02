@@ -1,5 +1,4 @@
 use super::*;
-use crate::durable::ConversationInboundCapability;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ordinary_and_deadline_cancellation_keep_their_distinct_committed_reasons() {
@@ -58,10 +57,10 @@ async fn ordinary_and_deadline_cancellation_keep_their_distinct_committed_reason
         .map(|item| {
             assert!(matches!(
                 item.message.source,
-                crate::message::types::UserSource::Runtime
+                rustx_transcript::message::types::UserSource::Runtime
             ));
             match &item.message.content[0] {
-                crate::message::types::UserContentBlock::Text(text) => text.text.clone(),
+                rustx_transcript::message::types::UserContentBlock::Text(text) => text.text.clone(),
                 other => panic!("a cancellation notice is text: {other:?}"),
             }
         })
@@ -97,10 +96,7 @@ async fn deadline_starts_only_after_ownership_commit_and_settles_once() {
 
     hook.wait_until_entered();
     plane.monotonic_clock.advance(1_000);
-    assert_eq!(
-        events(&plane),
-        [] as [crate::events::types::RuntimeEvent; 0]
-    );
+    assert_eq!(events(&plane), [] as [rustx_events::types::RuntimeEvent; 0]);
 
     hook.release();
     let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), committer)
@@ -125,7 +121,7 @@ async fn deadline_starts_only_after_ownership_commit_and_settles_once() {
             .iter()
             .filter(|event| matches!(
                 event,
-                crate::events::types::RuntimeEvent::SubagentOwnershipCommitted {
+                rustx_events::types::RuntimeEvent::SubagentOwnershipCommitted {
                     subagent_id, ..
                 } if *subagent_id == accepted.subagent_id
             ))
@@ -163,10 +159,10 @@ async fn deadline_starts_only_after_ownership_commit_and_settles_once() {
         .expect("deadline notice");
     assert!(matches!(
         pending.items[0].message.source,
-        crate::message::types::UserSource::Runtime
+        rustx_transcript::message::types::UserSource::Runtime
     ));
     let content = match &pending.items[0].message.content[0] {
-        crate::message::types::UserContentBlock::Text(text) => &text.text,
+        rustx_transcript::message::types::UserContentBlock::Text(text) => &text.text,
         other => panic!("unexpected deadline notice content: {other:?}"),
     };
     assert!(content.contains("the subagent execution deadline expired"));
@@ -715,7 +711,7 @@ async fn deadline_terminal_publication_is_final_and_timer_is_cleaned_up() {
         .filter_map(|(position, event)| {
             matches!(
                 event,
-                crate::events::types::RuntimeEvent::SubagentTerminalPublished {
+                rustx_events::types::RuntimeEvent::SubagentTerminalPublished {
                     subagent_id, ..
                 } if *subagent_id == accepted.subagent_id
             )

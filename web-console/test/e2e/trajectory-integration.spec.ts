@@ -1,3 +1,4 @@
+import { inputTarget } from '../../../protocol/app-server/attachment-identity';
 import { savePage } from './shell-actions';
 import{domainOriginalValue}from '../../../protocol/app-server/domain-observation';
 import { followRoot, readApplication, readEffective, readSource } from './source-reading';
@@ -11,7 +12,7 @@ import { returnHome, connectRemote, openSettingsPage } from './shell-actions';
 import { wireProbe } from './wire-probe';
 import { diagnosticCut } from './wire-diagnostics';
 import { captureEvidence } from './screenshot';
-import type { AttachmentTarget, TraceRequestDetail } from '../../../protocol/app-server/v108';
+import type { AttachmentTarget, TraceRequestDetail } from '../../../protocol/app-server/v109';
 
 function immutable(request: TraceRequestDetail) {
   const { usage: _usage, failure: _failure, generation: _generation, ...input } = request;
@@ -39,14 +40,14 @@ test('T1-17 X03 X04 X05 X06 X09 Settings save/reread, busy boundary, automatic c
     const trace = async () => (await remote.client.call('session/trace', { target: attachedA.target, limit: 32 }, 'trace')).page;
     const detail = async (record_id: string) => {
       const { page } = await remote.client.call('session/traceHistoryDetail', { session_id: attachedA.target.session_id, node_id: null, record_id }, 'session_trace_history_detail');
-      const value = await domainOriginalValue<import('../../../protocol/app-server/v108').TraceDetail>(page, {
+      const value = await domainOriginalValue<import('../../../protocol/app-server/v109').TraceDetail>(page, {
         current: () => !remote.client.closed,
         page: async (previous, offset) => (await remote.client.call('session/tracePage', { session_id: attachedA.target.session_id, node_id: null, cut: previous.read_cut, domain: previous.domain, offset, limit: 32 }, 'checkpoint_page')).page,
         value: async (previous, item, offset) => (await remote.client.call('session/traceValueRead', { session_id: attachedA.target.session_id, node_id: null, cut: previous.read_cut, domain: previous.domain, item_offset: Number(item.offset), path: [], offset, max_bytes: 65536 }, 'checkpoint_value_chunk')).chunk,
       });
       return value.request!;
     };
-    await remote.client.call('inbound/queue', { inputId:crypto.randomUUID(), target: attachedA.target, content: [{ type: 'text', text: 'Before automatic commit' }] }, 'inbound_accepted');
+    await remote.client.call('inbound/queue', { inputId:crypto.randomUUID(), target: inputTarget(attachedA.target), content: [{ type: 'text', text: 'Before automatic commit' }] }, 'inbound_accepted');
     await f.gate('trace-before');
     const oldRecord = (await trace()).records.find(record => record.kind === 'request')!;
     const before = immutable(await detail(oldRecord.id));
@@ -82,7 +83,7 @@ test('T1-17 X03 X04 X05 X06 X09 Settings save/reread, busy boundary, automatic c
     following = await followRoot(remote, attachedA.target);
     let settled = false, settlementFailure: unknown;
     const settlement = following.nextSettlement().then(() => { settled = true; }, error => { settlementFailure = error; });
-    await remote.client.call('inbound/queue', { inputId:crypto.randomUUID(), target: attachedA.target, content: [{ type: 'text', text: 'After automatic commit' }] }, 'inbound_accepted');
+    await remote.client.call('inbound/queue', { inputId:crypto.randomUUID(), target: inputTarget(attachedA.target), content: [{ type: 'text', text: 'After automatic commit' }] }, 'inbound_accepted');
     await expect.poll(() => { if (settlementFailure) throw settlementFailure; return settled; }).toBe(true);
     await settlement;
     expect((await trace()).records.filter(record => record.kind === 'request' && record.state === 'completed')).toHaveLength(2);

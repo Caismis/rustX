@@ -1,5 +1,5 @@
 use super::*;
-use crate::durable::JournalStore;
+use rustx_transcript::runtime::workflow::{WorkflowExecutionOutcome, test_instance};
 
 fn literal(value: Value) -> WorkflowValue {
     WorkflowValue::Literal { value }

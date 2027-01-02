@@ -1,15 +1,16 @@
 use super::*;
-use crate::durable::SqliteConversationStore;
-use crate::durable::hooks::{
-    FrozenHook, HookClaimResult, HookInputAction, HookOccurrence, HookStore, HookSubmission,
-};
+use crate::local_runtime::session::{ForkPoint, ForkSource};
 use crate::local_runtime::session::{LineageSide, SessionSnapshot};
 use crate::local_runtime::session_controller::SessionController;
 use crate::observation::trace::{TraceFieldKind, TraceFieldSource, TraceKind};
 use base64::Engine as _;
-use rustx_types::hooks::{HookDecision, HookDisposition, HookOutcome, HookPhase};
+use rustx_session::Session;
+use rustx_session::hooks::{
+    FrozenHook, HookClaimResult, HookInputAction, HookOccurrence, HookSubmission,
+};
+use rustx_transcript::hooks::{HookDecision, HookDisposition, HookOutcome, HookPhase};
 
-fn rejection(store: &SqliteConversationStore, label: &str) {
+fn rejection(store: &Session, label: &str) {
     let plan = HookOccurrence {
         key: format!("app-server:{label}"),
         phase: HookPhase::UserPromptSubmit,
@@ -70,24 +71,43 @@ fn rejection(store: &SqliteConversationStore, label: &str) {
 async fn after_tail(
     controller: &SessionController,
     session: &SessionSnapshot,
-    store: &SqliteConversationStore,
+    store: &Session,
     tree: bool,
 ) -> SessionSnapshot {
     let messages = store.load_canonical().unwrap();
-    let tail = crate::conversation::message_id_of(messages.last().unwrap());
+    let tail = rustx_session::working_set::message_id_of(messages.last().unwrap());
     let revision = store.message_append_revision(&tail).unwrap().unwrap();
-    controller
-        .copy_lineage(
-            &session.id,
-            Some(&session.active_node),
-            revision,
-            &tail,
-            tree,
-            LineageSide::After,
-        )
-        .await
-        .unwrap()
-        .session
+    let boundary =
+        rustx_observation::content::CanonicalContentLocator::ByMessageId { message_id: tail };
+    if tree {
+        controller
+            .branch_at(
+                &session.id,
+                &session.active_node,
+                revision,
+                &boundary,
+                LineageSide::After,
+            )
+            .await
+    } else {
+        controller
+            .fork(
+                uuid::Uuid::new_v4(),
+                ForkSource {
+                    session_id: session.id.clone(),
+                    node_id: Some(session.active_node.clone()),
+                    point: ForkPoint::Message {
+                        numbered_title: false,
+                        revision,
+                        boundary,
+                        side: LineageSide::After,
+                    },
+                },
+            )
+            .await
+    }
+    .unwrap()
+    .session
 }
 
 async fn inspect(
@@ -183,7 +203,7 @@ pub(super) async fn same_head_and_intermediate_cuts(
     controller: &SessionController,
     connection: &AppServerConnection,
     root: &SessionSnapshot,
-    store: &SqliteConversationStore,
+    store: &Session,
 ) {
     rejection(store, "root-before");
     let early = after_tail(controller, root, store, true).await;
@@ -194,8 +214,7 @@ pub(super) async fn same_head_and_intermediate_cuts(
         .await
         .unwrap();
     let intermediate =
-        SqliteConversationStore::open(early.active_conversation_id.clone(), &access.database_path)
-            .unwrap();
+        Session::open(early.active_conversation_id.clone(), &access.database_path).unwrap();
     rejection(&intermediate, "intermediate");
     let descendant = after_tail(controller, &early, &intermediate, false).await;
     drop(access);

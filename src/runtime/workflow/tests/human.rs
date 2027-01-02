@@ -1,5 +1,14 @@
 use super::*;
-use crate::durable::JournalStore;
+use {
+    rustx_events::interaction::{
+        OptionAnswer, QuestionnaireAnswer, QuestionnaireAnswerEntry, QuestionnaireResponse,
+        QuestionnaireSubmission,
+    },
+    rustx_events::runtime::interaction::{
+        InteractionKind, InteractionOutcome, InteractionRequest, InteractionResponse,
+    },
+};
+
 use crate::runtime::interaction::*;
 
 #[tokio::test]
@@ -37,7 +46,7 @@ async fn cfg237_human_plan_template_uses_native_review_and_settlement() {
     assert_eq!(audit.events().len(), 2);
     assert_eq!(
         owner.pending_snapshot(),
-        [] as [crate::runtime::interaction::InteractionRequest; 0]
+        [] as [rustx_events::runtime::interaction::InteractionRequest; 0]
     );
     assert_eq!(
         plane.registry.all_snapshots(),
@@ -54,7 +63,10 @@ impl InteractionObserver for Published {
     fn on_pending(
         &self,
         source: &std::sync::Arc<crate::runtime::interaction::PendingInteractionSource>,
-        _: Option<&(RuntimeEventEnvelope, crate::durable::TranscriptCursor)>,
+        _: Option<&(
+            RuntimeEventEnvelope,
+            rustx_transcript::durable::canonical::TranscriptCursor,
+        )>,
         _proof: &crate::runtime::interaction::PendingHeadProof,
     ) {
         let request = source.request();
@@ -64,7 +76,10 @@ impl InteractionObserver for Published {
         &self,
         _: &crate::runtime::identity::InteractionId,
         _: &InteractionOutcome,
-        _: Option<&(RuntimeEventEnvelope, crate::durable::TranscriptCursor)>,
+        _: Option<&(
+            RuntimeEventEnvelope,
+            rustx_transcript::durable::canonical::TranscriptCursor,
+        )>,
         _proof: &crate::runtime::interaction::PendingHeadProof,
     ) {
     }
@@ -76,7 +91,7 @@ pub(super) fn owner(
     Arc<RecordingInteractionAudit>,
     tokio::sync::mpsc::UnboundedReceiver<InteractionRequest>,
 ) {
-    let lifecycle = crate::runtime::types::ConversationLifecycle::new();
+    let lifecycle = rustx_transcript::runtime::types::ConversationLifecycle::new();
     assert!(lifecycle.activate());
     let audit = RecordingInteractionAudit::new(plane.conversation_id.clone());
     let owner = Arc::new(InteractionCoordinator::new(
@@ -227,7 +242,7 @@ async fn loop_review_and_questionnaire_reject_old_responses_and_allocate_fresh_i
         assert_eq!(audit.events().len(), 4);
         assert_eq!(
             owner.pending_snapshot(),
-            [] as [crate::runtime::interaction::InteractionRequest; 0]
+            [] as [rustx_events::runtime::interaction::InteractionRequest; 0]
         );
         assert_eq!(
             plane.registry.all_snapshots(),
@@ -363,7 +378,7 @@ async fn human_wait_uses_outer_manual_deadline_and_never_synthesizes_business_re
         let plane = workflow_test_plane(1);
         let (owner, audit, mut published) = owner(&plane);
         let mut context = human_context(&plane, owner.clone());
-        let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
+        let clock = Arc::new(rustx_transcript::runtime::monotonic::ManualMonotonicClock::new());
         Arc::make_mut(&mut context.native).clock = clock.clone();
         let (_, cancellation) = workflow_cancellation();
         let task = tokio::spawn(run_outer(
@@ -380,7 +395,7 @@ async fn human_wait_uses_outer_manual_deadline_and_never_synthesizes_business_re
         assert!(matches!(
             audit.events().last(),
             Some(RuntimeEvent::InteractionSettled {
-                settlement: crate::events::interaction::InteractionSettlement::DeadlineExpired { .. },
+                settlement: rustx_events::interaction::InteractionSettlement::DeadlineExpired { .. },
                 ..
             })
         ));
@@ -497,7 +512,7 @@ async fn review_provider_absence_audit_failures_and_cancel_before_response_are_n
         assert!(!audit.events().iter().any(|event| matches!(
             event,
             RuntimeEvent::InteractionSettled {
-                settlement: crate::events::interaction::InteractionSettlement::Reviewed { .. },
+                settlement: rustx_events::interaction::InteractionSettlement::Reviewed { .. },
                 ..
             }
         )));
@@ -582,7 +597,7 @@ async fn unanswered_review_takes_its_timeout_exit() {
     assert!(matches!(
         audit.events().last(),
         Some(RuntimeEvent::InteractionSettled {
-            settlement: crate::events::interaction::InteractionSettlement::DeadlineExpired { .. },
+            settlement: rustx_events::interaction::InteractionSettlement::DeadlineExpired { .. },
             ..
         })
     ));
@@ -598,7 +613,7 @@ async fn unanswered_review_takes_its_timeout_exit() {
 
 #[tokio::test]
 async fn human_content_uses_the_questionnaire_unicode_limit_for_fixed_and_dynamic_text() {
-    let limit = crate::events::interaction::MAX_QUESTION_TEXT_CHARS;
+    let limit = rustx_events::interaction::MAX_QUESTION_TEXT_CHARS;
     for glyph in ["a", "界", "😀"] {
         for count in [limit, limit + 1] {
             let text = glyph.repeat(count);
@@ -614,7 +629,7 @@ async fn human_content_uses_the_questionnaire_unicode_limit_for_fixed_and_dynami
                 "fixed {glyph:?} count {count}"
             );
             let mut definition = human_definition(false);
-            definition.timeout_seconds = rustx_types::Seconds::from_millis(600_000);
+            definition.timeout_seconds = rustx_execution_protocol::Seconds::from_millis(600_000);
             definition.block.input = schema(json!({"report":{"type":"string"}}), &["report"]);
             if let WorkflowNodeDefinition::Review { content, .. } =
                 definition.block.nodes.get_mut("human").unwrap()
@@ -652,10 +667,7 @@ async fn human_content_uses_the_questionnaire_unicode_limit_for_fixed_and_dynami
                 let error = task.await.unwrap().unwrap_err();
                 assert!(error.to_string().contains("4096"), "{error:?}");
                 assert!(published.try_recv().is_err());
-                assert_eq!(
-                    audit.events(),
-                    [] as [crate::events::types::RuntimeEvent; 0]
-                );
+                assert_eq!(audit.events(), [] as [rustx_events::types::RuntimeEvent; 0]);
             }
         }
     }
@@ -745,10 +757,7 @@ async fn iteration_error_modes_never_swallow_interaction_authority_failures() {
                 usize::from(parallel)
             );
             assert_eq!(owner.pending_count(), 0);
-            assert_eq!(
-                audit.events(),
-                [] as [crate::events::types::RuntimeEvent; 0]
-            );
+            assert_eq!(audit.events(), [] as [rustx_events::types::RuntimeEvent; 0]);
             assert!(published.try_recv().is_err());
             assert!(!observations.borrow().iter().any(|event| matches!(event, RuntimeEvent::WorkflowCompleted { .. }) || matches!(event, RuntimeEvent::WorkflowNodeStarted { instance } if instance.node == "z_effect")));
         }

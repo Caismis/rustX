@@ -1,10 +1,10 @@
 use super::{AgentExecution, DurableFailureKind};
-use crate::context::error::ContextError;
-use crate::conversation::ConversationError;
-use crate::events::types::{AttemptFailure, AttemptOutcome, RuntimeEvent};
-use crate::model::finish::ModelFinishReason;
-use crate::runtime::interaction::InteractionFailure;
-use crate::runtime::types::{CancellationReason, RuntimeError};
+use rustx_events::runtime::interaction::InteractionFailure;
+use rustx_events::types::{AttemptFailure, AttemptOutcome, RuntimeEvent};
+use rustx_model::context::error::ContextError;
+use rustx_session::working_set::WorkingSetError;
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::runtime::types::{CancellationReason, RuntimeError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TerminalCommitState {
@@ -23,7 +23,7 @@ impl Terminal {
     pub(super) fn outcome(&self) -> AttemptOutcome {
         match self {
             Self::ActivationExhausted => AttemptOutcome::LimitExceeded {
-                limit: crate::events::types::AttemptLimit::MaxTurns,
+                limit: rustx_events::types::AttemptLimit::MaxTurns,
             },
             Self::Completed { finish_reason } => AttemptOutcome::Completed {
                 finish_reason: finish_reason.clone(),
@@ -38,8 +38,8 @@ impl Terminal {
 
 #[derive(Debug)]
 pub(super) enum CanonicalCommitError {
-    Conversation(ConversationError),
-    Durable(crate::durable::ConversationStoreError),
+    Conversation(WorkingSetError),
+    Durable(rustx_session::StoreError),
     Interaction(InteractionFailure),
 }
 
@@ -53,8 +53,8 @@ impl core::fmt::Display for CanonicalCommitError {
     }
 }
 
-impl From<ConversationError> for CanonicalCommitError {
-    fn from(error: ConversationError) -> Self {
+impl From<WorkingSetError> for CanonicalCommitError {
+    fn from(error: WorkingSetError) -> Self {
         Self::Conversation(error)
     }
 }
@@ -87,7 +87,7 @@ impl AgentExecution<'_> {
 
     pub(super) fn durable_failure_commit_error(&self) -> Option<CanonicalCommitError> {
         self.durable_failure.clone().map(|message| {
-            CanonicalCommitError::Durable(crate::durable::ConversationStoreError::Storage(message))
+            CanonicalCommitError::Durable(rustx_session::StoreError::Storage(message))
         })
     }
 
@@ -159,31 +159,24 @@ impl AgentExecution<'_> {
 
     pub(super) fn settle(&mut self, terminal: &Terminal) {
         if let Terminal::Cancelled { reason } = terminal
-            && let Some(workflow_output) = self.workflow_output.as_ref()
+            && let Some(workflow_output) = self.role.workflow_output()
         {
             let _ = workflow_output.cancel(*reason);
         }
-        let settlement = match terminal {
-            Terminal::Completed { .. } => self.state.complete(),
-            Terminal::ActivationExhausted
-            | Terminal::Cancelled { .. }
-            | Terminal::Failed { .. } => self.state.fail(),
-        };
-        settlement.expect("the execution state machine must accept the settlement");
     }
 
-    pub(super) fn record_event_failure(&mut self, error: &crate::durable::ConversationStoreError) {
+    pub(super) fn record_event_failure(&mut self, error: &rustx_session::StoreError) {
         self.durable_failure_kind = Some(DurableFailureKind::EventJournal);
         self.durable_failure = Some(format!(
             "runtime event could not be persisted before publication: {error}"
         ));
     }
 
-    pub(super) fn emit_terminal(&mut self, terminal: &Terminal) -> Option<(u64, u64)> {
+    pub(super) fn emit_terminal(&mut self, terminal: &Terminal) {
         let event = match terminal {
             Terminal::ActivationExhausted => RuntimeEvent::AttemptLimitExceeded {
                 attempt_id: self.request.attempt_id.clone(),
-                limit: crate::events::types::AttemptLimit::MaxTurns,
+                limit: rustx_events::types::AttemptLimit::MaxTurns,
             },
             Terminal::Completed { finish_reason } => RuntimeEvent::AttemptCompleted {
                 attempt_id: self.request.attempt_id.clone(),
@@ -207,41 +200,40 @@ impl AgentExecution<'_> {
                 self.terminal_emitted,
                 "committed terminal published under mailbox ownership"
             );
-            return None;
+            return;
         }
         debug_assert!(!self.terminal_emitted, "exactly one terminal event");
         if matches!(
             self.logical_step.terminal_commit_state,
             TerminalCommitState::Blocked
         ) {
-            return None;
+            return;
         }
         self.terminal_emitted = true;
         let envelope = self.event_envelope(event);
-        if let Some(super::StagedInbound::Initial(staged)) = self.staged_inbound.take() {
+        if let Some(super::StagedInbound::Initial(_, received)) = self.staged_inbound.take() {
             if self.durable_failure.is_some() {
-                return None;
+                return;
             }
             let attempt = self.event_envelope(RuntimeEvent::AttemptStarted {
                 attempt_id: self.request.attempt_id.clone(),
             });
             let turn = (self.turn != 0).then(|| self.event_envelope(RuntimeEvent::TurnStarted));
-            return match self.store.settle_model_admission(attempt, turn, envelope) {
-                Ok((events, cut)) => {
+            match self
+                .store
+                .settle_model_admission(attempt, turn, envelope, received)
+            {
+                Ok(events) => {
                     for event in events {
-                        self.record_persisted_event(event);
+                        self.record_persisted_event(&event);
                     }
-                    (!staged.items.is_empty() && cut.pending_total > 0)
-                        .then_some((cut.pending_through, cut.mutation_revision))
                 }
-                Err(error) => {
-                    self.record_event_failure(&error);
-                    None
-                }
-            };
+                Err(error) => self.record_event_failure(&error),
+            }
+            return;
         }
-        match self.store.append_event(envelope) {
-            Ok(envelope) => self.record_persisted_event(envelope),
+        match self.store.commit_attempt_boundary(envelope) {
+            Ok(envelope) => self.record_persisted_event(&envelope),
             Err(error) => {
                 self.durable_failure_kind = Some(DurableFailureKind::EventJournal);
                 self.durable_failure = Some(format!(
@@ -249,7 +241,6 @@ impl AgentExecution<'_> {
                 ));
             }
         }
-        None
     }
 }
 

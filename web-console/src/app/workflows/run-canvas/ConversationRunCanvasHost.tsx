@@ -4,10 +4,10 @@ import type {
   ViewSources,
   MethodResult,
   Request1,
-  RuntimeClientInteractionHeader,
+  ViewInteractionHeader,
   WorkflowRunView,
   WorkflowRunId,
-} from '../../../../../protocol/app-server/v108';
+} from '../../../../../protocol/app-server/v109';
 import { traceSourceKey } from '../../../../../protocol/app-server/content-identity';
 import type { AppServerClient } from '../../../client/app-server';
 import type { Observation } from '../../../client/session-lifecycle/port';
@@ -50,7 +50,7 @@ export interface ConversationRunCanvasHostProps {
   liveRunsCurrentCut?: boolean;
   /** Live workflow view used to hydrate omitted instances boundedly ONLY while the canvas is open. */
   liveWorkflowView?: WorkflowView;
-  pendingInteractions?: readonly RuntimeClientInteractionHeader[];
+  pendingInteractions?: readonly ViewInteractionHeader[];
   children: ReactNode;
 }
 

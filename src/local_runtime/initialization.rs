@@ -12,7 +12,7 @@ use crate::model::catalog::ModelCatalog;
 #[derive(Debug)]
 pub struct InitializationRequest {
     pub template: Template,
-    pub protocol: Option<crate::model::ModelProtocol>,
+    pub protocol: Option<rustx_declarations::model::protocol::ModelProtocol>,
     pub provider: String,
     pub endpoint: String,
     pub credential_env: String,
@@ -50,9 +50,15 @@ pub(super) fn documents(request: &InitializationRequest) -> Result<[Vec<u8>; 1],
         );
     }
     let protocol = match request.template {
-        Template::OpenaiChat => crate::model::ModelProtocol::OpenAiChatCompletions,
-        Template::OpenaiResponses => crate::model::ModelProtocol::OpenAiResponses,
-        Template::Anthropic => crate::model::ModelProtocol::AnthropicMessages,
+        Template::OpenaiChat => {
+            rustx_declarations::model::protocol::ModelProtocol::OpenAiChatCompletions
+        }
+        Template::OpenaiResponses => {
+            rustx_declarations::model::protocol::ModelProtocol::OpenAiResponses
+        }
+        Template::Anthropic => {
+            rustx_declarations::model::protocol::ModelProtocol::AnthropicMessages
+        }
         Template::Custom => request
             .protocol
             .ok_or("custom requires --protocol for the provider")?,
@@ -94,8 +100,8 @@ pub(super) fn documents(request: &InitializationRequest) -> Result<[Vec<u8>; 1],
                 .ok_or("init requires --context-window")?,
             max_output_tokens: request.max_output.ok_or("init requires --max-output")?,
             capabilities: Capabilities {
-                input_modalities: [crate::model::catalog::Modality::Text].into(),
-                output_modalities: [crate::model::catalog::Modality::Text].into(),
+                input_modalities: [rustx_model::capabilities::Modality::Text].into(),
+                output_modalities: [rustx_model::capabilities::Modality::Text].into(),
                 image_budget: None,
                 json_schema_output: false,
             },
@@ -106,8 +112,9 @@ pub(super) fn documents(request: &InitializationRequest) -> Result<[Vec<u8>; 1],
             compat,
         }
     };
-    let selected = crate::model::catalog::ModelRef::parse(&format!("{provider}/{}", model.id))
-        .map_err(|_| "invalid model reference")?;
+    let selected =
+        rustx_declarations::model::catalog::ModelRef::parse(&format!("{provider}/{}", model.id))
+            .map_err(|_| "invalid model reference")?;
     let catalog = Catalog {
         models: BTreeMap::from([(selected.to_string(), model)]),
         providers: BTreeMap::from([(
@@ -120,7 +127,7 @@ pub(super) fn documents(request: &InitializationRequest) -> Result<[Vec<u8>; 1],
                 base_url: request.endpoint.clone(),
                 api_key: crate::model::catalog::CredentialSource::parse(
                     &format!("${credential}"),
-                    &crate::model::catalog::ProviderId::new(provider),
+                    &rustx_declarations::model::catalog::ProviderId::new(provider),
                 )
                 .map_err(|_| "invalid credential reference")?,
             },
@@ -311,7 +318,7 @@ mod tests {
                 )])
             })
             .unwrap();
-        let product = super::super::LocalConversationRuntime::compose(
+        let product = super::super::LocalSessionDriver::compose(
             &launch,
             &super::super::LocalRuntimeDependencies::default(),
         )
@@ -377,7 +384,7 @@ mod tests {
         let path = root.path().join("thinking.toml");
         let custom = InitializationRequest {
             template: Template::Custom,
-            protocol: Some(crate::model::ModelProtocol::AnthropicMessages),
+            protocol: Some(rustx_declarations::model::protocol::ModelProtocol::AnthropicMessages),
             model_id: None,
             context_window: None,
             max_output: None,
@@ -426,7 +433,9 @@ mod tests {
         std::fs::write(&path, crate::toml_authoring::write(&model).unwrap()).unwrap();
         let mut custom = InitializationRequest {
             template: Template::Custom,
-            protocol: Some(crate::model::ModelProtocol::OpenAiChatCompletions),
+            protocol: Some(
+                rustx_declarations::model::protocol::ModelProtocol::OpenAiChatCompletions,
+            ),
             model_id: None,
             context_window: None,
             max_output: None,

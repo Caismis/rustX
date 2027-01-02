@@ -1,6 +1,6 @@
 import { nodeField, type FieldAddress } from './fields';
 import { schemaObject } from './schema';
-import type { WorkflowCheckReport, WorkflowDependencyFailure, WorkflowToolChoice } from '../../../../../protocol/app-server/v108';
+import type { WorkflowCheckReport, WorkflowDependencyFailure, WorkflowToolChoice } from '../../../../../protocol/app-server/v109';
 import { locate } from './diagnostics';
 import { nodePresentation } from './geometry';
 import { blockAt, blockKey, childSteps, edgesOf, isContainer, nodeAt, startOf, type Block, type BlockPath, type NodeDefinition, type Value, type WorkflowDocument } from './model';

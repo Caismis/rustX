@@ -1,11 +1,14 @@
 use std::path::{Path, PathBuf};
 
 use rustx::local_runtime::CurrentRuntimeConfig;
-use rustx::model::catalog::{MapCredentialEnvironment, ModelCatalog, ModelProfileId, ModelRef};
 use rustx::model::session::AuxiliaryModelPolicy;
-use rustx::model::types::ModelProtocol;
 use rustx::skills::{SkillDiscovery, SkillDiscoveryConfig};
-use rustx::tools::types::ToolExecutionPolicy;
+use rustx_declarations::model::protocol::ModelProtocol;
+use rustx_transcript::tools::types::ToolExecutionPolicy;
+use {
+    rustx::model::catalog::{MapCredentialEnvironment, ModelCatalog},
+    rustx_declarations::model::catalog::{ModelProfileId, ModelRef},
+};
 
 fn examples_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/local-runtime")
@@ -53,7 +56,10 @@ fn committed_model_example_uses_the_production_catalog_contract() {
     assert_eq!(model.protocol, ModelProtocol::OpenAiChatCompletions);
     assert_eq!(model.context_window, 128_000);
     assert_eq!(model.max_output_tokens, 4_096);
-    assert_eq!(model.compat, rustx::model::ModelCompat::default());
+    assert_eq!(
+        model.compat,
+        rustx_model::capabilities::ModelCompat::default()
+    );
     assert!(model.request_params.is_empty());
     assert_eq!(model.default_profile.as_ref().unwrap().as_str(), "off");
     assert_eq!(model.profiles.len(), 2);
@@ -77,7 +83,9 @@ fn committed_model_example_uses_the_production_catalog_contract() {
         )]))
         .expect("example credential reference resolves");
     let provider = resolved
-        .provider(&rustx::model::catalog::ProviderId::new("example"))
+        .provider(&rustx_declarations::model::catalog::ProviderId::new(
+            "example",
+        ))
         .expect("example provider exists");
     assert_eq!(provider.base_url(), "https://api.example.invalid/v1");
     assert_eq!(
@@ -171,7 +179,7 @@ fn committed_echo_package_has_a_valid_authored_source() {
     .unwrap();
     assert_eq!(catalog.packages().len(), 1);
     let package = catalog.packages()
-        [&rustx::capabilities::ToolSourceId::ManagedPython("echo".into())]
+        [&rustx_declarations::capabilities::source::ToolSourceId::ManagedPython("echo".into())]
         .as_ref()
         .expect("committed echo package must be valid");
     assert_eq!(package.name(), "echo");
@@ -288,7 +296,7 @@ fn every_shipped_workflow_is_discovered_and_compiles() {
     paths.sort();
     assert_eq!(paths.len(), 2);
     for path in paths {
-        let id = rustx::runtime::workflow::WorkflowId::parse(
+        let id = rustx_transcript::runtime::workflow::WorkflowId::parse(
             path.file_stem().unwrap().to_str().unwrap(),
         )
         .unwrap();
@@ -301,7 +309,10 @@ fn every_shipped_workflow_is_discovered_and_compiles() {
 
 #[test]
 fn reference_authoring_errors_fail_before_execution() {
-    use rustx::runtime::workflow::{WorkflowDefinition, WorkflowId, WorkflowProgram};
+    use {
+        rustx::runtime::workflow::{WorkflowDefinition, WorkflowProgram},
+        rustx_transcript::runtime::workflow::WorkflowId,
+    };
     let source: serde_json::Value =
         serde_yaml_ng::from_slice(&read_example(".agents/workflows/implement_and_review.yaml"))
             .unwrap();
@@ -462,7 +473,7 @@ fn configuration_reference_model_example_parses_validates_and_resolves() {
         serde_json::json!({"reasoning_effort": "low", "seed": 7})
     );
     let fast = registry
-        .resolve(&rustx::model::invocation::ModelSelection::of(
+        .resolve(&rustx_declarations::model::session::ModelSelection::of(
             ModelRef::parse("fast").unwrap(),
         ))
         .unwrap();

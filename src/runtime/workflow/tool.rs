@@ -1,26 +1,36 @@
 use super::WorkflowExecutionContext;
-use super::{
-    Deserialize, RuntimeEvent, RuntimeEventEnvelope, Serialize, Utc, Value, WorkflowNodeInstance,
-    WorkflowRun, WorkflowRunError, WorkflowRuntime, bound_workflow_diagnostic, execution,
-    expressions, workflow_event_id,
+use rustx_declarations::capabilities::selection::ExactToolSelector;
+use rustx_transcript::tools::output::stdout::{
+    BoundedStdoutCapture, StdoutContent, StdoutFormat, StdoutRef,
 };
-use crate::capabilities::selection::ExactToolSelector;
-use crate::tools::invocation::{
-    FixedLeafArguments, InvocationControlFailure, LeafInvocationError, LeafInvocationEvent,
-    NativeInvocationFact, invoke_fixed_leaf, terminal,
-};
-use crate::tools::output::stdout::{BoundedStdoutCapture, StdoutContent, StdoutFormat, StdoutRef};
-use crate::tools::types::{
+use rustx_transcript::tools::types::{
     ToolDefinition, ToolExecutionResult, ToolExecutionStatus, ToolInvocationId, ToolResultContent,
+};
+use {
+    super::{
+        Deserialize, RuntimeEvent, RuntimeEventEnvelope, Serialize, Utc, Value, WorkflowRun,
+        WorkflowRunError, WorkflowRuntime, bound_workflow_diagnostic, execution, expressions,
+        workflow_event_id,
+    },
+    rustx_transcript::runtime::workflow::WorkflowNodeInstance,
+};
+use {
+    crate::tools::invocation::{
+        FixedLeafArguments, InvocationControlFailure, LeafInvocationError, LeafInvocationEvent,
+        invoke_fixed_leaf,
+    },
+    rustx_host::tools::terminal,
+    rustx_transcript::tools::invocation::NativeInvocationFact,
 };
 
 pub(super) fn eligible(definition: &ToolDefinition) -> bool {
-    definition.execution_policy != crate::tools::types::ToolExecutionPolicy::BackgroundOnly
+    definition.execution_policy
+        != rustx_transcript::tools::types::ToolExecutionPolicy::BackgroundOnly
         && !definition
             .id
             .as_str()
-            .starts_with(super::WORKFLOW_TOOL_ID_PREFIX)
-        && !(definition.origin == crate::tools::types::ToolOrigin::Builtin
+            .starts_with(rustx_transcript::runtime::workflow::WORKFLOW_TOOL_ID_PREFIX)
+        && !(definition.origin == rustx_transcript::tools::types::ToolOrigin::Builtin
             && (crate::tools::native::is_agent_control(&definition.name)
                 || crate::tools::native::session::NAMES.contains(&definition.name.as_str())
                 || crate::tools::native::fleet::NAMES.contains(&definition.name.as_str())
@@ -37,7 +47,7 @@ pub struct WorkflowToolChoice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub icons: Vec<crate::tools::mcp::catalog::McpIcon>,
+    pub icons: Vec<rustx_transcript::tools::invocation::McpIcon>,
     pub input_schema: std::sync::Arc<Value>,
     /// The fixed result a node of this Tool commits.
     pub result: WorkflowToolResult,
@@ -117,7 +127,10 @@ impl WorkflowToolProjection {
             }
             Self::Native(_) => return None,
         };
-        Some(BoundedStdoutCapture::new(format, super::MAX_VALUE_BYTES))
+        Some(BoundedStdoutCapture::new(
+            format,
+            rustx_transcript::runtime::workflow::MAX_VALUE_BYTES,
+        ))
     }
 
     pub(super) async fn project(
@@ -126,7 +139,7 @@ impl WorkflowToolProjection {
         node: &WorkflowNodeInstance,
         stdout: Option<&BoundedStdoutCapture>,
         context: &WorkflowExecutionContext,
-        cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+        cancellation: &rustx_transcript::runtime::cancellation::ExecutionCancellation,
     ) -> Result<Value, WorkflowRunError> {
         if matches!(self, Self::Code { .. }) && result.exit_code == Some(127) {
             return Err(WorkflowRunError::ToolFailed {
@@ -192,7 +205,7 @@ impl WorkflowToolProjection {
 fn read_code_stdout(
     store: &crate::tools::ArtifactStore,
     reference: &StdoutRef,
-    cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+    cancellation: &rustx_transcript::runtime::cancellation::ExecutionCancellation,
 ) -> Result<Vec<u8>, WorkflowRunError> {
     let mut bytes = Vec::new();
     let mut quoted = false;
@@ -209,7 +222,7 @@ fn read_code_stdout(
                 bytes.push(b' ');
             }
             space = false;
-            if bytes.len() >= super::MAX_VALUE_BYTES {
+            if bytes.len() >= rustx_transcript::runtime::workflow::MAX_VALUE_BYTES {
                 return Err(std::io::Error::other(
                     "structured stdout exceeds its byte bound",
                 ));
@@ -240,8 +253,8 @@ pub fn selectable_builtin_tools() -> Vec<WorkflowToolChoice> {
     )
     .into_iter()
     .filter(|(definition, policy)| {
-        definition.origin == crate::tools::types::ToolOrigin::Builtin
-            && *policy == crate::tools::deadline::ForegroundPolicy::Leaf
+        definition.origin == rustx_transcript::tools::types::ToolOrigin::Builtin
+            && *policy == rustx_transcript::tools::deadline::ForegroundPolicy::Leaf
             && definition.name != crate::tools::ASK_USER_TOOL_NAME
             && eligible(definition)
     })
@@ -275,9 +288,9 @@ impl WorkflowRuntime {
         selector: &ExactToolSelector,
         arguments: &FixedLeafArguments,
         command_timeout: Option<std::time::Duration>,
-        stdout: Option<crate::tools::output::BoundedStdoutCapture>,
+        stdout: Option<rustx_transcript::tools::output::stdout::BoundedStdoutCapture>,
         id: &ToolInvocationId,
-        cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+        cancellation: &rustx_transcript::runtime::cancellation::ExecutionCancellation,
     ) -> Result<(ToolExecutionResult, bool), WorkflowRunError> {
         let definition = run.tools.get(selector).ok_or_else(|| {
             WorkflowRunError::CapabilityNotAdmitted(
@@ -295,7 +308,7 @@ impl WorkflowRuntime {
             });
         };
         let observe = |event| {
-            use super::read_model::WorkflowWait;
+            use rustx_transcript::runtime::workflow::read_model::WorkflowWait;
             match event {
                 LeafInvocationEvent::Fact(fact) => {
                     let prepared = matches!(fact, NativeInvocationFact::Prepared { .. });
@@ -346,7 +359,7 @@ impl WorkflowRuntime {
         match outcome {
             Ok(settled) => {
                 let confirmed = settled.settlement
-                    == crate::tools::deadline::ToolSettlementCertainty::Confirmed;
+                    == rustx_transcript::tools::deadline::ToolSettlementCertainty::Confirmed;
                 if !confirmed && let Some(effects) = &run.effects {
                     effects.unproven(node, "native Tool outcome is unconfirmed; inspect its original owner, never replay the Workflow");
                 }
@@ -378,15 +391,15 @@ impl WorkflowRuntime {
         run: &WorkflowRun,
         node: &WorkflowNodeInstance,
         invocation: ToolInvocationId,
-        files: Vec<crate::tools::session_files::SessionFileReference>,
-        cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+        files: Vec<rustx_transcript::tools::session_files::SessionFileReference>,
+        cancellation: &rustx_transcript::runtime::cancellation::ExecutionCancellation,
     ) -> Result<(), WorkflowRunError> {
-        use crate::durable::ConversationStoreError;
+        use rustx_session::StoreError;
         let started = run.admitted_nodes.lock().expect("Workflow node starts");
         let event = RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            event_id: rustx_types::events::types::workflow_delivery_event_id(&invocation),
+            event_id: rustx_events::types::workflow_delivery_event_id(&invocation),
             sequence: 0,
             conversation_id: run.run_id.conversation_id.clone(),
             attempt_id: run.run_id.origin.attempt_id().cloned(),
@@ -408,7 +421,7 @@ impl WorkflowRuntime {
                 self.read_model.publish_committed(event.sequence);
                 Ok(())
             }
-            Err(ConversationStoreError::OperationCancelled) => {
+            Err(StoreError::OperationCancelled) => {
                 Err(WorkflowRunError::from_cancellation(cancellation))
             }
             Err(error) => {
@@ -442,17 +455,19 @@ impl WorkflowRuntime {
         #[cfg(test)]
         self.observations
             .send_modify(|events| events.push(event.clone()));
-        let _ = self.event_store.append_event(RuntimeEventEnvelope {
-            tool_occurrence: None,
-            observation: None,
-            event_id,
-            sequence: 0,
-            conversation_id: run.run_id.conversation_id.clone(),
-            attempt_id: run.run_id.origin.attempt_id().cloned(),
-            turn_id: None,
-            timestamp: Utc::now(),
-            event,
-        });
+        let _ = self
+            .event_store
+            .record_workflow_progress(RuntimeEventEnvelope {
+                tool_occurrence: None,
+                observation: None,
+                event_id,
+                sequence: 0,
+                conversation_id: run.run_id.conversation_id.clone(),
+                attempt_id: run.run_id.origin.attempt_id().cloned(),
+                turn_id: None,
+                timestamp: Utc::now(),
+                event,
+            });
     }
 }
 
@@ -522,7 +537,7 @@ pub(super) fn validate_provider_output(
 
 pub(super) fn tool_result_project(
     result: &WorkflowToolResult,
-    execution: &crate::tools::types::ToolExecutionResult,
+    execution: &rustx_transcript::tools::types::ToolExecutionResult,
     node: &WorkflowNodeInstance,
 ) -> Result<Value, WorkflowRunError> {
     if execution.status != ToolExecutionStatus::Success {
@@ -567,7 +582,7 @@ pub(super) fn tool_result_project(
                         text.push('\n');
                     }
                     text.push_str(&block.text);
-                    if text.len() > super::MAX_VALUE_BYTES {
+                    if text.len() > rustx_transcript::runtime::workflow::MAX_VALUE_BYTES {
                         return Err(WorkflowRunError::InvalidValue(
                             "Tool text exceeds Workflow value bound".into(),
                         ));

@@ -43,14 +43,17 @@
 use std::sync::Arc;
 
 use crate::runtime::identity::{ConversationId, ToolCallId};
-use crate::runtime::types::ConversationLifecycle;
-use crate::tools::executor::{ProgressReporter, ToolExecutionContext, ToolExecutor};
 use crate::tools::mcp::{McpInvalidationState, McpServerRuntime};
-use crate::tools::types::{
+use crate::tools::workspace::Workspace;
+use rustx_transcript::runtime::types::ConversationLifecycle;
+use rustx_transcript::tools::types::{
     ToolExecutionStatus, ToolInvocation, ToolInvocationId, ToolInvocationMode,
     ToolInvocationPolicy, ToolResultContent,
 };
-use crate::tools::workspace::Workspace;
+use {
+    crate::tools::executor::{ToolExecutionContext, ToolExecutor},
+    rustx_host::tools::ProgressReporter,
+};
 
 const TASK_SERVER: &str = r#"from pathlib import Path
 from fastmcp import FastMCP
@@ -71,7 +74,7 @@ async def analyze(dataset: str) -> str:
 struct NoProgress;
 
 impl ProgressReporter for NoProgress {
-    fn report(&self, _progress: crate::tools::types::ToolProgress) {}
+    fn report(&self, _progress: rustx_transcript::tools::types::ToolProgress) {}
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -102,12 +105,13 @@ async fn a_real_managed_fastmcp_task_completes_through_one_tool_result() {
         execution.scope.clone(),
     )
     .expect("Session Workspace");
-    let source = crate::capabilities::ToolSourceId::ManagedPython("tasks-tool".into());
+    let source =
+        rustx_declarations::capabilities::source::ToolSourceId::ManagedPython("tasks-tool".into());
     let demand = execution.managed_demand([source.to_string()]).await;
     let binding = demand.managed_python.packages()[&source]
         .as_ref()
         .expect("Client captured package")
-        .prepare_on_client(&crate::runtime::CancellationSignal::new())
+        .prepare_on_client(&rustx_transcript::runtime::cancellation::CancellationSignal::new())
         .await
         .expect("exact Client source")
         .expect("Client prepares the managed environment");
@@ -151,8 +155,8 @@ async fn a_real_managed_fastmcp_task_completes_through_one_tool_result() {
     .expect("tool runtime");
     let lifecycle = ConversationLifecycle::new();
     assert!(lifecycle.activate());
-    let owner = crate::agent::cancellation::AgentCancellation::new(
-        crate::runtime::types::CancellationReason::UserRequested,
+    let owner = rustx_host::cancellation::AgentCancellation::new(
+        rustx_transcript::runtime::types::CancellationReason::UserRequested,
     );
     let progress = NoProgress;
     let context = ToolExecutionContext::new(

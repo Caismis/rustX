@@ -188,7 +188,7 @@ mod tests {
                         endpoint: "https://fixture.invalid/mcp".into(),
                         headers: [(name.into(), template.into())].into(),
                     },
-                    policy: crate::tools::types::ToolInvocationPolicy::default(),
+                    policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
                     permissions: None,
                     selection: None,
                     resources: true,

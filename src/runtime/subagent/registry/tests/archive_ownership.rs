@@ -1,7 +1,7 @@
 //! Real registry prepare/commit + durable catalog/SQLite + decoded archive.
 //! The staged child uses the registry's existing real-process/control seam.
 use super::*;
-use crate::durable::CanonicalStore;
+
 use crate::local_runtime::session::SessionCatalog;
 use crate::runtime::identity::{MessageId, SessionId};
 use crate::runtime::subagent::process::StagedChild;
@@ -24,17 +24,14 @@ impl ArchivePlane {
         let conversation = catalog.lineage(&session, None).unwrap().0.conversation_id;
         let mut plane = plane(1);
         plane.store = Arc::new(
-            crate::durable::SqliteConversationStore::open(
-                conversation.clone(),
-                &catalog.database_path(&session),
-            )
-            .unwrap(),
+            rustx_session::Session::open(conversation.clone(), &catalog.database_path(&session))
+                .unwrap(),
         );
         plane.conversation_id = conversation.clone();
         plane.runtime_root = root.path().to_path_buf();
         let mut config = plane.registry.config.clone();
         config.conversation_id = conversation;
-        config.mailbox = ConversationInboundMailbox::over_store(plane.store.clone());
+        config.mailbox = ConversationInboundMailbox::for_session(plane.store.clone());
         config.spawn.session_id = session.clone();
         config.spawn.product_root =
             crate::runtime::local_storage::ProductRoot::existing(root.path()).unwrap();
@@ -71,20 +68,17 @@ impl ArchivePlane {
         let path = self.database();
         let allocation = self.allocation(&prepared.child_conversation_id);
         std::fs::create_dir_all(&allocation).unwrap();
-        crate::durable::SqliteConversationStore::open(
-            prepared.child_conversation_id.clone(),
-            &path,
-        )
-        .unwrap()
-        .initialize(&[])
-        .unwrap();
+        rustx_session::Session::open(prepared.child_conversation_id.clone(), &path)
+            .unwrap()
+            .initialize(&[])
+            .unwrap();
         assert_eq!(
             self.plane.registry.all_snapshots(),
             [] as [crate::runtime::subagent::registry::observation::SubagentSnapshot; 0]
         );
         assert!(!events(&self.plane).iter().any(|event| matches!(
             event,
-            crate::events::types::RuntimeEvent::SubagentOwnershipCommitted { .. }
+            rustx_events::types::RuntimeEvent::SubagentOwnershipCommitted { .. }
         )));
         (prepared, child)
     }
@@ -174,7 +168,7 @@ async fn archive_wins_before_live_subagent_ownership_commit() {
     );
     assert!(!events(&fixture.plane).iter().any(|event| matches!(
         event,
-        crate::events::types::RuntimeEvent::SubagentOwnershipCommitted { .. }
+        rustx_events::types::RuntimeEvent::SubagentOwnershipCommitted { .. }
     )));
     release.send(()).unwrap();
     let cut = capture.await.unwrap();
@@ -184,7 +178,7 @@ async fn archive_wins_before_live_subagent_ownership_commit() {
         panic!("export must not reject execution")
     };
     assert!(events(&fixture.plane).iter().any(|event| matches!(event,
-        crate::events::types::RuntimeEvent::SubagentOwnershipCommitted { child_conversation_id, .. } if child_conversation_id == &child_id)));
+        rustx_events::types::RuntimeEvent::SubagentOwnershipCommitted { child_conversation_id, .. } if child_conversation_id == &child_id)));
     assert_archive_membership(cut, &child_id, false).await;
     fixture.finish(&accepted, child).await;
 }
@@ -240,7 +234,7 @@ async fn cancelled_subagent_waiting_for_ownership_admission_rolls_back_without_p
     );
     assert!(!events(&fixture.plane).iter().any(|event| matches!(
         event,
-        crate::events::types::RuntimeEvent::SubagentOwnershipCommitted { .. }
+        rustx_events::types::RuntimeEvent::SubagentOwnershipCommitted { .. }
     )));
 }
 
@@ -248,7 +242,7 @@ async fn cancelled_subagent_waiting_for_ownership_admission_rolls_back_without_p
 async fn ownership_admission_rechecks_capacity_drain_and_durability() {
     for reason in ["capacity", "drain", "durability"] {
         let fixture = ArchivePlane::new();
-        let lifecycle = crate::runtime::types::ConversationLifecycle::new();
+        let lifecycle = rustx_transcript::runtime::types::ConversationLifecycle::new();
         fixture
             .plane
             .registry
@@ -272,7 +266,7 @@ async fn ownership_admission_rechecks_capacity_drain_and_durability() {
             "drain" => assert!(lifecycle.begin_drain()),
             "durability" => {
                 durability.commit_failure(
-                    crate::runtime::types::DurableOperation::AdoptPendingBatch,
+                    rustx_transcript::runtime::types::DurableOperation::AdoptPendingBatch,
                     "failed before admission".into(),
                 );
             }
@@ -292,7 +286,7 @@ async fn ownership_admission_rechecks_capacity_drain_and_durability() {
         );
         assert!(!events(&fixture.plane).iter().any(|event| matches!(
             event,
-            crate::events::types::RuntimeEvent::SubagentOwnershipCommitted { .. }
+            rustx_events::types::RuntimeEvent::SubagentOwnershipCommitted { .. }
         )));
         let _released = product.freeze_ownership().unwrap();
     }
@@ -356,16 +350,16 @@ async fn rolled_back_owned_child_is_retired_from_the_session() {
         &prepared.subagent_id,
         &prepared.child_agent_id,
         &child_id,
-        Some(&rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap()),
+        Some(&rustx_events::runtime::subagent::AgentTaskName::parse("explore_1").unwrap()),
         &prepared.origin,
         &prepared.agent,
         &prepared.definition_digest,
         &prepared.profile_digest,
-        crate::events::types::SubagentOwnershipKind::Normal,
+        rustx_events::types::SubagentOwnershipKind::Normal,
         &prepared.workspace,
         registry.config.clock.now(),
     );
-    let crate::events::types::RuntimeEvent::SubagentOwnershipCommitted {
+    let rustx_events::types::RuntimeEvent::SubagentOwnershipCommitted {
         admitted_authority, ..
     } = &mut journal_fact.event
     else {
@@ -444,16 +438,12 @@ async fn archive_wins_before_production_child_reservation() {
     let child_id = prepared.child_conversation_id.clone();
     assert!(fixture.allocation(&child_id).is_dir());
     assert!(
-        crate::durable::SqliteConversationStore::open_existing(
-            child_id.clone(),
-            &fixture.database()
-        )
-        .is_err(),
+        rustx_session::Session::open_existing(child_id.clone(), &fixture.database()).is_err(),
         "reservation does not fabricate child history"
     );
     assert!(!events(&fixture.plane).iter().any(|event| matches!(
         event,
-        crate::events::types::RuntimeEvent::SubagentOwnershipCommitted { .. }
+        rustx_events::types::RuntimeEvent::SubagentOwnershipCommitted { .. }
     )));
     assert_archive_membership(cut, &child_id, false).await;
     let SubagentStartOutcome::Accepted(accepted) = fixture
@@ -466,7 +456,7 @@ async fn archive_wins_before_production_child_reservation() {
         panic!("accepted")
     };
     assert!(events(&fixture.plane).iter().any(|event| matches!(event,
-        crate::events::types::RuntimeEvent::SubagentOwnershipCommitted { child_conversation_id, .. }
+        rustx_events::types::RuntimeEvent::SubagentOwnershipCommitted { child_conversation_id, .. }
         if child_conversation_id == &child_id)));
     fixture.finish(&accepted, child.await.unwrap()).await;
 }
@@ -502,15 +492,22 @@ async fn cancelled_production_reservation_wait_creates_no_child_allocation() {
     );
     assert!(!events(&fixture.plane).iter().any(|event| matches!(
         event,
-        crate::events::types::RuntimeEvent::SubagentOwnershipCommitted { .. }
+        rustx_events::types::RuntimeEvent::SubagentOwnershipCommitted { .. }
     )));
     let _released = product.freeze_ownership().unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Keep the setup and assertions for this lifecycle scenario together"
+)]
 async fn large_report_survives_child_shutdown_and_parent_reopen() {
-    use crate::runtime::subagent::{REPORT_INLINE_BYTES, ipc, report};
     use crate::tools::ArtifactStore;
+    use {
+        crate::runtime::subagent::{ipc, report},
+        rustx_events::runtime::subagent::REPORT_INLINE_BYTES,
+    };
     let mut fixture = ArchivePlane::new();
     let execution = crate::session_execution_support::ExecutionFixture::new(
         &fixture.plane.registry.config.workspace,
@@ -520,7 +517,7 @@ async fn large_report_survives_child_shutdown_and_parent_reopen() {
         .registry
         .with_execution_scope(Some(execution.scope.clone()));
     let (mut prepared, mut child) = fixture.prepare().await;
-    prepared.report_reader = crate::capabilities::selection::SourceExposure::Direct;
+    prepared.report_reader = rustx_declarations::capabilities::selection::SourceExposure::Direct;
     let SubagentStartOutcome::Accepted(accepted) = fixture
         .plane
         .registry
@@ -572,13 +569,13 @@ async fn large_report_survives_child_shutdown_and_parent_reopen() {
     } = fixture;
     drop(plane);
     drop(catalog);
-    let parent = crate::durable::SqliteConversationStore::open(owner.clone(), &database).unwrap();
+    let parent = rustx_session::Session::open(owner.clone(), &database).unwrap();
     let journal = parent.read_events(None, 1024).unwrap();
     let reports: Vec<_> = journal
         .events
         .iter()
         .filter_map(|event| match &event.event {
-            crate::events::types::RuntimeEvent::SubagentTerminalPublished {
+            rustx_events::types::RuntimeEvent::SubagentTerminalPublished {
                 subagent_id,
                 report,
                 state: SubagentTerminalState::Succeeded,
@@ -602,8 +599,7 @@ async fn large_report_survives_child_shutdown_and_parent_reopen() {
     let id = &reports[0].archive.as_ref().unwrap().artifact_id;
     assert_eq!(artifacts.read_bounded(id).unwrap(), answer.as_bytes());
     let child_store =
-        crate::durable::SqliteConversationStore::open(accepted.child_conversation_id, &database)
-            .unwrap();
+        rustx_session::Session::open(accepted.child_conversation_id, &database).unwrap();
     assert_eq!(report::resolve(&child_store, &source).unwrap(), answer);
     let mut stale = source;
     stale.message_id = MessageId::new("different-message");
@@ -612,7 +608,9 @@ async fn large_report_survives_child_shutdown_and_parent_reopen() {
 
 async fn assert_archived_wait(plane: &TestPlane, agent: &AgentId, digest: &str) {
     let result = super::wait::observe(plane, &plane.registry, Some(agent), 1).await;
-    let [crate::tools::types::ToolResultContent::Json { value }] = result.content.as_slice() else {
+    let [rustx_transcript::tools::types::ToolResultContent::Json { value }] =
+        result.content.as_slice()
+    else {
         panic!("expected archived wait result")
     };
     assert!(value.get("report").is_none());
@@ -620,16 +618,15 @@ async fn assert_archived_wait(plane: &TestPlane, agent: &AgentId, digest: &str) 
 }
 
 async fn assert_report_delivery(
-    parent: &crate::durable::SqliteConversationStore,
+    parent: &rustx_session::Session,
     owner: &ConversationId,
     execution: crate::session_execution_support::ExecutionFixture,
     child_agent_id: &AgentId,
-    report: &rustx_types::runtime::subagent::ChildReport,
+    report: &rustx_events::runtime::subagent::ChildReport,
     answer: &str,
 ) {
-    use crate::durable::ConversationInboundCapability;
-    use crate::message::types::{UserContentBlock, UserSource};
-    use crate::runtime::subagent::REPORT_INLINE_BYTES;
+    use rustx_events::runtime::subagent::REPORT_INLINE_BYTES;
+    use rustx_transcript::message::types::{UserContentBlock, UserSource};
 
     let archive = report.archive.as_ref().unwrap();
     let id = &archive.artifact_id;
@@ -663,9 +660,9 @@ async fn assert_report_delivery(
     let conversation =
         rustx_execution_protocol::save::ConversationId::parse(owner.as_str()).unwrap();
     let mut offset = args["offset"].as_u64().unwrap();
-    let cancel = crate::runtime::ExecutionCancellation::detached(
+    let cancel = rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
         CancellationSignal::new(),
-        crate::runtime::types::CancellationReason::UserRequested,
+        rustx_transcript::runtime::types::CancellationReason::UserRequested,
     );
     let mut pages = Vec::new();
     loop {
@@ -701,17 +698,17 @@ async fn assert_report_delivery(
 
 #[tokio::test]
 async fn child_transcript_requires_exact_committed_parent_ownership_and_survives_terminal() {
-    use crate::message::TextBlock;
-    use crate::message::types::{
+    use crate::runtime::subagent::SubagentTranscriptError;
+    use rustx_transcript::message::content::TextBlock;
+    use rustx_transcript::message::types::{
         InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
     };
-    use crate::runtime::subagent::SubagentTranscriptError;
     let fixture = ArchivePlane::new();
     let (prepared, child) = fixture.prepare().await;
     let id = prepared.subagent_id.clone();
     let conversation = prepared.child_conversation_id.clone();
     let path = fixture.database();
-    let store = crate::durable::SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+    let store = rustx_session::Session::open(conversation.clone(), &path).unwrap();
     for index in 0..5 {
         store
             .append_canonical(&MessageBlock::User(UserMessageBlock {
@@ -760,15 +757,7 @@ async fn child_transcript_requires_exact_committed_parent_ownership_and_survives
     assert_eq!(older.entries.len(), 2);
     assert!(older.entries.last().unwrap().cursor < expected.entries.first().unwrap().cursor);
     assert!(
-        reader
-            .append_canonical(&MessageBlock::User(UserMessageBlock {
-                id: MessageId::new("forbidden-write"),
-                content: vec![],
-                source: UserSource::Human,
-                kind: InboundKind::Message,
-                timestamp: None,
-            }))
-            .is_err(),
+        reader.is_read_only_connection(),
         "the resolved SQLite handle is physically read-only"
     );
     drop(reader);
@@ -805,9 +794,11 @@ async fn child_transcript_requires_exact_committed_parent_ownership_and_survives
 
 #[tokio::test]
 async fn failed_and_cancelled_children_keep_exact_transcript_authority() {
-    use crate::message::{
-        TextBlock,
-        types::{InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource},
+    use {
+        rustx_transcript::message::content::TextBlock,
+        rustx_transcript::message::types::{
+            InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
+        },
     };
     for cancelled in [false, true] {
         let fixture = ArchivePlane::new();
@@ -815,11 +806,8 @@ async fn failed_and_cancelled_children_keep_exact_transcript_authority() {
         let (prepared, child) = fixture.prepare_spec(&spec).await;
         let id = prepared.subagent_id.clone();
         let path = fixture.database();
-        let store = crate::durable::SqliteConversationStore::open(
-            prepared.child_conversation_id.clone(),
-            &path,
-        )
-        .unwrap();
+        let store =
+            rustx_session::Session::open(prepared.child_conversation_id.clone(), &path).unwrap();
         store
             .append_canonical(&MessageBlock::User(UserMessageBlock {
                 id: MessageId::new("retained-input"),

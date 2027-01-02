@@ -375,9 +375,9 @@ async fn issue385_future_default_source_generation_publishes_without_session_mut
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(None, 0).await;
         let workspace = std::fs::canonicalize(&fixture.workspaces[0]).unwrap();
-        let model_a = crate::model::catalog::ModelRef::parse("local/a").unwrap();
-        let model_b = crate::model::catalog::ModelRef::parse("local/b").unwrap();
-        let selected = |model: &crate::model::catalog::ModelRef| {
+        let model_a = rustx_declarations::model::catalog::ModelRef::parse("local/a").unwrap();
+        let model_b = rustx_declarations::model::catalog::ModelRef::parse("local/b").unwrap();
+        let selected = |model: &rustx_declarations::model::catalog::ModelRef| {
             Some(crate::model::session::SessionModelConfig::of(model.clone()))
         };
         let first = fixture
@@ -658,9 +658,9 @@ async fn issue385_failed_future_default_publication_keeps_last_good_available() 
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(None, 0).await;
         let workspace = std::fs::canonicalize(&fixture.workspaces[0]).unwrap();
-        let model_a = crate::model::catalog::ModelRef::parse("local/a").unwrap();
-        let model_b = crate::model::catalog::ModelRef::parse("local/b").unwrap();
-        let selected = |model: &crate::model::catalog::ModelRef| {
+        let model_a = rustx_declarations::model::catalog::ModelRef::parse("local/a").unwrap();
+        let model_b = rustx_declarations::model::catalog::ModelRef::parse("local/b").unwrap();
+        let selected = |model: &rustx_declarations::model::catalog::ModelRef| {
             Some(crate::model::session::SessionModelConfig::of(model.clone()))
         };
         let first = fixture

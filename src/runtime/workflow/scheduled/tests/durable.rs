@@ -1,12 +1,13 @@
 #![allow(clippy::too_many_lines)] // Real SQLite interruption/proof fixtures keep each transaction scenario together.
 use super::*;
-use crate::durable::{InboxStore, JournalStore};
+use rustx_transcript::runtime::workflow::MAX_VALUE_BYTES as MAX_SCHEDULED_WORKFLOW_VALUE_BYTES;
+
 use crate::runtime::workflow::scheduled::lifecycle::*;
 use crate::scheduler::*;
 use chrono::{DateTime, Duration, Utc};
 
 struct Clock(DateTime<Utc>);
-impl crate::runtime::types::RuntimeClock for Clock {
+impl rustx_transcript::runtime::types::RuntimeClock for Clock {
     fn now(&self) -> DateTime<Utc> {
         self.0
     }
@@ -42,10 +43,7 @@ pub(super) fn dispatch(current: &ScheduledWorkflowPreparation, key: &str) -> Sch
         },
     }
 }
-fn admit(
-    store: &crate::durable::SqliteConversationStore,
-    schedule: &ScheduleClaim,
-) -> ScheduledWorkflowHead {
+fn admit(store: &rustx_session::Session, schedule: &ScheduleClaim) -> ScheduledWorkflowHead {
     let later = Clock(clock().0 + Duration::seconds(1));
     let ScheduleAdmission::WorkflowAdmitted { start, .. } = store
         .admit_scheduled_target(&schedule.context.binding, schedule, &later)
@@ -58,7 +56,7 @@ fn admit(
 #[cfg(unix)]
 #[tokio::test]
 async fn scheduled_values_survive_reopen_claim_execution_and_return_recovery() {
-    use crate::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
+    use rustx_transcript::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
     use sha2::{Digest as _, Sha256};
     use std::io::Write as _;
     for (kind, target) in [
@@ -176,11 +174,7 @@ async fn scheduled_values_survive_reopen_claim_execution_and_return_recovery() {
         );
         let conversation = current.binding.conversation_id.clone();
         let path = root.path().join("values.sqlite");
-        let open = || {
-            Arc::new(
-                crate::durable::SqliteConversationStore::open(conversation.clone(), &path).unwrap(),
-            )
-        };
+        let open = || Arc::new(rustx_session::Session::open(conversation.clone(), &path).unwrap());
         let store = open();
         let ScheduleAdmission::WorkflowAdmitted { start, receipt } = store
             .admit_scheduled_target(&current.binding, &schedule, &due)
@@ -249,7 +243,7 @@ async fn scheduled_values_survive_reopen_claim_execution_and_return_recovery() {
                 .head,
             claim.start.head
         );
-        let monotonic = Arc::new(crate::runtime::ManualMonotonicClock::new());
+        let monotonic = Arc::new(rustx_transcript::runtime::monotonic::ManualMonotonicClock::new());
         let mut context = super::uncertain::native_context(&current, &start, monotonic.clone());
         context.agent = context.agent.with_workflow_models(
             crate::runtime::auxiliary::executor::AuxiliaryExecutor::for_test(
@@ -261,7 +255,7 @@ async fn scheduled_values_survive_reopen_claim_execution_and_return_recovery() {
         let runtime = super::uncertain::native_runtime(&current, &store, monotonic);
         let cancellation = ExecutionCancellation::detached(
             CancellationSignal::new(),
-            crate::runtime::types::CancellationReason::UserRequested,
+            rustx_transcript::runtime::types::CancellationReason::UserRequested,
         );
         let cancellation = context.start_timer(
             &cancellation,
@@ -282,7 +276,7 @@ async fn scheduled_values_survive_reopen_claim_execution_and_return_recovery() {
                 .iter()
                 .all(|event| !matches!(
                     event.event,
-                    crate::events::types::RuntimeEvent::AttemptStarted { .. }
+                    rustx_events::types::RuntimeEvent::AttemptStarted { .. }
                 ))
         );
         assert_eq!(
@@ -316,7 +310,7 @@ async fn scheduled_values_survive_reopen_claim_execution_and_return_recovery() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_matching_pin_cannot_authorize_another_target_node() {
-    use crate::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
+    use rustx_transcript::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
     let root = tempfile::tempdir().unwrap();
     let workspace = root.path().join("workspace");
     std::fs::create_dir(&workspace).unwrap();
@@ -328,8 +322,7 @@ async fn a_matching_pin_cannot_authorize_another_target_node() {
         },
     );
     let store = Arc::new(
-        crate::durable::SqliteConversationStore::in_memory(current.binding.conversation_id.clone())
-            .unwrap(),
+        rustx_session::Session::in_memory(current.binding.conversation_id.clone()).unwrap(),
     );
     let start = admit(&store, &dispatch(&current, "wrong-node"));
     let mut other = current.binding.clone();
@@ -343,12 +336,12 @@ async fn a_matching_pin_cannot_authorize_another_target_node() {
         .scheduled_workflow_claim(&start.id, prepared.contract(), "owner", clock().0)
         .unwrap()
         .unwrap();
-    let monotonic = Arc::new(crate::runtime::ManualMonotonicClock::new());
+    let monotonic = Arc::new(rustx_transcript::runtime::monotonic::ManualMonotonicClock::new());
     let mut context = super::uncertain::native_context(&current, &start, monotonic.clone());
     let runtime = super::uncertain::native_runtime(&current, &store, monotonic);
     let cancellation = ExecutionCancellation::detached(
         CancellationSignal::new(),
-        crate::runtime::types::CancellationReason::UserRequested,
+        rustx_transcript::runtime::types::CancellationReason::UserRequested,
     );
     let cancellation = context.start_timer(
         &cancellation,
@@ -373,9 +366,7 @@ fn workflow_admission_requires_the_resolved_target_and_retries_keep_the_original
             ..Inputs::default()
         },
     );
-    let store =
-        crate::durable::SqliteConversationStore::in_memory(current.binding.conversation_id.clone())
-            .unwrap();
+    let store = rustx_session::Session::in_memory(current.binding.conversation_id.clone()).unwrap();
     let schedule = dispatch(&current, "atomic");
     let generation = store.schedule_summary().unwrap().generation;
     let mut foreign = current.binding.clone();
@@ -401,7 +392,7 @@ fn workflow_admission_requires_the_resolved_target_and_retries_keep_the_original
     let start = admit(&store, &schedule);
     assert_eq!(
         store.load_pending().unwrap(),
-        [] as [crate::durable::inbox::PendingInboundItem; 0]
+        [] as [rustx_session::inbox::PendingInboundItem; 0]
     );
     assert_eq!(
         store.schedule_summary().unwrap().pending,
@@ -433,11 +424,8 @@ fn scheduler85_claim_is_not_reissued_after_reopen_or_cancellation() {
         },
     );
     let path = root.path().join("durable.sqlite");
-    let store = crate::durable::SqliteConversationStore::open(
-        current.binding.conversation_id.clone(),
-        &path,
-    )
-    .unwrap();
+    let store =
+        rustx_session::Session::open(current.binding.conversation_id.clone(), &path).unwrap();
     let schedule = dispatch(&current, "claim");
     let start = admit(&store, &schedule);
     let prepared = current
@@ -469,11 +457,8 @@ fn scheduler85_claim_is_not_reissued_after_reopen_or_cancellation() {
     );
     drop(claim);
     drop(store);
-    let store = crate::durable::SqliteConversationStore::open(
-        current.binding.conversation_id.clone(),
-        &path,
-    )
-    .unwrap();
+    let store =
+        rustx_session::Session::open(current.binding.conversation_id.clone(), &path).unwrap();
     assert!(
         store
             .scheduled_workflow_claim(&start.id, prepared.contract(), "after-restart", clock().0)
@@ -541,11 +526,8 @@ fn scheduler85_changed_accepted_dependency_is_durably_rejected_with_zero_effects
         },
     );
     let path = root.path().join("rejected.sqlite");
-    let store = crate::durable::SqliteConversationStore::open(
-        current.binding.conversation_id.clone(),
-        &path,
-    )
-    .unwrap();
+    let store =
+        rustx_session::Session::open(current.binding.conversation_id.clone(), &path).unwrap();
     let schedule = dispatch(&current, "reject");
     let start = admit(&store, &schedule);
     let saved = store.scheduled_workflow_get(&start.id).unwrap().unwrap();
@@ -558,7 +540,7 @@ fn scheduler85_changed_accepted_dependency_is_durably_rejected_with_zero_effects
             ..Inputs::default()
         },
     );
-    let (refused, effects) = crate::local_runtime::static_effects::measure(|| {
+    let (refused, effects) = rustx_transcript::static_effects::measure(|| {
         changed.reconstruct(
             saved.contract.as_ref().unwrap(),
             saved.arguments.as_ref().unwrap(),
@@ -572,11 +554,8 @@ fn scheduler85_changed_accepted_dependency_is_durably_rejected_with_zero_effects
             .unwrap()
     );
     drop(store);
-    let store = crate::durable::SqliteConversationStore::open(
-        current.binding.conversation_id.clone(),
-        &path,
-    )
-    .unwrap();
+    let store =
+        rustx_session::Session::open(current.binding.conversation_id.clone(), &path).unwrap();
     assert!(matches!(
         store
             .scheduled_workflow_get(&start.id)
@@ -611,9 +590,7 @@ fn scheduler85_missing_native_proof_stays_blocked_until_the_actual_owner_settles
             ..Inputs::default()
         },
     );
-    let store =
-        crate::durable::SqliteConversationStore::in_memory(current.binding.conversation_id.clone())
-            .unwrap();
+    let store = rustx_session::Session::in_memory(current.binding.conversation_id.clone()).unwrap();
     let schedule = dispatch(&current, "unknown");
     let start = admit(&store, &schedule);
     let prepared = current.prepare(&id(), &args()).unwrap();
@@ -621,10 +598,10 @@ fn scheduler85_missing_native_proof_stays_blocked_until_the_actual_owner_settles
         .scheduled_workflow_claim(&start.id, prepared.contract(), "native-owner", clock().0)
         .unwrap()
         .unwrap();
-    let node = crate::runtime::workflow::WorkflowNodeInstance {
-        block: crate::runtime::workflow::WorkflowBlockInstance {
+    let node = rustx_transcript::runtime::workflow::WorkflowNodeInstance {
+        block: rustx_transcript::runtime::workflow::WorkflowBlockInstance {
             run: start.run_id.clone(),
-            definition: crate::runtime::workflow::WorkflowDefinitionPath {
+            definition: rustx_transcript::runtime::workflow::WorkflowDefinitionPath {
                 workflow_id: id(),
                 blocks: vec![],
             },
@@ -733,10 +710,8 @@ fn scheduled_recovery_uses_one_snapshot_across_concurrent_return_commit() {
     );
     let conversation = current.binding.conversation_id.clone();
     let path = root.path().join("recovery.sqlite");
-    let writer =
-        crate::durable::SqliteConversationStore::open(conversation.clone(), &path).unwrap();
-    let reader =
-        crate::durable::SqliteConversationStore::open_existing(conversation, &path).unwrap();
+    let writer = rustx_session::Session::open(conversation.clone(), &path).unwrap();
+    let reader = rustx_session::Session::open_existing(conversation, &path).unwrap();
     let start = admit(&writer, &dispatch(&current, "read-during-settlement"));
     let prepared = current.prepare(&id(), &args()).unwrap();
     writer
@@ -798,9 +773,7 @@ fn scheduler85_recovery_pages_do_not_expand_into_unbounded_work_lists() {
             ..Inputs::default()
         },
     );
-    let store =
-        crate::durable::SqliteConversationStore::in_memory(current.binding.conversation_id.clone())
-            .unwrap();
+    let store = rustx_session::Session::in_memory(current.binding.conversation_id.clone()).unwrap();
     let schedule = dispatch(&current, "pages");
     let start = admit(&store, &schedule);
     let prepared = current.prepare(&id(), &args()).unwrap();
@@ -809,10 +782,10 @@ fn scheduler85_recovery_pages_do_not_expand_into_unbounded_work_lists() {
         .unwrap()
         .unwrap();
     for visit in 0..3 {
-        let node = crate::runtime::workflow::WorkflowNodeInstance {
-            block: crate::runtime::workflow::WorkflowBlockInstance {
+        let node = rustx_transcript::runtime::workflow::WorkflowNodeInstance {
+            block: rustx_transcript::runtime::workflow::WorkflowBlockInstance {
                 run: start.run_id.clone(),
-                definition: crate::runtime::workflow::WorkflowDefinitionPath {
+                definition: rustx_transcript::runtime::workflow::WorkflowDefinitionPath {
                     workflow_id: id(),
                     blocks: vec![],
                 },
@@ -854,7 +827,7 @@ fn scheduler85_recovery_pages_do_not_expand_into_unbounded_work_lists() {
             .iter()
             .all(|event| !matches!(
                 event.event,
-                crate::events::types::RuntimeEvent::AttemptStarted { .. }
+                rustx_events::types::RuntimeEvent::AttemptStarted { .. }
             ))
     );
 }
@@ -869,9 +842,7 @@ fn scheduler85_claimed_blocker_cannot_hide_later_accepted_workflow_or_reactivate
             ..Inputs::default()
         },
     );
-    let store =
-        crate::durable::SqliteConversationStore::in_memory(current.binding.conversation_id.clone())
-            .unwrap();
+    let store = rustx_session::Session::in_memory(current.binding.conversation_id.clone()).unwrap();
     let first = dispatch(&current, "blocked");
     let blocked = admit(&store, &first);
     let prepared = current.prepare(&id(), &args()).unwrap();
@@ -903,9 +874,7 @@ fn scheduler85_settlement_compacts_payloads_without_losing_lifetime_start_identi
             ..Inputs::default()
         },
     );
-    let store =
-        crate::durable::SqliteConversationStore::in_memory(current.binding.conversation_id.clone())
-            .unwrap();
+    let store = rustx_session::Session::in_memory(current.binding.conversation_id.clone()).unwrap();
     let prepared = current.prepare(&id(), &args()).unwrap();
     let mut starts = Vec::new();
     for index in 0..201 {

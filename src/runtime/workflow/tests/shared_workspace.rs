@@ -7,6 +7,7 @@
 //! publications, never by elapsed time.
 use super::human::{answer, owner, review_node};
 use super::*;
+use rustx_transcript::runtime::workflow::test_instance;
 
 const IMPLEMENT_FILE: &str = "greeting.txt";
 
@@ -101,7 +102,7 @@ fn workflow_stdout_definition(command: &str) -> WorkflowDefinition {
 #[tokio::test]
 async fn shared_write_publishes_only_verified_artifact_bytes() {
     use crate::tools::invocation::{FixedLeafArguments, NativeInvocationScope, invoke_fixed_leaf};
-    use crate::tools::types::ToolInvocationId;
+    use rustx_transcript::tools::types::ToolInvocationId;
     use sha2::{Digest, Sha256};
     use std::io::Write as _;
 
@@ -166,8 +167,8 @@ async fn shared_write_publishes_only_verified_artifact_bytes() {
 
 #[tokio::test]
 async fn workflow_stdout_crosses_preview_and_value_bounds_and_survives_client_teardown() {
-    use crate::tools::output::{read_stdout, stdout::BashStdout};
     use sha2::{Digest as _, Sha256};
+    use {crate::tools::output::read_stdout, rustx_transcript::tools::output::stdout::BashStdout};
 
     for length in [0, 24 * 1024, 64 * 1024 + 1, 1024 * 1024 + 1] {
         let plane = workflow_test_plane(1);
@@ -288,7 +289,7 @@ async fn workflow_stdout_publication_failure_does_not_commit_a_preview() {
 
 #[tokio::test]
 async fn workflow_stdout_binary_bytes_use_references() {
-    use crate::tools::output::{read_stdout, stdout::BashStdout};
+    use {crate::tools::output::read_stdout, rustx_transcript::tools::output::stdout::BashStdout};
     let plane = workflow_test_plane(1);
     let runtime = workflow_runtime(&plane);
     let (context, _execution) = bash_context(&plane, None);
@@ -473,8 +474,9 @@ impl crate::runtime::interaction::TestInteractionRendezvous for InspectCode {
         &self,
         facts: crate::runtime::interaction::ApprovalFacts,
         _: ExecutionCancellation,
-    ) -> futures_util::future::BoxFuture<'_, crate::runtime::interaction::InteractionOutcome> {
-        use crate::runtime::interaction::{
+    ) -> futures_util::future::BoxFuture<'_, rustx_events::runtime::interaction::InteractionOutcome>
+    {
+        use rustx_events::runtime::interaction::{
             ApprovalDecision, InteractionOutcome, InteractionResponse,
         };
         assert_eq!(facts.arguments, self.0);
@@ -505,7 +507,7 @@ async fn code_review_and_prepared_digest_cover_both_source_and_frozen_inputs() {
     let command = review["command"].as_str().unwrap();
     assert!(command.len() < rustx_execution_protocol::process::MAX_PROCESS_ARGV_BYTES);
     assert!(!command.contains("review-this") && !command.contains("unexpected"));
-    let digest = crate::events::interaction::interaction_arguments_digest(&review);
+    let digest = rustx_events::interaction::interaction_arguments_digest(&review);
     let inspect = Arc::new(InspectCode(review));
     let lifecycle = crate::agent::AttemptLifecycle::full_access()
         .with_pre_tool_policy(inspect.clone())
@@ -1137,7 +1139,7 @@ async fn pending_review_does_not_block_an_independent_parallel_branch() {
         .unwrap();
     assert_ne!(
         owner.pending_snapshot(),
-        [] as [crate::runtime::interaction::InteractionRequest; 0]
+        [] as [rustx_events::runtime::interaction::InteractionRequest; 0]
     );
     assert_eq!(
         std::fs::read_to_string(workspace.join(IMPLEMENT_FILE)).unwrap(),
@@ -1164,7 +1166,7 @@ fn retired_workspace_authoring_and_projection_fields_are_gone() {
         ))
         .unwrap(),
         serde_json::to_string(&schemars::schema_for!(
-            crate::runtime_client::snapshot::RuntimeClientAgent
+            crate::session_view::snapshot::ViewAgent
         ))
         .unwrap(),
     ] {
@@ -1291,8 +1293,8 @@ async fn fixed_bash_revalidates_rendered_inputs_before_spawn() {
 
 #[tokio::test]
 async fn fixed_bash_deadline_stops_one_process_tree_at_the_earliest_bound() {
-    use crate::tools::deadline::ToolExecutionDeadlinePolicy;
     use read_model::BashDeadlineSource::{Ancestor, Command, Host};
+    use rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy;
     use std::time::Duration;
     for (host, run, bound, source) in [
         (None, 420, 300, Command),
@@ -1303,7 +1305,7 @@ async fn fixed_bash_deadline_stops_one_process_tree_at_the_earliest_bound() {
         let plane = workflow_test_plane(1);
         let runtime = workflow_runtime(&plane);
         let (mut context, _execution) = bash_context(&plane, None);
-        let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
+        let clock = Arc::new(rustx_transcript::runtime::monotonic::ManualMonotonicClock::new());
         let services = Arc::make_mut(&mut context.native);
         services.clock = clock.clone();
         if let Some(cap) = host {
@@ -1312,7 +1314,7 @@ async fn fixed_bash_deadline_stops_one_process_tree_at_the_earliest_bound() {
         let mut definition = fixed_bash_definition(WorkflowValue::Literal {
             value: json!({"command":"sleep 30 & echo $$ $! >> pids; wait","timeout_seconds":300}),
         });
-        definition.timeout_seconds = rustx_types::Seconds::from_secs(run);
+        definition.timeout_seconds = rustx_execution_protocol::Seconds::from_secs(run);
         definition.block.input = program_definition().block.input;
         let program = Arc::new(compile_test(definition).unwrap());
         let (_, cancellation) = workflow_cancellation();
@@ -1405,7 +1407,7 @@ async fn fixed_bash_real_deadline_settles_descendants_on_the_execution_client() 
     let runtime = workflow_runtime(&plane);
     let (mut context, execution) = bash_context(&plane, None);
     Arc::make_mut(&mut context.native).clock =
-        Arc::new(crate::runtime::SystemMonotonicClock::new());
+        Arc::new(rustx_transcript::runtime::monotonic::SystemMonotonicClock::new());
     let mut definition = fixed_bash_definition(WorkflowValue::Literal {
         value: json!({"command":"sleep 30 & echo $$ $! >> pids; wait","timeout_seconds":1}),
     });
@@ -1416,7 +1418,7 @@ async fn fixed_bash_real_deadline_settles_descendants_on_the_execution_client() 
     };
     *retry = Some(WorkflowRetry {
         max_retries: 1,
-        interval_seconds: rustx_types::Seconds::from_millis(100),
+        interval_seconds: rustx_execution_protocol::Seconds::from_millis(100),
     });
     let (_, cancellation) = workflow_cancellation();
     let jobs = context.native.runtime.background().clone();

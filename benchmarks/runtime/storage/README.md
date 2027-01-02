@@ -49,7 +49,7 @@ the three text workloads in order of size. It counted zero, three and
 six during the tool workloads. Neither build called `fdatasync` inside
 the measured turns. No acknowledgement moved across a commit.
 
-The [store replay](../../../crates/rustx-durable/src/sqlite/test_support.rs)
+The [store replay](https://github.com/Caismis/rustX/blob/3a113c37c0440be6462c20708b6bb1dde6f42c93/crates/rustx-durable/src/sqlite/test_support.rs)
 calls `load_head` for the revision and `projected_history` for the input.
 The first call materializes all active identities on every model step.
 At 100,000 messages the text case saved 20,203,939 input bytes. The tool
@@ -334,7 +334,7 @@ or another model request.
 
 | Area | Evidence |
 | --- | --- |
-| [Durable storage](../../../crates/rustx-durable/src/sqlite) | 692 tests passed. The separate fork timing test passed at 100, 200 and 400 turns. It compares the same page at the root and in a fork. |
+| [Durable storage](https://github.com/Caismis/rustX/blob/3a113c37c0440be6462c20708b6bb1dde6f42c93/crates/rustx-durable/src/sqlite) | 692 tests passed. The separate fork timing test passed at 100, 200 and 400 turns. It compares the same page at the root and in a fork. |
 | [Crash boundaries](../../../tests/boundary/durable/process_death) | 88 cases passed. The child entry runs under its parent. Killing the process on either side of checkpoint publication left a consistent receipt, active projection and timeline. |
 | Agent execution, search, recall and conversation tools | 235 tests passed. The two manual measurements run under `collect.sh`. The cancellation test interrupts a running SQLite statement and then queries the same connection successfully. |
 | [Composed conformance](../../../tests/conformance) | 65 tests passed. The runner skips a child entry and three manual timing tests. All five recall scenarios ran against the external provider. |

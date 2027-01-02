@@ -77,7 +77,7 @@ pub struct ProviderView {
     pub hidden: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
-    pub protocol: crate::model::ModelProtocol,
+    pub protocol: rustx_declarations::model::protocol::ModelProtocol,
     pub base_url: String,
     pub credential: CredentialSourceView,
 }
@@ -128,7 +128,7 @@ pub struct ProviderWrite {
     pub hidden: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
-    pub protocol: crate::model::ModelProtocol,
+    pub protocol: rustx_declarations::model::protocol::ModelProtocol,
     pub base_url: String,
     pub credential: CredentialEdit,
 }
@@ -142,7 +142,7 @@ pub struct SourceView<T> {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AgentSourceView {
     pub scope: SourceScope,
-    pub name: crate::runtime::subagent::SubagentName,
+    pub name: rustx_events::runtime::subagent::SubagentName,
     pub source: SourceView<super::super::config::NamedAgentProfileDocument>,
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -178,7 +178,8 @@ pub struct SourceSettings {
     pub process_bindings: Option<super::super::app_server_policy::AppServerPolicy>,
     pub application: Option<super::application::ConfigurationApplication>,
     /// Native current-file approval resolution. None when prospective configuration is invalid.
-    pub prospective_approval_mode: Option<crate::runtime::ApprovalMode>,
+    pub prospective_approval_mode:
+        Option<rustx_declarations::runtime::permission::mode::ExecutionPermissionMode>,
     /// Current-file analysis, separate from the published runtime. Never prepares sources.
     pub prospective_resources: Option<crate::runtime::capability_inspection::CapabilityInspection>,
     pub prospective_diagnostic: Option<String>,
@@ -248,10 +249,10 @@ pub struct EffectiveConfiguration {
     pub model_timeout: super::super::config::ModelTimeoutPolicyDocument,
     pub tool_deadline: super::super::config::ToolDeadlinePolicyDocument,
     pub child_capacity: super::super::config::SubagentsDocument,
-    pub approval_mode: crate::runtime::ApprovalMode,
+    pub approval_mode: rustx_declarations::runtime::permission::mode::ExecutionPermissionMode,
     pub provenance: BTreeMap<String, super::Origin>,
     pub resources: crate::runtime::capability_inspection::CapabilityInspection,
-    pub available_tools: Vec<crate::tools::types::ToolDefinition>,
+    pub available_tools: Vec<rustx_transcript::tools::types::ToolDefinition>,
     pub session_model: Option<crate::model::session::SessionModelConfig>,
     pub effective_model: crate::model::session::SessionModelView,
     pub admitted_attempt: Option<crate::runtime::configuration_commit::AdmittedConfiguration>,
@@ -276,17 +277,18 @@ pub enum ConfigMutation {
         authored: Option<ModelLayer>,
     },
     PluginPackage {
-        binding: crate::plugins::PluginBindingKey,
+        binding: rustx_declarations::plugins::PluginBindingKey,
         authored: Option<super::super::plugin_resources::PluginPackageLayer>,
     },
     PluginMcpPolicy {
-        binding: crate::plugins::PluginBindingKey,
+        binding: rustx_declarations::plugins::PluginBindingKey,
         raw_server: String,
         raw_tool: Option<String>,
-        permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
+        permissions:
+            Option<rustx_declarations::runtime::permission::resource::ResourcePermissionSet>,
     },
     Time {
-        authored: Option<crate::extensions::TimePreference>,
+        authored: Option<rustx_declarations::capabilities::selection::TimePreference>,
     },
     AgentIdentity {
         authored: Option<crate::runtime::identity::AgentId>,
@@ -304,7 +306,7 @@ pub enum ConfigMutation {
         authored: Option<SubagentsLayer>,
     },
     Approval {
-        authored: Option<crate::runtime::ApprovalMode>,
+        authored: Option<rustx_declarations::runtime::permission::mode::ExecutionPermissionMode>,
     },
     Environment {
         name: String,
@@ -339,7 +341,7 @@ pub enum SourceMutation<D = Box<crate::workflow_file::WorkflowFileDocument>> {
         mutation: ConfigMutation,
     },
     Agent {
-        name: crate::runtime::subagent::SubagentName,
+        name: rustx_events::runtime::subagent::SubagentName,
         authored: Option<super::super::config::NamedAgentProfileDocument>,
     },
     /// Edit the named Skill's presentation sidecar in its owning source.
@@ -369,7 +371,7 @@ pub enum SourceMutation<D = Box<crate::workflow_file::WorkflowFileDocument>> {
     /// One whole-file edit of exactly `<scope>/.agents/workflows/<id>.yaml`
     /// (Issue #491). The expected revision is that file's.
     Workflow {
-        id: crate::runtime::workflow::WorkflowId,
+        id: rustx_transcript::runtime::workflow::WorkflowId,
         edit: super::super::workflow_authoring::WorkflowEdit<D>,
     },
 }
@@ -554,7 +556,8 @@ pub(crate) fn mcp_document_view(
     }
 }
 fn agent_view(path: PathBuf, scope: SourceScope, bytes: Option<&[u8]>) -> Option<AgentSourceView> {
-    let name = crate::runtime::subagent::SubagentName::parse(path.file_stem()?.to_str()?).ok()?;
+    let name =
+        rustx_events::runtime::subagent::SubagentName::parse(path.file_stem()?.to_str()?).ok()?;
     let parsed = super::super::agent_resources::validate_path(&name, &path)
         .and_then(|()| {
             bytes
@@ -616,7 +619,7 @@ pub(in crate::local_runtime) fn bound_agent_views(
 }
 
 pub(in crate::local_runtime) fn agent_candidate(
-    name: &crate::runtime::subagent::SubagentName,
+    name: &rustx_events::runtime::subagent::SubagentName,
     path: &Path,
     profile: &super::super::config::NamedAgentProfileDocument,
 ) -> Result<Vec<u8>, SettingsError> {
@@ -750,7 +753,7 @@ pub(in crate::local_runtime) fn apply(
     use ConfigMutation as M;
     match mutation {
         M::Provider { id, authored } => {
-            let identity = crate::model::catalog::ProviderId::parse(&id)
+            let identity = rustx_declarations::model::catalog::ProviderId::parse(&id)
                 .map_err(|_| SettingsError::Invalid)?;
             let provider = authored
                 .map(|authored| {
@@ -805,11 +808,13 @@ pub(in crate::local_runtime) fn apply(
             identity_unit(&mut document.providers, id, provider);
         }
         M::RestoreProvider { id } => {
-            crate::model::catalog::ProviderId::parse(&id).map_err(|_| SettingsError::Invalid)?;
+            rustx_declarations::model::catalog::ProviderId::parse(&id)
+                .map_err(|_| SettingsError::Invalid)?;
             identity_unit(&mut document.providers, id, None);
         }
         M::Model { id, authored } => {
-            crate::model::catalog::ModelRef::parse(&id).map_err(|_| SettingsError::Invalid)?;
+            rustx_declarations::model::catalog::ModelRef::parse(&id)
+                .map_err(|_| SettingsError::Invalid)?;
             identity_unit(&mut document.models, id, authored);
         }
         M::RootModel { authored } => {
@@ -904,7 +909,7 @@ pub(in crate::local_runtime) fn encode(
         hidden: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         icon: Option<String>,
-        protocol: crate::model::ModelProtocol,
+        protocol: rustx_declarations::model::protocol::ModelProtocol,
         base_url: String,
         api_key: String,
     }
@@ -1099,8 +1104,12 @@ impl UserConfigManager {
                         valid,
                         location: ResourceLocation {
                             scope: match skill.source {
-                                crate::skills::SkillSource::User => SourceScope::User,
-                                crate::skills::SkillSource::Workspace => SourceScope::Workspace,
+                                rustx_packages::skills::source::SkillSource::User => {
+                                    SourceScope::User
+                                }
+                                rustx_packages::skills::source::SkillSource::Workspace => {
+                                    SourceScope::Workspace
+                                }
                             },
                             path: skill.location.clone().into(),
                             shadowed: skill
@@ -1130,7 +1139,7 @@ impl UserConfigManager {
                 .map(|workspace| {
                     crate::skills::SkillDiscovery::with_config(
                         crate::skills::SkillDiscoveryConfig {
-                            automatic: crate::skills::automatic_skill_roots(
+                            automatic: rustx_packages::skills::source::automatic_skill_roots(
                                 Some(&self.sources.home_directory),
                                 workspace.root(),
                             ),
@@ -1516,7 +1525,9 @@ impl UserConfigManager {
             .as_ref()
             .map(crate::skills::SkillDiscoveryOutcome::revision);
         if let Some(revision) = &skill_revision {
-            let root = self.resource_root(target).join(crate::skills::SKILLS_ROOT);
+            let root = self
+                .resource_root(target)
+                .join(rustx_packages::skills::source::SKILLS_ROOT);
             manifest.insert(root, revision.clone());
         }
         let input_revision = super::capture::source_manifest_revision(&manifest);

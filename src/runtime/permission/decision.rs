@@ -1,6 +1,6 @@
 use super::matrix::{BuiltinPermissionAction, BuiltinToolKind, builtin_action_for};
-use super::mode::ExecutionPermissionMode;
-use rustx_types::runtime::permission::resource::ResourcePermissionValue;
+use rustx_declarations::runtime::permission::mode::ExecutionPermissionMode;
+use rustx_declarations::runtime::permission::resource::ResourcePermissionValue;
 
 /// Immutable permission facts for one prepared invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]

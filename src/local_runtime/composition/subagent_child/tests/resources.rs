@@ -1,7 +1,7 @@
 use super::*;
-use crate::capabilities::ToolSourceId;
 use crate::runtime::identity::McpServerId;
 use crate::tools::mcp::{McpServerBinding, McpTransportConfig, fixture};
+use rustx_declarations::capabilities::source::ToolSourceId;
 
 fn resource_dependencies() -> LocalRuntimeDependencies {
     LocalRuntimeDependencies {
@@ -53,7 +53,7 @@ fn assert_resource_helpers_require_approval(snapshot: &crate::capabilities::Capa
         };
         let crate::tools::PreflightOutcome::Ready(_) = snapshot
             .tool_registry()
-            .preflight(&crate::tools::ToolCall {
+            .preflight(&rustx_transcript::tools::types::ToolCall {
                 id: crate::runtime::identity::ToolCallId::new("child-resource"),
                 tool_id: definition.id.clone(),
                 name: definition.name.clone(),
@@ -144,7 +144,7 @@ async fn resource_only_child_uses_frozen_binding_despite_new_settings_and_siblin
     let sibling_snapshot = sibling_core.capability().current_snapshot();
     assert_eq!(
         sibling_snapshot.tool_registry().model_definitions(),
-        [] as [crate::tools::types::ModelToolDefinition; 0]
+        [] as [rustx_transcript::tools::types::ModelToolDefinition; 0]
     );
     assert!(sibling_snapshot.resource_sources().is_empty());
     assert!(sibling_snapshot.mcp_servers().is_empty());
@@ -156,7 +156,7 @@ async fn resource_only_child_uses_frozen_binding_despite_new_settings_and_siblin
 
 async fn assert_targeted_child_discovery(
     lease: &crate::capabilities::AttemptCapabilityLease,
-    cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+    cancellation: &rustx_transcript::runtime::cancellation::ExecutionCancellation,
 ) {
     let pending = lease
         .code_directory()
@@ -179,11 +179,14 @@ async fn assert_targeted_child_discovery(
 
 #[tokio::test]
 async fn child_binds_only_its_frozen_exact_namespace() {
-    use crate::capabilities::{AvailableToolCatalog, CapabilitySourceState};
     use crate::runtime::agent_profile::{AgentProfileAuthority, AgentScope, resolve_agent_profile};
-    use crate::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
-    use crate::runtime::types::CancellationReason;
     use crate::tools::mcp::fixture::streamable_http::{HttpFixture, HttpFixtureControl};
+    use rustx_transcript::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
+    use rustx_transcript::runtime::types::CancellationReason;
+    use {
+        crate::capabilities::AvailableToolCatalog,
+        rustx_declarations::capabilities::availability::CapabilitySourceState,
+    };
 
     let root = lab();
     let server = HttpFixture::start(HttpFixtureControl::new()).await;
@@ -234,7 +237,7 @@ async fn child_binds_only_its_frozen_exact_namespace() {
         ["tool_search", crate::tools::code_mode::NAME]
     );
     assert!(lease.snapshot().resource_sources().is_empty());
-    let store = core.runtime().tool_runtime().sqlite_store();
+    let store = core.runtime().tool_runtime().durable_store();
     let lease =
         lease.with_instance_code_directory(Some(core.runtime().inner.child_code_directory()));
     let directory = lease.code_directory();

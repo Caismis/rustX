@@ -17,8 +17,8 @@ use super::configuration::UserConfigManager;
 use super::configuration::settings::{SettingsError, SourceTarget};
 use super::settings::SourceDirectory;
 use crate::runtime::resources::RuntimeResourceLoadError;
-use crate::runtime::workflow::{MAX_WORKFLOW_DIAGNOSTIC_BYTES, WorkflowId};
 use crate::workflow_file::WorkflowFileDocument;
+use rustx_transcript::runtime::workflow::{MAX_WORKFLOW_DIAGNOSTIC_BYTES, WorkflowId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::ffi::OsStr;
@@ -146,7 +146,7 @@ pub struct WorkflowFileSummary {
     pub display: Option<crate::workflow_file::WorkflowDisplay>,
     /// Root-block node count of a parseable document.
     pub nodes: Option<usize>,
-    pub exposure: Option<crate::capabilities::selection::ToolExposure>,
+    pub exposure: Option<rustx_declarations::capabilities::selection::ToolExposure>,
     /// Why this file is not a valid Workflow program.
     pub diagnostic: Option<WorkflowDiagnostic>,
     /// Informational: a Workspace file whose id also names a User (Global)
@@ -173,12 +173,12 @@ pub struct WorkflowLibrary {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowAgentChoices {
-    pub main: Option<crate::capabilities::selection::ToolSelectionDocument>,
+    pub main: Option<rustx_declarations::capabilities::selection::ToolSelectionDocument>,
     pub agents: std::collections::BTreeMap<
-        crate::runtime::subagent::SubagentName,
-        crate::capabilities::selection::ToolSelectionDocument,
+        rustx_events::runtime::subagent::SubagentName,
+        rustx_declarations::capabilities::selection::ToolSelectionDocument,
     >,
-    pub sources: Vec<crate::capabilities::ToolSourceId>,
+    pub sources: Vec<rustx_declarations::capabilities::source::ToolSourceId>,
     pub skills: Vec<String>,
 }
 
@@ -190,7 +190,7 @@ pub struct WorkflowAgentChoices {
 pub struct WorkflowVocabulary {
     pub resources: Option<Box<WorkflowAgentChoices>>,
     pub agent_nodes: Vec<WorkflowAgentInspection>,
-    pub profiles: Vec<crate::runtime::subagent::SubagentName>,
+    pub profiles: Vec<rustx_events::runtime::subagent::SubagentName>,
     pub builtin_tools: Vec<crate::runtime::workflow::WorkflowToolChoice>,
 }
 
@@ -328,8 +328,8 @@ pub(super) fn unrepresentable_number(
     })
 }
 
-fn read_diagnostic(error: &crate::runtime_client::types::RuntimeClientError) -> WorkflowDiagnostic {
-    if matches!(error, crate::runtime_client::types::RuntimeClientError::InvalidRequest { message } if message.contains("authored source exceeds 16 MiB"))
+fn read_diagnostic(error: &crate::session_view::types::ViewError) -> WorkflowDiagnostic {
+    if matches!(error, crate::session_view::types::ViewError::InvalidRequest { message } if message.contains("authored source exceeds 16 MiB"))
     {
         let mut diagnostic = WorkflowDiagnostic::new(
             "$",
@@ -468,7 +468,7 @@ fn fill_summary(
     summary.exposure = definition.as_ref().map(|document| {
         document
             .exposure
-            .unwrap_or(crate::capabilities::selection::ToolExposure::Direct)
+            .unwrap_or(rustx_declarations::capabilities::selection::ToolExposure::Direct)
     });
     summary.nodes = definition
         .as_ref()

@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { chromium, expect } from '@playwright/test';
-import { chooseWorkspace, enableWorkspaceCustomization, openSettingsPage, openWorkspaceSettings, returnHome, selectedSessionId, settledSetting } from './e2e/shell-actions.ts';
+import { chooseWorkspace, enableWorkspaceCustomization, openSettingsPage, openWorkspaceSettings, returnHome, savePage, selectedSessionId } from './e2e/shell-actions.ts';
 
 const [url, runtime, workspace, mode, clientBinary, bootstrap, physical, scratch] = process.argv.slice(2);
 if (!url || !runtime || !workspace || !clientBinary || !['local', 'resumed', 'fresh', 'remote'].includes(mode)) {
@@ -103,7 +103,7 @@ try {
     await dialog.getByRole('button', { name: 'Create folder', exact: true }).click();
   }
   async function toolTurn(name: string, cwd: string, physicalCwd = cwd) {
-    await page.getByRole('textbox', { name: 'Message' }).fill(`exercise ${name}`);
+    await page.getByRole('textbox', { name: 'Message', exact: true }).fill(`exercise ${name}`);
     await page.getByRole('button', { name: 'Send', exact: true }).click();
     await expect(page.getByText(`Installed tools complete for ${name}`, { exact: true })).toBeVisible({ timeout: 40_000 });
     await expect(page.getByRole('button', { name: 'Regenerate', exact: true }).last()).toBeEnabled();
@@ -151,12 +151,15 @@ try {
     await expect(sidebar.getByRole('button', { name: `Select Workspace ${name}`, exact: true })).toBeVisible();
     await expect(page.locator('button[data-session-id]')).toHaveCount(0);
     await openWorkspaceSettings(page, name);
+    const settings = page.getByRole('region', { name: 'Settings', exact: true });
     await openSettingsPage(page, 'Tools & Permissions');
+    await settings.getByText('Available tools', { exact: true }).click();
+    await expect(settings.getByText('grep', { exact: true })).toBeVisible();
+    await openSettingsPage(page, 'Advanced');
     await enableWorkspaceCustomization(page);
-    const tools = page.getByRole('form', { name: 'Built-in tools', exact: true });
-    await tools.getByRole('switch', { name: 'grep', exact: true }).check();
-    await settledSetting(tools);
-    expect(readFileSync(join(physicalCwd, 'rustx.toml'), 'utf8')).toContain('"grep"');
+    await settings.getByRole('switch', { name: 'Time contributor', exact: true }).check();
+    await savePage(settings);
+    expect(readFileSync(join(physicalCwd, 'rustx.toml'), 'utf8')).toMatch(/\[agent\.context\.time\]\s*enabled = true/);
     await expect(page.locator('button[data-session-id]')).toHaveCount(0);
 
     const skill = join(physicalCwd, '.agents/skills/installed-guide');
@@ -188,8 +191,13 @@ try {
       page.on('request', request => {
         if (new URL(request.url()).pathname === '/product-host/create-directory') mkdirRequests++;
       });
+      const response = page.waitForResponse(reply =>
+        new URL(reply.url()).pathname === '/product-host/create-directory'
+        && reply.request().method() === 'POST', { timeout: 40_000 });
       await mkdir('disconnected');
-      await expect(dialog.getByText('The execution Client is unavailable.', { exact: true })).toBeVisible();
+      expect((await response).ok()).toBe(false);
+      await expect(dialog.getByText('The execution Client is unavailable.', { exact: true })).toBeVisible({ timeout: 40_000 });
+      await expect(dialog.getByRole('button', { name: 'Check folder', exact: true })).toBeEnabled();
       expect(mkdirRequests).toBe(1);
       expect(existsSync(join(workspace, 'disconnected'))).toBe(false);
       expect(existsSync(join(realHome, 'disconnected'))).toBe(false);

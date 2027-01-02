@@ -1,10 +1,10 @@
 use super::{HookHandler, HookRule, decode_reply, lifecycle::mcp_contract_digest};
 use crate::capabilities::HookBindings;
 use crate::local_runtime::config::CurrentRuntimeConfig;
-use crate::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
-use crate::runtime::types::CancellationReason;
 use crate::tools::mcp::{CanonicalMcpTool, McpRuntimeBinding};
-use rustx_types::hooks::{HookOutcome, HookPhase};
+use rustx_transcript::hooks::{HookOutcome, HookPhase};
+use rustx_transcript::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
+use rustx_transcript::runtime::types::CancellationReason;
 use serde_json::{Value, json};
 use std::time::Instant;
 
@@ -104,7 +104,7 @@ impl McpHook {
                         outcome: HookOutcome::HandlerFailed {
                             detail: "MCP structured reply exceeds the hook output limit".into(),
                         },
-                        evidence: Some(rustx_types::hooks::HookEvidence::McpTool {
+                        evidence: Some(rustx_transcript::hooks::HookEvidence::McpTool {
                             arguments: input,
                             reply: None,
                             reply_omitted: true,
@@ -113,7 +113,7 @@ impl McpHook {
                 };
                 super::HookResult {
                     outcome: decode_reply(phase, &bytes),
-                    evidence: Some(rustx_types::hooks::HookEvidence::McpTool {
+                    evidence: Some(rustx_transcript::hooks::HookEvidence::McpTool {
                         arguments: input,
                         reply: Some(value),
                         reply_omitted: false,

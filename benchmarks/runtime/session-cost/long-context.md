@@ -31,7 +31,7 @@ messages it held 99,991 direct sources. The first request used 17,800,876
 bytes. Repeating a long source list explains this case.
 
 The Agent Loop produced a different summary. The
-[checkpoint compiler](../../../crates/rustx-types/src/context/checkpoint.rs)
+[checkpoint compiler](https://github.com/Caismis/rustX/blob/3a113c37c0440be6462c20708b6bb1dde6f42c93/crates/rustx-types/src/context/checkpoint.rs)
 had already replaced the Runtime summary's direct sources with a single
 checkpoint reference. The first request after compaction selected this
 summary and six Originals. Its full input occupied 2,283 bytes.
@@ -54,7 +54,7 @@ binaries run rustX.
 
 rustX must reconstruct the exact selected input after a restart. A cutoff
 alone omits branch identity, skipped Assistants, dynamic edits and tool
-coordinates. The [request reader](../../../crates/rustx-durable/src/sqlite/request/input.rs)
+coordinates. The [request reader](https://github.com/Caismis/rustX/blob/3a113c37c0440be6462c20708b6bb1dde6f42c93/crates/rustx-durable/src/sqlite/request/input.rs)
 uses the admission transaction's verified prefix and the request's own
 activation and frontier. The immutable checkpoint supplies ordinary projected
 items once. For a Runtime summary the request stores the compiled summary and
@@ -67,7 +67,7 @@ Append validation uses that root and checks additions against the transaction.
 This removes the second owner number, per-append edit list and unused node
 digests. Independent mutations lose the shared prefix proof. In the
 x86-64 test builds, Rust's `size_of` for an
-[InputNode](../../../crates/rustx-types/src/model/selected_input.rs)
+[InputNode](https://github.com/Caismis/rustX/blob/3a113c37c0440be6462c20708b6bb1dde6f42c93/crates/rustx-types/src/model/selected_input.rs)
 fell from 136 to 104 bytes. A SelectedInputManifest went from 216 to 152
 and a SelectionOrigin from 64 to 8. These sizes exclude heap allocations
 reachable through a field.
@@ -84,10 +84,10 @@ inputs remain readable. **Older builds cannot read a range-backed request.**
 Upgrade every reader together. The logical archive still carries the flat
 snapshot.
 
-The [regression tests](../../../crates/rustx-durable/src/sqlite/request/input_relation_tests.rs)
+The [regression tests](https://github.com/Caismis/rustX/blob/3a113c37c0440be6462c20708b6bb1dde6f42c93/crates/rustx-durable/src/sqlite/request/input_relation_tests.rs)
 exercise a different activation, gaps in retained history, a foreign branch
 with identical bodies, request-local additions and a superseded Code Mode
-directory. The [history tests](../../../crates/rustx-durable/src/sqlite/history/tests.rs)
+directory. The [history tests](https://github.com/Caismis/rustX/blob/3a113c37c0440be6462c20708b6bb1dde6f42c93/crates/rustx-durable/src/sqlite/history/tests.rs)
 cover parent appends, nested ranges, physical reads and rollback. Both the
 request and the paged history show the adjusted directory on the Fork.
 Ordinary inherited observations retain their original bytes.
@@ -99,7 +99,7 @@ adds measurements to `711aa34c7`. The [second build](https://github.com/Caismis/
 includes the storage change. Both use the locked all-features
 test profile on one Linux 7.0.0-43-generic x86_64 host with an Intel Core i9-14900K, Rust
 1.100.0, Python 3.12.3, debug info disabled and CPUs 0 through 7.
-The [file store](../../../crates/rustx-durable/src/sqlite/schema.rs) uses WAL,
+The [file store](https://github.com/Caismis/rustX/blob/3a113c37c0440be6462c20708b6bb1dde6f42c93/crates/rustx-durable/src/sqlite/schema.rs) uses WAL,
 NORMAL synchronous mode, 512-byte pages, a 2,000 KiB cache setting and a
 7,825-page automatic checkpoint. We built serially and ran a single case at a time. The order within pairs was
 before then after, after then before, before then after.
@@ -204,7 +204,7 @@ run separately.
 These cells give medians in milliseconds at 100,000 messages. Request
 encoding previously wrote the same ordered references each turn. The
 largest remaining cost on the warm Fork is `load_head`. The
-[fixture](../../../crates/rustx-durable/src/sqlite/test_support.rs)
+[fixture](https://github.com/Caismis/rustX/blob/3a113c37c0440be6462c20708b6bb1dde6f42c93/crates/rustx-durable/src/sqlite/test_support.rs)
 asks for the whole head to get its revision once per request. That call
 must still return every active message ID. The initial Fork selection has
 100,005 active Originals. The reported Fork timing includes that cost.
@@ -368,14 +368,14 @@ resumed process after it settles. The tenth snapshot and the request
 reconstructed from it must remain equal across both reopens. Another case
 kills a process after compaction. It reconstructs both the original and
 summarized requests and checks that the same instructions and Skill
-revision still apply. The [request tests](../../../crates/rustx-durable/src/sqlite/request/input_relation_tests.rs)
+revision still apply. The [request tests](https://github.com/Caismis/rustX/blob/3a113c37c0440be6462c20708b6bb1dde6f42c93/crates/rustx-durable/src/sqlite/request/input_relation_tests.rs)
 read old snapshots after activating a different checkpoint. They exercise
 selections with equal lengths and different roots, forged scope, edited
 content and gaps. An expanded input fits at its exact byte limit. One byte
 less fails. A reader cannot use the size of the shorter stored form to
 admit the full selection.
 
-The [write test](../../../crates/rustx-durable/src/sqlite/turn_write_work_tests.rs)
+The [write test](https://github.com/Caismis/rustX/blob/3a113c37c0440be6462c20708b6bb1dde6f42c93/crates/rustx-durable/src/sqlite/turn_write_work_tests.rs)
 uses a different small fixture. It records 135 WAL frames for text and 289
 for a Tool turn, down from 141 and 321. The commit counts remain seven and
 thirteen. Timing does not enter that assertion.

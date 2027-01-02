@@ -321,7 +321,7 @@ open store and four SQLite file descriptors after unload and after
 each of three reload and unload cycles. The baseline had zero open
 stores and one SQLite descriptor at the same points. This matches the
 [one Trace handle per connection](../../../src/app_server/connection.rs)
-and [its lifetime](../../../crates/rustx-durable/src/sqlite/schema.rs).
+and [its lifetime](https://github.com/Caismis/rustX/blob/3a113c37c0440be6462c20708b6bb1dde6f42c93/crates/rustx-durable/src/sqlite/schema.rs).
 We counted zero active roots, residents and attachments at all four
 points. This experiment leaves one connection open. It does not measure
 a process after the last viewer has disconnected.
@@ -505,7 +505,7 @@ into one session.
 - A missing or damaged observation digest used to block native request
   retrieval. The [publication test](../../../tests/durable/publication.rs)
   damages the digest and still completes a response. The
-  [Trace tests](../../../crates/rustx-durable/src/sqlite/observation_request/input_tests.rs)
+  [Trace tests](https://github.com/Caismis/rustX/blob/3a113c37c0440be6462c20708b6bb1dde6f42c93/crates/rustx-durable/src/sqlite/observation_request/input_tests.rs)
   also corrupt the event identity, change the anchor count and invalidate
   a cached read. Both readers reject an identity conflict. Only the
   observation requires a valid observation witness. The [WAL comparison](history-reads.md#cost-of-the-extra-primary-key-index)
@@ -537,9 +537,9 @@ git grep -IlwF -e 'session/event' 7d35c999 -- src crates protocol web-console/sr
 
 | Name | Files before | Files after | Current owner |
 | --- | ---: | ---: | --- |
-| `ReplayWeight` | 2 | 0 | [Current projection](../../../src/runtime_client/projection.rs) |
+| `ReplayWeight` | 2 | 0 | [Current projection](https://github.com/Caismis/rustX/blob/3a113c37c0440be6462c20708b6bb1dde6f42c93/src/runtime_client/projection.rs) |
 | `ProjectionDelta`, `CheckpointDelta`, `base_cursor` | 7, 5, 6 | 0, 0, 0 | [Bounded views](views.md) |
-| `EventDelivery`, `EventSubscription` | 19, 12 | 0, 0 | [View subscription](../../../src/runtime_client/host/subscription.rs) |
+| `EventDelivery`, `EventSubscription` | 19, 12 | 0, 0 | [View subscription](https://github.com/Caismis/rustX/blob/3a113c37c0440be6462c20708b6bb1dde6f42c93/src/runtime_client/host/subscription.rs) |
 | `session/event`, `session/view` | 8, 0 | 0, 10 | [Wire protocol](../../../docs/app-server-protocol.md) |
 | `RecentInactiveViews`, `recentViewSnapshot` | 2, 2 | 0, 0 | [Selected display](visibility.md) |
 | `interactionDetail` | 3 | 0 | [Per-request bodies](../../../protocol/app-server/interaction.ts) |

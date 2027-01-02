@@ -11,7 +11,7 @@ use super::input::decode;
 use super::registration::{NativeToolRegistration, native_definition};
 pub(crate) use super::search::SearchTool::Grep as GrepTool;
 use super::search::validate_glob;
-use crate::tools::types::{ToolDefinition, ToolInvocationPolicy};
+use rustx_transcript::tools::types::{ToolDefinition, ToolInvocationPolicy};
 
 pub const NAME: &str = "grep";
 

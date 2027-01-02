@@ -1,10 +1,10 @@
 use super::*;
 use rustx::local_runtime::search::{CatchUpBudget, CatchUpStatus, SearchIndexStore};
-use rustx::message::types::{
+use rustx::runtime::identity::MessageId;
+use rustx_model::input::ModelInputMessage;
+use rustx_transcript::message::types::{
     AssistantContentBlock, AssistantMessageBlock, InboundKind, UserMessageBlock, UserSource,
 };
-use rustx::model::ModelInputMessage;
-use rustx::runtime::identity::MessageId;
 
 const RECALL_ERROR_CODE: &str = "ERR_WAL_CHECKPOINT_9042";
 const RECALL_IMPLICIT_PROMPT: &str = "optimize recover_existing";
@@ -72,7 +72,7 @@ fn prime_search_index(driver: &Driver) {
 
 fn assert_no_pointers_in_canonical_or_system(
     driver: &Driver,
-    reconstructed: &rustx::model::ModelRequest,
+    reconstructed: &rustx_model::types::ModelRequest,
 ) {
     assert!(
         !reconstructed
@@ -89,14 +89,14 @@ fn assert_no_pointers_in_canonical_or_system(
 }
 
 fn assert_pointers_in_request_only(
-    reconstructed: &rustx::model::ModelRequest,
+    reconstructed: &rustx_model::types::ModelRequest,
     expect_present: bool,
 ) {
     let request_only_has_pointers = reconstructed.messages.iter().any(|message| {
         matches!(
             message,
             ModelInputMessage::RequestOnly(
-                rustx::model::RequestOnlyModelContext::RuntimeFeedback { text }
+                rustx_model::input::RequestOnlyModelContext::RuntimeFeedback { text }
             ) if text.contains("<conversation-recall-pointers>")
         )
     });
@@ -187,7 +187,7 @@ async fn replay_recall(case: RecallCase) {
     let elapsed = started.elapsed();
     #[cfg(feature = "test-support")]
     let [histories, scopes, lookups] = rustx::context::recall::measurement::take();
-    if !matches!(outcome, RuntimeClientOutcome::Completed { .. }) {
+    if !matches!(outcome, ViewOutcome::Completed { .. }) {
         emulator.finish().await;
         panic!("{outcome:?}");
     }
@@ -224,10 +224,10 @@ async fn replay_recall(case: RecallCase) {
         .iter()
         .filter_map(|message| match message {
             ModelInputMessage::RequestOnly(
-                rustx::model::RequestOnlyModelContext::RuntimeFeedback { text },
-            ) if text.contains("<conversation-recall-pointers>") => {
-                Some(rustx::context::bytes_to_tokens(text.len() as u64))
-            }
+                rustx_model::input::RequestOnlyModelContext::RuntimeFeedback { text },
+            ) if text.contains("<conversation-recall-pointers>") => Some(
+                rustx_session::context_resources::bytes_to_tokens(text.len() as u64),
+            ),
             _ => None,
         })
         .sum();
@@ -289,7 +289,7 @@ async fn code_mode_recall_enforces_lineage_scope_and_current_input_exclusion() {
         .acquire_session(&other_session.id, None)
         .await
         .expect("other access");
-    let other_store = SqliteConversationStore::open(
+    let other_store = Session::open(
         other_access.node.conversation_id.clone(),
         &other_access.database_path,
     )
@@ -315,7 +315,7 @@ async fn code_mode_recall_enforces_lineage_scope_and_current_input_exclusion() {
 
     driver.submit(RECALL_CODE_MODE_PROMPT);
     let (_, outcome) = driver.settle().await;
-    if !matches!(outcome, RuntimeClientOutcome::Completed { .. }) {
+    if !matches!(outcome, ViewOutcome::Completed { .. }) {
         emulator.finish().await;
         panic!("{outcome:?}");
     }

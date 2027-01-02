@@ -1,5 +1,5 @@
 import { createContext } from 'react';
-import type { RuntimeClientToolOccurrence } from '../../../protocol/app-server/v108';
+import type { ViewToolOccurrence } from '../../../protocol/app-server/v109';
 import type { FileReference } from '../presentation/markdown/FileLinks';
 import { toolFileReader } from '../client/tool-file';
 import type { AppServerClient } from '../client/app-server';
@@ -12,7 +12,7 @@ import type { FileTabView } from './components/WorkbenchFiles';
 import type { PaneId, TabId } from '../presentation/dockkit/contract/types';
 import type { WorkbenchNavigatorState } from './components/WorkbenchNavigator';
 import { sameEndpoint } from '../../shared/workspaces/endpoint';
-export type ToolFileSource = { occurrence: RuntimeClientToolOccurrence; child_sequence?: number; agent_id?: string };
+export type ToolFileSource = { occurrence: ViewToolOccurrence; child_sequence?: number; agent_id?: string };
 export const ToolFileLinks = createContext<((file: FileReference, source: ToolFileSource) => void) | undefined>(undefined);
 interface RetainedWorkbench {
   toolFileReader?: (source: ToolFileSource, path: string) => ReturnType<typeof toolFileReader>;

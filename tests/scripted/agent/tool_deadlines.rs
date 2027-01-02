@@ -6,25 +6,21 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 
-use rustx::agent::{AgentCancellation, AgentExecution, AgentExecutionRequest};
-use rustx::events::types::{AttemptOutcome, RuntimeEvent};
-use rustx::message::content::TextBlock;
-use rustx::message::types::{
+use rustx::runtime::identity::{AgentId, AttemptId, ConversationId, MessageId, ToolCallId};
+use rustx_events::types::{AttemptOutcome, RuntimeEvent};
+use rustx_model::event::ModelEvent;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
     ContentBlockIndex, MessageBlock, ToolMessageBlock, UserContentBlock, UserMessageBlock,
     UserSource,
 };
-use rustx::model::event::ModelEvent;
-use rustx::model::finish::ModelFinishReason;
-use rustx::runtime::identity::{AgentId, AttemptId, ConversationId, MessageId, ToolCallId};
-use rustx::runtime::types::CancellationReason;
-use rustx::runtime::{ManualMonotonicClock, MonotonicClock};
-use rustx::tools::deadline::{
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::runtime::monotonic::{ManualMonotonicClock, MonotonicClock};
+use rustx_transcript::runtime::types::CancellationReason;
+use rustx_transcript::tools::deadline::{
     ToolCancellationCause, ToolDeadlineKind, ToolExecutionDeadlinePolicy, ToolSettlementCertainty,
 };
-use rustx::tools::executor::{
-    ToolExecutionContext, ToolExecutionHandle, ToolExecutor, ToolRegistry, ToolSettlement,
-};
-use rustx::tools::types::{
+use rustx_transcript::tools::types::{
     ToolCancellationPhase, ToolExecutionPolicy, ToolExecutionResult, ToolExecutionStatus,
     ToolInvocation, ToolProgress,
 };
@@ -33,6 +29,14 @@ use support::fake::{
     tool_call_events,
 };
 use tokio::sync::watch;
+use {
+    rustx::agent::{AgentExecution, AgentExecutionRequest},
+    rustx_host::cancellation::AgentCancellation,
+};
+use {
+    rustx::tools::executor::{ToolExecutionContext, ToolExecutor, ToolRegistry},
+    rustx_host::tools::{ToolExecutionHandle, ToolSettlement},
+};
 
 const CONVERSATION: &str = "conv_e3e186f5-725f-77bf-bd58-e3706c883e2b";
 const GUARD: Duration = Duration::from_secs(5);
@@ -42,14 +46,14 @@ fn request(model: &Arc<FakeModel>) -> AgentExecutionRequest {
         agent_id: AgentId::new("agent-204"),
         conversation_id: ConversationId::new(CONVERSATION),
         attempt_id: AttemptId::new("attempt-204"),
-        conversation: rustx::conversation::ConversationState::from_messages(vec![
+        conversation: rustx_session::working_set::WorkingSet::from_messages(vec![
             MessageBlock::User(UserMessageBlock {
                 id: MessageId::new("msg-user-204"),
                 content: vec![UserContentBlock::Text(TextBlock {
                     text: "Run the tool".to_owned(),
                 })],
                 source: UserSource::Human,
-                kind: rustx::message::types::InboundKind::Message,
+                kind: rustx_transcript::message::types::InboundKind::Message,
                 timestamp: None,
             }),
         ])
@@ -65,10 +69,10 @@ fn context_runtime(
 ) -> rustx::context::ContextRuntime {
     let snapshot = support::attempt_model(model.clone(), "fake-model");
     rustx::context::ContextRuntime::for_attempt(
-        Arc::new(rustx::context::DefaultTokenEstimator),
+        Arc::new(rustx_host::tokens::DefaultTokenEstimator),
         Some(rustx::context::AgentStatusEngine::default()),
         &snapshot,
-        rustx::model::ModelTimeoutPolicy::default(),
+        rustx_model::deadline::ModelTimeoutPolicy::default(),
         clock,
     )
     .expect("valid context runtime")
@@ -81,15 +85,15 @@ fn execution_policy(
     crate::agent::execution::AgentExecutionRuntimePolicy {
         asynchronous: None,
         workspace_changes: None,
-        model_timeout_policy: rustx::model::ModelTimeoutPolicy::default(),
+        model_timeout_policy: rustx_model::deadline::ModelTimeoutPolicy::default(),
         tool_deadline_policy,
         monotonic_clock: clock as Arc<dyn MonotonicClock>,
         subagent_context: None,
-        workflow_output: None,
+        role: crate::runtime::ConversationRole::Root,
         last_permission_reminder_mode: None,
         permission_task_message: None,
-        recovered_permission_task_message: None,
-        approval_mode: rustx::runtime::ApprovalMode::FullAccess,
+        approval_mode:
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
     }
 }
 
@@ -313,8 +317,8 @@ impl ToolExecutor for DeadlineProbeTool {
         )
     }
 
-    fn progress_capability(&self) -> rustx::tools::ToolProgressCapability {
-        rustx::tools::ToolProgressCapability::Meaningful
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::Meaningful
     }
 }
 
@@ -401,8 +405,8 @@ impl ToolExecutor for UncooperativeTool {
         )
     }
 
-    fn progress_capability(&self) -> rustx::tools::ToolProgressCapability {
-        rustx::tools::ToolProgressCapability::None
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::None
     }
 }
 
@@ -533,8 +537,8 @@ impl ToolExecutor for DetachedSettlementTool {
         ToolExecutionHandle::new(completion, settlement)
     }
 
-    fn progress_capability(&self) -> rustx::tools::ToolProgressCapability {
-        rustx::tools::ToolProgressCapability::None
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::None
     }
 }
 
@@ -613,8 +617,8 @@ impl ToolExecutor for RemoteFrontierTool {
         ToolExecutionHandle::new(completion, settlement)
     }
 
-    fn progress_capability(&self) -> rustx::tools::ToolProgressCapability {
-        rustx::tools::ToolProgressCapability::None
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::None
     }
 }
 
@@ -655,7 +659,7 @@ async fn run(
     common::durable_agent_result(result, store.as_ref())
 }
 
-fn diagnose_deadline_journal(store: &dyn rustx::durable::ConversationStore) {
+fn diagnose_deadline_journal(store: &rustx_session::Session) {
     let frontier = store.presentation_frontier();
     let tail = frontier.as_ref().ok().map(|through| {
         store
@@ -2064,8 +2068,8 @@ impl ToolExecutor for ConformancePanicTool {
         )
     }
 
-    fn progress_capability(&self) -> rustx::tools::ToolProgressCapability {
-        rustx::tools::ToolProgressCapability::None
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::None
     }
 }
 
@@ -2184,8 +2188,8 @@ impl ToolExecutor for CancellationPanicTool {
             cancellation,
         )
     }
-    fn progress_capability(&self) -> rustx::tools::ToolProgressCapability {
-        rustx::tools::ToolProgressCapability::None
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::None
     }
 }
 

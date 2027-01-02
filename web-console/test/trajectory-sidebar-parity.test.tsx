@@ -4,7 +4,7 @@ import { trajectoryDurationStore, trajectoryStringWrappingStore } from '../src/a
 import { WorkspaceFiles, fileTabView, type WorkbenchCall } from '../src/app/components/WorkbenchFiles';
 import { SubagentsRunningIndicator, SubagentsSection, usePanelActivities } from '../src/app/agent/SessionPanelSubagents';
 import { SubagentContext } from '../src/app/agent/subagent-context';
-import type { RuntimeClientAgent } from '../../protocol/app-server/v108';
+import type { ViewAgent } from '../../protocol/app-server/v109';
 
 afterEach(() => {
   cleanup();
@@ -67,7 +67,7 @@ it('SubagentsSection lists running agents first, opens on click, and SubagentsRu
   const open = vi.fn();
   const openAside = vi.fn();
   const onOpened = vi.fn();
-  const agent = (id: string, title: string, state: RuntimeClientAgent['state']): RuntimeClientAgent => ({
+  const agent = (id: string, title: string, state: ViewAgent['state']): ViewAgent => ({
     agent_id: id,
     activation_id: `act-${id}`,
     parent_agent_id: null,
@@ -79,7 +79,7 @@ it('SubagentsSection lists running agents first, opens on click, and SubagentsRu
     observation: { activity: { type: 'thinking' } },
     task: 'task',
     created_at: '2026-11-20T00:00:00Z',
-  } as unknown as RuntimeClientAgent);
+  } as unknown as ViewAgent);
 
   const agents = [
     agent('a1', 'Done Agent', 'inactive'),

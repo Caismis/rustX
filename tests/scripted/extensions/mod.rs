@@ -1,4 +1,3 @@
-use rustx::durable::{CanonicalStore, InboxStore, JournalStore, ObservationStore};
 mod contribution;
 mod schedule;
 
@@ -57,7 +56,7 @@ async fn goal84_natural_intent_creates_from_human_with_stable_tools_and_current_
             ]
         );
     }
-    let observed = |request: &rustx::model::ModelRequest| {
+    let observed = |request: &rustx_model::types::ModelRequest| {
         request
             .messages
             .iter()
@@ -87,11 +86,11 @@ async fn goal84_natural_intent_creates_from_human_with_stable_tools_and_current_
     );
     let goal = runtime.goal().unwrap().view().unwrap();
     let goal = goal.current.unwrap();
-    assert_eq!(goal.phase, rustx::goal::GoalPhase::Blocked);
+    assert_eq!(goal.phase, rustx_transcript::goal::GoalPhase::Blocked);
     assert_eq!(goal.autonomous_rounds_consumed, 0);
     assert_eq!(
         goal.origin,
-        rustx::goal::GoalOrigin::HumanAttempt {
+        rustx_transcript::goal::GoalOrigin::HumanAttempt {
             message_id: MessageId::new("ext256-inbound"),
             attempt_id: AttemptId::new("ext256-attempt")
         }
@@ -107,34 +106,30 @@ async fn goal351_create_while_idle_admits_one_continuation_and_drain_preserves_a
         extension_capability(&tools, tools.extension_tool_plane(), Publication::Published)
             .published()
             .await;
-    let composed = conversation_runtime_over_model(&tools, capability, model.clone()).unwrap();
-    let host = rustx::runtime_client::RuntimeClientHost::new(
-        rustx::runtime_client::RuntimeClientHostConfig {
-            runtime: composed.runtime.clone(),
-        },
-    )
+    let composed = driver_over_model(&tools, capability, model.clone()).unwrap();
+    let host = rustx::session_view::ViewHost::new(rustx::session_view::ViewHostConfig {
+        runtime: composed.runtime.clone(),
+    })
     .unwrap();
-    let (attachment, _) = host
-        .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-        .unwrap();
+    let attachment = host.attach().unwrap();
     let start = host.checkpoint().unwrap().cursor;
     let subscription = attachment.subscribe_view(start).unwrap();
     composed.runtime.activate();
     assert_eq!(
         model.requests(),
-        [] as [crate::model::types::ModelRequest; 0]
+        [] as [rustx_model::types::ModelRequest; 0]
     );
     let mut parked = model.parked();
     let created = composed
         .runtime
-        .control_goal(rustx::goal::GoalControl::Create {
+        .control_goal(rustx_events::goal_lifecycle::GoalControl::Create {
             objective: "Deliver".into(),
             budget: 200,
         })
         .unwrap();
     let created = created.current.unwrap();
     assert_eq!(created.autonomous_round_budget, 200);
-    assert_eq!(created.phase, rustx::goal::GoalPhase::Active);
+    assert_eq!(created.phase, rustx_transcript::goal::GoalPhase::Active);
     assert_eq!(created.autonomous_rounds_consumed, 0);
     tokio::time::timeout(Duration::from_secs(10), parked.wait_for(|parked| *parked))
         .await
@@ -162,7 +157,7 @@ async fn goal351_create_while_idle_admits_one_continuation_and_drain_preserves_a
     );
     assert_eq!(
         after.current.as_ref().unwrap().phase,
-        rustx::goal::GoalPhase::Active
+        rustx_transcript::goal::GoalPhase::Active
     );
     composed.runtime.admit_now_for_test();
     assert_eq!(
@@ -188,10 +183,10 @@ async fn goal351_pause_or_drain_before_the_round_frontier_consumes_no_round() {
         let seed = tools
             .goal()
             .unwrap()
-            .write(rustx::goal::GoalWrite::Create {
+            .write(rustx_events::goal_lifecycle::GoalWrite::Create {
                 objective: "Deliver".into(),
                 budget: 2,
-                origin: rustx::goal::GoalOrigin::RuntimeControl,
+                origin: rustx_transcript::goal::GoalOrigin::RuntimeControl,
             })
             .unwrap()
             .unwrap();
@@ -200,8 +195,8 @@ async fn goal351_pause_or_drain_before_the_round_frontier_consumes_no_round() {
                 .published()
                 .await;
         let model = fake_model(Vec::new());
-        let composed = conversation_runtime_over_model(&tools, capability, model.clone()).unwrap();
-        let gate = Arc::new(rustx::runtime::conversation_runtime::Gate::default());
+        let composed = driver_over_model(&tools, capability, model.clone()).unwrap();
+        let gate = Arc::new(rustx::runtime::driver::Gate::default());
         let release = gate.arm_scoped();
         composed.runtime.install_admission_gate(gate.clone());
         let runtime = composed.runtime.clone();
@@ -210,14 +205,14 @@ async fn goal351_pause_or_drain_before_the_round_frontier_consumes_no_round() {
         if pausing {
             let paused = composed
                 .runtime
-                .control_goal(rustx::goal::GoalControl::Mutate {
+                .control_goal(rustx_events::goal_lifecycle::GoalControl::Mutate {
                     expected: seed.reference.clone(),
-                    mutation: rustx::goal::GoalMutation::Pause,
+                    mutation: rustx_events::goal_lifecycle::GoalMutation::Pause,
                 })
                 .unwrap();
             assert_eq!(
                 paused.current.unwrap().phase,
-                rustx::goal::GoalPhase::Paused
+                rustx_transcript::goal::GoalPhase::Paused
             );
             drop(release);
             activation.join().unwrap();
@@ -237,9 +232,9 @@ async fn goal351_pause_or_drain_before_the_round_frontier_consumes_no_round() {
         assert_eq!(
             goal.phase,
             if pausing {
-                rustx::goal::GoalPhase::Paused
+                rustx_transcript::goal::GoalPhase::Paused
             } else {
-                rustx::goal::GoalPhase::Active
+                rustx_transcript::goal::GoalPhase::Active
             }
         );
         assert_eq!(goal.reference.revision, if pausing { 2 } else { 1 });
@@ -249,11 +244,11 @@ async fn goal351_pause_or_drain_before_the_round_frontier_consumes_no_round() {
         );
         assert_eq!(
             tools.durable_store().load_pending().unwrap(),
-            [] as [crate::durable::inbox::PendingInboundItem; 0]
+            [] as [rustx_session::inbox::PendingInboundItem; 0]
         );
         assert_eq!(
             model.requests(),
-            [] as [crate::model::types::ModelRequest; 0]
+            [] as [rustx_model::types::ModelRequest; 0]
         );
     }
 }
@@ -267,12 +262,12 @@ async fn goal351_owned_background_is_awaited_without_polling_or_blocking_goal() 
             .published()
             .await;
     let model = fake_model(Vec::new());
-    let composed = conversation_runtime_over_model(&tools, capability, model.clone()).unwrap();
+    let composed = driver_over_model(&tools, capability, model.clone()).unwrap();
     composed.runtime.activate();
     seed_detached_execution(&tools).await;
     composed
         .runtime
-        .control_goal(rustx::goal::GoalControl::Create {
+        .control_goal(rustx_events::goal_lifecycle::GoalControl::Create {
             objective: "Wait for owned result".into(),
             budget: 2,
         })
@@ -281,7 +276,7 @@ async fn goal351_owned_background_is_awaited_without_polling_or_blocking_goal() 
     let view = composed.runtime.goal_view().unwrap().unwrap();
     assert_eq!(
         view.current.as_ref().unwrap().phase,
-        rustx::goal::GoalPhase::Active,
+        rustx_transcript::goal::GoalPhase::Active,
         "waiting for owned work is not Blocked; the Goal stays Active and authorized"
     );
     assert_eq!(view.current.as_ref().unwrap().autonomous_rounds_consumed, 0);
@@ -304,7 +299,7 @@ async fn goal351_owned_background_is_awaited_without_polling_or_blocking_goal() 
     );
     assert_eq!(
         model.requests(),
-        [] as [crate::model::types::ModelRequest; 0]
+        [] as [rustx_model::types::ModelRequest; 0]
     );
 }
 
@@ -315,19 +310,19 @@ async fn goal351_paused_goal_admits_zero_rounds_and_a_human_turn_charges_no_budg
     let seed = tools
         .goal()
         .unwrap()
-        .write(rustx::goal::GoalWrite::Create {
+        .write(rustx_events::goal_lifecycle::GoalWrite::Create {
             objective: "Deliver".into(),
             budget: 2,
-            origin: rustx::goal::GoalOrigin::RuntimeControl,
+            origin: rustx_transcript::goal::GoalOrigin::RuntimeControl,
         })
         .unwrap()
         .unwrap();
     tools
         .goal()
         .unwrap()
-        .write(rustx::goal::GoalWrite::Mutate {
+        .write(rustx_events::goal_lifecycle::GoalWrite::Mutate {
             expected: seed.reference,
-            mutation: rustx::goal::GoalMutation::Pause,
+            mutation: rustx_events::goal_lifecycle::GoalMutation::Pause,
         })
         .unwrap()
         .unwrap();
@@ -337,7 +332,7 @@ async fn goal351_paused_goal_admits_zero_rounds_and_a_human_turn_charges_no_budg
             .await;
     let model = fake_model(vec![vec![FakeStep::ParkUntilCancelled]]);
     let mut parked = model.parked();
-    let composed = conversation_runtime_over_model(&tools, capability, model.clone()).unwrap();
+    let composed = driver_over_model(&tools, capability, model.clone()).unwrap();
     composed.runtime.activate();
     composed.runtime.admit_now_for_test();
     assert_eq!(
@@ -386,10 +381,10 @@ async fn goal_recovery_requires_resume_after_opening_a_disabled_profile() {
     let mut stored = initial
         .goal()
         .unwrap()
-        .write(rustx::goal::GoalWrite::Create {
+        .write(rustx_events::goal_lifecycle::GoalWrite::Create {
             objective: "Persist this objective".into(),
             budget: 1,
-            origin: rustx::goal::GoalOrigin::RuntimeControl,
+            origin: rustx_transcript::goal::GoalOrigin::RuntimeControl,
         })
         .unwrap()
         .unwrap();
@@ -412,35 +407,29 @@ async fn goal_recovery_requires_resume_after_opening_a_disabled_profile() {
                 .await;
         let model = fake_model(vec![vec![FakeStep::ParkUntilCancelled]]);
         let mut parked = model.parked();
-        let composed = conversation_runtime_over_model(&tools, capability, model.clone()).unwrap();
-        let host = rustx::runtime_client::RuntimeClientHost::new(
-            rustx::runtime_client::RuntimeClientHostConfig {
-                runtime: composed.runtime.clone(),
-            },
-        )
+        let composed = driver_over_model(&tools, capability, model.clone()).unwrap();
+        let host = rustx::session_view::ViewHost::new(rustx::session_view::ViewHostConfig {
+            runtime: composed.runtime.clone(),
+        })
         .unwrap();
 
-        let (attachment, initialized) = host
-            .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-            .unwrap();
-        let rustx::runtime_client::RuntimeClientResult::Initialized { .. } = initialized else {
-            panic!("initialized")
-        };
+        let attachment = host.attach().unwrap();
+
         let checkpoint = attachment.checkpoint().unwrap();
         let snapshot = checkpoint.snapshot;
         let cursor = checkpoint.cursor;
         assert_eq!(cursor.get(), 0);
         if !composed_goal {
-            stored.activation = rustx::goal::GoalActivation::Disarmed;
+            stored.activation = rustx_transcript::goal::GoalActivation::Disarmed;
         }
         assert_eq!(
             snapshot.goal,
-            Some(rustx::observation::goal::RuntimeClientGoalView::from_native(Some(&stored)))
+            Some(rustx_observation::goal::ViewGoal::from_native(Some(
+                &stored
+            )))
         );
         drop(attachment);
-        let (reattached, _) = host
-            .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-            .unwrap();
+        let reattached = host.attach().unwrap();
         drop(reattached);
         composed.runtime.admit_now_for_test();
         assert!(
@@ -458,9 +447,9 @@ async fn goal_recovery_requires_resume_after_opening_a_disabled_profile() {
             model.requests().is_empty(),
             "enable cannot implicitly resume pursuit"
         );
-        let resume = rustx::goal::GoalControl::Mutate {
+        let resume = rustx_events::goal_lifecycle::GoalControl::Mutate {
             expected: stored.reference.clone(),
-            mutation: rustx::goal::GoalMutation::Resume,
+            mutation: rustx_events::goal_lifecycle::GoalMutation::Resume,
         };
         if composed_goal {
             let rearmed = composed
@@ -469,7 +458,10 @@ async fn goal_recovery_requires_resume_after_opening_a_disabled_profile() {
                 .unwrap()
                 .current
                 .unwrap();
-            assert_eq!(rearmed.activation, rustx::goal::GoalActivation::Armed);
+            assert_eq!(
+                rearmed.activation,
+                rustx_transcript::goal::GoalActivation::Armed
+            );
             assert_eq!(rearmed.autonomous_rounds_consumed, 0);
             tokio::time::timeout(Duration::from_secs(10), parked.wait_for(|value| *value))
                 .await
@@ -484,7 +476,7 @@ async fn goal_recovery_requires_resume_after_opening_a_disabled_profile() {
                 .unwrap()
                 .current
                 .unwrap();
-            assert_eq!(resumed.phase, rustx::goal::GoalPhase::Active);
+            assert_eq!(resumed.phase, rustx_transcript::goal::GoalPhase::Active);
             assert_eq!(resumed.autonomous_rounds_consumed, 1);
             assert_eq!(resumed.objective, stored.objective);
         } else {
@@ -496,7 +488,7 @@ async fn goal_recovery_requires_resume_after_opening_a_disabled_profile() {
             );
             assert_eq!(
                 composed.runtime.goal_view().unwrap(),
-                Some(rustx::goal::GoalView {
+                Some(rustx_events::goal_lifecycle::GoalView {
                     current: Some(stored.clone())
                 }),
                 "the disabled runtime retains a disarmed Goal"
@@ -513,7 +505,7 @@ async fn goal_recovery_requires_resume_after_opening_a_disabled_profile() {
         composed.runtime.shutdown().await.unwrap();
         let after = tools.durable_store().load_goal().unwrap().unwrap();
         assert_eq!(after.objective, stored.objective);
-        assert_eq!(after.phase, rustx::goal::GoalPhase::Active);
+        assert_eq!(after.phase, rustx_transcript::goal::GoalPhase::Active);
         assert_eq!(after.autonomous_rounds_consumed, u32::from(composed_goal));
         composed.runtime.admit_now_for_test();
         assert_eq!(model.requests().len(), usize::from(composed_goal));
@@ -524,38 +516,45 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::TimeZone;
-use rustx::agent::{
-    AgentCancellation, AgentExecution, AgentExecutionObserver, AgentExecutionRequest,
-    AgentExecutionResult, AgentStatusObservation,
+use {
+    rustx::agent::{
+        AgentExecution, AgentExecutionRequest, AgentExecutionResult, AgentStatusObservation,
+        ExecutionCapture,
+    },
+    rustx_host::cancellation::AgentCancellation,
 };
-use rustx::context::{AgentStatusClock, ContextRuntime, DefaultTokenEstimator};
-use rustx::durable::ConversationStore;
-use rustx::events::types::{AttemptOutcome, RuntimeEvent};
+use {
+    rustx::context::{AgentStatusClock, ContextRuntime},
+    rustx_host::tokens::DefaultTokenEstimator,
+};
+
 use rustx::extensions::NativeAgentExtensions;
-use rustx::message::content::TextBlock;
-use rustx::message::types::{
-    ContextKind, InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
-};
-use rustx::model::event::ModelEvent;
-use rustx::model::finish::ModelFinishReason;
 use rustx::runtime::identity::{
     AgentId, AttemptId, MessageId, ToolCallId, ToolExecutionId, ToolId,
 };
 use rustx::runtime::inbound::{FreshInboundTurn, InitialTurnTrigger};
-use rustx::runtime::types::CancellationReason;
-use rustx::tools::background::{
-    BackgroundDispatchOutcome, BackgroundLifecycle, ConversationBackgroundRegistry,
-};
 use rustx::tools::executor::ToolRegistry;
-use rustx::tools::types::{ToolExecutionPolicy, ToolInvocation, ToolInvocationMode};
+use rustx_events::types::{AttemptOutcome, RuntimeEvent};
+use rustx_model::event::ModelEvent;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
+    ContextKind, InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
+};
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::runtime::types::CancellationReason;
+use rustx_transcript::tools::types::{ToolExecutionPolicy, ToolInvocation, ToolInvocationMode};
 use support::fake::{
     FakeModel, FakeStep, FakeTool, ScriptedCall, fake_model, success_result, tool_call_events,
+};
+use {
+    rustx::tools::background::{BackgroundDispatchOutcome, ConversationBackgroundRegistry},
+    rustx_transcript::tools::background::BackgroundLifecycle,
 };
 
 fn direct_goal() -> NativeAgentExtensions {
     NativeAgentExtensions::resolve(
         &serde_json::from_value(serde_json::json!({"native":{"goal":"direct"}})).unwrap(),
-        &crate::extensions::AgentContextDocument::default(),
+        &rustx_declarations::capabilities::selection::AgentContextDocument::default(),
     )
 }
 
@@ -587,14 +586,14 @@ impl Recorder {
     }
 }
 
-impl AgentExecutionObserver for Recorder {
+impl ExecutionCapture for Recorder {
     fn observe_event(
         &self,
         _attempt_id: &AttemptId,
         event: &RuntimeEvent,
         _journal_sequence: u64,
-        _tool_occurrence: Option<&rustx::events::types::ToolObservationOccurrence>,
-        _receipt: Option<&rustx::durable::observation::NativeObservationBatch>,
+        _tool_occurrence: Option<&rustx_events::types::ToolObservationOccurrence>,
+        _receipt: Option<&rustx_session::observation::NativeObservationBatch>,
     ) {
         self.events.lock().expect("events").push(event.clone());
     }
@@ -603,14 +602,14 @@ impl AgentExecutionObserver for Recorder {
         &self,
         _attempt_id: &AttemptId,
         _block: &MessageBlock,
-        _receipt: &rustx::durable::TranscriptCommitReceipt,
+        _receipt: &rustx_session::TranscriptCommitReceipt,
     ) {
     }
 
     fn observe_status(
         &self,
         observation: &AgentStatusObservation,
-        _source: Option<&rustx::durable::StatusObservationSource>,
+        _source: Option<&rustx_session::StatusObservationSource>,
     ) {
         self.observations
             .lock()
@@ -621,15 +620,15 @@ impl AgentExecutionObserver for Recorder {
     fn observe_publication_opened(
         &self,
         _attempt_id: &AttemptId,
-        _start: &rustx::publication::PublicationStreamStart,
+        _start: &rustx_session::stream::PublicationStreamStart,
     ) {
     }
 
     fn observe_publication(
         &self,
         _attempt_id: &AttemptId,
-        _frame: &rustx::publication::PublicationFrame,
-        _receipt: &rustx::publication::PublicationFrameReceipt,
+        _frame: &rustx_session::stream::PublicationFrame,
+        _receipt: &rustx_session::stream::ReleasedOutput,
     ) {
     }
 }
@@ -680,7 +679,7 @@ fn stop_turn() -> Vec<FakeStep> {
     vec![
         FakeStep::Emit(ModelEvent::Started),
         FakeStep::Emit(ModelEvent::TextDelta {
-            block_index: rustx::message::types::ContentBlockIndex::new(0),
+            block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
             text: "done".to_owned(),
         }),
         FakeStep::Emit(ModelEvent::Completed {
@@ -696,7 +695,7 @@ fn context_runtime(model: &Arc<FakeModel>, extensions: &NativeAgentExtensions) -
         Arc::new(DefaultTokenEstimator),
         extensions.agent_status_engine(Arc::new(FixedStatusClock)),
         &snapshot,
-        rustx::model::ModelTimeoutPolicy::default(),
+        rustx_model::deadline::ModelTimeoutPolicy::default(),
         support::default_monotonic_clock(),
     )
     .expect("valid context runtime")
@@ -723,7 +722,7 @@ async fn run_with_text(
         agent_id: AgentId::new("ext256-agent"),
         conversation_id: tool_runtime.conversation_id().clone(),
         attempt_id: AttemptId::new("ext256-attempt"),
-        conversation: rustx::conversation::ConversationState::from_messages(vec![
+        conversation: rustx_session::working_set::WorkingSet::from_messages(vec![
             MessageBlock::User(inbound("ext256-inbound", text)),
         ])
         .expect("canonical conversation"),
@@ -768,7 +767,7 @@ fn is_agent_status(message: &MessageBlock) -> bool {
 
 fn ordinary_semantics(
     result: &AgentExecutionResult,
-    store: &dyn ConversationStore,
+    store: &rustx_session::Session,
 ) -> OrdinarySemantics {
     OrdinarySemantics {
         outcome: format!("{:?}", result.outcome),
@@ -925,7 +924,7 @@ async fn ext256_a_disabled_agent_status_extension_emits_nothing_anywhere() {
     assert_eq!(status_texts(&result), [] as [std::string::String; 0]);
     assert_eq!(
         recorder.observations(),
-        [] as [crate::agent::observer::AgentStatusObservation; 0]
+        [] as [crate::agent::AgentStatusObservation; 0]
     );
     assert!(
         !result.messages().iter().any(is_agent_status),
@@ -1022,7 +1021,7 @@ async fn seed_detached_execution(
     let executor: Arc<dyn rustx::tools::executor::ToolExecutor> = Arc::new(tool);
     let registry = tool_runtime.background();
     let invocation = ToolInvocation {
-        id: rustx::tools::types::ToolInvocationId::Agent {
+        id: rustx_transcript::tools::types::ToolInvocationId::Agent {
             call_id: ToolCallId::new("ext256-detached-call"),
         },
         tool_id: ToolId::new("ext256-detached"),
@@ -1038,7 +1037,10 @@ async fn seed_detached_execution(
         )
         .expect("the detached dispatch prepares");
     let outcome = registry
-        .commit_dispatch(prepared, &rustx::runtime::CancellationSignal::new())
+        .commit_dispatch(
+            prepared,
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+        )
         .expect("the detached dispatch commits ownership");
     let BackgroundDispatchOutcome::Accepted { execution_id, .. } = outcome else {
         panic!("the detached dispatch is accepted")
@@ -1123,7 +1125,7 @@ async fn published_tools(
 
 #[tokio::test]
 async fn extension_exposure_and_code_mode_control_both_routes() {
-    use rustx::capabilities::selection::CodeMode;
+    use rustx_declarations::capabilities::selection::CodeMode;
     for (mode, exposure, direct, script) in [
         (
             CodeMode::Hybrid,
@@ -1152,7 +1154,7 @@ async fn extension_exposure_and_code_mode_control_both_routes() {
     ] {
         let extensions = NativeAgentExtensions::resolve(
             &serde_json::from_value(serde_json::json!({"native":{"todo":exposure}})).unwrap(),
-            &crate::extensions::AgentContextDocument::default(),
+            &rustx_declarations::capabilities::selection::AgentContextDocument::default(),
         );
         let mut policy = rustx::capabilities::AgentActivation::default();
         policy.profile.tools.native.clear();
@@ -1181,7 +1183,7 @@ async fn extension_exposure_and_code_mode_control_both_routes() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ext259_ordinary_tool_selection_neither_adds_nor_removes_the_extension_tool() {
     use rustx::capabilities::AgentActivation as Selection;
-    use rustx::capabilities::selection::{CodeMode, SourceExposure};
+    use rustx_declarations::capabilities::selection::{CodeMode, SourceExposure};
 
     let enabled = todo_and_status(true, true);
     let disabled = todo_and_status(false, true);
@@ -1231,7 +1233,7 @@ async fn ext259_ordinary_tool_selection_neither_adds_nor_removes_the_extension_t
 #[test]
 fn ext259_todo_is_rejected_on_every_ordinary_selection_surface() {
     use rustx::capabilities::AgentActivation as Selection;
-    use rustx::capabilities::selection::SourceExposure;
+    use rustx_declarations::capabilities::selection::SourceExposure;
 
     let config = r#"agent_id = "agent-ext259"
 
@@ -1268,10 +1270,11 @@ native = {read = 'direct', todo_write = 'direct'}
         );
     }
 
-    let document: rustx::capabilities::selection::ToolSelectionDocument = serde_json::from_value(
-        serde_json::json!({"native": {"read": "direct", "todo_write": "direct"}}),
-    )
-    .expect("the selection document parses");
+    let document: rustx_declarations::capabilities::selection::ToolSelectionDocument =
+        serde_json::from_value(
+            serde_json::json!({"native": {"read": "direct", "todo_write": "direct"}}),
+        )
+        .expect("the selection document parses");
     let rendered = document
         .validate_spelling()
         .expect_err("tools.native may not name an extension Tool");
@@ -1282,7 +1285,7 @@ native = {read = 'direct', todo_write = 'direct'}
         "the shared vocabulary refuses it too: {rendered}"
     );
 
-    let ordinary: rustx::capabilities::selection::ToolSelectionDocument =
+    let ordinary: rustx_declarations::capabilities::selection::ToolSelectionDocument =
         serde_json::from_value(serde_json::json!({"native": {"read": "direct"}})).expect("parses");
     assert!(ordinary.validate_spelling().is_ok());
     assert!(
@@ -1291,7 +1294,7 @@ native = {read = 'direct', todo_write = 'direct'}
                 let mut profile = rustx::local_runtime::config::AgentProfileDocument::default();
                 profile.tools.native = [(
                     "read".into(),
-                    rustx::capabilities::selection::SourceExposure::Direct,
+                    rustx_declarations::capabilities::selection::SourceExposure::Direct,
                 )]
                 .into();
                 profile
@@ -1305,7 +1308,7 @@ native = {read = 'direct', todo_write = 'direct'}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ext259_the_todo_tool_schema_is_stable_across_list_mutations() {
-    use rustx::tools::todo::{TodoStatus, TodoTask};
+    use rustx_transcript::tools::todo::{TodoStatus, TodoTask};
 
     let fixture = common::native_fixture_with_extensions(
         Vec::new(),
@@ -1409,7 +1412,7 @@ async fn ext259_the_todo_tool_schema_is_stable_across_list_mutations() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[allow(clippy::too_many_lines)]
 async fn ext259_todo_and_agent_status_are_independent_and_change_no_loop_semantics() {
-    use rustx::tools::todo::{TodoStatus, TodoTask};
+    use rustx_transcript::tools::todo::{TodoStatus, TodoTask};
 
     let call = scripted("ext259-call", "ext259-tool", "worker");
     let script = vec![tool_turn(std::slice::from_ref(&call)), stop_turn()];
@@ -1541,7 +1544,7 @@ async fn ext259_todo_and_agent_status_are_independent_and_change_no_loop_semanti
 /// mutations — so it commits no new `ToolResult` and emits no new event.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ext259_disabling_todo_preserves_history_and_re_enabling_reconstructs_it() {
-    use rustx::tools::todo::{TodoStatus, TodoTask};
+    use rustx_transcript::tools::todo::{TodoStatus, TodoTask};
 
     let dir = tempfile::tempdir().expect("lab");
     let workspace = dir.path().join("workspace");
@@ -1549,7 +1552,7 @@ async fn ext259_disabling_todo_preserves_history_and_re_enabling_reconstructs_it
     let conversation =
         rustx::runtime::identity::ConversationId::new("conv_b804ac0f-9015-746d-89ec-146a29f6b0c2");
     let store = Arc::new(
-        rustx::durable::SqliteConversationStore::open(
+        rustx_session::Session::open(
             conversation.clone(),
             &dir.path().join("conversation.sqlite"),
         )
@@ -1558,11 +1561,9 @@ async fn ext259_disabling_todo_preserves_history_and_re_enabling_reconstructs_it
     let launch = |todo: bool| {
         rustx::tools::runtime::ConversationToolRuntime::from_config(
             conversation.clone(),
-            rustx::tools::runtime::ConversationRuntimeConfig {
-                durable_binding: Some(rustx::durable::ConversationStoreBinding::new(Arc::clone(
-                    &store,
-                ))),
-                ..rustx::tools::runtime::ConversationRuntimeConfig::new(
+            rustx::tools::runtime::ToolRuntimeConfig {
+                durable_binding: Some(Arc::clone(&store)),
+                ..rustx::tools::runtime::ToolRuntimeConfig::new(
                     &workspace,
                     dir.path().join("artifacts"),
                 )
@@ -1586,21 +1587,23 @@ async fn ext259_disabling_todo_preserves_history_and_re_enabling_reconstructs_it
     let evidence = common::todo_result_message("accepted", &accepted);
     store
         .initialize(&[
-            rustx::message::types::MessageBlock::Assistant(
-                rustx::message::types::AssistantMessageBlock {
+            rustx_transcript::message::types::MessageBlock::Assistant(
+                rustx_transcript::message::types::AssistantMessageBlock {
                     aborted: false,
                     id: rustx::runtime::identity::MessageId::new("assistant"),
-                    content: vec![rustx::message::types::AssistantContentBlock::ToolCall(
-                        rustx::tools::types::ToolCall {
-                            id: rustx::runtime::identity::ToolCallId::new("call-accepted"),
-                            tool_id: rustx::runtime::identity::ToolId::new(
-                                rustx::tools::todo::TODO_TOOL_ID,
-                            ),
-                            name: "todo_write".into(),
-                            arguments: serde_json::json!({"todos": accepted.todos}),
-                            arguments_error: None,
-                        },
-                    )],
+                    content: vec![
+                        rustx_transcript::message::types::AssistantContentBlock::ToolCall(
+                            rustx_transcript::tools::types::ToolCall {
+                                id: rustx::runtime::identity::ToolCallId::new("call-accepted"),
+                                tool_id: rustx::runtime::identity::ToolId::new(
+                                    rustx_transcript::tools::todo::TODO_TOOL_ID,
+                                ),
+                                name: "todo_write".into(),
+                                arguments: serde_json::json!({"todos": accepted.todos}),
+                                arguments_error: None,
+                            },
+                        ),
+                    ],
                 },
             ),
             evidence.clone(),
@@ -1683,7 +1686,7 @@ async fn cfg3_plugin_publication_changes_tools_without_replacing_domain_state() 
         if enabled {
             activation.profile.tools.native.insert(
                 "todo".into(),
-                rustx::capabilities::selection::SourceExposure::Direct,
+                rustx_declarations::capabilities::selection::SourceExposure::Direct,
             );
         }
         let candidate = coordinator
@@ -1729,25 +1732,25 @@ async fn cfg3_plugin_publication_changes_tools_without_replacing_domain_state() 
 //   |                            authority — the only constructor reads the
 //   |                            owners, never a configuration value
 //   |-- AgentStatusEngine        the status materialization
-//   `-- native_extensions()      the Runtime Client effective projection,
+//   `-- native_extensions()      the session view effective projection,
 //                                read straight off the stored value
 // ```
 //
 // So the invalid states #259 is about are not "rejected at runtime"; the
 // non-empty Tool plane has no constructor that does not take the state owner,
-// and the `ConversationRuntime` ownership-transfer boundary refuses the one
+// and the `SessionDriver` ownership-transfer boundary refuses the one
 // remaining way to build an incoherent runtime — pairing facets materialized
 // for two different compositions.
 // ---------------------------------------------------------------------------
 
-async fn conversation_runtime_with_extension_plane(
+async fn driver_with_extension_plane(
     tool_runtime: &rustx::tools::runtime::ConversationToolRuntime,
     extension_tools: rustx::extensions::ExtensionToolPlane,
-) -> Result<ComposedRuntime, rustx::runtime::ConversationRuntimeError> {
+) -> Result<ComposedRuntime, rustx::runtime::SessionDriverError> {
     let capability = extension_capability(tool_runtime, extension_tools, Publication::Published)
         .published()
         .await;
-    conversation_runtime_over(tool_runtime, capability)
+    driver_over(tool_runtime, capability)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1829,63 +1832,64 @@ impl ExtensionCapability {
     }
 }
 
-fn conversation_runtime_over(
+fn driver_over(
     tool_runtime: &rustx::tools::runtime::ConversationToolRuntime,
     capability: ExtensionCapability,
-) -> Result<ComposedRuntime, rustx::runtime::ConversationRuntimeError> {
-    conversation_runtime_over_model(
+) -> Result<ComposedRuntime, rustx::runtime::SessionDriverError> {
+    driver_over_model(
         tool_runtime,
         capability,
         support::fake::fake_model(Vec::new()),
     )
 }
 
-fn conversation_runtime_over_model(
+fn driver_over_model(
     tool_runtime: &rustx::tools::runtime::ConversationToolRuntime,
     capability: ExtensionCapability,
     model: Arc<FakeModel>,
-) -> Result<ComposedRuntime, rustx::runtime::ConversationRuntimeError> {
+) -> Result<ComposedRuntime, rustx::runtime::SessionDriverError> {
     let ExtensionCapability {
         coordinator,
         publish: _,
         _dir: dir,
     } = capability;
-    let estimator: std::sync::Arc<dyn rustx::context::TokenEstimator> =
-        std::sync::Arc::new(rustx::context::DefaultTokenEstimator);
-    let runtime =
-        rustx::runtime::ConversationRuntime::new(rustx::runtime::RuntimeConversationConfig {
-            explicit_model: true,
-            agent_id: rustx::runtime::identity::AgentId::new("agent-extension-composition"),
-            model: support::model::scripted_session_model(model),
-            approval_mode: rustx::runtime::ApprovalMode::FullAccess,
-            model_timeout_policy: rustx::model::ModelTimeoutPolicy::default(),
-            tool_deadline_policy: rustx::tools::deadline::ToolExecutionDeadlinePolicy::default(),
-            context: rustx::runtime::ConversationContextConfig {
-                status_clock: std::sync::Arc::new(rustx::context::SystemClock),
-                estimator,
-                status_engine: tool_runtime
-                    .extensions()
-                    .agent_status_engine(std::sync::Arc::new(rustx::context::SystemClock)),
-            },
-            tool_runtime: tool_runtime.clone(),
-            resources: std::sync::Arc::new(rustx::runtime::RuntimeResourceSnapshot::new(
-                rustx::runtime::RuntimeResourceRevision::new(1),
-                Vec::new(),
-                None,
-                rustx::context::ContextAssembly::new(),
-                coordinator.current_snapshot(),
-            )),
-            capability: coordinator,
-            clock: None,
-            initial_messages: Vec::new(),
-            subagents: None,
-            role: crate::runtime::conversation_runtime::ConversationRole::Root,
-        })?;
+    let estimator: std::sync::Arc<dyn rustx_host::tokens::TokenEstimator> =
+        std::sync::Arc::new(rustx_host::tokens::DefaultTokenEstimator);
+    let runtime = rustx::runtime::SessionDriver::new(rustx::runtime::SessionConfig {
+        explicit_model: true,
+        agent_id: rustx::runtime::identity::AgentId::new("agent-extension-composition"),
+        model: support::model::scripted_session_model(model),
+        approval_mode:
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
+        model_timeout_policy: rustx_model::deadline::ModelTimeoutPolicy::default(),
+        tool_deadline_policy:
+            rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy::default(),
+        context: rustx::runtime::ConversationContextConfig {
+            status_clock: std::sync::Arc::new(rustx::context::SystemClock),
+            estimator,
+            status_engine: tool_runtime
+                .extensions()
+                .agent_status_engine(std::sync::Arc::new(rustx::context::SystemClock)),
+        },
+        tool_runtime: tool_runtime.clone(),
+        resources: std::sync::Arc::new(rustx::runtime::RuntimeResourceSnapshot::new(
+            rustx::runtime::RuntimeResourceRevision::new(1),
+            Vec::new(),
+            None,
+            rustx::context::ContextAssembly::new(),
+            coordinator.current_snapshot(),
+        )),
+        capability: coordinator,
+        clock: None,
+        initial_messages: Vec::new(),
+        subagents: None,
+        role: crate::runtime::ConversationRole::Root,
+    })?;
     Ok(ComposedRuntime { runtime, _dir: dir })
 }
 
 struct ComposedRuntime {
-    runtime: rustx::runtime::ConversationRuntime,
+    runtime: rustx::runtime::SessionDriver,
     _dir: tempfile::TempDir,
 }
 
@@ -1910,21 +1914,15 @@ fn extension_tool_runtime_at(
     std::fs::create_dir_all(&workspace).expect("workspace");
     let conversation = rustx::runtime::identity::ConversationId::new(label);
     let store = Arc::new(
-        rustx::durable::SqliteConversationStore::open(
-            conversation.clone(),
-            &root.join("conversation.sqlite"),
-        )
-        .expect("fixture store"),
+        rustx_session::Session::open(conversation.clone(), &root.join("conversation.sqlite"))
+            .expect("fixture store"),
     );
     rustx::tools::runtime::ConversationToolRuntime::from_config(
         conversation,
-        rustx::tools::runtime::ConversationRuntimeConfig {
-            durable_binding: Some(rustx::durable::ConversationStoreBinding::new(store)),
-            ..rustx::tools::runtime::ConversationRuntimeConfig::new(
-                workspace,
-                root.join("artifacts"),
-            )
-            .with_extensions(extensions.clone())
+        rustx::tools::runtime::ToolRuntimeConfig {
+            durable_binding: Some(store),
+            ..rustx::tools::runtime::ToolRuntimeConfig::new(workspace, root.join("artifacts"))
+                .with_extensions(extensions.clone())
         },
     )
     .expect("tool runtime")
@@ -1935,7 +1933,7 @@ async fn ext259_one_frozen_composition_decides_todo_state_tool_and_projection() 
     for composed in [true, false] {
         let extensions = NativeAgentExtensions::resolve(
             &serde_json::from_value(serde_json::json!({"native":{"todo": if composed { "direct" } else { "disabled" }}})).unwrap(),
-            &crate::extensions::AgentContextDocument::default(),
+            &rustx_declarations::capabilities::selection::AgentContextDocument::default(),
         );
         let (_dir, runtime) =
             todo_tool_runtime("conv_cb8257ee-cdd7-7aed-b02b-c582225ce1b4", &extensions);
@@ -1996,7 +1994,7 @@ async fn ext259_neither_mismatched_todo_runtime_can_be_constructed() {
         &NativeAgentExtensions::with_todo(),
     );
     assert!(owning.todos().is_some());
-    let mismatched = conversation_runtime_with_extension_plane(
+    let mismatched = driver_with_extension_plane(
         &owning,
         absent.extension_tool_plane_for(absent.extensions()),
     )
@@ -2005,7 +2003,7 @@ async fn ext259_neither_mismatched_todo_runtime_can_be_constructed() {
         matches!(
             mismatched,
             Err(
-                rustx::runtime::ConversationRuntimeError::ExtensionCompositionMismatch {
+                rustx::runtime::SessionDriverError::ExtensionCompositionMismatch {
                     composed_todo: true,
                     materialized_todo_state: true,
                     configured_todo_tool: false,
@@ -2022,9 +2020,7 @@ async fn ext259_neither_mismatched_todo_runtime_can_be_constructed() {
         "conv_753fa01e-54ae-75d1-b538-4de65bb9b298",
         &NativeAgentExtensions::with_todo(),
     );
-    let reversed =
-        conversation_runtime_with_extension_plane(&absent, second_owner.extension_tool_plane())
-            .await;
+    let reversed = driver_with_extension_plane(&absent, second_owner.extension_tool_plane()).await;
     let reversed = reversed.expect("an unselected backing plane grants no capability");
     assert!(
         !reversed
@@ -2036,8 +2032,7 @@ async fn ext259_neither_mismatched_todo_runtime_can_be_constructed() {
             .contains(&"todo_write")
     );
 
-    let coherent =
-        conversation_runtime_with_extension_plane(&owning, owning.extension_tool_plane()).await;
+    let coherent = driver_with_extension_plane(&owning, owning.extension_tool_plane()).await;
     assert!(
         coherent.is_ok(),
         "the coherent composition constructs: {:?}",
@@ -2100,12 +2095,12 @@ async fn ext259_a_configured_but_unpublished_todo_tool_cannot_become_a_runtime()
         "but nothing executable carries it: revision zero publishes an empty registry"
     );
 
-    let unpublished = conversation_runtime_over(&tool_runtime, capability);
+    let unpublished = driver_over(&tool_runtime, capability);
     assert!(
         matches!(
             unpublished,
             Err(
-                rustx::runtime::ConversationRuntimeError::ExtensionCompositionMismatch {
+                rustx::runtime::SessionDriverError::ExtensionCompositionMismatch {
                     composed_todo: true,
                     materialized_todo_state: true,
                     configured_todo_tool: true,
@@ -2136,7 +2131,7 @@ async fn ext259_a_configured_but_unpublished_todo_tool_cannot_become_a_runtime()
         published.active_carries_todo(),
         "a committed candidate publishes the exact canonical Todo Tool authority"
     );
-    let composed = conversation_runtime_over(&published_runtime, published);
+    let composed = driver_over(&published_runtime, published);
     assert!(
         composed.is_ok(),
         "the identical composition constructs once its Tool is really executable: {:?}",
@@ -2151,7 +2146,7 @@ async fn ext259_a_refused_active_capability_check_consumes_no_ownership() {
         &NativeAgentExtensions::with_todo(),
     );
 
-    let refused = conversation_runtime_over(
+    let refused = driver_over(
         &tool_runtime,
         extension_capability(
             &tool_runtime,
@@ -2162,7 +2157,7 @@ async fn ext259_a_refused_active_capability_check_consumes_no_ownership() {
     assert!(
         matches!(
             refused,
-            Err(rustx::runtime::ConversationRuntimeError::ExtensionCompositionMismatch { .. })
+            Err(rustx::runtime::SessionDriverError::ExtensionCompositionMismatch { .. })
         ),
         "the unpublished capability is refused: {:?}",
         refused.err()
@@ -2175,7 +2170,7 @@ async fn ext259_a_refused_active_capability_check_consumes_no_ownership() {
     )
     .published()
     .await;
-    let accepted = conversation_runtime_over(&tool_runtime, capability);
+    let accepted = driver_over(&tool_runtime, capability);
     assert!(
         accepted.is_ok(),
         "a refused coherence check leaves the tool runtime claimable: {:?}",
@@ -2188,16 +2183,14 @@ async fn ext259_the_effective_projection_cannot_disagree_with_the_tool_plane() {
     for composed in [true, false] {
         let extensions = NativeAgentExtensions::resolve(
             &serde_json::from_value(serde_json::json!({"native":{"todo": if composed { "direct" } else { "disabled" }}})).unwrap(),
-            &crate::extensions::AgentContextDocument::default(),
+            &rustx_declarations::capabilities::selection::AgentContextDocument::default(),
         );
         let (_dir, tool_runtime) =
             todo_tool_runtime("conv_48c9607b-57a2-726f-ae90-73fc36c4287f", &extensions);
-        let composed_runtime = conversation_runtime_with_extension_plane(
-            &tool_runtime,
-            tool_runtime.extension_tool_plane(),
-        )
-        .await
-        .expect("the coherent composition constructs");
+        let composed_runtime =
+            driver_with_extension_plane(&tool_runtime, tool_runtime.extension_tool_plane())
+                .await
+                .expect("the coherent composition constructs");
         let runtime = &composed_runtime.runtime;
 
         let projected = runtime.native_extensions();
@@ -2211,7 +2204,7 @@ async fn ext259_the_effective_projection_cannot_disagree_with_the_tool_plane() {
             "and it is the authoritative Todo answer"
         );
         assert_eq!(
-            rustx::runtime_client::settings::EffectivePlugins::project(&projected)
+            rustx::session_view::settings::EffectivePlugins::project(&projected)
                 .todo
                 .is_some(),
             composed,
@@ -2278,8 +2271,8 @@ fn assert_goal_tool_result(result: &AgentExecutionResult, id: &str, error: Optio
         })
         .expect("Tool result committed");
     match (&tool.result.status, error) {
-        (rustx::tools::types::ToolExecutionStatus::Success, None) => {}
-        (rustx::tools::types::ToolExecutionStatus::Failed { error }, Some(expected)) => {
+        (rustx_transcript::tools::types::ToolExecutionStatus::Success, None) => {}
+        (rustx_transcript::tools::types::ToolExecutionStatus::Failed { error }, Some(expected)) => {
             assert!(error.contains(expected), "{error}");
         }
         (status, expected) => panic!("{id}: unexpected {status:?}, expected {expected:?}"),
@@ -2288,12 +2281,16 @@ fn assert_goal_tool_result(result: &AgentExecutionResult, id: &str, error: Optio
 
 #[tokio::test]
 async fn goal_programmatic_create_spends_the_same_human_grant_as_direct_calls() {
-    use crate::tools::deadline::{ForegroundPolicy, ToolProgressCapability};
-    use crate::tools::executor::{
-        ToolExecutionContext, ToolExecutionHandle, ToolExecutor, ToolRegistration,
+    use rustx_transcript::tools::deadline::{ForegroundPolicy, ToolProgressCapability};
+    use rustx_transcript::tools::types::ToolExecutionStatus;
+    use {
+        crate::tools::executor::{ToolExecutionContext, ToolExecutor, ToolRegistration},
+        rustx_host::tools::ToolExecutionHandle,
     };
-    use crate::tools::invocation::{ProgrammaticInvocationScope, ProgrammaticResultContent};
-    use crate::tools::types::ToolExecutionStatus;
+    use {
+        crate::tools::invocation::ProgrammaticInvocationScope,
+        rustx_transcript::tools::invocation::ProgrammaticResultContent,
+    };
 
     struct Program(Vec<ToolRegistration>);
     impl ToolExecutor for Program {
@@ -2336,7 +2333,7 @@ async fn goal_programmatic_create_spends_the_same_human_grant_as_direct_calls() 
                     };
                     assert_eq!(value["goal"]["revision"], 1);
                     assert_eq!(value["activation"], "armed");
-                    crate::tools::invocation::terminal(result.status)
+                    rustx_host::tools::terminal(result.status)
                 }),
                 cancellation,
             )
@@ -2382,10 +2379,10 @@ async fn goal_programmatic_create_spends_the_same_human_grant_as_direct_calls() 
         Some("unused current Human request authorization"),
     );
     let goal = tools.durable_store().load_goal().unwrap().unwrap();
-    assert_eq!(goal.phase, rustx::goal::GoalPhase::Complete);
+    assert_eq!(goal.phase, rustx_transcript::goal::GoalPhase::Complete);
     assert_eq!(
         goal.origin,
-        rustx::goal::GoalOrigin::HumanAttempt {
+        rustx_transcript::goal::GoalOrigin::HumanAttempt {
             message_id: MessageId::new("ext256-inbound"),
             attempt_id: AttemptId::new("ext256-attempt"),
         }
@@ -2435,7 +2432,7 @@ async fn goal_human_updates_use_exact_revisions_and_return_compact_state() {
                 if tool.tool_call_id.as_str() != id {
                     return None;
                 }
-                let [rustx::tools::types::ToolResultContent::Json { value }] =
+                let [rustx_transcript::tools::types::ToolResultContent::Json { value }] =
                     tool.result.content.as_slice()
                 else {
                     panic!("compact Goal output")
@@ -2455,7 +2452,7 @@ async fn goal_human_updates_use_exact_revisions_and_return_compact_state() {
     );
     assert_eq!(value("resume")["activation"], "armed");
     let goal = tools.durable_store().load_goal().unwrap().unwrap();
-    assert_eq!(goal.phase, rustx::goal::GoalPhase::Complete);
+    assert_eq!(goal.phase, rustx_transcript::goal::GoalPhase::Complete);
     assert_eq!(goal.reference.revision, 5);
 }
 
@@ -2484,7 +2481,7 @@ async fn goal84_human_authorization_survives_read_and_test_steps_before_create()
     let goal = tools.goal().unwrap().view().unwrap().current.unwrap();
     assert_eq!(
         goal.origin,
-        rustx::goal::GoalOrigin::HumanAttempt {
+        rustx_transcript::goal::GoalOrigin::HumanAttempt {
             message_id: MessageId::new("ext256-inbound"),
             attempt_id: AttemptId::new("ext256-attempt"),
         }
@@ -2526,11 +2523,11 @@ async fn goal84_successful_create_consumes_authorization_even_within_one_tool_ba
             Some("unused current Human request authorization"),
         );
         let goal = tools.goal().unwrap().view().unwrap().current.unwrap();
-        assert_eq!(goal.phase, rustx::goal::GoalPhase::Complete);
+        assert_eq!(goal.phase, rustx_transcript::goal::GoalPhase::Complete);
         assert_eq!(goal.reference.revision, 2);
         assert_eq!(
             goal.origin,
-            rustx::goal::GoalOrigin::HumanAttempt {
+            rustx_transcript::goal::GoalOrigin::HumanAttempt {
                 message_id: MessageId::new("ext256-inbound"),
                 attempt_id: AttemptId::new("ext256-attempt"),
             }
@@ -2600,7 +2597,7 @@ async fn goal84_failed_create_retains_authorization_for_later_valid_create() {
     assert_eq!(goal.reference.revision, 1);
     assert_eq!(
         goal.origin,
-        rustx::goal::GoalOrigin::HumanAttempt {
+        rustx_transcript::goal::GoalOrigin::HumanAttempt {
             message_id: MessageId::new("ext256-inbound"),
             attempt_id: AttemptId::new("ext256-attempt"),
         }
@@ -2618,7 +2615,7 @@ async fn goal84_recovery_authorizes_pending_human_but_does_not_infer_continuatio
         store.initialize(&[]).unwrap();
         let human = inbound("recovered-human", "Keep working until tests pass");
         let accepted = store
-            .accept_inbound(rustx::durable::InboundDraft {
+            .accept_inbound(rustx_session::InboundDraft {
                 message_id: Some(human.id),
                 source: human.source,
                 kind: human.kind,
@@ -2643,14 +2640,10 @@ async fn goal84_recovery_authorizes_pending_human_but_does_not_infer_continuatio
             extension_capability(&tools, tools.extension_tool_plane(), Publication::Published)
                 .published()
                 .await;
-        let composed = conversation_runtime_over_model(&tools, capability, model.clone()).unwrap();
+        let composed = driver_over_model(&tools, capability, model.clone()).unwrap();
         assert_eq!(
-            composed.runtime.recovery().resume(),
-            if already_adopted {
-                rustx::runtime::recovery::ResumeDisposition::ContinueAdoptedTurn { goal: None }
-            } else {
-                rustx::runtime::recovery::ResumeDisposition::PendingInboundOnly
-            },
+            composed.runtime.store().open_work().unwrap().task.is_some(),
+            already_adopted
         );
         let settled = composed.runtime.settlement_signal().notified();
         composed.runtime.activate();
@@ -2675,38 +2668,43 @@ async fn goal84_recovery_authorizes_pending_human_but_does_not_infer_continuatio
             .expect("create result committed");
         if already_adopted {
             assert!(
-                matches!(status, rustx::tools::types::ToolExecutionStatus::Failed { error }
+                matches!(status, rustx_transcript::tools::types::ToolExecutionStatus::Failed { error }
                 if error.contains("unused current Human request authorization"))
             );
             assert!(tools.goal().unwrap().view().unwrap().current.is_none());
         } else {
-            assert_eq!(*status, rustx::tools::types::ToolExecutionStatus::Success);
+            assert_eq!(
+                *status,
+                rustx_transcript::tools::types::ToolExecutionStatus::Success
+            );
             let goal = tools.goal().unwrap().view().unwrap().current.unwrap();
             assert!(
-                matches!(goal.origin, rustx::goal::GoalOrigin::HumanAttempt { message_id, .. }
+                matches!(goal.origin, rustx_transcript::goal::GoalOrigin::HumanAttempt { message_id, .. }
                 if message_id == accepted.message_id)
             );
-            assert_eq!(goal.phase, rustx::goal::GoalPhase::Complete);
+            assert_eq!(goal.phase, rustx_transcript::goal::GoalPhase::Complete);
         }
         composed.runtime.shutdown().await.unwrap();
     }
 }
 
-fn goal_display(view: &rustx::goal::GoalView) -> rustx::observation::goal::RuntimeClientGoalView {
-    rustx::observation::goal::RuntimeClientGoalView::from_native(view.current.as_ref())
+fn goal_display(
+    view: &rustx_events::goal_lifecycle::GoalView,
+) -> rustx_observation::goal::ViewGoal {
+    rustx_observation::goal::ViewGoal::from_native(view.current.as_ref())
 }
 
 async fn goal_view(
-    subscription: &rustx::runtime_client::ViewSubscription,
-    matches: impl Fn(&rustx::observation::goal::RuntimeClientGoalView) -> bool,
+    subscription: &rustx::session_view::ViewSubscription,
+    matches: impl Fn(&rustx_observation::goal::ViewGoal) -> bool,
 ) -> (
-    rustx::observation::goal::RuntimeClientGoalView,
-    rustx::runtime_client::RuntimeClientCursor,
+    rustx_observation::goal::ViewGoal,
+    rustx::session_view::ViewCursor,
 ) {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             match subscription.next().await {
-                rustx::runtime_client::ViewDelivery::View(current) => {
+                rustx::session_view::ViewDelivery::View(current) => {
                     if let Some(view) = &current.snapshot.goal
                         && matches(view)
                     {
@@ -2765,7 +2763,7 @@ async fn goal_safe_boundary_origin(source: UserSource, newer_human: bool) {
         agent_id: AgentId::new("goal-agent"),
         conversation_id: tools.conversation_id().clone(),
         attempt_id: AttemptId::new("goal-attempt"),
-        conversation: rustx::conversation::ConversationState::from_messages(vec![
+        conversation: rustx_session::working_set::WorkingSet::from_messages(vec![
             MessageBlock::User(initial),
         ])
         .unwrap(),
@@ -2831,12 +2829,12 @@ async fn goal_safe_boundary_origin(source: UserSource, newer_human: bool) {
     let goal = tools.goal().unwrap().view().unwrap().current.unwrap();
     assert_eq!(
         goal.origin,
-        rustx::goal::GoalOrigin::HumanAttempt {
+        rustx_transcript::goal::GoalOrigin::HumanAttempt {
             message_id: MessageId::new(if newer_human { "human-b2" } else { "human-a" }),
             attempt_id: AttemptId::new("goal-attempt")
         }
     );
-    assert_eq!(goal.phase, rustx::goal::GoalPhase::Complete);
+    assert_eq!(goal.phase, rustx_transcript::goal::GoalPhase::Complete);
     assert_eq!(goal.autonomous_rounds_consumed, 0);
     assert_eq!(
         goal.reference.revision, 2,
@@ -2850,8 +2848,8 @@ async fn goal_safe_boundary_origin(source: UserSource, newer_human: bool) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn goal351_runtime_client_projection_same_cursor_controls_and_resubscribe() {
-    use rustx::goal::{GoalControl, GoalMutation};
+async fn goal351_session_view_projection_same_cursor_controls_and_resubscribe() {
+    use rustx_events::goal_lifecycle::{GoalControl, GoalMutation};
     let extensions = direct_goal();
     let (_dir, tools) = todo_tool_runtime("conv_daf85bf4-ff53-7400-afbf-d4e4d8b4dc5b", &extensions);
     let model = fake_model(vec![vec![FakeStep::ParkUntilCancelled]]);
@@ -2859,16 +2857,12 @@ async fn goal351_runtime_client_projection_same_cursor_controls_and_resubscribe(
         extension_capability(&tools, tools.extension_tool_plane(), Publication::Published)
             .published()
             .await;
-    let composed = conversation_runtime_over_model(&tools, capability, model.clone()).unwrap();
-    let host = rustx::runtime_client::RuntimeClientHost::new(
-        rustx::runtime_client::RuntimeClientHostConfig {
-            runtime: composed.runtime.clone(),
-        },
-    )
+    let composed = driver_over_model(&tools, capability, model.clone()).unwrap();
+    let host = rustx::session_view::ViewHost::new(rustx::session_view::ViewHostConfig {
+        runtime: composed.runtime.clone(),
+    })
     .unwrap();
-    let (attachment, _) = host
-        .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-        .unwrap();
+    let attachment = host.attach().unwrap();
     composed.runtime.activate();
     let mut parked = model.parked();
     composed
@@ -2898,7 +2892,9 @@ async fn goal351_runtime_client_projection_same_cursor_controls_and_resubscribe(
     let initial = host.checkpoint().unwrap();
     assert_eq!(
         initial.snapshot.goal,
-        Some(goal_display(&rustx::goal::GoalView { current: None }))
+        Some(goal_display(&rustx_events::goal_lifecycle::GoalView {
+            current: None
+        }))
     );
     let subscription = attachment.subscribe_view(initial.cursor).unwrap();
     let mut expected_reference = None;
@@ -2923,11 +2919,11 @@ async fn goal351_runtime_client_projection_same_cursor_controls_and_resubscribe(
                 mutation,
             },
         );
-        let rustx::runtime_client::RuntimeClientResult::GoalMutation { reference } =
-            inner.goal_control(action).unwrap()
-        else {
-            panic!("finite committed Goal receipt")
-        };
+        let reference = inner
+            .goal_control(action)
+            .unwrap()
+            .current
+            .map(|goal| goal.reference);
         let native = composed.runtime.goal_view().unwrap().unwrap();
         let expected = goal_display(&native);
         assert_eq!(
@@ -2945,9 +2941,7 @@ async fn goal351_runtime_client_projection_same_cursor_controls_and_resubscribe(
             goal_view(&subscription, |_| true).await,
             (expected.clone(), checkpoint.cursor)
         );
-        let (read_attachment, _) = host
-            .attach_read_only(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-            .unwrap();
+        let read_attachment = host.attach_read_only().unwrap();
         let independently_read = read_attachment.checkpoint().unwrap();
         assert_eq!(independently_read.cursor, checkpoint.cursor);
         assert_eq!(independently_read.snapshot.goal, Some(expected));
@@ -2961,8 +2955,9 @@ async fn goal351_runtime_client_projection_same_cursor_controls_and_resubscribe(
             mutation: GoalMutation::Resume,
         })
         .unwrap();
-    assert!(
-        matches!(unchanged, rustx::runtime_client::RuntimeClientResult::GoalMutation { reference } if reference == expected_reference)
+    assert_eq!(
+        unchanged.current.map(|goal| goal.reference),
+        expected_reference
     );
     assert_eq!(host.checkpoint().unwrap().cursor, last_cursor);
     assert!(
@@ -2981,11 +2976,11 @@ async fn goal351_runtime_client_projection_same_cursor_controls_and_resubscribe(
     let projected = final_checkpoint.snapshot.goal.clone().unwrap();
     assert_eq!(
         projected.current.as_ref().unwrap().phase,
-        rustx::goal::GoalPhase::Active
+        rustx_transcript::goal::GoalPhase::Active
     );
     assert_eq!(
         projected.current.as_ref().unwrap().activation,
-        rustx::goal::GoalActivation::Armed
+        rustx_transcript::goal::GoalActivation::Armed
     );
     let resumed = attachment.subscribe_view(initial.cursor).unwrap();
     assert_eq!(
@@ -2997,7 +2992,7 @@ async fn goal351_runtime_client_projection_same_cursor_controls_and_resubscribe(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn goal84_runtime_client_subscriber_sees_model_create_block_and_complete() {
+async fn goal84_session_view_subscriber_sees_model_create_block_and_complete() {
     for complete in [false, true] {
         let extensions = direct_goal();
         let (_dir, tools) =
@@ -3024,16 +3019,12 @@ async fn goal84_runtime_client_subscriber_sees_model_create_block_and_complete()
             extension_capability(&tools, tools.extension_tool_plane(), Publication::Published)
                 .published()
                 .await;
-        let composed = conversation_runtime_over_model(&tools, capability, model).unwrap();
-        let host = rustx::runtime_client::RuntimeClientHost::new(
-            rustx::runtime_client::RuntimeClientHostConfig {
-                runtime: composed.runtime.clone(),
-            },
-        )
+        let composed = driver_over_model(&tools, capability, model).unwrap();
+        let host = rustx::session_view::ViewHost::new(rustx::session_view::ViewHostConfig {
+            runtime: composed.runtime.clone(),
+        })
         .unwrap();
-        let (attachment, _) = host
-            .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-            .unwrap();
+        let attachment = host.attach().unwrap();
         let subscription = attachment
             .subscribe_view(host.checkpoint().unwrap().cursor)
             .unwrap();
@@ -3045,15 +3036,15 @@ async fn goal84_runtime_client_subscriber_sees_model_create_block_and_complete()
             .unwrap();
         let (created, cursor1) = goal_view(&subscription, |goal| goal.current.is_some()).await;
         let created = created.current.unwrap();
-        assert_eq!(created.phase, rustx::goal::GoalPhase::Active);
+        assert_eq!(created.phase, rustx_transcript::goal::GoalPhase::Active);
         assert!(
-            matches!(created.origin,rustx::observation::goal::RuntimeClientGoalOrigin::HumanAttempt{message_id:Some(message_id),..} if message_id==accepted.message_id)
+            matches!(created.origin,rustx_observation::goal::ViewGoalOrigin::HumanAttempt{message_id:Some(message_id),..} if message_id==accepted.message_id)
         );
         release.send_replace(true);
         let phase = if complete {
-            rustx::goal::GoalPhase::Complete
+            rustx_transcript::goal::GoalPhase::Complete
         } else {
-            rustx::goal::GoalPhase::Blocked
+            rustx_transcript::goal::GoalPhase::Blocked
         };
         let (updated, cursor2) = goal_view(&subscription, |goal| {
             goal.current
@@ -3070,21 +3061,21 @@ async fn goal84_runtime_client_subscriber_sees_model_create_block_and_complete()
 fn goal_runtime(
     label: &'static str,
     budget: u32,
-    phase: Option<rustx::goal::GoalMutation>,
+    phase: Option<rustx_events::goal_lifecycle::GoalMutation>,
 ) -> (
     tempfile::TempDir,
     rustx::tools::runtime::ConversationToolRuntime,
-    Option<rustx::goal::GoalSnapshot>,
+    Option<rustx_transcript::goal::GoalSnapshot>,
 ) {
     let extensions = direct_goal();
     let (dir, tools) = todo_tool_runtime(label, &extensions);
     let created = tools
         .goal()
         .unwrap()
-        .write(rustx::goal::GoalWrite::Create {
+        .write(rustx_events::goal_lifecycle::GoalWrite::Create {
             objective: "Deliver the objective".into(),
             budget,
-            origin: rustx::goal::GoalOrigin::RuntimeControl,
+            origin: rustx_transcript::goal::GoalOrigin::RuntimeControl,
         })
         .unwrap()
         .unwrap();
@@ -3093,7 +3084,7 @@ fn goal_runtime(
         Some(mutation) => tools
             .goal()
             .unwrap()
-            .write(rustx::goal::GoalWrite::Mutate {
+            .write(rustx_events::goal_lifecycle::GoalWrite::Mutate {
                 expected: created.reference,
                 mutation,
             })
@@ -3105,7 +3096,7 @@ fn goal_runtime(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goal_round_can_only_report_status_for_its_exact_admission() {
-    use rustx::tools::types::ToolExecutionStatus;
+    use rustx_transcript::tools::types::ToolExecutionStatus;
     for action in ["blocked", "complete"] {
         let (_dir, tools, _) = goal_runtime("conv_4bdaf2f4-2404-7ab9-b384-ecd555f913fb", 2, None);
         let mut edit = goal_update_call("edit", 2, "edit");
@@ -3127,7 +3118,7 @@ async fn goal_round_can_only_report_status_for_its_exact_admission() {
             extension_capability(&tools, tools.extension_tool_plane(), Publication::Published)
                 .published()
                 .await;
-        let composed = conversation_runtime_over_model(&tools, capability, model).unwrap();
+        let composed = driver_over_model(&tools, capability, model).unwrap();
         composed.runtime.activate();
         tokio::time::timeout(Duration::from_secs(10), parked.wait_for(|value| *value))
             .await
@@ -3155,12 +3146,15 @@ async fn goal_round_can_only_report_status_for_its_exact_admission() {
         let goal = tools.durable_store().load_goal().unwrap().unwrap();
         assert_eq!(goal.reference.revision, 3);
         assert_eq!(goal.autonomous_rounds_consumed, 1);
-        assert_eq!(goal.activation, rustx::goal::GoalActivation::Disarmed);
+        assert_eq!(
+            goal.activation,
+            rustx_transcript::goal::GoalActivation::Disarmed
+        );
         if action == "blocked" {
-            assert_eq!(goal.phase, rustx::goal::GoalPhase::Blocked);
+            assert_eq!(goal.phase, rustx_transcript::goal::GoalPhase::Blocked);
             assert_eq!(goal.blocked_reason.as_deref(), Some("Need registry access"));
         } else {
-            assert_eq!(goal.phase, rustx::goal::GoalPhase::Complete);
+            assert_eq!(goal.phase, rustx_transcript::goal::GoalPhase::Complete);
         }
         composed.runtime.shutdown().await.unwrap();
     }
@@ -3177,7 +3171,7 @@ async fn goal351_interrupting_a_goal_continuation_pauses_it_and_cancels_that_att
             .await;
     let model = fake_model(vec![vec![FakeStep::ParkUntilCancelled]]);
     let mut parked = model.parked();
-    let composed = conversation_runtime_over_model(&tools, capability, model.clone()).unwrap();
+    let composed = driver_over_model(&tools, capability, model.clone()).unwrap();
     composed.runtime.activate();
     tokio::time::timeout(Duration::from_secs(10), parked.wait_for(|value| *value))
         .await
@@ -3190,11 +3184,11 @@ async fn goal351_interrupting_a_goal_continuation_pauses_it_and_cancels_that_att
         .unwrap()
         .current
         .unwrap();
-    assert_eq!(running.phase, rustx::goal::GoalPhase::Active);
+    assert_eq!(running.phase, rustx_transcript::goal::GoalPhase::Active);
     assert_eq!(running.autonomous_rounds_consumed, 1);
     assert_eq!(running.reference.revision, seeded.reference.revision + 1);
 
-    let boundary = Arc::new(rustx::runtime::conversation_runtime::Gate::default());
+    let boundary = Arc::new(rustx::runtime::driver::Gate::default());
     let release = boundary.arm_scoped();
     composed.runtime.install_admission_gate(boundary.clone());
     let attempt = rustx::runtime::identity::AttemptId::for_conversation(
@@ -3210,7 +3204,7 @@ async fn goal351_interrupting_a_goal_continuation_pauses_it_and_cancels_that_att
         .unwrap()
         .current
         .unwrap();
-    assert_eq!(paused.phase, rustx::goal::GoalPhase::Paused);
+    assert_eq!(paused.phase, rustx_transcript::goal::GoalPhase::Paused);
     assert_eq!(
         paused.autonomous_rounds_consumed, 1,
         "a committed round is never refunded by a later interrupt"
@@ -3258,8 +3252,8 @@ async fn goal351_cancelling_an_unrelated_human_attempt_never_pauses_an_active_go
             .await;
     let model = fake_model(vec![vec![FakeStep::ParkUntilCancelled]]);
     let mut parked = model.parked();
-    let composed = conversation_runtime_over_model(&tools, capability, model.clone()).unwrap();
-    let gate = Arc::new(rustx::runtime::conversation_runtime::Gate::default());
+    let composed = driver_over_model(&tools, capability, model.clone()).unwrap();
+    let gate = Arc::new(rustx::runtime::driver::Gate::default());
     let release = gate.arm_scoped();
     composed.runtime.install_admission_gate(gate.clone());
     let activating = composed.runtime.clone();
@@ -3288,7 +3282,7 @@ async fn goal351_cancelling_an_unrelated_human_attempt_never_pauses_an_active_go
         "the Human turn consumed no Goal round"
     );
 
-    let after = Arc::new(rustx::runtime::conversation_runtime::Gate::default());
+    let after = Arc::new(rustx::runtime::driver::Gate::default());
     let release = after.arm_scoped();
     composed.runtime.install_admission_gate(after.clone());
     let attempt = rustx::runtime::identity::AttemptId::for_conversation(
@@ -3334,7 +3328,7 @@ async fn goal351_model_create_goal_starts_no_nested_attempt_and_continues_after_
         vec![FakeStep::ParkUntilCancelled],
     ]);
     let mut parked = model.parked();
-    let composed = conversation_runtime_over_model(&tools, capability, model.clone()).unwrap();
+    let composed = driver_over_model(&tools, capability, model.clone()).unwrap();
     let domain = tools.goal().unwrap().clone();
     domain.tool_commit_gate(false).arm();
     composed.runtime.activate();
@@ -3371,21 +3365,21 @@ async fn goal351_model_create_goal_starts_no_nested_attempt_and_continues_after_
     assert_eq!(requests.len(), 3);
     assert!(requests[2].messages.iter().any(|message| matches!(message.as_canonical(), Some(MessageBlock::User(user)) if matches!(user.kind, InboundKind::GoalContinuation(_)))));
     let goal = domain.view().unwrap().current.unwrap();
-    assert_eq!(goal.phase, rustx::goal::GoalPhase::Active);
+    assert_eq!(goal.phase, rustx_transcript::goal::GoalPhase::Active);
     assert_eq!(
         goal.autonomous_rounds_consumed, 1,
         "the Human attempt charged nothing; the continuation charged one"
     );
     assert!(matches!(
         goal.origin,
-        rustx::goal::GoalOrigin::HumanAttempt { .. }
+        rustx_transcript::goal::GoalOrigin::HumanAttempt { .. }
     ));
     let store = tools.durable_store();
     let cut = store.conversation_read_cut().unwrap();
     let outline = store.conversation_turns(0, 64).unwrap();
     assert_eq!(outline.total, 2);
     assert_eq!(outline.turns.len(), 2);
-    let rustx::goal::GoalOrigin::HumanAttempt { attempt_id, .. } = &goal.origin else {
+    let rustx_transcript::goal::GoalOrigin::HumanAttempt { attempt_id, .. } = &goal.origin else {
         panic!("native Human origin");
     };
     assert_eq!(&outline.turns[0].id.attempt_id, attempt_id);
@@ -3403,9 +3397,9 @@ async fn goal351_model_create_goal_starts_no_nested_attempt_and_continues_after_
     assert_eq!(settled.turns[1].id, outline.turns[1].id);
     let window = store
         .conversation_window(
-            &rustx::durable::reading::ConversationWindowAt::Older {
+            &rustx_session::reading::ConversationWindowAt::Older {
                 cut: None,
-                before: rustx::durable::TranscriptCursor::new(
+                before: rustx_transcript::durable::canonical::TranscriptCursor::new(
                     settled.turns[1].cursor.unwrap().get() + 1,
                 ),
             },
@@ -3414,15 +3408,15 @@ async fn goal351_model_create_goal_starts_no_nested_attempt_and_continues_after_
         .unwrap();
     assert!(matches!(
         window.page.entries[0].item,
-        rustx::durable::TranscriptItem::AttemptTerminal { .. }
+        rustx_session::TranscriptItem::AttemptTerminal { .. }
     ));
-    let rustx::durable::TranscriptItem::AttemptTerminal { event } = &window.page.entries[0].item
+    let rustx_session::TranscriptItem::AttemptTerminal { event } = &window.page.entries[0].item
     else {
         panic!("native continuation terminal");
     };
     assert!(matches!(
         event.event,
-        rustx::events::RuntimeEvent::AttemptCancelled { .. }
+        rustx_events::types::RuntimeEvent::AttemptCancelled { .. }
     ));
     assert_eq!(
         event.attempt_id.as_ref(),
@@ -3446,19 +3440,17 @@ async fn goal351_model_create_goal_starts_no_nested_attempt_and_continues_after_
     );
     assert_eq!(
         provenance[0].outcome,
-        rustx::durable::reading::InheritedTurnOutcome::Completed
+        rustx_session::reading::InheritedTurnOutcome::Completed
     );
     assert_eq!(
         provenance[1].outcome,
-        rustx::durable::reading::InheritedTurnOutcome::Cancelled
+        rustx_session::reading::InheritedTurnOutcome::Cancelled
     );
-    let child = rustx::durable::SqliteConversationStore::in_memory(
-        rustx::runtime::ConversationId::generate(),
-    )
-    .unwrap();
+    let child =
+        rustx_session::Session::in_memory(rustx::runtime::ConversationId::generate()).unwrap();
     child
         .initialize_lineage(
-            &rustx::durable::LineageSeed::replayed(
+            &rustx_session::LineageSeed::replayed(
                 canonical,
                 store
                     .load_surface_history(store.load_head().unwrap().revision)
@@ -3493,9 +3485,11 @@ async fn goal351_model_create_goal_starts_no_nested_attempt_and_continues_after_
     for turn in &inherited.turns {
         let located = child
             .conversation_window(
-                &rustx::durable::reading::ConversationWindowAt::Older {
+                &rustx_session::reading::ConversationWindowAt::Older {
                     cut: None,
-                    before: rustx::durable::TranscriptCursor::new(turn.cursor.unwrap().get() + 1),
+                    before: rustx_transcript::durable::canonical::TranscriptCursor::new(
+                        turn.cursor.unwrap().get() + 1,
+                    ),
                 },
                 1,
             )
@@ -3509,20 +3503,23 @@ async fn goal351_stopped_phases_admit_nothing_and_resume_alone_restores_eligibil
     for (label, mutation) in [
         (
             "conv_4c8b2e17-7f31-79a2-8e45-6d0a9c3b2f18",
-            rustx::goal::GoalMutation::Pause,
+            rustx_events::goal_lifecycle::GoalMutation::Pause,
         ),
         (
             "conv_5d9c3f28-8042-7ab3-9f56-7e1b0d4c3a29",
-            rustx::goal::GoalMutation::Block {
+            rustx_events::goal_lifecycle::GoalMutation::Block {
                 reason: "needs a human decision".into(),
             },
         ),
         (
             "conv_6eadf039-9153-7bc4-a067-8f2c1e5d4b3a",
-            rustx::goal::GoalMutation::Complete,
+            rustx_events::goal_lifecycle::GoalMutation::Complete,
         ),
     ] {
-        let terminal = matches!(mutation, rustx::goal::GoalMutation::Complete);
+        let terminal = matches!(
+            mutation,
+            rustx_events::goal_lifecycle::GoalMutation::Complete
+        );
         let (_dir, tools, seeded) = goal_runtime(label, 2, Some(mutation));
         let seeded = seeded.unwrap();
         let capability =
@@ -3531,7 +3528,7 @@ async fn goal351_stopped_phases_admit_nothing_and_resume_alone_restores_eligibil
                 .await;
         let model = fake_model(vec![vec![FakeStep::ParkUntilCancelled]]);
         let mut parked = model.parked();
-        let composed = conversation_runtime_over_model(&tools, capability, model.clone()).unwrap();
+        let composed = driver_over_model(&tools, capability, model.clone()).unwrap();
         composed.runtime.activate();
         composed.runtime.admit_now_for_test();
         assert!(
@@ -3544,9 +3541,9 @@ async fn goal351_stopped_phases_admit_nothing_and_resume_alone_restores_eligibil
             Some(seeded.clone())
         );
 
-        let resume = rustx::goal::GoalControl::Mutate {
+        let resume = rustx_events::goal_lifecycle::GoalControl::Mutate {
             expected: seeded.reference.clone(),
-            mutation: rustx::goal::GoalMutation::Resume,
+            mutation: rustx_events::goal_lifecycle::GoalMutation::Resume,
         };
         if terminal {
             assert!(
@@ -3556,7 +3553,7 @@ async fn goal351_stopped_phases_admit_nothing_and_resume_alone_restores_eligibil
             composed.runtime.admit_now_for_test();
             assert_eq!(
                 model.requests(),
-                [] as [crate::model::types::ModelRequest; 0]
+                [] as [rustx_model::types::ModelRequest; 0]
             );
         } else {
             let resumed = composed
@@ -3565,7 +3562,7 @@ async fn goal351_stopped_phases_admit_nothing_and_resume_alone_restores_eligibil
                 .unwrap()
                 .current
                 .unwrap();
-            assert_eq!(resumed.phase, rustx::goal::GoalPhase::Active);
+            assert_eq!(resumed.phase, rustx_transcript::goal::GoalPhase::Active);
             assert_eq!(resumed.blocked_reason, None, "resume clears the blocker");
             tokio::time::timeout(Duration::from_secs(10), parked.wait_for(|value| *value))
                 .await
@@ -3585,16 +3582,14 @@ async fn goal351_a_round_durability_failure_fences_admission_without_changing_ac
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("workspace")).unwrap();
     let store = Arc::new(
-        rustx::durable::SqliteConversationStore::in_memory(
-            rustx::runtime::identity::ConversationId::new(label),
-        )
-        .unwrap(),
+        rustx_session::Session::in_memory(rustx::runtime::identity::ConversationId::new(label))
+            .unwrap(),
     );
     let tools = rustx::tools::runtime::ConversationToolRuntime::from_config(
         rustx::runtime::identity::ConversationId::new(label),
-        rustx::tools::runtime::ConversationRuntimeConfig {
-            durable_binding: Some(rustx::durable::ConversationStoreBinding::new(store.clone())),
-            ..rustx::tools::runtime::ConversationRuntimeConfig::new(
+        rustx::tools::runtime::ToolRuntimeConfig {
+            durable_binding: Some(store.clone()),
+            ..rustx::tools::runtime::ToolRuntimeConfig::new(
                 dir.path().join("workspace"),
                 dir.path().join("artifacts"),
             )
@@ -3605,10 +3600,10 @@ async fn goal351_a_round_durability_failure_fences_admission_without_changing_ac
     let seeded = tools
         .goal()
         .unwrap()
-        .write(rustx::goal::GoalWrite::Create {
+        .write(rustx_events::goal_lifecycle::GoalWrite::Create {
             objective: "Deliver the objective".into(),
             budget: 3,
-            origin: rustx::goal::GoalOrigin::RuntimeControl,
+            origin: rustx_transcript::goal::GoalOrigin::RuntimeControl,
         })
         .unwrap()
         .unwrap();
@@ -3617,13 +3612,13 @@ async fn goal351_a_round_durability_failure_fences_admission_without_changing_ac
             .published()
             .await;
     let model = fake_model(vec![vec![FakeStep::ParkUntilCancelled]]);
-    let composed = conversation_runtime_over_model(&tools, capability, model.clone()).unwrap();
+    let composed = driver_over_model(&tools, capability, model.clone()).unwrap();
     store.arm_fail_accept_times(1);
     composed.runtime.activate();
     composed.runtime.admit_now_for_test();
     assert_eq!(
         model.requests(),
-        [] as [crate::model::types::ModelRequest; 0]
+        [] as [rustx_model::types::ModelRequest; 0]
     );
     assert_eq!(
         store.load_goal().unwrap(),
@@ -3632,11 +3627,11 @@ async fn goal351_a_round_durability_failure_fences_admission_without_changing_ac
     );
     assert_eq!(
         store.load_pending().unwrap(),
-        [] as [crate::durable::inbox::PendingInboundItem; 0]
+        [] as [rustx_session::inbox::PendingInboundItem; 0]
     );
     assert_eq!(
         composed.runtime.idle_epoch(),
-        Err(rustx::runtime::conversation_runtime::IdleBusyReason::Durability),
+        Err(rustx::runtime::driver::IdleBusyReason::Durability),
         "the absorbing durability fence closed admission"
     );
     for _ in 0..8 {
@@ -3644,7 +3639,7 @@ async fn goal351_a_round_durability_failure_fences_admission_without_changing_ac
     }
     assert_eq!(
         model.requests(),
-        [] as [crate::model::types::ModelRequest; 0]
+        [] as [rustx_model::types::ModelRequest; 0]
     );
     assert_eq!(store.load_goal().unwrap(), Some(seeded));
     composed.runtime.shutdown().await.ok();
@@ -3664,12 +3659,10 @@ async fn goal351_trace_still_identifies_the_exact_native_goal_tools() {
         extension_capability(&tools, tools.extension_tool_plane(), Publication::Published)
             .published()
             .await;
-    let composed = conversation_runtime_over_model(&tools, capability, model.clone()).unwrap();
-    let host = rustx::runtime_client::RuntimeClientHost::new(
-        rustx::runtime_client::RuntimeClientHostConfig {
-            runtime: composed.runtime.clone(),
-        },
-    )
+    let composed = driver_over_model(&tools, capability, model.clone()).unwrap();
+    let host = rustx::session_view::ViewHost::new(rustx::session_view::ViewHostConfig {
+        runtime: composed.runtime.clone(),
+    })
     .unwrap();
     composed.runtime.activate();
     composed
@@ -3686,15 +3679,12 @@ async fn goal351_trace_still_identifies_the_exact_native_goal_tools() {
         .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
         .unwrap()
         .0;
-    let rustx::runtime_client::RuntimeClientResult::TracePage { page, .. } = host
+    let rustx::session_view::types::TraceRead { page, .. } = host
         .weak_inner()
         .upgrade()
         .unwrap()
         .trace_page(None, 32, Vec::new())
-        .unwrap()
-    else {
-        panic!("native Trace source page");
-    };
+        .unwrap();
     let traced: Vec<_> = page
         .records
         .iter()
@@ -3715,7 +3705,7 @@ async fn goal351_trace_still_identifies_the_exact_native_goal_tools() {
     }
     assert_eq!(
         snapshot.goal.unwrap().current.unwrap().phase,
-        rustx::goal::GoalPhase::Complete
+        rustx_transcript::goal::GoalPhase::Complete
     );
     composed.runtime.shutdown().await.unwrap();
 }
@@ -3731,10 +3721,10 @@ async fn goal351_model_mutation_and_drain_have_one_owned_commit_order() {
                 tools
                     .goal()
                     .unwrap()
-                    .write(rustx::goal::GoalWrite::Create {
+                    .write(rustx_events::goal_lifecycle::GoalWrite::Create {
                         objective: "Deliver".into(),
                         budget: 2,
-                        origin: rustx::goal::GoalOrigin::RuntimeControl,
+                        origin: rustx_transcript::goal::GoalOrigin::RuntimeControl,
                     })
                     .unwrap()
                     .unwrap();
@@ -3749,7 +3739,7 @@ async fn goal351_model_mutation_and_drain_have_one_owned_commit_order() {
                 extension_capability(&tools, tools.extension_tool_plane(), Publication::Published)
                     .published()
                     .await;
-            let composed = conversation_runtime_over_model(&tools, capability, model).unwrap();
+            let composed = driver_over_model(&tools, capability, model).unwrap();
             let arrival = Arc::new(tokio::sync::Notify::new());
             let linearized = Arc::new(tokio::sync::Notify::new());
             composed
@@ -3757,7 +3747,7 @@ async fn goal351_model_mutation_and_drain_have_one_owned_commit_order() {
                 .install_drain_signals(arrival.clone(), linearized.clone());
             let domain = tools.goal().unwrap().clone();
             domain.tool_commit_gate(inside).arm();
-            let gate = Arc::new(rustx::runtime::conversation_runtime::Gate::default());
+            let gate = Arc::new(rustx::runtime::driver::Gate::default());
             let release = gate.arm_scoped();
             composed.runtime.install_admission_gate(gate.clone());
             let activating = composed.runtime.clone();
@@ -3801,9 +3791,9 @@ async fn goal351_model_mutation_and_drain_have_one_owned_commit_order() {
                 assert_eq!(
                     goal.phase,
                     if inside {
-                        rustx::goal::GoalPhase::Complete
+                        rustx_transcript::goal::GoalPhase::Complete
                     } else {
-                        rustx::goal::GoalPhase::Active
+                        rustx_transcript::goal::GoalPhase::Active
                     }
                 );
             } else {
@@ -3815,7 +3805,7 @@ async fn goal351_model_mutation_and_drain_have_one_owned_commit_order() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn goal350_old_attempt_cannot_pause_newer_goal_authority() {
-    use rustx::goal::{GoalControl, GoalMutation};
+    use rustx_events::goal_lifecycle::{GoalControl, GoalMutation};
     for change in ["edit", "resume", "replace"] {
         let label = "conv_45000000-0000-7000-8000-000000000001";
         let (_dir, tools, _) = goal_runtime(label, 3, None);
@@ -3825,7 +3815,7 @@ async fn goal350_old_attempt_cannot_pause_newer_goal_authority() {
                 .await;
         let model = fake_model(vec![vec![FakeStep::ParkUntilCancelled]]);
         let mut parked = model.parked();
-        let composed = conversation_runtime_over_model(&tools, capability, model.clone()).unwrap();
+        let composed = driver_over_model(&tools, capability, model.clone()).unwrap();
         composed.runtime.activate();
         tokio::time::timeout(Duration::from_secs(10), parked.wait_for(|v| *v))
             .await
@@ -3864,10 +3854,10 @@ async fn goal350_old_attempt_cannot_pause_newer_goal_authority() {
                     .unwrap()
             }
         };
-        let boundary = Arc::new(rustx::runtime::conversation_runtime::Gate::default());
+        let boundary = Arc::new(rustx::runtime::driver::Gate::default());
         let release = boundary.arm_scoped();
         composed.runtime.install_admission_gate(boundary.clone());
-        let settled = Arc::new(rustx::runtime::conversation_runtime::Gate::default());
+        let settled = Arc::new(rustx::runtime::driver::Gate::default());
         let settled_release = settled.arm_scoped();
         composed
             .runtime
@@ -3914,14 +3904,14 @@ async fn goal350_settlement_before_interrupt_leaves_active_unchanged() {
     script.extend(stop_turn());
     let model = fake_model(vec![script]);
     let mut parked = model.parked();
-    let composed = conversation_runtime_over_model(&tools, capability, model.clone()).unwrap();
+    let composed = driver_over_model(&tools, capability, model.clone()).unwrap();
     composed.runtime.activate();
     tokio::time::timeout(Duration::from_secs(10), parked.wait_for(|v| *v))
         .await
         .unwrap()
         .unwrap();
     let admitted = tools.durable_store().load_goal().unwrap();
-    let boundary = Arc::new(rustx::runtime::conversation_runtime::Gate::default());
+    let boundary = Arc::new(rustx::runtime::driver::Gate::default());
     let release = boundary.arm_scoped();
     composed.runtime.install_admission_gate(boundary.clone());
     finish.send(true).unwrap();
@@ -3957,12 +3947,12 @@ async fn goal350_background_cancellation_unblocks_goal_without_owning_a_turn() {
             .await;
     let model = fake_model(vec![stop_turn(), vec![FakeStep::ParkUntilCancelled]]);
     let mut parked = model.parked();
-    let composed = conversation_runtime_over_model(&tools, capability, model.clone()).unwrap();
+    let composed = driver_over_model(&tools, capability, model.clone()).unwrap();
     composed.runtime.activate();
     let execution = seed_detached_execution(&tools).await;
     composed
         .runtime
-        .control_goal(rustx::goal::GoalControl::Create {
+        .control_goal(rustx_events::goal_lifecycle::GoalControl::Create {
             objective: "Use the owned result".into(),
             budget: 2,
         })
@@ -3970,7 +3960,7 @@ async fn goal350_background_cancellation_unblocks_goal_without_owning_a_turn() {
     composed.runtime.admit_now_for_test();
     assert_eq!(
         model.requests(),
-        [] as [crate::model::types::ModelRequest; 0]
+        [] as [rustx_model::types::ModelRequest; 0]
     );
     assert_eq!(
         tools
@@ -4027,7 +4017,7 @@ async fn goal350_reopen_adopts_already_accepted_round_without_recharging() {
     let accepted = initial
         .goal()
         .unwrap()
-        .reserve_and_accept(|reference| rustx::durable::InboundDraft {
+        .reserve_and_accept(|reference| rustx_session::InboundDraft {
             message_id: None,
             source: UserSource::Runtime,
             kind: InboundKind::GoalContinuation(reference),
@@ -4048,10 +4038,10 @@ async fn goal350_reopen_adopts_already_accepted_round_without_recharging() {
             .await;
     let model = fake_model(vec![vec![FakeStep::ParkUntilCancelled]]);
     let mut parked = model.parked();
-    let composed = conversation_runtime_over_model(&tools, capability, model.clone()).unwrap();
+    let composed = driver_over_model(&tools, capability, model.clone()).unwrap();
     assert_eq!(
         model.requests(),
-        [] as [crate::model::types::ModelRequest; 0]
+        [] as [rustx_model::types::ModelRequest; 0]
     );
     composed.runtime.activate();
     tokio::time::timeout(Duration::from_secs(10), parked.wait_for(|v| *v))
@@ -4061,7 +4051,7 @@ async fn goal350_reopen_adopts_already_accepted_round_without_recharging() {
     assert_eq!(tools.durable_store().load_goal().unwrap(), Some(committed));
     assert_eq!(
         tools.durable_store().load_pending().unwrap(),
-        [] as [crate::durable::inbox::PendingInboundItem; 0]
+        [] as [rustx_session::inbox::PendingInboundItem; 0]
     );
     assert_eq!(model.requests().len(), 1);
     let messages: Vec<_> = model.requests()[0]
@@ -4080,7 +4070,7 @@ async fn goal350_reopen_adopts_already_accepted_round_without_recharging() {
     composed.runtime.cancel_current_attempt(&attempt).unwrap();
     assert_eq!(
         tools.durable_store().load_goal().unwrap().unwrap().phase,
-        rustx::goal::GoalPhase::Paused
+        rustx_transcript::goal::GoalPhase::Paused
     );
     composed.runtime.shutdown().await.unwrap();
 }
@@ -4093,7 +4083,7 @@ async fn script_receipts_survive_ignored_values_and_an_exception() {
                 serde_json::json!({"native":{"todo":"code_mode","goal":"code_mode"}}),
             )
             .unwrap(),
-            &crate::extensions::AgentContextDocument::default(),
+            &rustx_declarations::capabilities::selection::AgentContextDocument::default(),
         );
         let (_dir, runtime) =
             todo_tool_runtime("conv_7b91cff3-13ea-7ca4-86dc-14dc50d19831", &extensions);
@@ -4137,7 +4127,7 @@ async fn script_receipts_survive_ignored_values_and_an_exception() {
             .unwrap();
         let summary = tool.result.model_facing_projection().as_text().clone();
         assert!(
-            matches!(tool.result.content.first(), Some(rustx::tools::types::ToolResultContent::Json { value }) if value["native_receipts"].as_object().is_some_and(|rows|rows.len()==3)),
+            matches!(tool.result.content.first(), Some(rustx_transcript::tools::types::ToolResultContent::Json { value }) if value["native_receipts"].as_object().is_some_and(|rows|rows.len()==3)),
             "{summary}"
         );
         assert!(
@@ -4167,7 +4157,7 @@ async fn script_receipts_survive_ignored_values_and_an_exception() {
         assert_eq!(runtime.todo_snapshot().unwrap().todos[0].content, "Review");
         let goal = runtime.goal().unwrap().view().unwrap().current.unwrap();
         assert_eq!(goal.reference.revision, 2);
-        assert_eq!(goal.phase, rustx::goal::GoalPhase::Complete);
+        assert_eq!(goal.phase, rustx_transcript::goal::GoalPhase::Complete);
     }
 }
 
@@ -4207,14 +4197,12 @@ async fn script_values_cannot_forge_native_receipts_or_controls() {
         .unwrap();
     assert_eq!(
         result.status,
-        rustx::tools::types::ToolExecutionStatus::Success
+        rustx_transcript::tools::types::ToolExecutionStatus::Success
     );
-    assert!(
-        result
-            .content
-            .iter()
-            .all(|item| matches!(item, rustx::tools::types::ToolResultContent::Text(_)))
-    );
+    assert!(result.content.iter().all(|item| matches!(
+        item,
+        rustx_transcript::tools::types::ToolResultContent::Text(_)
+    )));
     assert!(
         result
             .model_facing_projection()

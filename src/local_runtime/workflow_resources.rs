@@ -1,12 +1,14 @@
 use super::resource_directory::BoundDefinitions;
 use crate::runtime::resources::RuntimeResourceLoadError;
 use crate::runtime::resources::SourceScope;
-use crate::runtime::workflow::{
-    WorkflowCatalog, WorkflowCompileError, WorkflowDefinition, WorkflowId, WorkflowPolicy,
-    WorkflowProgram,
-};
 use crate::workflow_file::{MAX_WORKFLOW_FILE_BYTES, WorkflowFileDocument};
 use std::path::Path;
+use {
+    crate::runtime::workflow::{
+        WorkflowCatalog, WorkflowCompileError, WorkflowDefinition, WorkflowProgram,
+    },
+    rustx_transcript::runtime::workflow::{WorkflowId, WorkflowPolicy},
+};
 
 pub(crate) fn load(
     workspace: Option<&Path>,
@@ -89,7 +91,7 @@ fn load_sources_with_policy(
             let id = path
                 .file_stem()
                 .and_then(|name| name.to_str())
-                .and_then(|name| crate::runtime::workflow::WorkflowId::parse(name).ok());
+                .and_then(|name| rustx_transcript::runtime::workflow::WorkflowId::parse(name).ok());
             let Some(id) = id else {
                 diagnostics.push(
                     RuntimeResourceLoadError::new("invalid Workflow filename identity")
@@ -500,8 +502,8 @@ block:
         std::fs::write(user.join("workflows/literal.yaml"), PROGRAM).unwrap();
         std::fs::write(root.join(".agents/workflows/literal.yaml"), "invalid: [").unwrap();
         let (catalog, effects) =
-            super::super::static_effects::measure(|| load(None, &user).unwrap());
-        let id = crate::runtime::workflow::WorkflowId::parse("literal").unwrap();
+            rustx_transcript::static_effects::measure(|| load(None, &user).unwrap());
+        let id = rustx_transcript::runtime::workflow::WorkflowId::parse("literal").unwrap();
         assert!(catalog.entries().contains_key(&id));
         assert!(catalog.invalid().is_empty());
         assert_eq!(effects, [0; 11]);
@@ -529,7 +531,7 @@ block:
                 catalog
                     .entries()
                     .keys()
-                    .map(crate::runtime::workflow::WorkflowId::as_str)
+                    .map(rustx_transcript::runtime::workflow::WorkflowId::as_str)
                     .collect::<Vec<_>>(),
                 ["alpha", "zeta"]
             );

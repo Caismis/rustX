@@ -5183,19 +5183,27 @@ dependencies = [
  "rustx-bounded-json",
  "rustx-code-mode-protocol",
  "rustx-confined-fs",
- "rustx-conversation",
+ "rustx-declarations",
  "rustx-document-reader",
- "rustx-durable",
+ "rustx-events",
  "rustx-execution-client",
  "rustx-execution-protocol",
  "rustx-execution-server",
  "rustx-execution-transport",
+ "rustx-host",
  "rustx-identity",
+ "rustx-kernel",
+ "rustx-model",
+ "rustx-observation",
+ "rustx-packages",
  "rustx-process-supervisor",
- "rustx-publication",
+ "rustx-provider",
+ "rustx-schedule",
  "rustx-search",
+ "rustx-session",
  "rustx-text-edit",
- "rustx-types",
+ "rustx-tool-schema",
+ "rustx-transcript",
  "rustx-workflow",
  "schemars",
  "serde",
@@ -5278,15 +5286,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustx-conversation"
+name = "rustx-declarations"
 version = "0.1.0"
 dependencies = [
- "chrono",
- "imbl",
- "rustx-types",
+ "chrono-tz",
+ "rustx-bounded-json",
+ "rustx-identity",
  "schemars",
  "serde",
  "serde_json",
+ "strum 0.27.2",
+ "thiserror 2.0.19",
 ]
 
 [[package]]
@@ -5300,36 +5310,22 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustx-durable"
+name = "rustx-events"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
- "blake3",
  "chrono",
- "chrono-tz",
- "futures-util",
- "imbl",
- "libc",
- "nix",
- "rmp-serde",
- "rusqlite",
- "rustx-bounded-file",
- "rustx-bounded-json",
- "rustx-conversation",
+ "jsonschema",
+ "rustx-declarations",
  "rustx-identity",
- "rustx-publication",
- "rustx-types",
+ "rustx-model",
+ "rustx-transcript",
  "rustx-workflow",
  "schemars",
  "serde",
  "serde_json",
- "serde_yaml_ng",
  "sha2 0.10.9",
  "strum 0.27.2",
- "tempfile",
- "thiserror 2.0.19",
- "tokio",
- "uuid",
+ "url",
 ]
 
 [[package]]
@@ -5422,6 +5418,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustx-host"
+version = "0.1.0"
+dependencies = [
+ "async-openai",
+ "base64 0.22.1",
+ "bytes",
+ "futures-util",
+ "imbl",
+ "png",
+ "reqwest",
+ "rustix",
+ "rustx-bounded-json",
+ "rustx-declarations",
+ "rustx-events",
+ "rustx-identity",
+ "rustx-model",
+ "rustx-provider",
+ "rustx-session",
+ "rustx-transcript",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.19",
+ "tokio",
+]
+
+[[package]]
 name = "rustx-identity"
 version = "0.1.0"
 dependencies = [
@@ -5429,6 +5452,65 @@ dependencies = [
  "serde",
  "serde_json",
  "uuid",
+]
+
+[[package]]
+name = "rustx-kernel"
+version = "0.1.0"
+
+[[package]]
+name = "rustx-model"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "futures-util",
+ "image",
+ "imbl",
+ "jpeg-decoder",
+ "jsonschema",
+ "png",
+ "rustx-declarations",
+ "rustx-identity",
+ "rustx-transcript",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.19",
+]
+
+[[package]]
+name = "rustx-observation"
+version = "0.1.0"
+dependencies = [
+ "rmp-serde",
+ "rustx-bounded-json",
+ "rustx-execution-protocol",
+ "rustx-identity",
+ "rustx-transcript",
+ "schemars",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "rustx-packages"
+version = "0.1.0"
+dependencies = [
+ "ignore",
+ "nix",
+ "rustx-bounded-file",
+ "rustx-confined-fs",
+ "rustx-execution-protocol",
+ "rustx-identity",
+ "rustx-transcript",
+ "schemars",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]
@@ -5447,16 +5529,26 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustx-publication"
+name = "rustx-provider"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "http",
+ "httpdate",
+ "reqwest",
+ "rustx-transcript",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.19",
+ "tokio",
+]
+
+[[package]]
+name = "rustx-schedule"
 version = "0.1.0"
 dependencies = [
  "chrono",
- "futures-util",
- "rustx-types",
- "schemars",
- "serde",
- "serde_json",
- "tokio",
+ "jiff 0.2.35",
 ]
 
 [[package]]
@@ -5470,6 +5562,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustx-session"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "blake3",
+ "chrono",
+ "chrono-tz",
+ "futures-util",
+ "imbl",
+ "libc",
+ "nix",
+ "rmp-serde",
+ "rusqlite",
+ "rustx-bounded-file",
+ "rustx-bounded-json",
+ "rustx-declarations",
+ "rustx-events",
+ "rustx-execution-protocol",
+ "rustx-identity",
+ "rustx-kernel",
+ "rustx-model",
+ "rustx-observation",
+ "rustx-schedule",
+ "rustx-transcript",
+ "rustx-workflow",
+ "schemars",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2 0.10.9",
+ "strum 0.27.2",
+ "tempfile",
+ "thiserror 2.0.19",
+ "tokio",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "rustx-text-edit"
 version = "0.1.0"
 dependencies = [
@@ -5478,62 +5609,49 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustx-types"
+name = "rustx-tool-schema"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "jsonschema",
+ "referencing",
+ "rustx-identity",
+ "rustx-transcript",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "rustx-transcript"
+version = "0.1.0"
+dependencies = [
  "chrono",
  "chrono-tz",
- "constant_time_eq",
  "futures-util",
- "http",
- "httpdate",
- "ignore",
- "image",
- "imbl",
- "jiff 0.2.35",
- "jpeg-decoder",
- "jsonschema",
- "jsonwebtoken",
  "libc",
  "nix",
- "png",
- "referencing",
- "reqwest",
- "rmcp",
- "rmp-serde",
- "rustix",
  "rustx-bounded-file",
- "rustx-bounded-json",
- "rustx-confined-fs",
+ "rustx-declarations",
  "rustx-execution-protocol",
  "rustx-identity",
  "rustx-process-supervisor",
  "schemars",
  "serde",
  "serde_json",
- "serde_path_to_error",
- "serde_yaml_ng",
  "sha2 0.10.9",
- "strum 0.27.2",
  "tempfile",
- "thiserror 2.0.19",
  "tokio",
- "tokio-util",
- "toml 0.8.23",
- "toml_edit 0.22.27",
- "url",
 ]
 
 [[package]]
 name = "rustx-workflow"
 version = "0.1.0"
 dependencies = [
- "imbl",
  "rustx-bounded-file",
  "rustx-bounded-json",
+ "rustx-declarations",
+ "rustx-execution-protocol",
  "rustx-identity",
- "rustx-types",
  "schemars",
  "serde",
  "serde_json",

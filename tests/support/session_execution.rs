@@ -237,16 +237,17 @@ impl ExecutionFixture {
         let catalog = tokio::task::spawn_blocking(move || {
             rustx::local_runtime::managed_python_resources::discover_bound(
                 &endpoint,
-                &rustx::runtime::CancellationSignal::new(),
+                &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             )
         })
         .await
         .unwrap()
         .unwrap();
         rustx::capabilities::source::ToolSourceDemand::new(
-            sources
-                .into_iter()
-                .map(|source| rustx::capabilities::ToolSourceId::try_from(source.into()).unwrap()),
+            sources.into_iter().map(|source| {
+                rustx_declarations::capabilities::source::ToolSourceId::try_from(source.into())
+                    .unwrap()
+            }),
             catalog,
         )
     }

@@ -1,15 +1,21 @@
 use crate::launch_fixture::LaunchFixture;
-use rustx::durable::{CanonicalStore, JournalStore};
+
 use std::sync::Arc;
 
-use rustx::local_runtime::composition::{LocalConversationRuntime, LocalRuntimeDependencies};
-use rustx::model::catalog::{MapCredentialEnvironment, ModelCatalog, ModelRef};
+use rustx::local_runtime::composition::{LocalRuntimeDependencies, LocalSessionDriver};
 use rustx::model::invocation::ModelBindingRegistry;
 use rustx::model::session::SessionModelConfig;
 use rustx::runtime::RuntimeResourceSnapshot;
-use rustx::runtime::subagent::{
-    ResolvedSubagentSpec, ResolvedSubagentTool, SubagentName, SubagentResolution,
-    SubagentResolutionError, SubagentResolver,
+use {
+    rustx::model::catalog::{MapCredentialEnvironment, ModelCatalog},
+    rustx_declarations::model::catalog::ModelRef,
+};
+use {
+    rustx::runtime::subagent::{
+        ResolvedSubagentSpec, ResolvedSubagentTool, SubagentResolution, SubagentResolutionError,
+        SubagentResolver,
+    },
+    rustx_events::runtime::subagent::SubagentName,
 };
 
 const KEY_ENV: &str = "RUSTX_ISSUE144_KEY";
@@ -148,7 +154,7 @@ impl Lab {
         }
     }
 
-    async fn compose(&self) -> LocalConversationRuntime {
+    async fn compose(&self) -> LocalSessionDriver {
         (self.paths())
             .compose(&dependencies())
             .await
@@ -255,13 +261,13 @@ fn invalid_agent_names_are_rejected_deterministically() {
 
 #[test]
 fn the_committed_identity_survives_a_durable_round_trip() {
-    use rustx::durable::SqliteConversationStore;
-    use rustx::events::types::{RuntimeEvent, RuntimeEventEnvelope};
     use rustx::runtime::identity::{AgentId, ConversationId, EventId, SubagentId, ToolCallId};
+    use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
+    use rustx_session::Session;
 
     let dir = tempfile::tempdir().expect("durable directory");
     let conversation_id = ConversationId::new("conv_dda706ba-ff58-725c-8279-ed898926fc1b");
-    let store = SqliteConversationStore::open(
+    let store = Session::open(
         conversation_id.clone(),
         &dir.path().join("conversation.sqlite"),
     )
@@ -280,7 +286,7 @@ fn the_committed_identity_survives_a_durable_round_trip() {
         timestamp: chrono::Utc::now(),
         event: RuntimeEvent::SubagentOwnershipCommitted {
             task_name: Some(
-                rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap(),
+                rustx_events::runtime::subagent::AgentTaskName::parse("explore_1").unwrap(),
             ),
             parent_agent_id: rustx::runtime::identity::AgentId::new("agent-parent"),
             admitted_authority: None,
@@ -290,22 +296,22 @@ fn the_committed_identity_survives_a_durable_round_trip() {
             child_conversation_id: crate::common::identity::child_conversation_id(
                 subagent_id.as_str(),
             ),
-            origin: rustx::runtime::subagent::AgentActivationOrigin::CreationTool {
+            origin: rustx_events::runtime::subagent::AgentActivationOrigin::CreationTool {
                 delivery: None,
-                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+                invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new("call-sub"),
                 },
             },
             agent: "explore".to_owned(),
             definition_digest: "sha256:d1".to_owned(),
             profile_digest: "sha256:profile".to_owned(),
-            ownership: rustx::events::types::SubagentOwnershipKind::Normal,
+            ownership: rustx_events::types::SubagentOwnershipKind::Normal,
             workspace: std::path::PathBuf::from("/shared-workspace"),
         },
     };
     let (committed, authority) = crate::agent_authority::admit_agent(committed);
     store
-        .append_agent_admission(committed, &authority)
+        .admit_agent_fixture(committed, &authority)
         .expect("durable ownership commit");
 
     let events = store.read_events(None, 64).expect("read events").events;
@@ -338,20 +344,20 @@ fn the_committed_identity_survives_a_durable_round_trip() {
 }
 
 #[test]
-fn the_runtime_client_projection_carries_the_named_identity() {
+fn the_session_view_projection_carries_the_named_identity() {
     use rustx::runtime::identity::{AgentId, ConversationId, SubagentId, ToolCallId};
     use rustx::runtime::subagent::{SubagentSnapshot, SubagentState};
-    use rustx::runtime_client::snapshot::RuntimeClientAgent;
+    use rustx::session_view::snapshot::ViewAgent;
 
     let snapshot = SubagentSnapshot {
-        ownership: rustx::events::types::SubagentOwnershipKind::Normal,
+        ownership: rustx_events::types::SubagentOwnershipKind::Normal,
         parent_agent_id: AgentId::new("parent"),
         subagent_id: SubagentId::new("conv-1-subagent-1"),
         child_agent_id: AgentId::new("agent-child"),
         child_conversation_id: ConversationId::new("conv_57d68983-5497-771e-8aaa-5f1356061697"),
-        origin: rustx::runtime::subagent::AgentActivationOrigin::CreationTool {
+        origin: rustx_events::runtime::subagent::AgentActivationOrigin::CreationTool {
             delivery: None,
-            invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
+            invocation_id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new("call-1"),
             },
         },
@@ -367,7 +373,7 @@ fn the_runtime_client_projection_carries_the_named_identity() {
         settlement: rustx::runtime::subagent::SubagentSettlement::default(),
         started_at: chrono::Utc::now(),
     };
-    let view = RuntimeClientAgent {
+    let view = ViewAgent {
         once: false,
         deferred_fields: Vec::new(),
         title: "Explore task".to_owned(),
@@ -406,7 +412,7 @@ fn the_runtime_client_projection_carries_the_named_identity() {
         "resource_state": "none"
     });
     assert!(
-        serde_json::from_value::<RuntimeClientAgent>(retired).is_err(),
+        serde_json::from_value::<ViewAgent>(retired).is_err(),
         "the retired Agent workspace object is refused at the wire boundary"
     );
 
@@ -418,7 +424,7 @@ fn the_runtime_client_projection_carries_the_named_identity() {
         "state": "running"
     });
     assert!(
-        serde_json::from_value::<RuntimeClientAgent>(obsolete).is_err(),
+        serde_json::from_value::<ViewAgent>(obsolete).is_err(),
         "the profile-shaped contract must fail"
     );
 }
@@ -455,7 +461,7 @@ output_modalities = ["text"]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_frozen_child_model_never_observes_a_later_rustx_toml_edit() {
     use rustx::model::session::SessionModelState;
-    use rustx::model::types::ModelProtocol;
+    use rustx_declarations::model::protocol::ModelProtocol;
 
     let lab = Lab::new();
     let product = lab.compose().await;
@@ -559,7 +565,7 @@ async fn a_frozen_child_model_never_observes_a_later_rustx_toml_edit() {
 async fn a_product_default_builtin_policy_survives_child_materialization_exactly() {
     use rustx::tools::executor::ToolRegistry;
     use rustx::tools::native::register_subagent_child_tools;
-    use rustx::tools::types::ToolExecutionPolicy;
+    use rustx_transcript::tools::types::ToolExecutionPolicy;
 
     let lab = Lab::new();
     lab.role("reviewer", "[terminal]");

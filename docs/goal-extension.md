@@ -42,8 +42,8 @@ Ownership stays split:
 
 ```text
 Goal phase and activation -> GoalDomain (durable)
-runtime availability  -> ConversationRuntime lifecycle
-admission provenance  -> ConversationRuntime, per attempt, never persisted
+runtime availability  -> SessionDriver lifecycle
+admission provenance  -> SessionDriver, per attempt, never persisted
 ```
 
 The round linearization point is the SQLite commit that both inserts
@@ -84,7 +84,7 @@ autonomous Goal attempt commits `Active -> Paused` and then cancels that exact
 attempt; committed rounds are never refunded.
 
 A successful typed Create or Resume wakes the ordinary admission owner. That
-wake is issued by `ConversationRuntime::control_goal` after the durable commit,
+wake is issued by `SessionDriver::control_goal` after the durable commit,
 not by Goal code: it is a liveness notification, and every eligibility question
 is re-answered under the coordinator lock against durable state. A model
 `create_goal` needs no wake at all — it runs inside a Human attempt and reaches
@@ -114,7 +114,7 @@ GoalRef before mutation. A stale result includes current bounded state and is
 never automatically retried against a newer revision.
 
 The stable model Tool definitions are `get_goal`, `create_goal`, `update_goal`.
-ExtensionToolPlane is derived from materialized owners, and ConversationRuntime
+ExtensionToolPlane is derived from materialized owners, and SessionDriver
 checks both configured and published Tool shapes against the frozen composition.
 Phase changes publish no capability generation.
 
@@ -205,26 +205,26 @@ rendering branch. Live Goal UI reads durable Goal authority, not historical
 contribution metadata. Provider adapters translate provider-neutral messages.
 See [native contribution lifecycle](native-context-contributions.md).
 
-The Runtime Client exposes Goal controls and a `goal_changed` event. The
+The session view exposes Goal controls and a `goal_changed` event. The
 committed snapshot includes phase and activation. A disarmed Active Goal keeps
 its progress but cannot admit another round. `GoalDomain` revision differs from
-`RuntimeClientCursor`. The former versions durable state. The latter
+`ViewCursor`. The former versions durable state. The latter
 governs all externally visible snapshot state. Two successful snapshots at the
 same cursor cannot contain different Goal views.
 
-The inactive `ConversationRuntime::install_observation_bridge` bootstrap cut reads
+The inactive `SessionDriver::install_observation_bridge` bootstrap cut reads
 Goal with the other native state. Lifecycle gating prevents model/control writes
 before activation; the coordinator lock excludes activation and installs the
 Goal observer before releasing the cut. `RuntimeBootstrapSnapshot.goal` seeds
-`RuntimeClientProjection` with the recovered durable view. Attach/snapshot
+`LiveProjection` with the recovered durable view. Attach/snapshot
 return only the projection's copy and never overwrite it with a later domain
 read. Attach, reconnect and snapshot reads remain observations: none is an
 independent start authority.
 
 Under its publication mutex, GoalDomain commits state and publishes a bounded
-authoritative view through `GoalObserver` -> ConversationRuntime's
+authoritative view through `GoalObserver` -> SessionDriver's
 `RuntimeObserver` -> the existing reliable observation queue ->
-`RuntimeClientProjection::fold`. Create, pause, resume, block, complete, edit,
+`LiveProjection::fold`. Create, pause, resume, block, complete, edit,
 budget, disarm, and round admission all carry `GoalChanged`. The fold updates
 the read model and publishes `goal_changed`
 at a new cursor. Duplicate/no-change observations publish nothing; stale CAS and
@@ -239,10 +239,10 @@ scheduling authority.
 durable Active + durable state read only
   = no work starts
 
-durable Active + Runtime Client attach/reconnect only
+durable Active + session view attach/reconnect only
   = no independent start authority
 
-durable Active + armed pursuit + Session/ConversationRuntime explicitly opened
+durable Active + armed pursuit + Session/SessionDriver explicitly opened
               + first eligible safe idle boundary
   = Goal continuation may resume automatically
 ```
@@ -292,7 +292,7 @@ after the cancellation check prove both orders for create and update.
 
 ### Attempt provenance
 
-`ConversationRuntime` records, at its one admission publication point, what it
+`SessionDriver` records, at its one admission publication point, what it
 admitted the attempt *for*:
 
 ```text
@@ -310,7 +310,7 @@ AttemptProvenance::RecoveredGoalContinuation(ref)
 This is derived from the durable inbound the coordinator actually adopted, or
 from recovery's exact durable Goal-round/adoption correlation. It is runtime-owned
 admission provenance, never Goal lifecycle state: it is not persisted, never appears in `GoalView`, never appears
-in a Runtime Client snapshot or event, is not user-visible, and disappears with
+in a session view snapshot or event, is not user-visible, and disappears with
 the attempt it describes. It exists so the runtime can distinguish an autonomous
 Goal attempt from an ordinary Human attempt, from a Human attempt during which
 `create_goal` happened, and from ordinary recovery continuation.
@@ -419,7 +419,7 @@ are liveness guards, never correctness ordering.
 
 TUI command tests additionally prove typed creation and revision-pinned pause,
 including a stale response that is surfaced rather than automatically retried.
-The Runtime Client backpressure test waits for actual runtime settlement before
+The session view backpressure test waits for actual runtime settlement before
 asserting that its reconnect cursor is serviceable; provider emission alone is
 not a settlement barrier.
 
@@ -474,11 +474,11 @@ Active Goal now also requires durable authorization to pursue it.
 
 ## Review repair regressions
 
-- `goal351_runtime_client_projection_same_cursor_controls_and_resubscribe`:
+- `goal351_session_view_projection_same_cursor_controls_and_resubscribe`:
   exercises each control with the projection worker parked. Each commit publishes
   one current view. A subscriber resuming from the initial cursor gets the final
   state directly. A stale CAS leaves the cursor unchanged.
-- `goal84_runtime_client_subscriber_sees_model_create_block_and_complete`:
+- `goal84_session_view_subscriber_sees_model_create_block_and_complete`:
   subscribers present before invocation observe model create and block/complete.
 - `goal351_create_while_idle_admits_one_continuation_and_drain_preserves_active`:
   live create and atomic round accounting reach subscribers; shutdown publishes no
@@ -558,7 +558,7 @@ change the saved obligation. Request start or a decided terminal clears it;
 recovery's own restart terminal preserves it, including across repeated deaths.
 Working memory remains bounded independently of historical round count.
 
-ConversationRuntime consumes this classified obligation into
+SessionDriver consumes this classified obligation into
 `RecoveredGoalContinuation(GoalRef)` or ordinary `RecoveredContinuation`.
 Fresh and recovered Goal work share one exact `pause_if_current` cancellation
 branch and the same coordinator ordering. An interrupt pauses matching Active

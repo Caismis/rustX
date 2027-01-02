@@ -2,13 +2,13 @@
 
 use std::path::Path;
 
-use rustx_durable::history::PhysicalMessageRecord;
-use rustx_types::message::types::{
+use rustx_identity::{SessionId, ToolId};
+use rustx_session::history::PhysicalMessageRecord;
+use rustx_transcript::message::types::{
     AssistantContentBlock, ContentBlockIndex, InboundKind, MessageBlock, ToolMessageBlock,
     UserContentBlock,
 };
-use rustx_types::runtime::identity::{SessionId, ToolId};
-use rustx_types::tools::types::{
+use rustx_transcript::tools::types::{
     CODE_MODE_TOOL_ID, ToolCall, ToolExecutionResult, ToolExecutionStatus, ToolResultContent,
 };
 use serde_json::Value;
@@ -41,7 +41,7 @@ pub fn extract_documents(
 fn extract_user_documents(
     session_id: &SessionId,
     record: &PhysicalMessageRecord,
-    user: &rustx_types::message::types::UserMessageBlock,
+    user: &rustx_transcript::message::types::UserMessageBlock,
 ) -> Vec<ExtractedSearchDocument> {
     if matches!(user.kind, InboundKind::Context(_)) {
         return Vec::new();
@@ -92,7 +92,7 @@ fn extract_user_documents(
 fn extract_assistant_documents(
     session_id: &SessionId,
     record: &PhysicalMessageRecord,
-    assistant: &rustx_types::message::types::AssistantMessageBlock,
+    assistant: &rustx_transcript::message::types::AssistantMessageBlock,
 ) -> Vec<ExtractedSearchDocument> {
     let mut docs = Vec::new();
     for (idx, block) in assistant.content.iter().enumerate() {
@@ -154,7 +154,7 @@ fn push_assistant_text(
     docs: &mut Vec<ExtractedSearchDocument>,
     session_id: &SessionId,
     record: &PhysicalMessageRecord,
-    assistant: &rustx_types::message::types::AssistantMessageBlock,
+    assistant: &rustx_transcript::message::types::AssistantMessageBlock,
     part_index: u32,
     raw: &str,
 ) {

@@ -1,0 +1,20 @@
+[package]
+name = "rustx-declarations"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+
+[dependencies]
+chrono-tz = { version = "0.10", features = ["serde"] }
+rustx-bounded-json = { path = "../rustx-bounded-json" }
+rustx-identity = { path = "../rustx-identity" }
+schemars = { version = "1", features = ["chrono04"] }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
+strum = { version = "0.27.2", features = ["derive"] }
+thiserror = "2"
+
+[lints]
+workspace = true

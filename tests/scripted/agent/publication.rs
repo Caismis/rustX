@@ -6,50 +6,53 @@
 //! provider's output:
 //!
 //! ```text
-//! provider deltas -> assembler -> bounded coalescer -> durable staging -> release
+//! provider deltas -> assembler -> bounded coalescer -> live output -> release
 //! ```
 //!
 //! Everything time-dependent is decided by an explicitly installed
 //! [`CoalescePolicy`] and a manually advanced
-//! [`ManualMonotonicClock`](rustx::runtime::ManualMonotonicClock).
+//! [`ManualMonotonicClock`](rustx_transcript::runtime::monotonic::ManualMonotonicClock).
 //! No sleep proves any invariant here: a byte threshold, a structural
 //! boundary, an advanced fake clock, or the stream terminal is what makes a
 //! flush happen.
 //!
-//! The durable-store half of the same contract — the `C => U => P`
-//! implication, settlement exclusivity, crash-boundary classification, and
-//! audit consolidation — lives in `tests/durable/publication.rs`.
+//! The durable tests in `tests/durable/publication.rs` cover checkpoint
+//! recovery and atomic provider and assistant settlement.
 
 use super::super::{common, support};
-use rustx::durable::PublicationStore;
+
 use support::context_runtime;
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustx::agent::{AgentCancellation, AgentExecution, AgentExecutionRequest};
-use rustx::events::types::{AttemptOutcome, RuntimeEvent};
-use rustx::message::content::TextBlock;
-use rustx::message::types::{
+use rustx::runtime::identity::{AgentId, AttemptId, ConversationId, MessageId, ToolCallId, ToolId};
+use rustx::tools::executor::ToolRegistry;
+use rustx_events::types::{AttemptOutcome, RuntimeEvent};
+use rustx_host::coalescer::CoalescePolicy;
+use rustx_model::event::ModelEvent;
+use rustx_session::stream::PublicationPayload;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
     AssistantContentBlock, ContentBlockIndex, InboundKind, MessageBlock, UserContentBlock,
     UserMessageBlock, UserSource,
 };
-use rustx::model::event::ModelEvent;
-use rustx::model::finish::ModelFinishReason;
-use rustx::publication::{CoalescePolicy, PublicationPayload};
-use rustx::runtime::identity::{AgentId, AttemptId, ConversationId, MessageId, ToolCallId, ToolId};
-use rustx::runtime::types::CancellationReason;
-use rustx::runtime::{ManualMonotonicClock, MonotonicClock};
-use rustx::tools::executor::ToolRegistry;
-use rustx::tools::types::{ToolCall, ToolCallStart, ToolExecutionStatus};
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::runtime::monotonic::{ManualMonotonicClock, MonotonicClock};
+use rustx_transcript::runtime::types::CancellationReason;
+use rustx_transcript::tools::types::{ToolCall, ToolCallStart, ToolExecutionStatus};
 use support::fake::{FakeModel, FakeStep, fake_model};
+use {
+    rustx::agent::{AgentExecution, AgentExecutionRequest},
+    rustx_host::cancellation::AgentCancellation,
+};
 
 fn request(conversation: &str, model: &Arc<FakeModel>) -> AgentExecutionRequest {
     AgentExecutionRequest {
         agent_id: AgentId::new("agent-a"),
         conversation_id: ConversationId::new(conversation),
         attempt_id: AttemptId::new("attempt-1"),
-        conversation: rustx::conversation::ConversationState::from_messages(vec![
+        conversation: rustx_session::working_set::WorkingSet::from_messages(vec![
             MessageBlock::User(UserMessageBlock {
                 id: MessageId::new("msg-user-1"),
                 content: vec![UserContentBlock::Text(TextBlock {
@@ -83,7 +86,7 @@ async fn run_with(
     model: &Arc<FakeModel>,
     tools: ToolRegistry,
     policy: CoalescePolicy,
-    store: Option<Arc<rustx::durable::SqliteConversationStore>>,
+    store: Option<Arc<rustx_session::Session>>,
 ) -> Run {
     let fixture = common::tool_runtime_with_store(conversation, store);
     let tool_runtime: rustx::tools::runtime::ConversationToolRuntime = (*fixture).clone();
@@ -318,7 +321,7 @@ async fn partial_block_order_and_final_canonical_content_are_both_exact() {
         vec!["ac", "b"]
             .into_iter()
             .map(
-                |text| rustx::message::types::AssistantContentBlock::Text(TextBlock {
+                |text| rustx_transcript::message::types::AssistantContentBlock::Text(TextBlock {
                     text: text.into()
                 })
             )
@@ -359,11 +362,11 @@ async fn latency_flush_is_driven_by_the_injected_clock() {
     };
     assert_eq!(
         assistant.content,
-        vec![rustx::message::types::AssistantContentBlock::Text(
-            TextBlock {
+        vec![
+            rustx_transcript::message::types::AssistantContentBlock::Text(TextBlock {
                 text: "alphabetagamma".into()
-            }
-        )]
+            })
+        ]
     );
 
     let flushing = run(
@@ -390,6 +393,7 @@ async fn chatty_provider_cannot_postpone_the_oldest_publication_deadline() {
     let (second_release, second_receiver) = support::fake::model_release();
     let model = fake_model(vec![vec![
         started(),
+        text("seed"),
         text("a"),
         FakeStep::ParkUntilReleased(first_receiver),
         text("b"),
@@ -415,7 +419,7 @@ async fn chatty_provider_cannot_postpone_the_oldest_publication_deadline() {
     .expect("conversation identity matches the tool runtime");
     execution.install_publication_policy(
         CoalescePolicy {
-            max_bytes: usize::MAX,
+            max_bytes: "seed".len(),
             max_latency_millis: 100,
         },
         Arc::clone(&clock) as Arc<dyn MonotonicClock>,
@@ -428,7 +432,7 @@ async fn chatty_provider_cannot_postpone_the_oldest_publication_deadline() {
     let mut parked = model.parked();
     tokio::select! {
         result = &mut execution => panic!("agent execution ended before first delta: {result:?}"),
-        count = emitted.wait_for(|count| *count >= 2) => {
+        count = emitted.wait_for(|count| *count >= 3) => {
             count.expect("first delta emitted");
         }
     }
@@ -441,11 +445,15 @@ async fn chatty_provider_cannot_postpone_the_oldest_publication_deadline() {
     let mut frame_count = publication.frame_count();
 
     clock.advance(99);
-    assert_eq!(*frame_count.borrow(), 0, "no early release before t=100 ms");
+    assert_eq!(
+        *frame_count.borrow(),
+        1,
+        "only the initial prefix before t=100 ms"
+    );
     first_release.send_replace(true);
     tokio::select! {
         result = &mut execution => panic!("agent execution ended before second delta: {result:?}"),
-        count = emitted.wait_for(|count| *count >= 3) => {
+        count = emitted.wait_for(|count| *count >= 4) => {
             count.expect("second delta emitted at t=99 ms");
         }
     }
@@ -454,26 +462,29 @@ async fn chatty_provider_cannot_postpone_the_oldest_publication_deadline() {
     tokio::time::timeout(Duration::from_secs(10), async {
         tokio::select! {
             result = &mut execution => panic!("agent execution ended before deadline release: {result:?}"),
-            count = frame_count.wait_for(|count| *count >= 1) => {
+            count = frame_count.wait_for(|count| *count >= 2) => {
                 count.expect("publication observer remains connected");
             }
         }
     })
     .await
     .expect("oldest publication deadline wakes the loop");
-    assert_eq!(publication.released_text(), "ab");
+    assert_eq!(publication.released_text(), "seedab");
 
     second_release.send_replace(true);
     let _ = execution.await;
 }
 
 #[tokio::test]
-async fn quiet_provider_is_woken_by_the_publication_deadline() {
+async fn quiet_provider_releases_first_output_then_waits_for_the_suffix_deadline() {
     let (release, receiver) = support::fake::model_release();
+    let (finish, last) = support::fake::model_release();
     let model = fake_model(vec![vec![
         started(),
         text("quiet"),
         FakeStep::ParkUntilReleased(receiver),
+        text(" suffix"),
+        FakeStep::ParkUntilReleased(last),
         done(ModelFinishReason::Stop),
     ]]);
     let fixture =
@@ -519,26 +530,31 @@ async fn quiet_provider_is_woken_by_the_publication_deadline() {
         }
     }
     let mut frame_count = publication.frame_count();
-    assert_eq!(
-        *frame_count.borrow(),
-        0,
-        "payload remains buffered before deadline"
-    );
-
-    clock.advance(50);
+    assert_eq!(*frame_count.borrow(), 1);
+    assert_eq!(clock.now_millis(), 0);
+    assert_eq!(publication.released_text(), "quiet");
+    release.send_replace(true);
+    tokio::select! {
+        result = &mut execution => panic!("ended before suffix: {result:?}"),
+        count = emitted.wait_for(|count| *count >= 3) => {
+            count.expect("suffix emitted");
+        }
+    }
+    clock.advance(49);
+    assert_eq!(*frame_count.borrow(), 1);
+    clock.advance(1);
     tokio::time::timeout(Duration::from_secs(10), async {
         tokio::select! {
-            result = &mut execution => panic!("agent execution ended before quiet deadline release: {result:?}"),
-            count = frame_count.wait_for(|count| *count >= 1) => {
+            result = &mut execution => panic!("ended before suffix deadline: {result:?}"),
+            count = frame_count.wait_for(|count| *count >= 2) => {
                 count.expect("publication observer remains connected");
             }
         }
     })
     .await
     .expect("quiet provider deadline wakes the loop");
-    assert_eq!(publication.released_text(), "quiet");
-
-    release.send_replace(true);
+    assert_eq!(publication.released_text(), "quiet suffix");
+    finish.send_replace(true);
     let _ = execution.await;
     assert_eq!(
         model.requests().len(),
@@ -560,7 +576,7 @@ async fn tool_proposal_boundaries_are_released_as_their_own_frames() {
     let definition = common::tool_policies(
         "alpha",
         "tool-alpha",
-        rustx::tools::types::ToolExecutionPolicy::ForegroundOnly,
+        rustx_transcript::tools::types::ToolExecutionPolicy::ForegroundOnly,
     );
     let mut tools = ToolRegistry::new();
     support::fake::FakeTool::new(definition, support::fake::success_result("ok"))
@@ -598,9 +614,9 @@ async fn tool_proposal_boundaries_are_released_as_their_own_frames() {
 }
 
 #[tokio::test]
-async fn no_frame_is_released_before_its_staging_commit() {
+async fn a_failed_live_output_update_releases_no_frame() {
     let store = Arc::new(
-        rustx::durable::SqliteConversationStore::in_memory(ConversationId::new(
+        rustx_session::Session::in_memory(ConversationId::new(
             "conv_f927f4f5-3c30-76ad-855f-361912246400",
         ))
         .expect("durable store"),
@@ -625,7 +641,7 @@ async fn no_frame_is_released_before_its_staging_commit() {
 
     assert!(
         run.audit.publication_frames.is_empty(),
-        "a frame whose staging transaction failed is never released"
+        "a rejected live frame is never released"
     );
     assert_eq!(
         run.audit
@@ -642,9 +658,9 @@ async fn no_frame_is_released_before_its_staging_commit() {
 }
 
 #[tokio::test]
-async fn a_failed_publication_terminal_releases_no_final_payload() {
+async fn a_failed_model_settlement_releases_no_final_payload() {
     let store = Arc::new(
-        rustx::durable::SqliteConversationStore::in_memory(ConversationId::new(
+        rustx_session::Session::in_memory(ConversationId::new(
             "conv_773452a9-b122-7082-8fb0-4a674050176c",
         ))
         .expect("durable store"),
@@ -666,12 +682,12 @@ async fn a_failed_publication_terminal_releases_no_final_payload() {
 
     assert!(
         run.audit.publication_frames.is_empty(),
-        "the buffered tail is released only after U commits"
+        "the buffered tail is released only after model settlement commits"
     );
     assert!(matches!(run.audit.outcome, AttemptOutcome::Failed { .. }));
     assert_eq!(
         run.audit.canonical_notifications,
-        [] as [crate::message::types::MessageBlock; 0]
+        [] as [rustx_transcript::message::types::MessageBlock; 0]
     );
     assert_eq!(
         run.audit.messages().len(),
@@ -806,9 +822,9 @@ async fn preflight_rejection_settles_in_band_without_executing() {
 }
 
 #[tokio::test]
-async fn a_canonically_accepted_turn_leaves_no_staging() {
+async fn a_completed_turn_leaves_no_output_checkpoint() {
     let store = Arc::new(
-        rustx::durable::SqliteConversationStore::in_memory(ConversationId::new(
+        rustx_session::Session::in_memory(ConversationId::new(
             "conv_5fae99b2-17ed-70c2-8c0a-d9455f2477d8",
         ))
         .expect("durable store"),
@@ -837,20 +853,22 @@ async fn a_canonically_accepted_turn_leaves_no_staging() {
             .load_unsettled_publication_streams()
             .expect("unsettled")
             .is_empty(),
-        "the canonical transition cleared the publication staging"
+        "a completed model turn retains no output checkpoint"
     );
     let MessageBlock::Assistant(assistant) =
         run.audit.messages().last().expect("Assistant message")
     else {
         panic!("the final message is the canonical Assistant message");
     };
-    let rustx::message::types::AssistantContentBlock::Text(block) = &assistant.content[0] else {
+    let rustx_transcript::message::types::AssistantContentBlock::Text(block) =
+        &assistant.content[0]
+    else {
         panic!("the canonical message carries the assembled text");
     };
     assert_eq!(block.text, "hello world");
     assert_eq!(
         run.audit.publication_frames,
-        [] as [crate::publication::frame::PublicationFrame; 0]
+        [] as [rustx_session::stream::PublicationFrame; 0]
     );
     assert_eq!(
         run.audit.canonical_notifications,

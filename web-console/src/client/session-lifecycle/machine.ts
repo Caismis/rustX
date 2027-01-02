@@ -1,18 +1,20 @@
 import { assign, raise, setup, type ActorRefFrom } from 'xstate';
-import type { AttachmentTarget, RuntimeClientSessionDeletionResult } from '../../../../protocol/app-server/v108';
-import { emptyFacts, sameClaim, type Admission, type Attached, type LifecycleFacts, type Observation, type SessionLifecyclePort } from './port';
+import type { AttachmentTarget, ViewSessionDeletionResult } from '../../../../protocol/app-server/v109';
+import { emptyFacts, sameClaim, type Admission, type BranchSubmission, type Attached, type LifecycleFacts, type Observation, type SessionLifecyclePort } from './port';
 
 type Kind = 'open' | 'release' | 'switch' | 'delete' | 'recover' | 'inspect';
 export interface Command {
   kind: Kind;
+  branch?: BranchSubmission;
   observe?: boolean;
-  work?: Promise<RuntimeClientSessionDeletionResult | undefined>;
+  work?: Promise<ViewSessionDeletionResult | undefined>;
   node?: string;
   conversation?: string;
   revision?: string;
   current: () => boolean;
+  routed?: (target: AttachmentTarget) => void;
   attached?: (target: AttachmentTarget) => void;
-  resolve(value?: RuntimeClientSessionDeletionResult): void;
+  resolve(value?: ViewSessionDeletionResult): void;
   reject(error: unknown): void;
 }
 interface Operation {
@@ -36,11 +38,11 @@ export interface LifecycleContext extends LifecycleInput {
   attachmentResult?: Attached;
 }
 type Intent = { type: 'OPEN' | 'RELEASE' | 'SWITCH_NODE' | 'DELETE' | 'RECOVER' | 'INSPECT_DELETION' | 'RECONNECT'; command: Command };
-type Settled = { type: 'SETTLED'; token: number; outcome: { ok: true; value?: RuntimeClientSessionDeletionResult | { node: string; conversation: string } } | { ok: false; error: unknown; obsolete?: boolean } };
+type Settled = { type: 'SETTLED'; token: number; outcome: { ok: true; value?: ViewSessionDeletionResult | { node: string; conversation: string } } | { ok: false; error: unknown; obsolete?: boolean } };
 export type LifecycleEvent = Intent | Settled
   | { type: 'ADVANCE' }
   | { type: 'SENT' | 'SUBMIT'; token: number }
-  | { type: 'SELECTION'; token: number; node: string; conversation: string; observing?: boolean }
+  | { type: 'SELECTION'; token: number; node: string; conversation: string; historyOwnership?: string }
   | { type: 'NODE'; token: number; node: string; conversation?: string }
   | { type: 'ATTACH_ACK'; token: number; result: Attached }
   | { type: 'TRANSPORT'; generation: number; connected: boolean }
@@ -56,7 +58,7 @@ export function observationCurrent(context: LifecycleContext, proof?: Observatio
     && !f.deleting && sameClaim(f.target, proof.target);
 }
 export function controlCurrent(context: LifecycleContext, proof?: Observation): boolean {
-  return context.facts.attachment === 'attached' && observationCurrent(context, proof);
+  return !switchOutstanding(context) && context.facts.attachment === 'attached' && observationCurrent(context, proof);
 }
 export function switchOutstanding(context: LifecycleContext) { return context.active?.command.kind === 'switch' || context.queue.some(op => op.command.kind === 'switch'); }
 function rejection(c: LifecycleContext, cmd: Command): string | undefined {
@@ -64,7 +66,12 @@ function rejection(c: LifecycleContext, cmd: Command): string | undefined {
   if (c.deleted) return 'Session has been deleted.';
   if ((kind === 'open' || kind === 'delete') && switchOutstanding(c)) return 'Wait for the current Node switch to settle, then obtain fresh native evidence.';
   if (kind === 'switch' && (c.active || c.queue.length)) return 'Wait for the current attachment operation before switching nodes.';
-  if (kind === 'switch' && !controlCurrent(c, f.attachmentObservation)) return 'Session is not authoritatively attached. Refresh or reconnect.';
+  const source = cmd.branch?.params.target;
+  if (source && (source.session_id !== c.id || source.node_id !== f.nodeId || source.conversation_id !== f.nodeConversationId)) return 'Branch source changed. Reopen the Session before continuing.';
+  const passiveBranch = source && f.passiveHistory === 'observing' && !c.unresolved && !f.target
+    && c.connected && f.attachmentIntent === 'wanted' && !f.deleting;
+  if (passiveBranch && cmd.branch?.params.ownership_generation !== f.historyOwnership) return 'History ownership changed. Reopen the Session before continuing.';
+  if (kind === 'switch' && !passiveBranch && !controlCurrent(c, f.attachmentObservation)) return 'Session is not authoritatively attached. Refresh or reconnect.';
   if ((kind === 'open' || kind === 'delete') && f.deleting) return 'Session deletion is already pending verification.';
   if (kind === 'recover' && (!f.deletionRecovery || f.recoveringDeletion)) return 'Observe committed deletion state before recovery.';
   if (kind === 'open' && cmd.node && f.nodeId && cmd.node !== f.nodeId
@@ -83,7 +90,7 @@ function intentCurrent(c: LifecycleContext, op: Operation) {
       && c.facts.attachmentIntentRevision === op.revision && !c.facts.deleting);
 }
 function revoke(f: LifecycleFacts): LifecycleFacts { return { ...f, attachmentObservation: undefined, attachmentIntentRevision: f.attachmentIntentRevision + 1 }; }
-function deletion(c: LifecycleContext, result: RuntimeClientSessionDeletionResult): Partial<LifecycleContext> {
+function deletion(c: LifecycleContext, result: ViewSessionDeletionResult): Partial<LifecycleContext> {
   if (result.status === 'deleted' || result.status === 'not_found') {
     for (const op of c.queue) { c.budget.release(); op.command.resolve(); }
     return { queue: [], deleted: true, epoch: c.budget.identity(), facts: { ...revoke(c.facts), attachmentIntent: 'released', attachment: 'detached', target: undefined, deleting: false, recoveringDeletion: false } };
@@ -99,22 +106,22 @@ async function execute(self: { getSnapshot(): { context: LifecycleContext }; sen
   const submit = () => self.send({ type: 'SUBMIT', token: op.token });
   const proof: Admission = { current, validate: async () => current(), sent: () => self.send({ type: 'SENT', token: op.token }) };
   try {
-    let value: RuntimeClientSessionDeletionResult | { node: string; conversation: string } | undefined;
+    let value: ViewSessionDeletionResult | { node: string; conversation: string } | undefined;
     if (op.command.kind === 'open') {
       if (!current()) { self.send({ type: 'SETTLED', token: op.token, outcome: { ok: true } }); return; }
       const browse = op.command.observe && !context().facts.target && !context().unresolved;
       const verify = !browse && op.previous?.passiveHistory === 'observing' && op.node === op.previous.nodeId;
       const authorized = browse || verify ? await port.admit(current) : undefined;
       if (authorized === false) throw new Error('History admission retired.');
-      const selected = authorized || op.node === undefined ? await port.resolveNode(current, authorized) : undefined;
+      const selected = authorized || op.node === undefined ? await port.resolveNode(current, authorized, browse) : undefined;
       const node = selected?.node ?? op.node!;
       if (!current()) { self.send({ type: 'SETTLED', token: op.token, outcome: { ok: true } }); return; }
       if (authorized && !authorized.current()) throw new Error('History admission retired.');
       if (verify && (node !== op.node || selected?.conversation !== op.previous?.nodeConversationId)) throw new Error('Conversation changed. Reopen the Session before continuing.');
       if (selected) {
-        const observing = !!browse && !!selected.observable;
-        self.send({ type: 'SELECTION', token: op.token, ...selected, observing });
-        if (observing) {
+        const historyOwnership = browse ? selected.historyOwnership : undefined;
+        self.send({ type: 'SELECTION', token: op.token, ...selected, historyOwnership });
+        if (historyOwnership) {
           self.send({ type: 'SETTLED', token: op.token, outcome: { ok: true } });
           return;
         }
@@ -127,6 +134,7 @@ async function execute(self: { getSnapshot(): { context: LifecycleContext }; sen
         // Repeated local opens share the already following attachment. A
         // second bounded checkpoint handoff would retire a concurrently
         // admitted navigation proof despite unchanged native identity.
+        if (current()) op.command.routed?.(f.target);
         if (!controlCurrent(context(), f.attachmentObservation)) await port.refresh(f.target);
         if (current() && controlCurrent(context(), f.attachmentObservation)) op.command.attached?.(f.target);
       } else {
@@ -145,6 +153,7 @@ async function execute(self: { getSnapshot(): { context: LifecycleContext }; sen
               if (result.target.session_id !== context().id || result.target.conversation_id !== conversation) throw new Error('Mismatched attachment identity.');
               const callerCurrent = current();
               const observation = context().facts.attachmentObservation;
+              if (callerCurrent && observationCurrent(context(), observation)) op.command.routed?.(result.target);
               if (observationCurrent(context(), observation)) await port.observeAttached(result, () => observationCurrent(context(), observation), () => {
                 if (callerCurrent && current() && controlCurrent(context(), observation)) op.command.attached?.(result.target);
               });
@@ -163,8 +172,8 @@ async function execute(self: { getSnapshot(): { context: LifecycleContext }; sen
       const admitted = () => !!admission && admission.current() && current();
       if (!admission || !admitted()) throw new Error('Switch admission retired before dispatch.');
       submit();
-      const result = await port.switchNode(op.target!, op.node!, { current: admitted, sent: proof.sent, validate: async signal => await admission.validate(signal) && admitted() });
-      if (result.id !== context().id || result.active_node !== op.node) throw new Error('Mismatched switched Node identity.');
+      const result = await port.switchNode(op.target, op.node!, { current: admitted, sent: proof.sent, validate: async signal => await admission.validate(signal) && admitted() }, op.command.branch);
+      if (result.id !== context().id || (!op.command.branch && result.active_node !== op.node)) throw new Error('Mismatched switched Node identity.');
       value = { node: result.active_node, conversation: result.active_conversation_id };
     } else if (op.command.kind === 'delete') { submit(); value = await port.delete(op.command.revision!, proof); }
     else if (op.command.kind === 'recover') { submit(); value = await port.recover(proof); }
@@ -197,7 +206,9 @@ export const sessionLifecycleMachine = setup({
       if (!('command' in event)) return {};
       const cmd = event.type === 'RECONNECT' && c.facts.deleting ? { ...event.command, kind: 'inspect' as const } : event.command; let f = c.facts;
       if (cmd.kind === 'release') f = { ...revoke(f), attachmentIntent: 'released', passiveHistory: undefined };
-      if (cmd.kind === 'switch' || cmd.kind === 'delete') f = revoke(f);
+      // A rejected submission leaves the source subscription live. Fence
+      // controls until the response and retire observation on actual handoff.
+      if (cmd.kind === 'switch' && !cmd.branch || cmd.kind === 'delete') f = revoke(f);
       if (cmd.kind === 'delete') f = { ...f, attachmentIntent: 'released', deleting: true, error: undefined };
       if (cmd.kind === 'recover') f = { ...f, recoveringDeletion: true, error: undefined };
       if (cmd.kind === 'open' && cmd.observe && f.attachment !== 'attaching' && !f.target && !c.unresolved) f = revoke(f);
@@ -220,7 +231,8 @@ export const sessionLifecycleMachine = setup({
     selection: assign(({ context, event }) => event.type === 'SELECTION' && context.active && intentCurrent(context, context.active) ? {
       selection: { node: event.node, conversation: event.conversation },
       facts: { ...context.facts, nodeId: event.node, nodeConversationId: event.conversation,
-        ...(event.observing ? { attachment: 'detached' as const, passiveHistory: 'observing' as const } : {}) },
+        historyOwnership: event.historyOwnership,
+        ...(event.historyOwnership ? { attachment: 'detached' as const, passiveHistory: 'observing' as const } : {}) },
     } : {}),
     node: assign(({ context: c, event }) => event.type === 'NODE' && c.active && intentCurrent(c, c.active)
       ? { active: { ...c.active, node: event.node, conversation: event.conversation ?? c.active.conversation }, facts: { ...c.facts, nodeId: event.node, ...(event.conversation ? { nodeConversationId: event.conversation } : {}) } } : {}),
@@ -247,6 +259,14 @@ export const sessionLifecycleMachine = setup({
       if (!event.outcome.ok) {
         const error = event.outcome.error, classification = c.port.classify(error);
         const unresolved = classification === 'uncertain' ? { kind, error } : c.unresolved;
+        if (op.command.branch && (classification === 'refused' || classification === 'capacity' || classification === 'invalid-state')) return {};
+        if (kind === 'switch' && classification === 'invalid-state' && op.previous?.attachmentObservation
+          && f.attachmentIntentRevision === op.revision && sameClaim(f.target, op.target)) {
+          // The server refused before unload. Follow the same route from a fresh
+          // checkpoint without reviving readers retired by the switch.
+          const attachmentObservation = Object.freeze({ ...op.previous.attachmentObservation, intentRevision: op.revision });
+          return { facts: { ...f, attachmentObservation, attachment: 'resynchronizing' } };
+        }
         if (kind === 'switch' && (classification === 'unsent' || op.stage === 'preparing') && c.connected && op.previous) return { facts: f.attachmentIntentRevision === op.revision ? op.previous : { ...f, nodeId: op.previous.nodeId, nodeConversationId: op.previous.nodeConversationId } };
         if (kind === 'switch') return { unresolved, facts: { ...f, attachmentObservation: undefined, attachment: 'stale', error: String(error), ...(classification !== 'unsent' ? { attachmentIntent: 'released', nodeId: undefined, nodeConversationId: undefined } : {}) } };
         if (kind === 'delete' && classification === 'unsent') return { facts: { ...f, deleting: false, error: String(error) } };
@@ -265,7 +285,7 @@ export const sessionLifecycleMachine = setup({
       }
       const value = event.outcome.value;
       if (kind === 'switch' && value && 'node' in value) return { selection: value, residency: { conversation: value.conversation, generation: c.generation },
-        facts: { ...f, target: undefined, attachmentNodeId: undefined, attachmentObservation: undefined, attachment: 'detached', nodeId: value.node, nodeConversationId: value.conversation, error: undefined } };
+        facts: { ...(op.command.branch ? revoke(f) : f), passiveHistory: undefined, historyOwnership: undefined, target: undefined, attachmentNodeId: undefined, attachmentObservation: undefined, attachment: 'detached', nodeId: value.node, nodeConversationId: value.conversation, error: undefined } };
       if ((kind === 'delete' || kind === 'recover' || kind === 'inspect') && value && 'status' in value) return deletion(c, value);
       if (kind === 'release' && (!op.target || sameClaim(op.target, f.target) || !f.target)) return { facts: { ...f, target: undefined, attachmentObservation: undefined, attachment: c.unresolved && !op.target ? 'stale' : 'detached', error: undefined } };
       if (kind === 'open' && !f.target && f.attachment === 'attaching') return { facts: { ...f, attachment: c.unresolved ? 'stale' : 'detached', error: undefined } };

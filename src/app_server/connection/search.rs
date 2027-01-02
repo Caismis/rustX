@@ -199,7 +199,7 @@ mod tests {
     };
     use crate::local_runtime::session::deletion::SessionDeleteResult;
     use crate::local_runtime::session_controller::SessionController;
-    use rustx_durable::conversation_store_opens_on_this_thread;
+    use rustx_session::conversation_store_opens_on_this_thread;
     use tokio_util::sync::CancellationToken;
 
     #[tokio::test]

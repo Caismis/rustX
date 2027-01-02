@@ -1,5 +1,5 @@
 import { createContext, useContext, useLayoutEffect, useRef, useState, type RefObject } from 'react';
-import type { MessageSearchHit, RuntimeClientTranscriptPage } from '../../../../protocol/app-server/v108';
+import type { MessageSearchHit, ViewTranscriptPage } from '../../../../protocol/app-server/v109';
 import type { AppServerClient } from '../../client/app-server';
 import type { SessionView } from '../../client/contracts';
 import { Button } from '@/components/ui/button';
@@ -18,7 +18,7 @@ export const SearchDestination = createContext<Destination | undefined>(undefine
 
 type Reading = { destination: Destination } & (
   | { type: 'pending' | 'loading' | 'live' | 'unavailable' }
-  | { type: 'preview'; page: RuntimeClientTranscriptPage }
+  | { type: 'preview'; page: ViewTranscriptPage }
 );
 
 function anchor(hit: MessageSearchHit) {
@@ -101,7 +101,7 @@ export function useMessageSearchNavigation(client: AppServerClient, selected: st
   return { navigate, live, preview, cancelPending };
 }
 
-function SearchPreview({ client, destination, page }: { client: AppServerClient; destination: Destination; page: RuntimeClientTranscriptPage }) {
+function SearchPreview({ client, destination, page }: { client: AppServerClient; destination: Destination; page: ViewTranscriptPage }) {
   const { hit, current } = destination;
   const container = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {

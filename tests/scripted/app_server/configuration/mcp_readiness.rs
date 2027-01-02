@@ -316,7 +316,7 @@ async fn create(fixture: &Fixture) -> SessionSnapshot {
         .unwrap()
 }
 
-fn assert_script_contract(runtime: &crate::runtime::ConversationRuntime, body: &str, kind: &str) {
+fn assert_script_contract(runtime: &crate::runtime::SessionDriver, body: &str, kind: &str) {
     assert_script_entry(body);
     let resources = runtime.runtime_resources();
     let echo = resources
@@ -339,15 +339,15 @@ fn assert_script_entry(body: &str) {
 }
 
 async fn execute_current_tool(
-    runtime: &crate::runtime::ConversationRuntime,
+    runtime: &crate::runtime::SessionDriver,
     arguments: serde_json::Value,
-) -> crate::tools::types::ToolExecutionResult {
-    use crate::tools::executor::{ProgressReporter, ToolExecutionContext};
-    use crate::tools::types::{ToolInvocation, ToolInvocationId, ToolInvocationMode};
+) -> rustx_transcript::tools::types::ToolExecutionResult {
+    use rustx_transcript::tools::types::{ToolInvocation, ToolInvocationId, ToolInvocationMode};
+    use {crate::tools::executor::ToolExecutionContext, rustx_host::tools::ProgressReporter};
 
     struct Silent;
     impl ProgressReporter for Silent {
-        fn report(&self, _: crate::tools::types::ToolProgress) {}
+        fn report(&self, _: rustx_transcript::tools::types::ToolProgress) {}
     }
     let resources = runtime.runtime_resources();
     let registration = resources
@@ -359,9 +359,9 @@ async fn execute_current_tool(
     let context = ToolExecutionContext::new(
         tools.conversation_id(),
         None,
-        crate::runtime::ExecutionCancellation::detached(
-            crate::runtime::cancellation::CancellationSignal::new(),
-            crate::runtime::types::CancellationReason::UserRequested,
+        rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+            rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+            rustx_transcript::runtime::types::CancellationReason::UserRequested,
         ),
         tools.workspace(),
         &Silent,
@@ -446,7 +446,7 @@ fn replace_late_catalog(fixture: &Fixture, mcp: &McpFixture, name: &'static str)
 }
 
 async fn wait_runtime_catalog(
-    runtime: &crate::runtime::ConversationRuntime,
+    runtime: &crate::runtime::SessionDriver,
     publications: &mut tokio::sync::watch::Receiver<u64>,
     before: u64,
 ) {
@@ -648,7 +648,7 @@ async fn live_schema_recovery_preserves_whole_attempt_and_commits_authored_inten
             execute_current_tool(&runtime, serde_json::json!({"id":"old"}))
                 .await
                 .status,
-            crate::tools::types::ToolExecutionStatus::Failed { .. }
+            rustx_transcript::tools::types::ToolExecutionStatus::Failed { .. }
         ));
         assert_eq!(mcp.control.calls.load(Ordering::SeqCst), 0);
         assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 2);
@@ -675,7 +675,7 @@ async fn live_schema_recovery_preserves_whole_attempt_and_commits_authored_inten
                 .any(|unit| *unit == UnitApplication::Ready)
         );
         let selected = crate::model::session::SessionModelConfig::of(
-            crate::model::catalog::ModelRef::parse("local/b").unwrap(),
+            rustx_declarations::model::catalog::ModelRef::parse("local/b").unwrap(),
         );
         fixture
             .manager
@@ -782,7 +782,7 @@ async fn idle_runtime_catalog_publishes_before_the_next_attempt_without_input() 
             execute_current_tool(&runtime, serde_json::json!({"id":"old"}))
                 .await
                 .status,
-            crate::tools::types::ToolExecutionStatus::Failed { .. }
+            rustx_transcript::tools::types::ToolExecutionStatus::Failed { .. }
         ));
         wait_runtime_catalog(&runtime, &mut publications, before).await;
         assert_eq!(
@@ -803,7 +803,7 @@ async fn idle_runtime_catalog_publishes_before_the_next_attempt_without_input() 
             execute_current_tool(&runtime, serde_json::json!({"id":42}))
                 .await
                 .status,
-            crate::tools::types::ToolExecutionStatus::Success
+            rustx_transcript::tools::types::ToolExecutionStatus::Success
         ));
         assert_eq!(mcp.control.calls.load(Ordering::SeqCst), 1);
         runtime
@@ -853,7 +853,7 @@ async fn unchanged_live_catalog_consumes_epoch_without_semantic_publication() {
             execute_current_tool(&runtime, serde_json::json!({"id":"unchanged"}))
                 .await
                 .status,
-            crate::tools::types::ToolExecutionStatus::Success
+            rustx_transcript::tools::types::ToolExecutionStatus::Success
         ));
         let discovered = runtime.capability().catalog_revision();
         assert!(
@@ -987,6 +987,24 @@ async fn failed_explicit_runtime_refresh_retains_last_good_without_automatic_ret
     .await;
 }
 
+// Exercise initialization deadlines independently of request/response transport.
+// The full send response follows native input admission, after discovery.
+fn begin_submission(
+    fixture: &Fixture,
+    session: &SessionSnapshot,
+    node: &crate::local_runtime::session::SessionNodeId,
+) -> tokio::task::JoinHandle<
+    Result<(), crate::local_runtime::session_runtime_manager::RuntimeManagerError>,
+> {
+    let manager = fixture.manager.clone();
+    let receipt = manager.accept_submission_intent(
+        &session.id,
+        node,
+        crate::local_runtime::composition::SubmissionIntent::now(),
+    );
+    tokio::spawn(async move { manager.record_submission_intent(receipt?).await.map(drop) })
+}
+
 #[tokio::test]
 async fn first_submission_joins_unarmed_early_preparation_with_one_native_budget() {
     let mcp = McpFixture::start().await;
@@ -1017,18 +1035,10 @@ async fn first_submission_joins_unarmed_early_preparation_with_one_native_budget
 
     let connection = crate::app_server::connection::AppServerConnection::new(fixture.host.clone());
     super::super::protocol::initialize(&connection).await;
-    assert!(matches!(
-        super::super::protocol::call(
-            &connection,
-            700,
-            crate::app_server::protocol::Method::SessionSubmissionIntent {
-                session_id: session.id.clone(),
-                node_id: session.active_node.clone(),
-            }
-        )
-        .await,
-        crate::app_server::protocol::MethodResult::SubmissionIntentAccepted {}
-    ));
+    begin_submission(&fixture, &session, &session.active_node)
+        .await
+        .unwrap()
+        .unwrap();
     tokio::time::pause();
     tokio::time::advance(std::time::Duration::from_secs(10)).await;
     tokio::task::yield_now().await;
@@ -1164,15 +1174,7 @@ async fn unload_and_drain_cancel_unarmed_loading_and_retire_bound_receipts() {
                 let connection =
                     crate::app_server::connection::AppServerConnection::new(fixture.host.clone());
                 super::super::protocol::initialize(&connection).await;
-                let receipt =
-                    connection.admitted_request_for_test(crate::app_server::protocol::Request {
-                        jsonrpc: crate::app_server::protocol::JsonRpcVersion::V2,
-                        id: crate::app_server::protocol::RequestId::Integer(731),
-                        call: crate::app_server::protocol::Method::SessionSubmissionIntent {
-                            session_id: session.id.clone(),
-                            node_id: session.active_node.clone(),
-                        },
-                    });
+                let receipt = begin_submission(&fixture, &session, &session.active_node);
                 probe.before_submission_registration.entered().await;
                 Some(receipt)
             } else {
@@ -1196,10 +1198,7 @@ async fn unload_and_drain_cancel_unarmed_loading_and_retire_bound_receipts() {
             assert!(fixture.manager.is_empty());
             if let Some(receipt) = receipt {
                 probe.before_submission_registration.release();
-                assert!(matches!(
-                    receipt.await.produced(),
-                    crate::app_server::protocol::Response::Failure(_)
-                ));
+                assert!(receipt.await.unwrap().is_err());
             }
             assert!(
                 fixture.manager.is_empty(),
@@ -1232,9 +1231,6 @@ async fn unload_and_drain_cancel_unarmed_loading_and_retire_bound_receipts() {
 #[tokio::test]
 async fn first_unpolled_submission_receipt_keeps_its_absolute_deadline() {
     use crate::app_server::connection::AppServerConnection;
-    use crate::app_server::protocol::{
-        JsonRpcVersion, Method, MethodResult, Request, RequestId, Response,
-    };
 
     let mcp = McpFixture::start().await;
     let mut fixture = Fixture::with_session_count(None, 0).await;
@@ -1248,29 +1244,13 @@ async fn first_unpolled_submission_receipt_keeps_its_absolute_deadline() {
     super::super::protocol::initialize(&connection).await;
     tokio::time::pause();
     let accepted = tokio::time::Instant::now();
-    let first = connection.admitted_request_for_test(Request {
-        jsonrpc: JsonRpcVersion::V2,
-        id: RequestId::Integer(701),
-        call: Method::SessionSubmissionIntent {
-            session_id: session.id.clone(),
-            node_id: session.active_node.clone(),
-        },
-    });
+    let first = begin_submission(&fixture, &session, &session.active_node);
     tokio::time::advance(std::time::Duration::from_secs(10)).await;
-    let second = connection.admitted_request_for_test(Request {
-        jsonrpc: JsonRpcVersion::V2,
-        id: RequestId::Integer(702),
-        call: Method::SessionSubmissionIntent {
-            session_id: session.id.clone(),
-            node_id: session.active_node.clone(),
-        },
-    });
+    let second = begin_submission(&fixture, &session, &session.active_node);
     let later = second.await;
-    assert!(matches!(later.produced(), Response::Success(success)
-        if matches!(success.result, MethodResult::SubmissionIntentAccepted {})));
+    later.unwrap().unwrap();
     let earlier = first.await;
-    assert!(matches!(earlier.produced(), Response::Success(success)
-        if matches!(success.result, MethodResult::SubmissionIntentAccepted {})));
+    earlier.unwrap().unwrap();
     {
         let registry = fixture.manager.registry.0.lock().unwrap();
         let super::super::super::Entry::Loading(flight) =
@@ -1313,9 +1293,6 @@ async fn first_unpolled_submission_receipt_keeps_its_absolute_deadline() {
 #[tokio::test]
 async fn accepted_exact_node_clock_precedes_blocked_catalog_lookup() {
     use crate::app_server::connection::AppServerConnection;
-    use crate::app_server::protocol::{
-        JsonRpcVersion, Method, MethodResult, Request, RequestId, Response,
-    };
 
     let mcp = McpFixture::start().await;
     let mut fixture = Fixture::with_session_count(None, 0).await;
@@ -1331,14 +1308,7 @@ async fn accepted_exact_node_clock_precedes_blocked_catalog_lookup() {
     let wrong_node = crate::local_runtime::session::SessionNodeId::new(
         "node_0199c989-03a0-7000-8000-000000000099",
     );
-    let wrong = connection.admitted_request_for_test(Request {
-        jsonrpc: JsonRpcVersion::V2,
-        id: RequestId::Integer(711),
-        call: Method::SessionSubmissionIntent {
-            session_id: session.id.clone(),
-            node_id: wrong_node,
-        },
-    });
+    let wrong = begin_submission(&fixture, &session, &wrong_node);
     tokio::time::pause();
     tokio::time::advance(std::time::Duration::from_secs(60)).await;
     {
@@ -1353,10 +1323,7 @@ async fn accepted_exact_node_clock_precedes_blocked_catalog_lookup() {
     assert!(!loading.is_finished());
     tokio::time::resume();
     drop(catalog);
-    assert!(matches!(
-        bounded(wrong).await.produced(),
-        Response::Failure(_)
-    ));
+    assert!(bounded(wrong).await.unwrap().is_err());
 
     let catalog = fixture.manager.sessions.catalog.lock().await;
     let flight = {
@@ -1368,14 +1335,7 @@ async fn accepted_exact_node_clock_precedes_blocked_catalog_lookup() {
         };
         flight.clone()
     };
-    let first = connection.admitted_request_for_test(Request {
-        jsonrpc: JsonRpcVersion::V2,
-        id: RequestId::Integer(712),
-        call: Method::SessionSubmissionIntent {
-            session_id: session.id.clone(),
-            node_id: session.active_node.clone(),
-        },
-    });
+    let first = begin_submission(&fixture, &session, &session.active_node);
     tokio::time::pause();
     tokio::time::advance(std::time::Duration::from_secs(20)).await;
     tokio::task::yield_now().await;
@@ -1392,10 +1352,7 @@ async fn accepted_exact_node_clock_precedes_blocked_catalog_lookup() {
         .unwrap();
     drop(catalog);
     bounded(flight.wait()).await.operation_result().unwrap();
-    assert!(
-        matches!(bounded(first).await.produced(), Response::Success(success)
-        if matches!(success.result, MethodResult::SubmissionIntentAccepted {}))
-    );
+    bounded(first).await.unwrap().unwrap();
     bounded(loading).await.unwrap().unwrap();
     assert_eq!(fixture.manager.diagnostics().loaded, 1);
     assert_eq!(fixture.provider.request_bodies(), [] as [String; 0]);
@@ -1406,7 +1363,6 @@ async fn accepted_exact_node_clock_precedes_blocked_catalog_lookup() {
 #[tokio::test]
 async fn cold_attach_consumes_an_accepted_receipt_before_starting_mcp() {
     use crate::app_server::connection::AppServerConnection;
-    use crate::app_server::protocol::{JsonRpcVersion, Method, Request, RequestId, Response};
 
     let mcp = McpFixture::start().await;
     let mut fixture = Fixture::with_session_count(None, 0).await;
@@ -1420,14 +1376,7 @@ async fn cold_attach_consumes_an_accepted_receipt_before_starting_mcp() {
     super::super::protocol::initialize(&connection).await;
     tokio::time::pause();
     let accepted = tokio::time::Instant::now();
-    let receipt = connection.admitted_request_for_test(Request {
-        jsonrpc: JsonRpcVersion::V2,
-        id: RequestId::Integer(721),
-        call: Method::SessionSubmissionIntent {
-            session_id: session.id.clone(),
-            node_id: session.active_node.clone(),
-        },
-    });
+    let receipt = begin_submission(&fixture, &session, &session.active_node);
     tokio::time::resume();
     bounded(probe.before_submission_registration.entered()).await;
     let loading = fixture.load(0);
@@ -1449,10 +1398,7 @@ async fn cold_attach_consumes_an_accepted_receipt_before_starting_mcp() {
         );
     }
     probe.before_submission_registration.release();
-    assert!(matches!(
-        bounded(receipt).await.produced(),
-        Response::Success(_)
-    ));
+    bounded(receipt).await.unwrap().unwrap();
     mcp.control.gate.release();
     bounded(loading).await.unwrap().unwrap();
     assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 1);
@@ -1493,13 +1439,7 @@ async fn host_drain_fences_accepted_cold_and_loading_submission_receipts() {
             probe.before_submission_registration.arm();
             let connection = crate::app_server::connection::AppServerConnection::new(fixture.host.clone());
             super::super::protocol::initialize(&connection).await;
-            let receipt = connection.admitted_request_for_test(crate::app_server::protocol::Request {
-                jsonrpc:crate::app_server::protocol::JsonRpcVersion::V2,
-                id:crate::app_server::protocol::RequestId::Integer(741),
-                call:crate::app_server::protocol::Method::SessionSubmissionIntent {
-                    session_id:session.id.clone(), node_id:session.active_node.clone(),
-                },
-            });
+            let receipt = begin_submission(&fixture,&session,&session.active_node);
             probe.before_submission_registration.entered().await;
             let compositions = probe.compositions.load(Ordering::SeqCst);
             let second_owner = fixture.host.admit_request(
@@ -1515,7 +1455,7 @@ async fn host_drain_fences_accepted_cold_and_loading_submission_receipts() {
             }
             assert!(fixture.manager.is_empty());
             probe.before_submission_registration.release();
-            assert!(matches!(receipt.await.produced(), crate::app_server::protocol::Response::Failure(_)));
+            assert!(receipt.await.unwrap().is_err());
             assert!(fixture.manager.is_empty());
             assert_eq!(probe.compositions.load(Ordering::SeqCst), compositions);
             assert_eq!(fixture.provider.request_bodies(), [] as [std::string::String; 0]);
@@ -1560,14 +1500,7 @@ async fn failed_initialization_receipt_cannot_follow_retry_and_resurrect_after_u
         let connection =
             crate::app_server::connection::AppServerConnection::new(fixture.host.clone());
         super::super::protocol::initialize(&connection).await;
-        let receipt = connection.admitted_request_for_test(crate::app_server::protocol::Request {
-            jsonrpc: crate::app_server::protocol::JsonRpcVersion::V2,
-            id: crate::app_server::protocol::RequestId::Integer(751),
-            call: crate::app_server::protocol::Method::SessionSubmissionIntent {
-                session_id: session.id.clone(),
-                node_id: session.active_node.clone(),
-            },
-        });
+        let receipt = begin_submission(&fixture, &session, &session.active_node);
         probe.before_submission_registration.entered().await;
         assert!(
             fixture.load(0).await.unwrap().is_err(),
@@ -1598,10 +1531,7 @@ async fn failed_initialization_receipt_cannot_follow_retry_and_resurrect_after_u
             .unwrap();
         assert!(fixture.manager.is_empty());
         probe.before_submission_registration.release();
-        assert!(matches!(
-            receipt.await.produced(),
-            crate::app_server::protocol::Response::Failure(_)
-        ));
+        assert!(receipt.await.unwrap().is_err());
         assert!(fixture.manager.is_empty());
         assert_eq!(probe.compositions.load(Ordering::SeqCst), 2);
         assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 2);
@@ -1628,10 +1558,6 @@ async fn failed_initialization_receipt_cannot_follow_retry_and_resurrect_after_u
 #[test]
 #[allow(clippy::too_many_lines)]
 fn durable_recovery_receipt_precedes_later_send_and_bounds_initial_mcp() {
-    use crate::app_server::connection::AppServerConnection;
-    use crate::app_server::protocol::{Method, MethodResult};
-    use crate::durable::InboxStore;
-
     let exercise = |adopted| async move {
         let late = McpFixture::start().await;
         let mut fixture = Fixture::with_session_count(None, 0).await;
@@ -1646,16 +1572,16 @@ fn durable_recovery_receipt_precedes_later_send_and_bounds_initial_mcp() {
                 .acquire_session(&session.id, None)
                 .await
                 .unwrap();
-            let store = crate::durable::SqliteConversationStore::open(
+            let store = rustx_session::Session::open(
                 session.active_conversation_id.clone(),
                 &access.database_path,
             )
             .unwrap();
             let accepted = store
-                .accept_inbound(crate::durable::InboundDraft {
+                .accept_inbound(rustx_session::InboundDraft {
                     message_id: None,
-                    source: crate::message::types::UserSource::Human,
-                    kind: crate::message::types::InboundKind::Message,
+                    source: rustx_transcript::message::types::UserSource::Human,
+                    kind: rustx_transcript::message::types::InboundKind::Message,
                     content: input("request-B: accepted work awaiting native recovery"),
                     timestamp: chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
                     correlation: None,
@@ -1665,12 +1591,10 @@ fn durable_recovery_receipt_precedes_later_send_and_bounds_initial_mcp() {
                 store.adopt_pending_batch(accepted.sequence, None).unwrap();
                 assert_eq!(
                     store.load_pending().unwrap(),
-                    [] as [crate::durable::inbox::PendingInboundItem; 0]
+                    [] as [rustx_session::inbox::PendingInboundItem; 0]
                 );
             }
         }
-        let connection = AppServerConnection::new(fixture.host.clone());
-        super::super::protocol::initialize(&connection).await;
         let probe = fixture.manager.probe(&session.active_conversation_id);
         probe.before_recovery_inspection.arm();
         tokio::time::pause();
@@ -1678,18 +1602,10 @@ fn durable_recovery_receipt_precedes_later_send_and_bounds_initial_mcp() {
         let loading = fixture.load(0);
         probe.before_recovery_inspection.entered().await;
         tokio::time::advance(std::time::Duration::from_secs(10)).await;
-        assert!(matches!(
-            super::super::protocol::call(
-                &connection,
-                790,
-                Method::SessionSubmissionIntent {
-                    session_id: session.id.clone(),
-                    node_id: session.active_node.clone(),
-                }
-            )
-            .await,
-            MethodResult::SubmissionIntentAccepted {}
-        ));
+        begin_submission(&fixture, &session, &session.active_node)
+            .await
+            .unwrap()
+            .unwrap();
         let startup = {
             let registry = fixture.manager.registry.0.lock().unwrap();
             let super::super::super::Entry::Loading(flight) =
@@ -1786,13 +1702,13 @@ async fn live_catalog_publication_never_parks_on_background_ownership() {
         let (executor, mut started, release) =
             super::automatic_commit::GatedBackgroundExecutor::new();
         let executor: Arc<dyn crate::tools::executor::ToolExecutor> = Arc::new(executor);
-        let invocation = crate::tools::types::ToolInvocation {
-            id: crate::tools::types::ToolInvocationId::Agent {
+        let invocation = rustx_transcript::tools::types::ToolInvocation {
+            id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                 call_id: crate::runtime::identity::ToolCallId::new("catalog-background-owner"),
             },
             tool_id: crate::runtime::identity::ToolId::new("tool-bash"),
             tool_name: "bash".into(),
-            mode: crate::tools::types::ToolInvocationMode::Background,
+            mode: rustx_transcript::tools::types::ToolInvocationMode::Background,
             arguments: serde_json::json!({}),
         };
         let prepared = background
@@ -1804,7 +1720,7 @@ async fn live_catalog_publication_never_parks_on_background_ownership() {
             .unwrap();
         let committing = background.clone();
         let commit = tokio::task::spawn_blocking(move || {
-            committing.commit_dispatch(prepared, &crate::runtime::CancellationSignal::new())
+            committing.commit_dispatch(prepared, &rustx_transcript::runtime::cancellation::CancellationSignal::new())
         });
         let entered = hook.clone();
         tokio::task::spawn_blocking(move || entered.wait_entered())
@@ -1823,7 +1739,7 @@ async fn live_catalog_publication_never_parks_on_background_ownership() {
             execute_current_tool(&runtime, serde_json::json!({"id":"old"}))
                 .await
                 .status,
-            crate::tools::types::ToolExecutionStatus::Failed { .. }
+            rustx_transcript::tools::types::ToolExecutionStatus::Failed { .. }
         ));
         wait_runtime_catalog(&runtime, &mut publications, before).await;
         assert!(
@@ -1854,7 +1770,7 @@ async fn live_catalog_publication_never_parks_on_background_ownership() {
 #[allow(clippy::too_many_lines)]
 async fn live_catalog_busy_frontier_defers_existing_admission_without_parking_controls() {
     bounded(async {
-        use crate::runtime::conversation_runtime::Gate;
+        use crate::runtime::driver::Gate;
         let mcp = McpFixture::start().await;
         let mut fixture = Fixture::with_session_count(None, 0).await;
         configure(&fixture, &[("late", &mcp)]);
@@ -1891,7 +1807,7 @@ async fn live_catalog_busy_frontier_defers_existing_admission_without_parking_co
             execute_current_tool(&runtime, serde_json::json!({"id":"old"}))
                 .await
                 .status,
-            crate::tools::types::ToolExecutionStatus::Failed { .. }
+            rustx_transcript::tools::types::ToolExecutionStatus::Failed { .. }
         ));
         drop(release_admission);
         runtime.runtime_catalog_blocked().await;
@@ -1907,7 +1823,7 @@ async fn live_catalog_busy_frontier_defers_existing_admission_without_parking_co
             execute_current_tool(&runtime, serde_json::json!({"id":"old"}))
                 .await
                 .status,
-            crate::tools::types::ToolExecutionStatus::Failed { .. }
+            rustx_transcript::tools::types::ToolExecutionStatus::Failed { .. }
         ));
         submit.await.unwrap().unwrap();
         assert!(runtime.configuration_cut().admitted_attempt.is_none());
@@ -1983,7 +1899,7 @@ async fn shutdown_retires_successful_refresh_queued_behind_an_active_attempt() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn superseded_refresh_completion_cannot_publish_into_authored_source_binding() {
     bounded(async {
-        use crate::runtime::conversation_runtime::Gate;
+        use crate::runtime::driver::Gate;
         for fails in [false, true] {
             let original = McpFixture::start().await;
             let replacement = McpFixture::named("replacement_echo").await;
@@ -2121,7 +2037,7 @@ async fn public_reconcile_retries_retained_failure_after_older_success_publicati
     bounded(async {
         use crate::app_server::connection::AppServerConnection;
         use crate::local_runtime::configuration::settings::SourceTarget;
-        use crate::runtime::conversation_runtime::Gate;
+        use crate::runtime::driver::Gate;
 
         let mcp = McpFixture::start().await;
         let mut fixture = Fixture::with_session_count(None, 0).await;
@@ -2185,8 +2101,8 @@ async fn public_reconcile_retries_retained_failure_after_older_success_publicati
                 .capability_availability()
                 .iter()
                 .any(|(source, state)| matches!(source,
-                crate::capabilities::ToolSourceId::Mcp(id) if id == &McpServerId::new("late"))
-                    && matches!(state, crate::capabilities::CapabilitySourceState::Ready))
+                rustx_declarations::capabilities::source::ToolSourceId::Mcp(id) if id == &McpServerId::new("late"))
+                    && matches!(state, rustx_declarations::capabilities::availability::CapabilitySourceState::Ready))
         );
         assert_eq!(fixture.provider.request_bodies().len(), 1);
 
@@ -2220,7 +2136,7 @@ async fn public_reconcile_retries_retained_failure_after_older_success_publicati
     .await;
 }
 
-fn catalog_failure(runtime: &crate::runtime::ConversationRuntime) -> Option<String> {
+fn catalog_failure(runtime: &crate::runtime::SessionDriver) -> Option<String> {
     runtime
         .runtime_resources()
         .inspection()
@@ -2256,7 +2172,7 @@ async fn sibling_live_catalog_success_preserves_failed_source_refresh_diagnostic
             execute_current_tool(&runtime, serde_json::json!({"id":"old"}))
                 .await
                 .status,
-            crate::tools::types::ToolExecutionStatus::Failed { .. }
+            rustx_transcript::tools::types::ToolExecutionStatus::Failed { .. }
         ));
         wait_runtime_catalog(&runtime, &mut publications, before).await;
         assert_eq!(catalog_failure(&runtime).as_ref(), Some(&failure));
@@ -2298,7 +2214,7 @@ async fn remove_duplicate_workflow(fixture: &Fixture) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn completed_recovery_rebases_over_workflow_edit_and_sibling_replacement() {
     bounded(async {
-        use crate::runtime::conversation_runtime::Gate;
+        use crate::runtime::driver::Gate;
         let recovering = McpFixture::named("recovered_echo").await;
         recovering.control.fail.store(true, Ordering::SeqCst);
         let sibling = McpFixture::start().await;
@@ -2406,7 +2322,7 @@ async fn scheduler85_review_cold_targets_bound_held_mcp_pagination() {
     }
     #[derive(Debug)]
     struct Due;
-    impl crate::runtime::types::RuntimeClock for Due {
+    impl rustx_transcript::runtime::types::RuntimeClock for Due {
         fn now(&self) -> chrono::DateTime<chrono::Utc> {
             chrono::Utc::now() + chrono::Duration::seconds(120)
         }
@@ -2450,8 +2366,9 @@ async fn scheduler85_review_cold_targets_bound_held_mcp_pagination() {
                 due.format("%Y%m%dT%H%M%SZ")
             ),
             prompt: (!workflow).then(|| "request-B: scheduled".into()),
-            workflow_id: workflow
-                .then(|| crate::runtime::workflow::WorkflowId::parse("scheduled").unwrap()),
+            workflow_id: workflow.then(|| {
+                rustx_transcript::runtime::workflow::WorkflowId::parse("scheduled").unwrap()
+            }),
             workflow_arguments: None,
         });
         let ScheduleCommandResult::Applied { receipt } = f
@@ -2518,7 +2435,7 @@ async fn scheduler85_review_cold_targets_bound_held_mcp_pagination() {
                 .await
                 .controller()
                 .unwrap();
-            let store = crate::durable::SqliteConversationStore::recover_existing(
+            let store = rustx_session::Session::recover_existing(
                 session.active_conversation_id.clone(),
                 &access.database_path,
                 std::sync::Arc::new(
@@ -2814,7 +2731,7 @@ async fn inherited_extensions_freeze_their_skills_and_source_bindings() {
         fixture.sessions.push(session.clone());
         fixture.manager.load(&session.id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&session.id).unwrap();
-        let unprepared = |runtime: &crate::runtime::ConversationRuntime| {
+        let unprepared = |runtime: &crate::runtime::SessionDriver| {
             runtime
                 .runtime_resources()
                 .capability()
@@ -2854,7 +2771,7 @@ async fn inherited_extensions_freeze_their_skills_and_source_bindings() {
             "{after}"
         );
         assert_eq!(before["runs"], after["runs"]);
-        let endpoint = |runtime: &crate::runtime::ConversationRuntime| {
+        let endpoint = |runtime: &crate::runtime::SessionDriver| {
             serde_json::to_value(
                 &runtime
                     .runtime_resources()
@@ -3105,7 +3022,7 @@ async fn resource_toggle_preserves_request_prefix_until_compaction() {
         }));
         assert!(
             changes.iter().all(|change| !change.domains.contains(
-                &crate::runtime::configuration_commit::ConfigurationDomain::Instructions
+                &rustx_transcript::runtime::configuration_commit::ConfigurationDomain::Instructions
             )),
             "{changes:?}"
         );

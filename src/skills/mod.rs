@@ -35,24 +35,17 @@
 
 mod catalog;
 mod diagnostics;
-pub(crate) use rustx_types::skills::discovery;
-pub(crate) use rustx_types::skills::frontmatter;
-pub(crate) use rustx_types::skills::identity;
 pub(crate) mod package;
-pub use rustx_types::skills::source;
 mod tree;
 mod workspace;
 pub(crate) use tree::{ObservedSkillDirectories, SkillWatchObservation};
 pub(crate) use workspace::WorkspaceSkills;
 
 pub(crate) use catalog::SkillCatalog;
-pub use catalog::{SkillCatalogEntry, SkillReadTool, SkillSnapshot, render_skill_catalog};
+pub use catalog::SkillSnapshot;
 pub use diagnostics::{ShadowedSkill, SkillDiagnostic, SkillDiagnosticSeverity, SkillProvenance};
 pub use package::{
     SkillDiscovery, SkillDiscoveryConfig, SkillDiscoveryOutcome, SkillPackage, SkillPackageError,
-};
-pub use source::{
-    AutomaticSkillRoot, SKILLS_DIRECTORY, SKILLS_ROOT, SkillSource, automatic_skill_roots,
 };
 
 #[cfg(test)]

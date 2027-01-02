@@ -6,15 +6,24 @@ use tokio::sync::Notify;
 use super::*;
 #[cfg(unix)]
 use crate::local_runtime::session_runtime_manager::StandaloneExecution;
-use crate::message::types::ContentBlockIndex;
 use crate::runtime::identity::{ConversationId, McpServerId, MessageId};
-use crate::runtime::{CancellationSignal, ManualMonotonicClock};
-use crate::tools::executor::{ProgressReporter, ToolExecutionHandle, ToolExecutor, ToolRegistry};
-use crate::tools::invocation::{NativeChildScope, NativeInvocationServices, terminal};
 use crate::tools::runtime::ConversationToolRuntime;
-use crate::tools::types::{
+use rustx_transcript::message::types::ContentBlockIndex;
+use rustx_transcript::tools::types::{
     ToolExecutionPolicy, ToolExecutionStatus, ToolInvocation, ToolOrigin, ToolProgress,
     ToolReplayPolicy,
+};
+use {
+    crate::tools::executor::{ToolExecutor, ToolRegistry},
+    rustx_host::tools::{ProgressReporter, ToolExecutionHandle},
+};
+use {
+    crate::tools::invocation::NativeInvocationServices,
+    rustx_host::tools::{NativeChildScope, terminal},
+};
+use {
+    rustx_transcript::runtime::cancellation::CancellationSignal,
+    rustx_transcript::runtime::monotonic::ManualMonotonicClock,
 };
 
 struct NoProgress;
@@ -24,8 +33,8 @@ impl ProgressReporter for NoProgress {
 
 struct Probe;
 impl ToolExecutor for Probe {
-    fn progress_capability(&self) -> crate::tools::deadline::ToolProgressCapability {
-        crate::tools::deadline::ToolProgressCapability::None
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::None
     }
 
     fn start<'a>(
@@ -100,7 +109,7 @@ impl Fixture {
         Self {
             cancellation: ExecutionCancellation::detached(
                 CancellationSignal::new(),
-                crate::runtime::types::CancellationReason::UserRequested,
+                rustx_transcript::runtime::types::CancellationReason::UserRequested,
             ),
             services: Arc::new(NativeInvocationServices {
                 task: None,
@@ -112,7 +121,8 @@ impl Fixture {
                 )
                 .unwrap(),
                 clock: clock.clone(),
-                leaf_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
+                leaf_policy:
+                    rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy::default(),
                 execution: InteractionExecution::Attempt {
                     attempt_id: AttemptId::new("a"),
                     turn: 1,
@@ -144,7 +154,7 @@ impl Fixture {
         )
         .await
         .unwrap();
-        let mut config = crate::tools::runtime::ConversationRuntimeConfig::new(
+        let mut config = crate::tools::runtime::ToolRuntimeConfig::new(
             workspace_root,
             fixture.dir.path().join("bound-artifacts"),
         );
@@ -179,9 +189,12 @@ impl Fixture {
 async fn code_mode_arms_the_configured_foreground_hard_deadline() {
     use std::time::Duration;
 
-    use crate::tools::deadline::{ToolDeadlineKind, ToolExecutionDeadlinePolicy};
-    use crate::tools::invocation::{ForegroundInvocation, InvocationFact};
-    use crate::tools::types::ToolInvocationMode;
+    use rustx_transcript::tools::deadline::{ToolDeadlineKind, ToolExecutionDeadlinePolicy};
+    use rustx_transcript::tools::types::ToolInvocationMode;
+    use {
+        crate::tools::invocation::ForegroundInvocation,
+        rustx_transcript::tools::invocation::InvocationFact,
+    };
 
     let fixture = Fixture::new();
     let registration = crate::tools::code_mode::registration();
@@ -268,7 +281,7 @@ async fn raw_business_contract_is_lazy_and_unknown_closes_admission() {
     assert!(context.subagent_context().is_none());
     let program = ProgrammaticInvocationScope::new(&context).unwrap();
     let mut tool = definition();
-    tool.name = crate::tools::executor::WORKFLOW_OUTPUT_TOOL_NAME.into();
+    tool.name = rustx_transcript::runtime::workflow::WORKFLOW_OUTPUT_TOOL_NAME.into();
     assert!(matches!(
         ToolRegistry::new().register(tool.clone(), Arc::new(Probe)),
         Err(crate::tools::executor::ToolRegistryError::ReservedName(_))
@@ -316,7 +329,7 @@ async fn raw_business_contract_is_lazy_and_unknown_closes_admission() {
     ));
     assert_eq!(
         unknown.settlement,
-        crate::tools::deadline::ToolSettlementCertainty::Unconfirmed
+        rustx_transcript::tools::deadline::ToolSettlementCertainty::Unconfirmed
     );
     assert!(matches!(
         invoke(5, json!({"value":0})).await,
@@ -404,7 +417,7 @@ async fn raw_http_fixture(
                 endpoint,
                 headers: [("authorization".into(), "Bearer http-fixture".into())].into(),
             },
-            policy: crate::tools::types::ToolInvocationPolicy::default(),
+            policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
             permissions: None,
             selection: None,
             resources: true,
@@ -535,8 +548,8 @@ struct LateSettlement {
     release: Notify,
 }
 impl ToolExecutor for LateSettlement {
-    fn progress_capability(&self) -> crate::tools::deadline::ToolProgressCapability {
-        crate::tools::deadline::ToolProgressCapability::None
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::None
     }
 
     fn start<'a>(
@@ -552,9 +565,7 @@ impl ToolExecutor for LateSettlement {
             Box::pin(async {
                 self.cancelling.notify_one();
                 self.release.notified().await;
-                crate::tools::executor::ToolSettlement::Confirmed(terminal(
-                    ToolExecutionStatus::Success,
-                ))
+                rustx_host::tools::ToolSettlement::Confirmed(terminal(ToolExecutionStatus::Success))
             }),
         )
     }
@@ -598,7 +609,7 @@ async fn rejecting_started_prevents_dispatch_and_closes_program_admission() {
 
 #[tokio::test]
 async fn closing_admission_rejects_new_calls_and_drains_physical_cleanup() {
-    use crate::tools::invocation::InvocationFact;
+    use rustx_transcript::tools::invocation::InvocationFact;
     let fixture = Fixture::new();
     let context = fixture.context();
     let program = ProgrammaticInvocationScope::new(&context).unwrap();
@@ -621,7 +632,7 @@ async fn closing_admission_rejects_new_calls_and_drains_physical_cleanup() {
     let exercise = async {
         probe.started.notified().await;
         program.stop(ToolCancellationCause::Attempt(
-            crate::runtime::types::CancellationReason::UserRequested,
+            rustx_transcript::runtime::types::CancellationReason::UserRequested,
         ));
         probe.cancelling.notified().await;
         fixture.clock.advance(30_000);

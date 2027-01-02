@@ -39,11 +39,9 @@ class InstalledProvider:
             reason = "stop"
         else:
             calls = [
-                ("read", {"arguments": {"path": "seed.txt"}}),
-                ("bash", {"arguments": {
-                    "command": f"printf 'bash-{name}'; pwd > bash-cwd.txt",
-                }}),
-                ("write", {"arguments": {"path": "written.txt", "content": f"write-{name}\n"}}),
+                ("read", {"path": "seed.txt"}),
+                ("bash", {"command": f"printf 'bash-{name}'; pwd > bash-cwd.txt"}),
+                ("write", {"path": "written.txt", "content": f"write-{name}\n"}),
             ]
             delta = {"role": "assistant", "tool_calls": [
                 {"index": index, "id": f"installed_{tool}", "type": "function",

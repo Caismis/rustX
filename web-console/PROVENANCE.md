@@ -459,7 +459,7 @@ uses Graphon `4fa22141774dff80e90e4dfa98ea3e6fbf0421bb`'s
 | Native distinctions | Definite-reference coverage, exact integer comparison and 64 KiB node values remain; required JSON object field selectors remain, without inventing Dify File metadata |
 
 Original composition; no Dify stores, code, styling or assets are copied.
-App Server is v67 and Runtime Client remains v81. The changed list operand and
+App Server is v67 and session view remains v81. The changed list operand and
 grouped-output contracts replace the old format without compatibility readers
 or migrations. Earlier sections below record their implementation baselines.
 Vision and AI generation remain excluded. Browser plugin is not available;
@@ -500,7 +500,7 @@ input and node output budgets remain 64 KiB, with 50,000 fuel and recursion 32,
 rather than adopting Dify's larger 400,000-character output limit. Both sandbox
 implementations bound range to 100,000 entries. No file loader/host objects,
 compatibility reader, migration or new wire format is introduced. App Server
-remains v66 and Runtime Client v81. Browser plugin is unavailable; the pinned
+remains v66 and session view v81. Browser plugin is unavailable; the pinned
 Playwright container exercises actual desktop/light and touch/mobile/dark
 editing, insertion, focus restoration, expansion, copy and save/reopen.
 
@@ -524,7 +524,7 @@ The panel and runtime adapters are original composition.
 | AI code generation | Omitted under the user's Dify alignment scope |
 
 App Server v66 requires code_language; the Bash-only Code format is removed,
-without compatibility inference or migration. Runtime Client remains v81:
+without compatibility inference or migration. session view remains v81:
 Code compiles to a native Tool program, executing python3 or node through the
 existing Bash registration and its frozen workspace/environment. It neither
 starts a separate process owner nor inherits an uncontrolled parent PATH.
@@ -561,7 +561,7 @@ features require an explicit product request.
 
 This is original composition with existing components, without Dify source,
 styles, assets, stores or Graphon runtime. The App Server contract is v66;
-Runtime Client remains v81. Classifier descriptions and instructions use typed
+session view remains v81. Classifier descriptions and instructions use typed
 parts, and classes carry authored labels. The old string configuration and
 nested classifier output path are removed, without fallback or migration.
 Browser plugin is not available; the repository's pinned Playwright image
@@ -956,7 +956,7 @@ sidebar still predated main's Workflows entry; dialog geometry is unchanged.
 The branch also merges main at `d730966ce54ba330529bffb0279d6e0c4a44fd17`
 (PR #494). Native temporary questions and classification retain their execution,
 publication and cancellation owners. The combined vocabulary is App Server v54,
-Runtime Client v75, SQLite v78 and archive v10; request inspection retains schema 5
+session view v75, SQLite v78 and archive v10; request inspection retains schema 5
 without declared reasoning metadata. Generated artifacts contain both workspace
 change inspection and auxiliary delivery. The existing simplified header, Fork
 presentation, model editor and right-sidebar interactions are preserved.
@@ -967,7 +967,7 @@ The merge incorporates main at `5c8be3af0fe08c0fb35c5553901a32d6cf17b9d1`,
 including native Workflow file authoring, the React Flow editor and automatic
 Session titles. Existing settings, JSON editors, Chat delivery/change cards and
 source-marker-free Fork presentation remain in place. Independently allocated
-version numbers are combined as App Server 53, Runtime Client 73 and SQLite 76;
+version numbers are combined as App Server 53, session view 73 and SQLite 76;
 only the combined generated protocol is shipped, with no old-format readers.
 Fork numbering uses manual names, generated titles and then opening previews in
 that order across Sidebar, response and command entries. All Workflow exit paths,
@@ -2646,7 +2646,7 @@ Reference: `/home/caismis/Documents/codes/deepseek-harness@5badb15009ae1756c3afe
 read-only. `ui-chat` `TurnTailNodeView.tsx`, `MessageIconActions.tsx` and the
 `forkAt` seat in `apply.ts` were consulted; no new upstream source is imported
 and no pin changes. The tail keeps one branch action, Branch into a new Session
-(`session/fork`), and rustX's Regenerate sits where Harness seats extra actions.
+(`thread/fork`), and rustX's Regenerate sits where Harness seats extra actions.
 Both run on the click from `App.tsx`, as `forkAt` does, instead of opening the
 `CommandPanel` chooser; the duplicate in-Session Branch tail action, the
 chooser's response-anchored rows and their copy are removed. `TurnTail.tsx`,
@@ -3262,7 +3262,7 @@ bounded TraceCache owns paging, lifecycle repairs and detail epochs; a child
 reader fences attachment replacement and coalesces activity refreshes. No parent
 trace records or current parent model configuration fill child data. Native
 child Attempt identity supplies exact current lifecycle correlation. The source
-revision remains pinned; App Server v39 / Runtime Client v61 require synchronized
+revision remains pinned; App Server v39 / session view v61 require synchronized
 clients. Browser evidence uses fixture records; the real-process native suite
 separately verifies durable child authority and read-only behavior after exit.
 
@@ -3307,14 +3307,14 @@ Studied Harness `tool-subagent` description/prompt separation and `ui-subagent`
 conversation/input component. Also inspected ZCode's `SubagentSessionSidePane`
 and Codex's App Server thread subscriptions. The implementation keeps rustX
 execution authority in Rust: task titles are frozen and persisted at creation;
-child reads reuse the child's complete Runtime Client snapshot/cursor endpoint;
+child reads reuse the child's complete session view snapshot/cursor endpoint;
 active and inactive input carries native Session upload references through IPC;
 file/artifact access resolves the owned child conversation and workspace.
 
 WebUI reuses AgentComposer and AttachmentIntake, scopes both conversation and
 trajectory preview resources to the Agent, and retires native observation reads
 when navigation changes. No child model settings are introduced. App Server v50,
-Runtime Client v69, child IPC v30 and Product Host file-read v3 are synchronized.
+session view v69, child IPC v30 and Product Host file-read v3 are synchronized.
 The Browser plugin is unavailable; the repository's pinned Playwright browser
 validates real native child processes and deterministic provider streams.
 
@@ -3448,7 +3448,7 @@ icons remain stable on failure, summaries use native failure/stopped tones and
 lifecycle announcements are visually hidden. Keyboard expansion and running copy
 visibility follow the upstream flow.
 
-The Inspect pill is pure presentation. App Server v50 / Runtime Client v73 native
+The Inspect pill is pure presentation. App Server v50 / session view v73 native
 readers locate the canonical occurrence across the complete indexed Journal,
 including historical and exited child stores. RustX supplies bounded continuous
 windows, exact record IDs and lifecycle repairs, replacing Harness runtime/store
@@ -3495,7 +3495,7 @@ configured Profile is pinned, so the pin can be cleared.
 
 ### PR #461: integrating the current main contracts
 
-The main integration keeps App Server v50 and Runtime Client v69, which remain
+The main integration keeps App Server v50 and session view v69, which remain
 newer than main's v39/v61, and SQLite 51's checkpoint/Model Profile contract.
 Subagent IPC becomes v31 because main and this branch had different v30
 vocabularies; either old peer is rejected. The current generated protocol and
@@ -3587,7 +3587,7 @@ The integration keeps PR #461's native child conversation, Trace, attachment
 and file-delivery presentation. Agent workspace values now carry the frozen
 Session path, and retired worktree disposal and Candidate controls are absent.
 The historical entries above retain the versions reviewed at those snapshots.
-The combined current contracts are App Server v50, Runtime Client v73, SQLite 61,
+The combined current contracts are App Server v50, session view v73, SQLite 61,
 Session catalog16, Runtime Event1, Child IPC33 and Product Host file-read4; see the [format inventory](../docs/agent-workflow-shared-workspace.md#format-and-version-inventory)
 for owners and rejection behavior. Imports and generated client contracts use
 App Server v51. The source inventory
@@ -3668,7 +3668,7 @@ Session Lifecycle retains every dispatched Switch transaction. Fresh Host author
 
 Four dark shell references deliberately retained the enabled Stop control in the preceding repair: settings-shell-dark, desktop-expanded-dark, mobile-rail-dark and mobile-expanded-dark. Their reference/actual/diff inspection showed 952 changed pixels per reference confined to Stop, with identical dimensions and surrounding pixels. This refactor retains that control contract. Screenshot comparator, noise, stabilization, timeout and retry policies remain unchanged.
 
-Session tree metadata uses App Server v50 `session/node`, which reuses the native Session catalog's exact node map lookup. Immutable source identity and inherited transcript placement remain native facts. The matching Runtime Client v73 and SQLite v58 contracts reject prior peers/stores before dependent work. Current generated imports and local provenance hashes are synchronized.
+Session tree metadata uses App Server v50 `session/node`, which reuses the native Session catalog's exact node map lookup. Immutable source identity and inherited transcript placement remain native facts. The matching session view v73 and SQLite v58 contracts reject prior peers/stores before dependent work. Current generated imports and local provenance hashes are synchronized.
 
 The intentional `mobile-settings-dark-linux.png` reference change removes the obsolete sidebar backdrop beneath the Settings modal after successful Settings navigation. The reference, actual and diff were inspected: modal content and geometry are identical, and the changed pixels are the surrounding backdrop. The pinned browser generator updates this one changed reference; screenshot thresholds, noise policy and stabilization are unchanged.
 
@@ -3864,7 +3864,7 @@ exercise workspace bytes, source/fork ownership and more than the old file limit
 The upload capability change is mandatory App Server v54. All current Web/TUI
 DTO imports and the binary carrier's control negotiation use v54; v50 artifacts
 are removed and old peers are rejected. This is a native protocol update only
-for other derived presentation files. Runtime Client v73 and TUI interactions
+for other derived presentation files. session view v73 and TUI interactions
 remain unchanged. The two old narrow attachment-card rasterizer-noise entries
 were removed along with that card. All four new attachment references compare
 exactly; no screenshot tolerance was expanded.
@@ -4411,7 +4411,7 @@ API; no parent model/catalog is substituted. Unavailable children use the compac
 neutral read-only frame and localized title/body.
 
 A failed live child read previously bypassed the post-read registry check and
-printed the raw RPC exception in the chat flow. Runtime Client now rechecks the
+printed the raw RPC exception in the chat flow. session view now rechecks the
 same activation even after a live read fails. Only a proven registry transition
 to Inactive or Unavailable authorizes `resync_required` to retained native
 history. An IPC failure while still Active remains `observation_unavailable`;
@@ -4864,7 +4864,7 @@ tests compare real nested Loop/Parallel start facts against display order, test
 both branch choices and reject phantom rows before/cancelled admission. The
 React checks cover interleaved/repeated identities and focused child settlement.
 Edited Rust files pass rustfmt; the repository-wide formatting check still
-reports the existing unrelated signature in `runtime_client/projection.rs`.
+reports the existing unrelated signature in `session_view/projection.rs`.
 
 All three real native browser cases passed, including English/light desktop
 (1440x1000), Chinese/dark narrow (390x1000), accept/reject, reconnect, child Chat
@@ -4916,7 +4916,7 @@ Verified: 3050 WebUI tests (4 existing skips), 1180 TUI tests (1 existing skip),
 all-target/all-feature Clippy. Full native results are recorded in the PR.
 
 The affected native module pass completed with 324 tests passing and one existing
-skip, including Workflow ordering/inspection, App Server transport, Runtime Client
+skip, including Workflow ordering/inspection, App Server transport, session view
 projection and the shared Workflow wire round-trip. Its shared JSON sample now
 includes the nullable `child_agent_id` field, matching native serialization; the
 six TUI Workflow projection tests passed against that updated sample.
@@ -5254,22 +5254,16 @@ Behavioral reference: read-only Harness revision
 `packages/api/session-controller/src/client/sessions/service.ts` and
 `packages/session/session-title/src/normalize.ts`. Sidebar Fork, completed-response
 Fork and `/fork` share the existing half/full-width parenthesis numbering policy
-and settle the child's name before navigation opens it. A further Fork increments
-the source's trailing number; sibling Forks use the source title independently,
-as upstream does.
+and request numbered naming through `thread/fork`. The adaptation now lives
+in `src/local_runtime/session/fork.rs`. Catalog publication reserves the
+next unused suffix in the same write as the child and its receipt. A lost
+reply can be recovered through `session/forkReceipt`. Web never has to send
+a second mutation to name the child.
 
-Harness persists a title derived from the first human prompt. rustX's equivalent
-ordinary title is its native first-message preview, so that preview supplies the
-Fork name when no explicit name exists. Empty Sessions keep their existing
-placeholder behavior. The native 120-Unicode-scalar bound still reserves room
-for the suffix without splitting a character.
-
-Post-commit naming completes even when its original navigation is superseded,
-within the same connected authority generation. Naming failure preserves the
-created child's identity and the current source route, and reports that creation
-must not be repeated. Cached native metadata supplies response and command Fork
-titles without another source read. Native lineage cuts, retry/branch behavior,
-protocol and catalog persistence remain with their existing owners.
+The native title uses the saved name, generated title or first-message
+preview in that order. Empty Sessions keep their placeholder behavior.
+The native 120-Unicode-scalar limit reserves room for the suffix. TUI
+inherits the saved label without adding a suffix.
 
 Rendered Fork validation also exposed the fixed configuration-repair notice
 covering the composer's Send button. It now uses the existing Harness toast's
@@ -5431,7 +5425,7 @@ changing the pinned Harness baseline or licenses.
 
 ## Issue #499: live readiness and submission receipt
 
-The current mandatory contracts are App Server v66 and Runtime Client v81.
+The current mandatory contracts are App Server v66 and session view v81.
 Only the current generated artifacts and strict decoders are retained. Scheduled
 Workflow recovery and execution origins share this generation with live MCP
 readiness. The shared native
@@ -5501,7 +5495,7 @@ mutation receipts, pause/resume, Workflow arguments/results and physical
 settlement diagnostics. Harness Host/Peer services, Cordis stores and schedule
 execution APIs are excluded. Native `schedule/catalog` and `schedule/changed`
 provide bounded cold reads and invalidation under mandatory App Server v66;
-The current internal versions are Runtime Client v81, SQLite 82 and child IPC 37. Ordinary message
+The current internal versions are session view v81, SQLite 82 and child IPC 37. Ordinary message
 admission is presented separately from execution success, and the UI explicitly
 states that only the latest trigger is retained.
 
@@ -5555,7 +5549,7 @@ The exact frontend and Graphon execution source revisions and inspected paths
 are recorded in [the editor reference](../docs/workflow-visual-editor.md). No
 Dify or Graphon source, assets or Python runtime are copied into rustX.
 
-App Server v69 and Runtime Client v81 are mandatory. The sole generated schema
+App Server v69 and session view v81 are mandatory. The sole generated schema
 and TypeScript pair describe the new definitions and consumer addresses; old
 protocol artifacts are removed. Derived presentation files only change their
 protocol import paths, with current hashes and dependency paths recorded in the
@@ -5576,7 +5570,7 @@ bounded expansion, correct inline variable spacing and narrow Loop/Assigner
 rows, and avoid automatic Output-name collisions. Dify's stores, component
 source and assets are not copied. No dependencies are added. Vision and AI
 generation controls are omitted. App Server v73 is the sole wire contract;
-v67 artifacts are removed. Runtime Client v81 is unchanged.
+v67 artifacts are removed. session view v81 is unchanged.
 
 Actual desktop and touch browser checks use the repository's exact pinned
 Playwright container: no Browser plugin is available in this session. Screenshots
@@ -5704,7 +5698,7 @@ configure/clear controls and keyboard-operable moves, inspired by ZCode's ordere
 reasoning control. No upstream mapping code or dependencies are imported. Profile
 identities remain stable keys, and the existing JSON editor and native whole-Model
 transaction retain parameter validation, scope and revision ownership. The mandatory
-App Server v73 imports are regenerated from Rust; Runtime Client is v83. Updated
+App Server v73 imports are regenerated from Rust; session view is v83. Updated
 local hashes and import inventories record these adaptations against the unchanged
 upstream baselines. Browser plugin is unavailable; validation uses the repository's
 pinned Playwright container and production native API path.
@@ -5818,7 +5812,7 @@ rules while native operation, receipt, activation and read-cut facts retain
 all lifecycle and installation authority.
 
 The Inspector adds native bounded Call/physical-request metadata and its exact
-committed checkpoint header through App Server v82 / Runtime Client v92.
+committed checkpoint header through App Server v82 / session view v92.
 No intermediate summary, trusted input or reasoning text becomes a Chat
 summary. [The archived reference map, hashes, visual evidence and validation](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/compaction-presentation/README.md)
 describe the adapters and necessary native differences, including separate

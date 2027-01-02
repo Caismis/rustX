@@ -1,13 +1,13 @@
 use super::outcome::{McpPhysicalOutcome, McpResponseOutcome};
 use super::request::McpRequestOwnership;
 use super::runtime::McpServerRuntime;
-use crate::message::content::FileReference;
 use crate::tools::executor::ToolExecutionContext;
 use base64::Engine as _;
 use rmcp::model::{
     CallToolResult, ClientCapabilities, ClientRequest, MetaObject, ReadResourceRequest,
     ReadResourceRequestParams, ResourceContents, ServerResult,
 };
+use rustx_transcript::message::content::FileReference;
 use serde_json::json;
 
 const APP_RESOURCE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -74,7 +74,10 @@ impl McpServerRuntime {
         context: &ToolExecutionContext<'_>,
         (generation, catalog_epoch): (u64, Option<u64>),
     ) -> Option<FileReference> {
-        use crate::runtime::{ExecutionCancellation, types::CancellationReason};
+        use {
+            rustx_transcript::runtime::cancellation::ExecutionCancellation,
+            rustx_transcript::runtime::types::CancellationReason,
+        };
         let signal = context.cancellation.child_signal();
         let cancellation =
             ExecutionCancellation::detached(signal.clone(), CancellationReason::ParentCancelled);

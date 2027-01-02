@@ -1,12 +1,12 @@
-use crate::durable::sqlite::test_support::member_completed_lineage;
-use crate::durable::sqlite::test_support::member_source_page;
-use crate::durable::sqlite::test_support::*;
-use crate::durable::sqlite::*;
-use crate::durable::{CanonicalStore, JournalStore, ObservationStore, ProjectionStore};
-use crate::durable::{ConversationStore, LineageSeed};
-use rustx_types::events::types::RuntimeEvent;
-use rustx_types::model::finish::ModelFinishReason;
-use rustx_types::runtime::identity::{AttemptId, ConversationId, MessageId};
+use rustx_session::sqlite::test_support::member_completed_lineage;
+use rustx_session::sqlite::test_support::member_source_page;
+use rustx_session::sqlite::test_support::*;
+use rustx_session::sqlite::*;
+
+use rustx_events::types::RuntimeEvent;
+use rustx_identity::{AttemptId, ConversationId, MessageId};
+use rustx_session::LineageSeed;
+use rustx_transcript::model::finish::ModelFinishReason;
 
 pub(super) fn owner_seed(attempt: &str, with_turn: bool) -> LineageSeed {
     let original = member_completed_lineage("owner-final");
@@ -21,11 +21,11 @@ pub(super) fn owner_seed(attempt: &str, with_turn: bool) -> LineageSeed {
         .unwrap()
 }
 pub(super) fn original_owner_field(
-    store: &SqliteConversationStore,
-    cut: &crate::durable::observation::ObservationReadCut,
-    source: &crate::durable::observation::turn::AttemptIdentitySource,
+    store: &Session,
+    cut: &rustx_session::observation::ObservationReadCut,
+    source: &rustx_session::observation::turn::AttemptIdentitySource,
 ) -> String {
-    use crate::durable::observation::turn::AttemptIdentitySource;
+    use rustx_session::observation::turn::AttemptIdentitySource;
     let mut bytes = Vec::new();
     let mut offset = 0;
     loop {
@@ -56,9 +56,9 @@ pub(super) fn original_owner_field(
     serde_json::from_slice(&bytes).unwrap()
 }
 pub(super) fn owner_completed_view(
-    store: &SqliteConversationStore,
-    cut: &crate::durable::observation::ObservationReadCut,
-) -> crate::durable::observation::turn::CompletedResponseView {
+    store: &Session,
+    cut: &rustx_session::observation::ObservationReadCut,
+) -> rustx_session::observation::turn::CompletedResponseView {
     member_source_page(store, cut)
         .entries
         .into_iter()
@@ -72,7 +72,7 @@ fn t08_t12_t14_t19_giant_local_owner_keeps_one_original_j_selector_at_every_cut(
     let original = format!("\u{feff}{}", "owner🙂水\"\\\n".repeat(90_000));
     let attempt = AttemptId::new(&original);
     let start = store
-        .append_event(envelope(
+        .append_fixture_event(envelope(
             store.conversation_id(),
             "owner-start",
             Some(attempt.clone()),
@@ -103,15 +103,15 @@ fn t08_t12_t14_t19_giant_local_owner_keeps_one_original_j_selector_at_every_cut(
     assert!(running.attempt_id.is_none());
     assert_eq!(
         running.outcome,
-        crate::durable::reading::TurnProcessOutcome::Running
+        rustx_session::reading::TurnProcessOutcome::Running
     );
     let source = running.attempt_id_source.as_ref().unwrap();
     assert!(
-        matches!(source,crate::durable::observation::turn::AttemptIdentitySource::Journal{field,..} if field.sequence==start.sequence)
+        matches!(source,rustx_session::observation::turn::AttemptIdentitySource::Journal{field,..} if field.sequence==start.sequence)
     );
     assert_eq!(original_owner_field(&store, &before, source), original);
     store
-        .append_event(envelope(
+        .append_fixture_event(envelope(
             store.conversation_id(),
             "owner-stop",
             Some(attempt.clone()),
@@ -136,7 +136,7 @@ fn t08_t12_t14_t19_giant_local_owner_keeps_one_original_j_selector_at_every_cut(
 }
 #[test]
 fn t08_t12_t14_t19_giant_inherited_owner_and_response_only_owner_have_real_ordinals() {
-    use crate::durable::observation::turn::{
+    use rustx_session::observation::turn::{
         AttemptIdentitySource, InheritedAttemptIdentityKind as Kind,
     };
     let original = "inherited-owner🙂水".repeat(70_000);
@@ -169,7 +169,7 @@ fn t08_t12_t14_t19_giant_inherited_owner_and_response_only_owner_have_real_ordin
 #[test]
 fn t10_t14_t19_provenance_display_failure_preserves_native_bootstrap_and_owner_field() {
     let store = store();
-    store.lock().unwrap().execute_batch("CREATE TRIGGER owner_display_fault BEFORE UPDATE OF display_provenance ON document_revisions WHEN NEW.kind='turn_provenance' BEGIN SELECT RAISE(FAIL,'derived owner display'); END; CREATE TRIGGER owner_turn_page_fault BEFORE UPDATE OF observation_json ON document_revisions WHEN NEW.kind='turn_provenance' BEGIN SELECT RAISE(FAIL,'derived turn page'); END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TRIGGER owner_display_fault BEFORE UPDATE OF display_provenance ON documents WHEN NEW.kind='turn_provenance' BEGIN SELECT RAISE(FAIL,'derived owner display'); END; CREATE TRIGGER owner_turn_page_fault BEFORE UPDATE OF observation_json ON documents WHEN NEW.kind='turn_provenance' BEGIN SELECT RAISE(FAIL,'derived turn page'); END;").unwrap();
     let seed = owner_seed("native-provenance-owner", true);
     store.initialize_lineage(&seed).unwrap();
     assert_eq!(store.load_inherited_turns().unwrap(), seed.turns());
@@ -187,9 +187,9 @@ fn t10_t14_t19_provenance_display_failure_preserves_native_bootstrap_and_owner_f
         process.attempt_id,
         Some(AttemptId::new("native-provenance-owner"))
     );
-    let original_source = crate::durable::sqlite::observation_identity::inherited(
+    let original_source = rustx_session::sqlite::observation_identity::inherited(
         &store.lock().unwrap(),
-        crate::durable::observation::turn::InheritedAttemptIdentityKind::Turn,
+        rustx_session::observation::turn::InheritedAttemptIdentityKind::Turn,
         0,
     )
     .unwrap();
@@ -207,7 +207,7 @@ fn t08_t14_t19_giant_terminal_owner_remains_positive_without_a_content_member() 
     let original = "terminal-owner🙂".repeat(80_000);
     let attempt = AttemptId::new(&original);
     let start = store
-        .append_event(envelope(
+        .append_fixture_event(envelope(
             store.conversation_id(),
             "terminal-owner-start",
             Some(attempt.clone()),
@@ -217,34 +217,33 @@ fn t08_t14_t19_giant_terminal_owner_remains_positive_without_a_content_member() 
         ))
         .unwrap();
     let cancelled = store
-        .append_event(envelope(
+        .append_fixture_event(envelope(
             store.conversation_id(),
             "terminal-owner-cancel",
             Some(attempt.clone()),
             RuntimeEvent::AttemptCancelled {
                 attempt_id: attempt,
-                reason: rustx_types::runtime::types::CancellationReason::UserRequested,
+                reason: rustx_transcript::runtime::types::CancellationReason::UserRequested,
             },
         ))
         .unwrap();
     let cut = store.observation_read_cut().unwrap();
     let page = member_source_page(&store, &cut);
-    let crate::durable::observation::transcript::RuntimeClientTranscriptItem::AttemptTerminal {
-        turn,
-    } = &page.entries[0].item
+    let rustx_session::observation::transcript::ViewTranscriptItem::AttemptTerminal { turn } =
+        &page.entries[0].item
     else {
         panic!("original terminal must remain positive")
     };
     assert_eq!(
         turn.outcome,
-        crate::durable::reading::TurnProcessOutcome::Cancelled
+        rustx_session::reading::TurnProcessOutcome::Cancelled
     );
     assert_eq!(turn.event_id, Some(cancelled.event_id));
     assert_eq!(turn.message_count, 0);
     assert!(turn.attempt_id.is_none());
     let source = turn.attempt_id_source.as_ref().unwrap();
     assert!(
-        matches!(source,crate::durable::observation::turn::AttemptIdentitySource::Journal{field,..} if field.sequence==start.sequence)
+        matches!(source,rustx_session::observation::turn::AttemptIdentitySource::Journal{field,..} if field.sequence==start.sequence)
     );
     assert_eq!(original_owner_field(&store, &cut, source), original);
     assert!(serde_json::to_vec(turn).unwrap().len() < 16_384);
@@ -284,8 +283,8 @@ fn t08_t12_t19_response_only_repeated_owner_selects_first_real_provenance() {
     assert!(matches!(
         views[0].origin.attempt_id_source,
         Some(
-            crate::durable::observation::turn::AttemptIdentitySource::Inherited {
-                kind: crate::durable::observation::turn::InheritedAttemptIdentityKind::Response,
+            rustx_session::observation::turn::AttemptIdentitySource::Inherited {
+                kind: rustx_session::observation::turn::InheritedAttemptIdentityKind::Response,
                 ordinal: 0,
                 ..
             }
@@ -303,14 +302,14 @@ fn t08_t12_t19_response_only_repeated_owner_selects_first_real_provenance() {
 
 #[test]
 fn t08_t12_t19_inherited_owner_selected_field_enforces_original_cut_and_range() {
-    use crate::durable::observation::turn::AttemptIdentitySource;
-    use crate::runtime_client::RuntimeClientError;
+    use crate::session_view::ViewError;
+    use rustx_session::observation::turn::AttemptIdentitySource;
     let store = store();
     let original = "selected-owner🙂".repeat(80_000);
     store
         .initialize_lineage(&owner_seed(&original, true))
         .unwrap();
-    let cut = crate::runtime_client::trace_observation::history_cut(&store).unwrap();
+    let cut = crate::session_view::trace_observation::history_cut(&store).unwrap();
     let response = owner_completed_view(&store, cut.source_cut.as_ref().unwrap());
     let AttemptIdentitySource::Inherited {
         domain,
@@ -322,12 +321,12 @@ fn t08_t12_t19_inherited_owner_selected_field_enforces_original_cut_and_range() 
     };
     let path = vec!["attempt_id".into()];
     let good =
-        crate::runtime_client::attempt_identity::value_read(&store, &cut, &domain, 0, &path, 0, 3)
+        crate::session_view::attempt_identity::value_read(&store, &cut, &domain, 0, &path, 0, 3)
             .unwrap();
     assert_eq!(good.readable_end, encoded_bytes);
     assert_eq!(good.next_offset, Some(3));
     assert!(matches!(
-        crate::runtime_client::attempt_identity::value_read(
+        crate::session_view::attempt_identity::value_read(
             &store,
             &cut,
             &domain,
@@ -336,14 +335,14 @@ fn t08_t12_t19_inherited_owner_selected_field_enforces_original_cut_and_range() 
             0,
             10
         ),
-        Err(RuntimeClientError::InvalidRequest { .. })
+        Err(ViewError::InvalidRequest { .. })
     ));
     assert!(matches!(
-        crate::runtime_client::attempt_identity::value_read(&store, &cut, &domain, 1, &path, 0, 10),
-        Err(RuntimeClientError::InvalidRequest { .. })
+        crate::session_view::attempt_identity::value_read(&store, &cut, &domain, 1, &path, 0, 10),
+        Err(ViewError::InvalidRequest { .. })
     ));
     assert!(matches!(
-        crate::runtime_client::attempt_identity::value_read(
+        crate::session_view::attempt_identity::value_read(
             &store,
             &cut,
             &domain,
@@ -352,22 +351,22 @@ fn t08_t12_t19_inherited_owner_selected_field_enforces_original_cut_and_range() 
             encoded_bytes + 1,
             10
         ),
-        Err(RuntimeClientError::InvalidRange)
+        Err(ViewError::InvalidRange)
     ));
     let mut foreign = cut.clone();
     foreign.conversation_id = ConversationId::generate();
     assert!(matches!(
-        crate::runtime_client::attempt_identity::value_read(
+        crate::session_view::attempt_identity::value_read(
             &store, &foreign, &domain, 0, &path, 0, 10
         ),
-        Err(RuntimeClientError::ContentSourceUnavailable)
+        Err(ViewError::ContentSourceUnavailable)
     ));
     let mut forged = cut.clone();
     forged.through += 1;
     assert!(matches!(
-        crate::runtime_client::attempt_identity::value_read(
+        crate::session_view::attempt_identity::value_read(
             &store, &forged, &domain, 0, &path, 0, 10
         ),
-        Err(RuntimeClientError::ReadCutExpired)
+        Err(ViewError::ReadCutExpired)
     ));
 }

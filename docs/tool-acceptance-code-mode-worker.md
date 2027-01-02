@@ -101,7 +101,7 @@ worker descendants at each of the three park checks.
 
 The first park used 13 document revisions including admission. Each re-park
 added one 12-byte record. The harness sums UTF-8 content in
-`document_revisions` for `kind='code_mode'`. This excludes indexes, SQLite
+`documents` for `kind='code_mode'`. This excludes indexes, SQLite
 pages, WAL, native receipts and observation events. The earlier build was
 `3e047fccf`, the later build `6a50ff0fb`. Main has no park operation to time.
 Local builds and browser tests ran concurrently. The long restart sample is

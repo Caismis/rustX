@@ -1,16 +1,16 @@
-use crate::durable::{InboundDraft, InboxStore, SqliteConversationStore};
 use crate::local_runtime::fleet::{
     self, BoardPost, BoardTarget, Closing, FleetAction, FleetCommand, FleetOutcome,
 };
-use crate::message::{
-    content::TextBlock,
-    types::{InboundKind, UserContentBlock, UserSource},
-};
 use crate::runtime::{
-    identity::{AttemptId, ConversationId, SessionId},
+    identity::{ConversationId, SessionId},
     local_storage::ProductRoot,
 };
+use rustx_session::{InboundDraft, Session};
 use std::{os::unix::process::ExitStatusExt, process::Command};
+use {
+    rustx_transcript::message::content::TextBlock,
+    rustx_transcript::message::types::{InboundKind, UserContentBlock, UserSource},
+};
 
 fn execute(root: &ProductRoot, id: &str, action: FleetAction) -> FleetOutcome {
     fleet::execute(
@@ -39,9 +39,9 @@ fn deliver(
     p: &BoardPost,
     index: usize,
     immediate: bool,
-) -> crate::durable::AcceptedInbound {
+) -> rustx_session::inbox::Submitted {
     let m = &p.recipients[index];
-    let store = SqliteConversationStore::open(
+    let store = Session::open(
         m.conversation_id.clone(),
         &root.root().join(&m.membership_id),
     )
@@ -54,13 +54,11 @@ fn deliver(
         timestamp: chrono::Utc::now(),
         correlation: Some(p.key(m)),
     };
-    store
-        .accept_fleet(
-            draft,
-            immediate.then(|| AttemptId::for_conversation(&m.conversation_id, 1)),
-        )
-        .unwrap()
-        .0
+    if immediate {
+        store.accept_and_start_fleet(draft, false).unwrap()
+    } else {
+        rustx_session::inbox::Submitted::Accepted(Box::new(store.accept_fleet(draft).unwrap()))
+    }
 }
 
 #[test]
@@ -121,7 +119,7 @@ fn fleet_writer_child() {
     deliver(&root, &p, 1, true);
     cut("immediate");
     let m = &p.recipients[0];
-    let store = SqliteConversationStore::open(
+    let store = Session::open(
         m.conversation_id.clone(),
         &root.root().join(&m.membership_id),
     )
@@ -220,7 +218,7 @@ fn fleet_process_death_preserves_publication_and_exact_native_receipts() {
                 serde_json::from_slice(&std::fs::read(root.root().join("expected.json")).unwrap())
                     .unwrap();
             for member in &post.recipients {
-                let store = SqliteConversationStore::open_existing(
+                let store = Session::open_existing(
                     member.conversation_id.clone(),
                     &root.root().join(&member.membership_id),
                 )
@@ -254,7 +252,7 @@ fn fleet_process_death_preserves_publication_and_exact_native_receipts() {
             .unwrap();
         }
         for (index, m) in p.recipients.iter().enumerate() {
-            let store = SqliteConversationStore::open(
+            let store = Session::open(
                 m.conversation_id.clone(),
                 &root.root().join(&m.membership_id),
             )
@@ -272,7 +270,10 @@ fn fleet_process_death_preserves_publication_and_exact_native_receipts() {
                 assert!(!fleet::eligible(&root, &p, m).unwrap());
                 continue;
             }
-            let retry = deliver(&root, &p, index, false);
+            let rustx_session::inbox::Submitted::Accepted(retry) = deliver(&root, &p, index, false)
+            else {
+                panic!("queued submission")
+            };
             assert_eq!(retry.retried, original.is_some());
             if let Some(first) = original {
                 assert_eq!(first.message_id, retry.message_id);

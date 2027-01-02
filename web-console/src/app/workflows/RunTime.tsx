@@ -1,4 +1,4 @@
-import type { WorkflowRunView } from '../../../../protocol/app-server/v108';
+import type { WorkflowRunView } from '../../../../protocol/app-server/v109';
 import { useTranslation } from '../../locale/react';
 import { useElapsedClock } from '../../presentation/agent/RunningStatus';
 

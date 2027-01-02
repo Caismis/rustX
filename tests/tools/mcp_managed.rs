@@ -69,11 +69,11 @@ use rustx::tools::mcp::{
 use rustx::tools::python::{
     PreparedPythonPackage, PythonToolPackage, PythonToolStore, python_server_id,
 };
-use rustx::tools::types::{
+use rustx::tools::{Workspace, executor::ToolExecutionContext, executor::ToolExecutor};
+use rustx_transcript::tools::types::{
     ToolExecutionResult, ToolExecutionStatus, ToolInvocation, ToolInvocationMode,
     ToolInvocationPolicy, ToolOrigin, ToolResultContent, TruncationState,
 };
-use rustx::tools::{Workspace, executor::ToolExecutionContext, executor::ToolExecutor};
 
 const LIVENESS: std::time::Duration = std::time::Duration::from_mins(2);
 
@@ -110,15 +110,18 @@ fn discover(workspace_root: &Path, name: &str) -> PythonToolPackage {
 
 async fn prepare(store: &PythonToolStore, package: &PythonToolPackage) -> PreparedPythonPackage {
     store
-        .ensure_prepared(package, &rustx::runtime::CancellationSignal::new())
+        .ensure_prepared(
+            package,
+            &rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+        )
         .await
         .expect("prepare")
 }
 
 struct NoProgress;
 
-impl rustx::tools::executor::ProgressReporter for NoProgress {
-    fn report(&self, _progress: rustx::tools::types::ToolProgress) {}
+impl rustx_host::tools::ProgressReporter for NoProgress {
+    fn report(&self, _progress: rustx_transcript::tools::types::ToolProgress) {}
 }
 
 struct ConnectedServer {
@@ -163,7 +166,7 @@ impl ConnectedServer {
         }
     }
 
-    fn definition(&self, name: &str) -> rustx::tools::types::ToolDefinition {
+    fn definition(&self, name: &str) -> rustx_transcript::tools::types::ToolDefinition {
         let definitions = rustx::tools::mcp::definitions(
             &self.server_id,
             ToolInvocationPolicy::default(),
@@ -191,7 +194,7 @@ impl ConnectedServer {
         ToolExecutor::start(
             executor.as_ref(),
             ToolInvocation {
-                id: rustx::tools::types::ToolInvocationId::Agent {
+                id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                     call_id: ToolCallId::new(format!("call-{name}")),
                 },
                 tool_id: definition.id.clone(),
@@ -202,9 +205,9 @@ impl ConnectedServer {
             ToolExecutionContext::new(
                 self.bundle.conversation_id(),
                 None,
-                rustx::runtime::ExecutionCancellation::detached(
-                    rustx::runtime::CancellationSignal::new(),
-                    rustx::runtime::types::CancellationReason::UserRequested,
+                rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+                    rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+                    rustx_transcript::runtime::types::CancellationReason::UserRequested,
                 ),
                 self.bundle.workspace(),
                 &NoProgress,
@@ -651,7 +654,7 @@ fn managed_failure<'a>(
         .iter()
         .find_map(|diagnostic| match diagnostic {
             AgentProfileDiagnostic::Tool(ToolSelectionError::SourceUnavailable {
-                source: rustx::capabilities::ToolSourceId::ManagedPython(name),
+                source: rustx_declarations::capabilities::source::ToolSourceId::ManagedPython(name),
                 reason: SourceResolutionFailure::Unavailable { reason },
                 ..
             }) if name == package => Some(reason.as_str()),
@@ -702,14 +705,14 @@ async fn a_server_failing_at_startup_is_isolated_and_diagnosed() {
             extension_tools: rustx::extensions::ExtensionToolPlane::none(),
             agent_activation: rustx::capabilities::AgentActivation {
                 profile: rustx::local_runtime::config::AgentProfileDocument {
-                    tools: rustx::capabilities::selection::ToolSelectionDocument {
+                    tools: rustx_declarations::capabilities::selection::ToolSelectionDocument {
                         sources: ["crasher", "exportless"]
                             .map(|package| {
                                 (
-                                    rustx::capabilities::ToolSourceId::ManagedPython(
+                                    rustx_declarations::capabilities::source::ToolSourceId::ManagedPython(
                                         package.into(),
                                     ),
-                                    rustx::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
+                                    rustx_declarations::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
                                 )
                             })
                             .into(),
@@ -928,7 +931,7 @@ for raw in sys.stdin:
     let outcome = ToolExecutor::start(
         executor.as_ref(),
         ToolInvocation {
-            id: rustx::tools::types::ToolInvocationId::Agent {
+            id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new("call-ping"),
             },
             tool_id: definition.id.clone(),
@@ -939,9 +942,9 @@ for raw in sys.stdin:
         ToolExecutionContext::new(
             bundle.conversation_id(),
             None,
-            rustx::runtime::ExecutionCancellation::detached(
-                rustx::runtime::CancellationSignal::new(),
-                rustx::runtime::types::CancellationReason::UserRequested,
+            rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+                rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+                rustx_transcript::runtime::types::CancellationReason::UserRequested,
             ),
             bundle.workspace(),
             &NoProgress,
@@ -984,7 +987,7 @@ async fn call_through_snapshot(
     ToolExecutor::start(
         executor.as_ref(),
         ToolInvocation {
-            id: rustx::tools::types::ToolInvocationId::Agent {
+            id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                 call_id: ToolCallId::new(format!("call-{name}")),
             },
             tool_id,
@@ -995,9 +998,9 @@ async fn call_through_snapshot(
         ToolExecutionContext::new(
             bundle.conversation_id(),
             None,
-            rustx::runtime::ExecutionCancellation::detached(
-                rustx::runtime::CancellationSignal::new(),
-                rustx::runtime::types::CancellationReason::UserRequested,
+            rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+                rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+                rustx_transcript::runtime::types::CancellationReason::UserRequested,
             ),
             bundle.workspace(),
             &NoProgress,
@@ -1046,14 +1049,14 @@ def add(a: int, b: int) -> str:
                 extension_tools: rustx::extensions::ExtensionToolPlane::none(),
                 agent_activation: rustx::capabilities::AgentActivation {
                     profile: rustx::local_runtime::config::AgentProfileDocument {
-                        tools: rustx::capabilities::selection::ToolSelectionDocument {
+                        tools: rustx_declarations::capabilities::selection::ToolSelectionDocument {
                             sources: ["calc"]
                                 .map(|package| {
                                     (
-                                        rustx::capabilities::ToolSourceId::ManagedPython(
+                                        rustx_declarations::capabilities::source::ToolSourceId::ManagedPython(
                                             package.into(),
                                         ),
-                                        rustx::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
+                                        rustx_declarations::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
                                     )
                                 })
                                 .into(),
@@ -1400,7 +1403,7 @@ def ping() -> str:
 
     let base_tool_registry = rustx::tools::executor::ToolRegistry::new()
         .compose([(
-            rustx::tools::types::ToolDefinition {
+            rustx_transcript::tools::types::ToolDefinition {
                 output_schema: None,
                 id: rustx::runtime::identity::ToolId::new("native-unrelated"),
                 name: "read".to_owned(),
@@ -1409,8 +1412,9 @@ def ping() -> str:
                     "type": "object", "properties": {}, "additionalProperties": false
                 })
                 .into(),
-                execution_policy: rustx::tools::types::ToolExecutionPolicy::ForegroundOnly,
-                replay_policy: rustx::tools::types::ToolReplayPolicy::Never,
+                execution_policy:
+                    rustx_transcript::tools::types::ToolExecutionPolicy::ForegroundOnly,
+                replay_policy: rustx_transcript::tools::types::ToolReplayPolicy::Never,
                 origin: ToolOrigin::Builtin,
             },
             Arc::new(UnusedExecutor) as Arc<dyn ToolExecutor>,
@@ -1432,15 +1436,15 @@ def ping() -> str:
             extension_tools: rustx::extensions::ExtensionToolPlane::none(),
             agent_activation: rustx::capabilities::AgentActivation {
                 profile: rustx::local_runtime::config::AgentProfileDocument {
-                    tools: rustx::capabilities::selection::ToolSelectionDocument {
-                        native: [("read".into(), rustx::capabilities::selection::SourceExposure::Direct)].into(),
+                    tools: rustx_declarations::capabilities::selection::ToolSelectionDocument {
+                        native: [("read".into(), rustx_declarations::capabilities::selection::SourceExposure::Direct)].into(),
                         sources: ["healthy", "conflicting"]
                             .map(|package| {
                                 (
-                                    rustx::capabilities::ToolSourceId::ManagedPython(
+                                    rustx_declarations::capabilities::source::ToolSourceId::ManagedPython(
                                         package.into(),
                                     ),
-                                    rustx::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
+                                    rustx_declarations::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
                                 )
                             })
                             .into(),
@@ -1485,8 +1489,8 @@ impl ToolExecutor for UnusedExecutor {
         &'a self,
         _invocation: ToolInvocation,
         context: rustx::tools::executor::ToolExecutionContext<'a>,
-    ) -> rustx::tools::executor::ToolExecutionHandle<'a> {
-        rustx::tools::executor::ToolExecutionHandle::settled_by_operation(
+    ) -> rustx_host::tools::ToolExecutionHandle<'a> {
+        rustx_host::tools::ToolExecutionHandle::settled_by_operation(
             Box::pin(async {
                 ToolExecutionResult {
                     todo_effects: Vec::new(),
@@ -1507,7 +1511,7 @@ impl ToolExecutor for UnusedExecutor {
         )
     }
 
-    fn progress_capability(&self) -> rustx::tools::ToolProgressCapability {
-        rustx::tools::ToolProgressCapability::None
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::None
     }
 }

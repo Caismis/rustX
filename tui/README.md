@@ -140,7 +140,7 @@ pnpm --dir tui start --connect ws://127.0.0.1:8080 --token-file /private/user/so
 Every initialized trusted connection can use committed-delivery APIs (see `/files`).
 The same token file may contain an opaque capability or a host-issued HS256 JWT.
 
-Both modes use App Server protocol v108. `--config` and `--runtime-root` bind the owned
+Both modes use App Server protocol v109. `--config` and `--runtime-root` bind the owned
 local child process; they do not become Session settings. `--workspace` supplies
 the Session cwd and `--model` supplies explicit Session intent. Remote Workspace
 paths are absolute server paths. The TUI never parses authored configuration or
@@ -168,13 +168,10 @@ local. See [the complete client architecture](../docs/tui-app-server.md).
 
 Once the replacement transport is initialized, a confirmed Session/node uses
 the same editable connecting surface as ordinary startup. A cold MCP attachment
-does not hold the editor disabled. Only a new explicit Send records
-`session/submissionIntent` on that replacement Host, before waiting for its one
-attachment continuation; captured input reaches `turn/start` only after both the
-intent acknowledgement and the fresh attachment have settled. Escape withdraws
-the local queued input, and connection loss, stale selection or quitting cannot
-forward it later. Unanswered requests from the prior connection remain unknown
-and are never resent.
+does not hold the editor disabled. Send and Queue dispatch once with the exact
+Session, node, Conversation and a fresh input ID. Attachment completion cannot
+repeat the send. A replacement connection queries unresolved input receipts on
+the original authority and never replays them.
 
 The focused Session keeps one local draft throughout cold reconnection. Edits,
 including deleting all text or clearing a captured Send, update that same draft
@@ -248,10 +245,10 @@ or adopts it.
 
 ```text
 bind stdio child or external WebSocket
-  -> initialize (App Server protocol v108)
+  -> initialize (App Server protocol v109)
   -> thread/start or choose a durable Session
   -> resolve the exact Session/node; begin thread/resume and editable connecting
-       -> first explicit Send records session/submissionIntent
+       -> first explicit Send dispatches turn/start directly
        -> native selected MCP readiness settles under that submission's budget
   -> thread/resume receipt establishes the fresh runtime identity
   -> session/checkpoint (bounded authoritative cut and cursor)
@@ -414,7 +411,7 @@ state.
 
 Command routing has a separate ownership boundary: rebinding the dispatcher
 changes admission only for future invocations. Each admitted command captures
-its `RuntimeClientAttachment` before its first await and passes that exact
+its `ViewAttachment` before its first await and passes that exact
 attachment through every later phase, so a catalog response from attachment A
 cannot cause a follow-up mutation on attachment B.
 

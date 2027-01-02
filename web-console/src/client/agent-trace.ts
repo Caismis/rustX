@@ -1,5 +1,5 @@
 import { committedFields } from './trace-fields';
-import type { ViewSources, RuntimeClientAgent, TraceToolLocator } from '../../../protocol/app-server/v108';
+import type { ViewSources, ViewAgent, TraceToolLocator } from '../../../protocol/app-server/v109';
 import type { AppServerClient } from './app-server';
 import type { Observation } from './session-lifecycle/port';
 import {
@@ -45,7 +45,7 @@ export class AgentTraceReader {
     private client: AppServerClient,
     private sessionId: string,
     private proof: Observation,
-    private scope: Pick<RuntimeClientAgent, 'agent_id' | 'activation_id' | 'child_conversation_id' | 'state'>,
+    private scope: Pick<ViewAgent, 'agent_id' | 'activation_id' | 'child_conversation_id' | 'state'>,
   ) {}
 
   private get agentId() { return this.scope.agent_id; }

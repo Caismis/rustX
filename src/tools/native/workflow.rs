@@ -1,15 +1,21 @@
 use std::sync::Arc;
 
-use crate::runtime::workflow::{
-    WorkflowCatalog, WorkflowExecutionContext, WorkflowProgram, WorkflowRunOrigin, WorkflowRuntime,
-};
-use crate::tools::deadline::ToolProgressCapability;
-use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
 use crate::tools::native::registration::NativeToolRegistration;
 use crate::tools::native::support::{failed_result, success_json};
-use crate::tools::types::{
+use rustx_transcript::tools::deadline::ToolProgressCapability;
+use rustx_transcript::tools::types::{
     ToolDefinition, ToolExecutionPolicy, ToolInvocation, ToolInvocationId, ToolOrigin,
     ToolReplayPolicy,
+};
+use {
+    crate::runtime::workflow::{
+        WorkflowCatalog, WorkflowExecutionContext, WorkflowProgram, WorkflowRuntime,
+    },
+    rustx_transcript::runtime::workflow::WorkflowRunOrigin,
+};
+use {
+    crate::tools::executor::{ToolExecutionContext, ToolExecutor},
+    rustx_host::tools::ToolExecutionHandle,
 };
 
 pub(super) fn registrations(
@@ -56,14 +62,19 @@ fn registration(
     registration
 }
 
-fn foreground_policy(program: &WorkflowProgram) -> crate::tools::deadline::ForegroundPolicy {
-    crate::tools::deadline::ForegroundPolicy::Composite {
-        total: crate::tools::deadline::ToolExecutionDeadlinePolicy::new(program.timeout(), None),
+fn foreground_policy(
+    program: &WorkflowProgram,
+) -> rustx_transcript::tools::deadline::ForegroundPolicy {
+    rustx_transcript::tools::deadline::ForegroundPolicy::Composite {
+        total: rustx_transcript::tools::deadline::ToolExecutionDeadlinePolicy::new(
+            program.timeout(),
+            None,
+        ),
     }
 }
 
 pub(crate) fn tool_id(
-    id: &crate::runtime::workflow::WorkflowId,
+    id: &rustx_transcript::runtime::workflow::WorkflowId,
 ) -> crate::runtime::identity::ToolId {
     crate::runtime::identity::ToolId::new(format!("tool-workflow-{id}"))
 }
@@ -92,7 +103,7 @@ pub(crate) fn test_executor(
     program: Arc<WorkflowProgram>,
 ) -> (
     Arc<dyn ToolExecutor>,
-    crate::tools::deadline::ForegroundPolicy,
+    rustx_transcript::tools::deadline::ForegroundPolicy,
 ) {
     let policy = foreground_policy(&program);
     (Arc::new(WorkflowToolExecutor { runtime, program }), policy)
@@ -172,13 +183,15 @@ impl ToolExecutor for WorkflowToolExecutor {
                     .await
                 {
                     Ok(value) => success_json(value),
-                    Err(error) => crate::tools::invocation::terminal(error.execution_status()),
+                    Err(error) => rustx_host::tools::terminal(error.execution_status()),
                 };
-                result.workflow = Some(Box::new(crate::tools::types::WorkflowToolReceipt {
-                    workflow_id: identity.workflow_id,
-                    program_digest: identity.program_digest,
-                    run_id: admitted_run.get().cloned(),
-                }));
+                result.workflow = Some(Box::new(
+                    rustx_transcript::tools::types::WorkflowToolReceipt {
+                        workflow_id: identity.workflow_id,
+                        program_digest: identity.program_digest,
+                        run_id: admitted_run.get().cloned(),
+                    },
+                ));
                 result
             }),
             context.cancellation.clone(),

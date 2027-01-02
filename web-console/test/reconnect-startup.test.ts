@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from 'vitest';
-import type { RuntimeClientSnapshot } from '../../protocol/app-server/v108';
+import type { ViewSnapshot } from '../../protocol/app-server/v109';
 import { firstSubmissions } from '../src/app/new-conversation/first-submit';
 import { firstSubmitPort } from '../src/app/new-conversation/port';
 import { Server, snapshot } from './fixture';
@@ -11,7 +11,7 @@ afterEach(async () => {
 
 async function coldReconnect() {
   const server = new Server(); servers.push(server);
-  const completed: RuntimeClientSnapshot = {
+  const completed: ViewSnapshot = {
     ...snapshot('A'),
     messages: [
       { id: 'prior-question', role: 'user', source: 'human', content: [{ type: 'text', text: 'Earlier request' }] },
@@ -54,15 +54,16 @@ it('same-authority reconnect accepts first Send while a previously completed Ses
   const owner = firstSubmissions(server.client);
   expect(port.current()).toBe(true);
   const submitting = owner.submit('cold-reconnect', { workspaceId: '', text: 'Next request', files: [] }, port, undefined, undefined, 'A');
-  const intent = await server.waitFor('session/submissionIntent', 1);
-  expect(intent.params).toEqual({session_id:'A',node_id:'node-A'});
+  const intent = await server.waitFor('turn/start', 1);
+  expect(intent.params).toMatchObject({target:{session_id:'A',node_id:'node-A'}});
   expect(server.loaded.has('A')).toBe(false);
-  expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(0);
+  expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(1);
   expect(server.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(4);
   expect(server.requests.filter(row => row.request.method === 'thread/start')).toHaveLength(0);
 
   server.reply(first);
   await expect(submitting).resolves.toBe(true);
+  await server.client.waitForAttachment('A',()=>true);
   const target = server.client.target('A');
   expect(target.conversation_id).toBe(previous.conversation_id);
   expect(target.runtime_incarnation).not.toBe(previous.runtime_incarnation);
@@ -71,7 +72,7 @@ it('same-authority reconnect accepts first Send while a previously completed Ses
   expect(server.client.isAttachmentControlCurrent('A', oldObservation)).toBe(false);
   const starts = server.requests.filter(row => row.request.method === 'turn/start');
   expect(starts).toHaveLength(1);
-  expect(starts[0].request.params).toMatchObject({ target, content: [{ type: 'text', text: 'Next request' }] });
+  expect(starts[0].request.params).toMatchObject({ target:{session_id:target.session_id,node_id:target.node_id,conversation_id:target.conversation_id}, content: [{ type: 'text', text: 'Next request' }] });
   const installed = server.client.getSnapshot().views.A;
   oldSocket.deliver({ jsonrpc: '2.0', method: 'session/closed', params: { target: previous } });
   server.socket.deliver({ jsonrpc: '2.0', method: 'session/closed', params: { target: previous } });
@@ -80,13 +81,13 @@ it('same-authority reconnect accepts first Send while a previously completed Ses
   expect(owner.session('A')?.phase).toBe('admitted');
 });
 
-it.each(['navigation', 'disconnect', 'replacement'] as const)('a first Send waiting on cold reconnect cannot cross a later %s fence', async fence => {
+it.each(['navigation', 'disconnect', 'replacement'] as const)('a first Send already admitted on cold reconnect survives a later %s fence', async fence => {
   const { server, first, previous } = await coldReconnect();
   const socket = server.socket;
   let navigationCurrent = true;
   const port = firstSubmitPort(server.client, server.workspaceHost, () => navigationCurrent, () => () => {}, true);
   const submitting = firstSubmissions(server.client).submit('fenced-reconnect', { workspaceId: '', text: 'Do not replay', files: [] }, port, undefined, undefined, 'A');
-  await server.waitFor('session/submissionIntent', 1);
+  await server.waitFor('turn/start', 1);
   if (fence === 'navigation') {
     navigationCurrent = false;
     server.reply(first);
@@ -102,9 +103,9 @@ it.each(['navigation', 'disconnect', 'replacement'] as const)('a first Send wait
     socket.success(first, { type: 'attached', target: { ...previous, attachment_id: 'late-old-claim' }, configuration_revision: '0', attachment_kind: 'writable', observation_source: 'live' });
     expect(server.client.getSnapshot()).toBe(beforeLateResponse);
   }
-  await expect(submitting).resolves.toBe(false);
+  await expect(submitting).resolves.toBe(fence==='navigation');
   expect(port.current()).toBe(false);
-  expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(0);
-  expect(server.requests.filter(row => row.request.method === 'session/submissionIntent')).toHaveLength(1);
+
+  expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(1);
   expect(server.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(4);
 });

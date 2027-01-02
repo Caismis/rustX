@@ -3,12 +3,12 @@ use super::super::session_controller::SessionAccess;
 use super::{
     Entry, Flight, ManagedRuntime, Outcome, RuntimeManagerError, SessionRuntimeManager, error,
 };
-use crate::durable::SqliteConversationStore;
 use crate::scheduler::{
     ScheduleAdmission, ScheduleBinding, ScheduleCommand, ScheduleCommandAuthority,
     ScheduleCommandResult, ScheduleContext, ScheduleId, ScheduleOperation, ScheduleOperationResult,
     SchedulePreparation, ScheduleValue, SchedulerStore, SchedulerStoreError,
 };
+use rustx_session::Session;
 #[cfg(test)]
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -110,7 +110,7 @@ pub(super) struct StorageFlight {
 }
 #[derive(Debug, Default)]
 struct StorageResources {
-    store: Option<SqliteConversationStore>,
+    store: Option<Session>,
     access: Option<SessionAccess>,
 }
 impl StorageFlight {
@@ -149,7 +149,7 @@ impl SessionRuntimeManager {
         &self,
         session: &SessionId,
         node: &SessionNodeId,
-        id: crate::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowStartId,
+        id: rustx_transcript::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowStartId,
         after: u64,
         limit: u32,
     ) -> Result<
@@ -172,7 +172,7 @@ impl SessionRuntimeManager {
         &self,
         session: &SessionId,
         node: &SessionNodeId,
-        id: crate::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowStartId,
+        id: rustx_transcript::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowStartId,
     ) -> Result<
         Option<crate::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowRecovery>,
         RuntimeManagerError,
@@ -189,7 +189,7 @@ impl SessionRuntimeManager {
         &self,
         session: &SessionId,
         node: &SessionNodeId,
-        id: crate::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowStartId,
+        id: rustx_transcript::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowStartId,
         after: u64,
         limit: u32,
     ) -> Result<
@@ -530,13 +530,6 @@ impl SessionRuntimeManager {
                 node_id: target.id,
                 conversation_id: target.conversation_id,
             };
-            let controller = self
-                .sessions
-                .catalog
-                .lock()
-                .await
-                .controller()
-                .map_err(error)?;
             let selected = {
                 let _binding = self
                     .binding_claim(session, &binding.conversation_id)
@@ -581,11 +574,7 @@ impl SessionRuntimeManager {
                         state
                             .entries
                             .insert(&binding.conversation_id, Entry::StorageOnly(flight.clone()));
-                        self.spawn_schedule_storage(
-                            flight.clone(),
-                            controller.clone(),
-                            operation.clone(),
-                        );
+                        self.spawn_schedule_storage(flight.clone(), operation.clone());
                         Selection::Cold(flight)
                     }
                 }
@@ -600,6 +589,13 @@ impl SessionRuntimeManager {
                 }
                 Selection::Cold(flight) => return flight.result().await,
                 Selection::Hot(identity) => {
+                    let controller = self
+                        .sessions
+                        .catalog
+                        .lock()
+                        .await
+                        .controller()
+                        .map_err(error)?;
                     let lease = match identity.client().admit_operation() {
                         Ok(lease) => lease,
                         Err(RuntimeManagerError::StaleIncarnation) => continue,
@@ -626,7 +622,7 @@ impl SessionRuntimeManager {
                                 .clone();
                             #[cfg(test)]
                             let _busy_probe =
-                                crate::durable::sqlite::busy_probe::observe(move |count| {
+                                rustx_session::sqlite::busy_probe::observe(move |count| {
                                     if count == 0 {
                                         busy.send_replace(true);
                                     }
@@ -660,12 +656,7 @@ impl SessionRuntimeManager {
         }
     }
     #[allow(clippy::too_many_lines)]
-    fn spawn_schedule_storage(
-        &self,
-        flight: Arc<StorageFlight>,
-        controller: Arc<crate::runtime::local_storage::ProductController>,
-        operation: ScheduleOperation,
-    ) {
+    fn spawn_schedule_storage(&self, flight: Arc<StorageFlight>, operation: ScheduleOperation) {
         let owner = self.clone();
         let terminal = StorageTerminal {
             owner: self.clone(),
@@ -700,20 +691,11 @@ impl SessionRuntimeManager {
                     let opened = tokio::task::spawn_blocking(move || {
                         let mut resources = current.resources.lock().expect("storage resources");
                         let access = resources.access.as_ref().expect("storage allocation");
-                        let lease = crate::runtime::local_storage::ConversationAccess::existing_for_controller(
-                            controller.clone(),
-                            &access.allocation_path,
-                        )
-                        .map_err(|e| {
-                            RuntimeManagerError::ScheduleStore(
-                                crate::durable::ConversationStoreError::Storage(e.to_string()),
-                            )
-                        })?;
                         resources.store = Some(
-                            SqliteConversationStore::recover_existing(
+                            Session::recover_existing(
                                 current.binding.conversation_id.clone(),
                                 &access.database_path,
-                                std::sync::Arc::new(lease),
+                                access.allocation.clone(),
                             )
                             .map_err(RuntimeManagerError::ScheduleStore)?,
                         );

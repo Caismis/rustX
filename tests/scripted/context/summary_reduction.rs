@@ -2,21 +2,27 @@ use super::super::support;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustx::context::{DefaultTokenEstimator, TokenEstimator, bytes_to_tokens};
-use rustx::durable::ProjectionStore;
-use rustx::message::content::TextBlock;
-use rustx::message::types::{
+use {
+    rustx_host::tokens::{DefaultTokenEstimator, TokenEstimator},
+    rustx_session::context_resources::bytes_to_tokens,
+};
+
+use rustx::model::session::{AuxiliaryModelPolicy, SessionModelConfig, SessionModelState};
+use rustx::runtime::identity::{ConversationId, MessageId};
+use rustx::session_view::ViewDelivery;
+use rustx_declarations::model::catalog::ModelRef;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
     ContentBlockIndex, InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
 };
-use rustx::model::catalog::ModelRef;
-use rustx::model::session::{AuxiliaryModelPolicy, SessionModelConfig, SessionModelState};
-use rustx::model::{ModelAdapter, ModelEvent, ModelFinishReason, ModelProtocol, RequestParams};
-use rustx::runtime::identity::{ConversationId, MessageId};
-use rustx::runtime_client::types::{RequestId, RuntimeClientRequest};
-use rustx::runtime_client::{RUNTIME_CLIENT_PROTOCOL_VERSION, ViewDelivery};
 use support::fake::{FakeModel, FakeStep};
 use support::model::{FixtureModel, ScriptedAdapterFactory, fixture_registry};
-use support::runtime_client_fixture::RuntimeClientFixture;
+use support::session_view_fixture::ViewFixture;
+use {
+    rustx_declarations::model::protocol::ModelProtocol,
+    rustx_declarations::model::request_params::RequestParams, rustx_host::adapter::ModelAdapter,
+    rustx_model::event::ModelEvent, rustx_transcript::model::finish::ModelFinishReason,
+};
 
 fn completion(text: String) -> Vec<FakeStep> {
     vec![
@@ -45,7 +51,7 @@ fn summary(goal: &str, critical_context: &[String]) -> Vec<FakeStep> {
     )
 }
 
-fn report_input(request: &rustx::model::ModelRequest) -> u64 {
+fn report_input(request: &rustx_model::types::ModelRequest) -> u64 {
     let estimator = DefaultTokenEstimator;
     let messages = bytes_to_tokens(
         request
@@ -133,20 +139,20 @@ async fn smaller_primary_reduces_summary_only_history_and_preserves_fresh_input(
         timestamp: None,
     })];
     let conversation = "conv_01900000-0000-7000-8000-000000000481";
-    let fixture = RuntimeClientFixture::builder(conversation)
+    let fixture = ViewFixture::builder(conversation)
         .session_model(session)
         .durable_history(history)
         .build()
         .await;
     let host = &fixture.host;
-    let (attachment, _) = host.attach(RUNTIME_CLIENT_PROTOCOL_VERSION).unwrap();
+    let attachment = host.attach().unwrap();
     fixture
         .runtime
         .compact_context(None, None)
         .await
         .expect("first checkpoint");
     host.projection_settled().await;
-    let store = rustx::durable::SqliteConversationStore::open(
+    let store = rustx_session::Session::open(
         ConversationId::new(conversation),
         &fixture
             .workspace_root()
@@ -170,31 +176,27 @@ async fn smaller_primary_reduces_summary_only_history_and_preserves_fresh_input(
     );
     assert!(matches!(
         &before.messages[0],
-        rustx::model::ModelInputMessage::Derived(_)
+        rustx_model::input::ModelInputMessage::Derived(_)
     ));
-    let start = rustx::context::checkpoint::ProjectionActivationId(0);
+    let start = rustx_model::context::checkpoint::ProjectionActivationId(0);
     assert_eq!(store.projection_timeline(start, 64).unwrap().len(), 1);
     host.model_set(config("fixture/small")).unwrap();
     let subscription = attachment
         .subscribe_view(host.checkpoint().unwrap().cursor)
         .unwrap();
     let response = attachment
-        .handle_request_async(RuntimeClientRequest::SubmitInbound {
-            id: RequestId::new(1),
-            content: vec![UserContentBlock::Text(TextBlock {
-                text: "FRESH-INPUT".into(),
-            })],
-        })
+        .submit_inbound(vec![UserContentBlock::Text(TextBlock {
+            text: "FRESH-INPUT".into(),
+        })])
         .await;
-    assert!(response.error.is_none(), "{response:?}");
+    assert!(response.is_ok(), "{response:?}");
     let outcome = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let ViewDelivery::View(event) = subscription.next().await else {
                 panic!("subscription closed")
             };
             if let Some(attempt) = &event.snapshot.attempt
-                && let rustx::runtime_client::RuntimeClientAttemptPhase::Settled { outcome } =
-                    &attempt.phase
+                && let rustx::session_view::ViewAttemptPhase::Settled { outcome } = &attempt.phase
             {
                 break outcome.clone();
             }
@@ -205,7 +207,7 @@ async fn smaller_primary_reduces_summary_only_history_and_preserves_fresh_input(
     assert!(
         matches!(
             outcome,
-            rustx::runtime_client::event::RuntimeClientOutcome::Completed { .. }
+            rustx::session_view::event::ViewOutcome::Completed { .. }
         ),
         "{outcome:?}"
     );

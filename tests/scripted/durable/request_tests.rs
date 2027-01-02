@@ -1,38 +1,35 @@
 //! Request snapshot and model-turn start regressions of the SQLite store.
 
-use crate::durable::model::snapshot::ModelRequestOwner;
-use crate::durable::model::snapshot::RequestIdentity;
-use crate::durable::model::snapshot::RequestSnapshot;
-use crate::durable::observation::EnvelopeNativeObservation;
-use crate::durable::sqlite::schema::*;
-use crate::durable::sqlite::test_support::*;
-use crate::durable::sqlite::*;
-use crate::durable::{
-    CanonicalStore, InboxStore, JournalStore, ObservationStore, ProjectionStore, RequestStore,
-};
-use crate::durable::{ConversationStore, ConversationStoreError, ModelTurnStartCommitDisposition};
+use super::{finish_attempt, prepare_numbered_turn};
+use rustx_model::snapshot::ModelRequestOwner;
+use rustx_model::snapshot::RequestIdentity;
+use rustx_session::model::snapshot::RequestSnapshot;
+use rustx_session::observation::EnvelopeNativeObservation;
+use rustx_session::sqlite::schema::*;
+use rustx_session::sqlite::test_support::*;
+use rustx_session::sqlite::*;
+
 use chrono::TimeZone;
 use chrono::Utc;
 use rusqlite::{Connection, params};
-use rustx_types::context::assembly::ContextGeneration;
-use rustx_types::events::types::RuntimeEvent;
-use rustx_types::events::types::SubagentTerminalState;
-use rustx_types::message::content::TextBlock;
-use rustx_types::message::types::{
+use rustx_declarations::model::protocol::ModelProtocol;
+use rustx_events::types::RuntimeEvent;
+use rustx_events::types::SubagentTerminalState;
+use rustx_identity::{AgentId, AttemptId, ConversationId, MessageId, ToolCallId, ToolId, TurnId};
+use rustx_model::types::ModelRequest;
+use rustx_session::StoreError;
+use rustx_transcript::context::assembly::ContextGeneration;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
     AgentStatusGenerationMetadata, AgentStatusModuleId, AssistantMessageBlock, ContextKind,
     ToolMessageBlock,
 };
-use rustx_types::message::types::{
+use rustx_transcript::message::types::{
     AssistantContentBlock, ContentBlockIndex, ContributionEmission, InboundKind, MessageBlock,
     UserContentBlock, UserMessageBlock, UserSource,
 };
-use rustx_types::model::finish::ModelFinishReason;
-use rustx_types::model::types::ModelProtocol;
-use rustx_types::model::types::ModelRequest;
-use rustx_types::runtime::identity::{
-    AgentId, AttemptId, ConversationId, MessageId, ToolCallId, ToolId, TurnId,
-};
-use rustx_types::tools::types::{ToolExecutionResult, ToolExecutionStatus};
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::tools::types::{ToolExecutionResult, ToolExecutionStatus};
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
@@ -53,7 +50,10 @@ mod structured_format;
 
 #[test]
 fn compaction_resource_memory_bounds_include_all_pages_and_oversized_single_records() {
-    use crate::context::resources::{CompactionResources, LedgerFrontier, ResourceLimits};
+    use {
+        crate::context::resources::{CompactionResources, ResourceLimits},
+        rustx_model::context::resources::LedgerFrontier,
+    };
     let store = store();
     store
         .append_canonical(&user_message("one", "first"))
@@ -142,7 +142,7 @@ fn invalid_agent_status_metadata_is_rejected_by_durable_decode() {
     });
 
     {
-        let store = SqliteConversationStore::open(conversation_id.clone(), &path).unwrap();
+        let store = Session::open(conversation_id.clone(), &path).unwrap();
         store.initialize(&[]).unwrap();
         store.append_canonical(&status).unwrap();
         let reloaded = store
@@ -163,13 +163,13 @@ fn invalid_agent_status_metadata_is_rejected_by_durable_decode() {
         .unwrap();
     drop(connection);
 
-    let reopened = SqliteConversationStore::open(conversation_id, &path).unwrap();
+    let reopened = Session::open(conversation_id, &path).unwrap();
     let error = reopened
         .load_messages(std::slice::from_ref(&message_id))
         .expect_err("invalid canonical metadata must fail closed");
     assert!(matches!(
         error,
-        ConversationStoreError::Storage(message)
+        StoreError::Storage(message)
             if message.contains("decode Ledger message")
     ));
 }
@@ -187,13 +187,13 @@ fn historical_context_alone_cannot_advance_contribution_receipts() {
     assert_eq!(store.current_logical_step_progress().unwrap(), 0);
     assert_eq!(
         store.read_request_snapshots(None, 10).unwrap().snapshots,
-        [] as [crate::durable::model::snapshot::RequestSnapshot; 0]
+        [] as [rustx_session::model::snapshot::RequestSnapshot; 0]
     );
     assert!(
         store
             .latest_contribution_emission(
-                &rustx_types::runtime::identity::ContextContributorIdentity::Native(
-                    rustx_types::runtime::identity::NativeContextContributor::AgentStatus
+                &rustx_identity::ContextContributorIdentity::Native(
+                    rustx_identity::NativeContextContributor::AgentStatus
                 ),
                 "active_actionable"
             )
@@ -205,11 +205,11 @@ fn historical_context_alone_cannot_advance_contribution_receipts() {
 #[test]
 #[allow(clippy::too_many_lines)]
 fn immutable_projection_activations_survive_compactions_growth_and_restart() {
-    use crate::durable::sqlite::test_support::{checkpoint_commit_fixture, checkpoint_fixture};
+    use rustx_session::sqlite::test_support::{checkpoint_commit_fixture, checkpoint_fixture};
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("conversation.sqlite");
     let conversation = ConversationId::generate();
-    let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+    let store = Session::open(conversation.clone(), &path).unwrap();
     let history = vec![
         user_message("a", "A"),
         user_message("b", "B"),
@@ -234,10 +234,10 @@ fn immutable_projection_activations_survive_compactions_growth_and_restart() {
     );
     assert_eq!(store.load_canonical().unwrap().len(), 4);
     drop(store);
-    let reopened = SqliteConversationStore::open(conversation, &path).unwrap();
+    let reopened = Session::open(conversation, &path).unwrap();
     let timeline = reopened
         .projection_timeline(
-            rustx_types::context::checkpoint::ProjectionActivationId(0),
+            rustx_model::context::checkpoint::ProjectionActivationId(0),
             64,
         )
         .unwrap();
@@ -258,7 +258,7 @@ fn immutable_projection_activations_survive_compactions_growth_and_restart() {
 
 #[test]
 fn every_checkpoint_transaction_stage_fault_exposes_only_the_old_complete_state() {
-    use crate::durable::sqlite::test_support::{checkpoint_commit_fixture, checkpoint_fixture};
+    use rustx_session::sqlite::test_support::{checkpoint_commit_fixture, checkpoint_fixture};
     for fault in [
         CompactionFaultOperation::BeforeContentInsert,
         CompactionFaultOperation::AfterContentInsert,
@@ -281,11 +281,11 @@ fn every_checkpoint_transaction_stage_fault_exposes_only_the_old_complete_state(
         assert_eq!(
             store
                 .projection_timeline(
-                    rustx_types::context::checkpoint::ProjectionActivationId(0),
+                    rustx_model::context::checkpoint::ProjectionActivationId(0),
                     64
                 )
                 .unwrap(),
-            [] as [crate::durable::projection::ProjectionRecord; 0]
+            [] as [rustx_session::projection::ProjectionRecord; 0]
         );
         assert!(
             store
@@ -295,7 +295,7 @@ fn every_checkpoint_transaction_stage_fault_exposes_only_the_old_complete_state(
         );
         assert_eq!(
             store.read_events(None, 64).unwrap().events,
-            [] as [rustx_types::events::types::RuntimeEventEnvelope; 0]
+            [] as [rustx_events::types::RuntimeEventEnvelope; 0]
         );
         let receipt = store.commit_projection(input).unwrap();
         assert_eq!(
@@ -309,14 +309,14 @@ fn every_checkpoint_transaction_stage_fault_exposes_only_the_old_complete_state(
 #[test]
 #[allow(clippy::too_many_lines)]
 fn all_four_projection_tool_pairings_start_exact_requests_without_recovery_execution() {
-    use rustx_types::context::checkpoint::{
+    use rustx_model::context::checkpoint::{
         CheckpointBlockIndex, CheckpointCallCoordinate, CheckpointItem, CheckpointMessage,
         CheckpointMessageOccurrence, ProjectedCallSource,
     };
-    use rustx_types::model::projected::{
+    use rustx_model::projected::{
         CanonicalMessageRef, DerivedModelMessage, ProjectedMessage, SemanticTransformation,
     };
-    let call = rustx_types::tools::types::ToolCall {
+    let call = rustx_transcript::tools::types::ToolCall {
         id: ToolCallId::new("wire-call"),
         tool_id: ToolId::new("tool-alpha"),
         name: "alpha".into(),
@@ -330,7 +330,7 @@ fn all_four_projection_tool_pairings_start_exact_requests_without_recovery_execu
     });
     let result = MessageBlock::Tool(ToolMessageBlock {
         id: MessageId::new("physical-result"),
-        occurrence: rustx_types::message::types::ToolCallOccurrenceRef::new(
+        occurrence: rustx_transcript::message::types::ToolCallOccurrenceRef::new(
             assistant.id().clone(),
             ContentBlockIndex::new(0),
         ),
@@ -338,9 +338,9 @@ fn all_four_projection_tool_pairings_start_exact_requests_without_recovery_execu
         tool_id: call.tool_id,
         result: ToolExecutionResult {
             status: ToolExecutionStatus::Success,
-            content: vec![rustx_types::tools::types::ToolResultContent::Image(
-                rustx_types::message::content::ImageReference {
-                    artifact_id: rustx_types::runtime::identity::ArtifactId::new("frozen-image"),
+            content: vec![rustx_transcript::tools::types::ToolResultContent::Image(
+                rustx_transcript::message::content::ImageReference {
+                    artifact_id: rustx_identity::ArtifactId::new("frozen-image"),
                     alt: Some("source image".into()),
                 },
             )],
@@ -362,7 +362,7 @@ fn all_four_projection_tool_pairings_start_exact_requests_without_recovery_execu
                 .initialize(&[assistant.clone(), result.clone()])
                 .unwrap();
             let canonical = store.load_canonical().unwrap();
-            let mut candidate = crate::durable::sqlite::test_support::checkpoint_fixture(
+            let mut candidate = rustx_session::sqlite::test_support::checkpoint_fixture(
                 &store,
                 "typed-pair",
                 2,
@@ -422,13 +422,18 @@ fn all_four_projection_tool_pairings_start_exact_requests_without_recovery_execu
                 .unwrap();
             store
                 .commit_projection(
-                    crate::durable::sqlite::test_support::checkpoint_commit_fixture(
+                    rustx_session::sqlite::test_support::checkpoint_commit_fixture(
                         &store, candidate, None,
                     ),
                 )
                 .unwrap();
-            crate::durable::recovery::recover(&store, &rustx_types::runtime::types::SystemClock)
-                .unwrap();
+            rustx_session::recovery::attach(
+                &store,
+                &rustx_transcript::runtime::types::SystemClock,
+                &[],
+                false,
+            )
+            .unwrap();
             assert_eq!(
                 store.load_canonical().unwrap(),
                 canonical,
@@ -437,8 +442,8 @@ fn all_four_projection_tool_pairings_start_exact_requests_without_recovery_execu
             assert_eq!(
                 store.unsettled_canonical_tool_calls(Some(1)).unwrap(),
                 [] as [(
-                    rustx_types::message::types::ToolCallOccurrenceRef,
-                    rustx_types::runtime::identity::ToolCallId
+                    rustx_transcript::message::types::ToolCallOccurrenceRef,
+                    rustx_identity::ToolCallId
                 ); 0]
             );
             let history = store.projected_history().unwrap();
@@ -447,11 +452,11 @@ fn all_four_projection_tool_pairings_start_exact_requests_without_recovery_execu
             snapshot.history_cut = history.cut.clone();
             let mut request = ModelRequest {
                 prompt_fallback_authorization:
-                    crate::model::types::PromptFallbackAuthorization::default(),
+                    rustx_model::types::PromptFallbackAuthorization::default(),
                 response_schema: None,
                 response_byte_limit: None,
                 messages: history.messages.clone(),
-                images: rustx_types::model::images::ResolvedImages::new(),
+                images: rustx_model::images::ResolvedImages::new(),
                 invocation: snapshot.invocation.clone(),
                 tools: snapshot.tool_definitions.clone(),
                 effective_system_prompt: snapshot.effective_system_prompt.clone(),
@@ -459,7 +464,7 @@ fn all_four_projection_tool_pairings_start_exact_requests_without_recovery_execu
                 continuation_source: None,
             };
             let mut projected = request.messages.to_vec();
-            rustx_types::model::images::omit_images(&mut projected);
+            rustx_model::images::omit_images(&mut projected);
             for (before, after) in history.messages.iter().zip(&mut projected) {
                 if before != after
                     && let Some(source) = before.as_canonical()
@@ -479,13 +484,14 @@ fn all_four_projection_tool_pairings_start_exact_requests_without_recovery_execu
             snapshot
                 .freeze_input(store.conversation_id(), &request)
                 .unwrap();
-            snapshot.tool_associations = crate::durable::model::occurrence::freeze_associations(
+            snapshot.tool_associations = rustx_session::model::occurrence::freeze_associations(
                 &history,
                 &snapshot.request_id,
                 &request,
                 None,
             )
             .unwrap();
+            store.open_request_turn(&snapshot).unwrap();
             store
                 .commit_model_turn_start(&[], &snapshot, Utc::now())
                 .unwrap();
@@ -516,7 +522,7 @@ fn request_start_is_atomic_and_reconstructs_from_durable_history() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("conversation.sqlite");
     let conversation_id = ConversationId::new("conv_cf107b20-dc7b-70e4-83e3-eea701e0da84");
-    let store = SqliteConversationStore::open(conversation_id.clone(), &path).unwrap();
+    let store = Session::open(conversation_id.clone(), &path).unwrap();
     let a = user_message("a", "A");
     let b = user_message("b", "B");
     store.initialize(&[a.clone(), b.clone()]).unwrap();
@@ -524,18 +530,19 @@ fn request_start_is_atomic_and_reconstructs_from_durable_history() {
     let invocation = invocation();
     let mut snapshot = test_request_snapshot(revision, invocation.clone());
     let expected = ModelRequest {
-        prompt_fallback_authorization: crate::model::types::PromptFallbackAuthorization::default(),
+        prompt_fallback_authorization: rustx_model::types::PromptFallbackAuthorization::default(),
         response_schema: None,
         response_byte_limit: None,
         continuation_source: None,
-        images: rustx_types::model::images::ResolvedImages::new(),
+        images: rustx_model::images::ResolvedImages::new(),
         invocation: invocation.clone(),
-        messages: rustx_types::model::input::canonical_input(&[a.clone(), b.clone()]).into(),
+        messages: rustx_model::input::canonical_input(&[a.clone(), b.clone()]).into(),
         tools: vec![],
         effective_system_prompt: snapshot.effective_system_prompt.clone(),
         continuation: None,
     };
     snapshot.freeze_input(&conversation_id, &expected).unwrap();
+    store.open_request_turn(&snapshot).unwrap();
     store.arm_request_start_fault_script([RequestStartFaultOperation::BeforeContextAppend]);
     assert!(
         store
@@ -544,11 +551,11 @@ fn request_start_is_atomic_and_reconstructs_from_durable_history() {
     );
     assert_eq!(
         store.read_request_snapshots(None, 32).unwrap().snapshots,
-        [] as [crate::durable::model::snapshot::RequestSnapshot; 0]
+        [] as [rustx_session::model::snapshot::RequestSnapshot; 0]
     );
     assert_eq!(
-        store.read_events(None, 20).unwrap().events,
-        [] as [rustx_types::events::types::RuntimeEventEnvelope; 0]
+        store.read_events(Some(2), 20).unwrap().events,
+        [] as [rustx_events::types::RuntimeEventEnvelope; 0]
     );
     store.arm_fail_event_times(1);
     assert!(
@@ -558,13 +565,13 @@ fn request_start_is_atomic_and_reconstructs_from_durable_history() {
     );
     assert_eq!(
         store.read_request_snapshots(None, 32).unwrap().snapshots,
-        [] as [crate::durable::model::snapshot::RequestSnapshot; 0]
+        [] as [rustx_session::model::snapshot::RequestSnapshot; 0]
     );
 
     let started = store
         .commit_model_turn_start(&[], &snapshot, Utc::now())
         .unwrap();
-    assert_eq!(started.started.sequence, 1);
+    assert_eq!(started.started.sequence, 3);
     assert!(matches!(
         started.started.event,
         RuntimeEvent::ModelRequestStarted { ref request_id, .. } if request_id == &snapshot.request_id
@@ -586,7 +593,7 @@ fn request_start_is_atomic_and_reconstructs_from_durable_history() {
         expected
     );
     drop(store);
-    let reopened = SqliteConversationStore::open(conversation_id, &path).unwrap();
+    let reopened = Session::open(conversation_id, &path).unwrap();
     assert_eq!(
         reopened
             .reconstruct_model_request(&snapshot.request_id)
@@ -601,19 +608,20 @@ fn request_start_is_atomic_and_reconstructs_from_durable_history() {
             .len(),
         1
     );
-    assert_eq!(
+    assert!(
         reopened
             .commit_model_turn_start(&[], &snapshot, Utc::now())
-            .unwrap()
-            .started
-            .sequence,
-        1
+            .is_err()
+    );
+    assert_eq!(
+        reopened.presentation_frontier().unwrap(),
+        started.started.sequence
     );
 }
 
 #[test]
 #[allow(clippy::too_many_lines)]
-fn contribution_emission_is_atomic_with_start_and_exactly_replayed() {
+fn contribution_emission_is_atomic_with_start_and_duplicate_is_rejected() {
     let store = store();
     let base = user_message("base", "base");
     store.initialize(std::slice::from_ref(&base)).unwrap();
@@ -632,15 +640,12 @@ fn contribution_emission_is_atomic_with_start_and_exactly_replayed() {
     let timestamp = Utc.with_ymd_and_hms(2026, 8, 27, 6, 1, 0).unwrap();
     freeze_test_input(&store, &mut snapshot, std::slice::from_ref(&context));
 
+    store.open_request_turn(&snapshot).unwrap();
     let started = store
         .commit_model_turn_start(std::slice::from_ref(&context), &snapshot, timestamp)
         .expect("status and start commit together");
-    assert_eq!(started.started.sequence, 1);
-    assert_eq!(
-        started.disposition,
-        ModelTurnStartCommitDisposition::NewlyCommitted
-    );
-    let events = store.read_events(None, 10).unwrap().events;
+    assert_eq!(started.started.sequence, 3);
+    let events = store.read_events(Some(2), 10).unwrap().events;
     assert_eq!(events.len(), 2);
     assert_eq!(
         started.contribution_emissions,
@@ -669,8 +674,8 @@ fn contribution_emission_is_atomic_with_start_and_exactly_replayed() {
     }
     let head = store
         .latest_contribution_emission(
-            &rustx_types::runtime::identity::ContextContributorIdentity::Native(
-                rustx_types::runtime::identity::NativeContextContributor::AgentStatus,
+            &rustx_identity::ContextContributorIdentity::Native(
+                rustx_identity::NativeContextContributor::AgentStatus,
             ),
             "active_actionable",
         )
@@ -678,8 +683,8 @@ fn contribution_emission_is_atomic_with_start_and_exactly_replayed() {
         .expect("durable latest-emission head");
     assert_eq!(
         head.producer,
-        rustx_types::runtime::identity::ContextContributorIdentity::Native(
-            rustx_types::runtime::identity::NativeContextContributor::AgentStatus
+        rustx_identity::ContextContributorIdentity::Native(
+            rustx_identity::NativeContextContributor::AgentStatus
         )
     );
     assert_eq!(head.key, emission.key);
@@ -688,19 +693,13 @@ fn contribution_emission_is_atomic_with_start_and_exactly_replayed() {
     assert_eq!(head.canonical_message_id, message_id);
     assert_eq!(head.event_sequence, events[1].sequence);
 
-    let retried = store
-        .commit_model_turn_start(std::slice::from_ref(&context), &snapshot, timestamp)
-        .expect("exact start replay is idempotent");
-    assert_eq!(retried.started, started.started);
-    assert_eq!(
-        retried.contribution_emissions,
-        started.contribution_emissions
+    assert!(
+        store
+            .commit_model_turn_start(std::slice::from_ref(&context), &snapshot, timestamp)
+            .is_err()
     );
-    assert_eq!(
-        retried.disposition,
-        ModelTurnStartCommitDisposition::IdempotentReplay
-    );
-    assert_eq!(store.read_events(None, 10).unwrap().events.len(), 2);
+
+    assert_eq!(store.read_events(Some(2), 10).unwrap().events.len(), 2);
 
     let mut contradictory = snapshot.clone();
     contradictory
@@ -711,14 +710,14 @@ fn contribution_emission_is_atomic_with_start_and_exactly_replayed() {
         .fingerprint = "contradictory-fingerprint".to_owned();
     assert!(matches!(
         store.commit_model_turn_start(std::slice::from_ref(&context), &contradictory, timestamp,),
-        Err(ConversationStoreError::InvalidReference(_))
+        Err(StoreError::InvalidReference(_))
     ));
-    assert_eq!(store.read_events(None, 10).unwrap().events.len(), 2);
+    assert_eq!(store.read_events(Some(2), 10).unwrap().events.len(), 2);
     assert_eq!(
         store
             .latest_contribution_emission(
-                &rustx_types::runtime::identity::ContextContributorIdentity::Native(
-                    rustx_types::runtime::identity::NativeContextContributor::AgentStatus
+                &rustx_identity::ContextContributorIdentity::Native(
+                    rustx_identity::NativeContextContributor::AgentStatus
                 ),
                 "active_actionable"
             )
@@ -760,6 +759,7 @@ fn todo_origin_is_assigned_at_the_post_context_start_boundary() {
         &[runtime_context.clone(), status.clone()],
     );
 
+    store.open_request_turn(&snapshot).unwrap();
     let started = store
         .commit_model_turn_start(
             &[runtime_context, status],
@@ -771,8 +771,8 @@ fn todo_origin_is_assigned_at_the_post_context_start_boundary() {
     assert_eq!(store.current_logical_step_progress().unwrap(), 1);
     let head = store
         .latest_contribution_emission(
-            &rustx_types::runtime::identity::ContextContributorIdentity::Native(
-                rustx_types::runtime::identity::NativeContextContributor::AgentStatus,
+            &rustx_identity::ContextContributorIdentity::Native(
+                rustx_identity::NativeContextContributor::AgentStatus,
             ),
             "active_actionable",
         )
@@ -797,28 +797,23 @@ fn todo_origin_is_assigned_at_the_post_context_start_boundary() {
         } if committed == &emission
     ));
 
-    let replay = store
-        .commit_model_turn_start(
-            &[
-                request_context_message("runtime-observation", "tool observation"),
-                agent_status_message(
-                    "status-origin",
-                    Utc.with_ymd_and_hms(2026, 8, 27, 6, 0, 0).unwrap(),
-                    &[AgentStatusModuleId::Todo],
-                ),
-            ],
-            &snapshot,
-            Utc.with_ymd_and_hms(2026, 8, 27, 6, 1, 0).unwrap(),
-        )
-        .expect("exact start replay");
-    assert_eq!(
-        replay.disposition,
-        ModelTurnStartCommitDisposition::IdempotentReplay
+    assert!(
+        store
+            .commit_model_turn_start(
+                &[
+                    request_context_message("runtime-observation", "tool observation"),
+                    agent_status_message(
+                        "status-origin",
+                        Utc.with_ymd_and_hms(2026, 8, 27, 6, 0, 0).unwrap(),
+                        &[AgentStatusModuleId::Todo],
+                    ),
+                ],
+                &snapshot,
+                Utc.with_ymd_and_hms(2026, 8, 27, 6, 1, 0).unwrap(),
+            )
+            .is_err()
     );
-    assert_eq!(
-        replay.contribution_emissions,
-        started.contribution_emissions
-    );
+
     assert_eq!(store.current_logical_step_progress().unwrap(), 1);
 }
 
@@ -843,6 +838,7 @@ fn logical_step_progress_counts_later_fresh_starts_once_and_overflow_retries_zer
         &[AgentStatusModuleId::Todo],
     );
     freeze_test_input(&store, &mut first, std::slice::from_ref(&status));
+    store.open_request_turn(&first).unwrap();
     store
         .commit_model_turn_start(
             std::slice::from_ref(&status),
@@ -852,8 +848,8 @@ fn logical_step_progress_counts_later_fresh_starts_once_and_overflow_retries_zer
         .unwrap();
     let origin = store
         .latest_contribution_emission(
-            &rustx_types::runtime::identity::ContextContributorIdentity::Native(
-                rustx_types::runtime::identity::NativeContextContributor::AgentStatus,
+            &rustx_identity::ContextContributorIdentity::Native(
+                rustx_identity::NativeContextContributor::AgentStatus,
             ),
             "active_actionable",
         )
@@ -866,11 +862,13 @@ fn logical_step_progress_counts_later_fresh_starts_once_and_overflow_retries_zer
     let mut overflow_retry =
         progress_request_snapshot("attempt-1", "1", 1, retry_revision, Vec::new());
     freeze_test_input(&store, &mut overflow_retry, &[]);
+    store.fail_request_for_retry(&first).unwrap();
     store
         .commit_model_turn_start(&[], &overflow_retry, Utc::now())
         .expect("overflow retry start");
     assert_eq!(store.current_logical_step_progress().unwrap(), origin);
 
+    finish_attempt(&store, &overflow_retry);
     for index in 0..3 {
         let revision = store.load_head().unwrap().revision;
         let mut snapshot = progress_request_snapshot(
@@ -881,9 +879,11 @@ fn logical_step_progress_counts_later_fresh_starts_once_and_overflow_retries_zer
             Vec::new(),
         );
         freeze_test_input(&store, &mut snapshot, &[]);
+        store.open_request_turn(&snapshot).unwrap();
         store
             .commit_model_turn_start(&[], &snapshot, Utc::now())
             .expect("later fresh primary start");
+        finish_attempt(&store, &snapshot);
     }
     assert_eq!(
         store.current_logical_step_progress().unwrap() - origin,
@@ -893,8 +893,8 @@ fn logical_step_progress_counts_later_fresh_starts_once_and_overflow_retries_zer
     assert_eq!(
         store
             .latest_contribution_emission(
-                &rustx_types::runtime::identity::ContextContributorIdentity::Native(
-                    rustx_types::runtime::identity::NativeContextContributor::AgentStatus
+                &rustx_identity::ContextContributorIdentity::Native(
+                    rustx_identity::NativeContextContributor::AgentStatus
                 ),
                 "active_actionable"
             )
@@ -908,6 +908,7 @@ fn logical_step_progress_counts_later_fresh_starts_once_and_overflow_retries_zer
     let mut fourth =
         progress_request_snapshot("later-attempt-3", "1", 0, fourth_revision, Vec::new());
     freeze_test_input(&store, &mut fourth, &[]);
+    store.open_request_turn(&fourth).unwrap();
     store
         .commit_model_turn_start(&[], &fourth, Utc::now())
         .expect("fourth later fresh primary start");
@@ -915,8 +916,8 @@ fn logical_step_progress_counts_later_fresh_starts_once_and_overflow_retries_zer
     assert_eq!(
         store
             .latest_contribution_emission(
-                &rustx_types::runtime::identity::ContextContributorIdentity::Native(
-                    rustx_types::runtime::identity::NativeContextContributor::AgentStatus
+                &rustx_identity::ContextContributorIdentity::Native(
+                    rustx_identity::NativeContextContributor::AgentStatus
                 ),
                 "active_actionable"
             )
@@ -948,6 +949,7 @@ fn compaction_does_not_reset_or_advance_logical_step_progress() {
         vec![emission],
     );
     freeze_test_input(&store, &mut snapshot, std::slice::from_ref(&status));
+    store.open_request_turn(&snapshot).unwrap();
     store
         .commit_model_turn_start(
             std::slice::from_ref(&status),
@@ -957,8 +959,8 @@ fn compaction_does_not_reset_or_advance_logical_step_progress() {
         .unwrap();
     let origin = store
         .latest_contribution_emission(
-            &rustx_types::runtime::identity::ContextContributorIdentity::Native(
-                rustx_types::runtime::identity::NativeContextContributor::AgentStatus,
+            &rustx_identity::ContextContributorIdentity::Native(
+                rustx_identity::NativeContextContributor::AgentStatus,
             ),
             "active_actionable",
         )
@@ -969,15 +971,15 @@ fn compaction_does_not_reset_or_advance_logical_step_progress() {
 
     store
         .commit_projection(
-            crate::durable::sqlite::test_support::checkpoint_commit_fixture(
+            rustx_session::sqlite::test_support::checkpoint_commit_fixture(
                 &store,
-                crate::durable::sqlite::test_support::checkpoint_fixture(
+                rustx_session::sqlite::test_support::checkpoint_fixture(
                     &store,
                     "summary-after-status",
                     2,
                     "summary",
                 ),
-                None,
+                Some(snapshot.identity.attempt_id.clone()),
             ),
         )
         .expect("compaction commits");
@@ -986,8 +988,8 @@ fn compaction_does_not_reset_or_advance_logical_step_progress() {
     assert_eq!(
         store
             .latest_contribution_emission(
-                &rustx_types::runtime::identity::ContextContributorIdentity::Native(
-                    rustx_types::runtime::identity::NativeContextContributor::AgentStatus
+                &rustx_identity::ContextContributorIdentity::Native(
+                    rustx_identity::NativeContextContributor::AgentStatus
                 ),
                 "active_actionable"
             )
@@ -1032,6 +1034,7 @@ fn optional_status_modules_do_not_add_logical_step_progress_units() {
         &mut snapshot,
         &[runtime_context.clone(), status.clone()],
     );
+    store.open_request_turn(&snapshot).unwrap();
     store
         .commit_model_turn_start(
             &[runtime_context, status],
@@ -1048,8 +1051,8 @@ fn optional_status_modules_do_not_add_logical_step_progress_units() {
     assert_eq!(
         store
             .latest_contribution_emission(
-                &rustx_types::runtime::identity::ContextContributorIdentity::Native(
-                    rustx_types::runtime::identity::NativeContextContributor::AgentStatus
+                &rustx_identity::ContextContributorIdentity::Native(
+                    rustx_identity::NativeContextContributor::AgentStatus
                 ),
                 "active_actionable"
             )
@@ -1081,6 +1084,7 @@ fn agent_status_start_fault_rolls_back_message_and_emission() {
         message_id,
         vec![emission],
     );
+    store.open_request_turn(&snapshot).unwrap();
     store.arm_request_start_fault_script([fault]);
     assert!(
         store
@@ -1094,16 +1098,16 @@ fn agent_status_start_fault_rolls_back_message_and_emission() {
 
     assert_eq!(
         store.load_head().unwrap().revision,
-        rustx_conversation::SurfaceRevision::new(1)
+        rustx_session::working_set::SurfaceRevision::new(1)
     );
     assert_eq!(store.load_canonical().unwrap(), vec![base]);
     assert_eq!(
         store.read_request_snapshots(None, 10).unwrap().snapshots,
-        [] as [crate::durable::model::snapshot::RequestSnapshot; 0]
+        [] as [rustx_session::model::snapshot::RequestSnapshot; 0]
     );
     assert_eq!(
-        store.read_events(None, 10).unwrap().events,
-        [] as [rustx_types::events::types::RuntimeEventEnvelope; 0]
+        store.read_events(Some(2), 10).unwrap().events,
+        [] as [rustx_events::types::RuntimeEventEnvelope; 0]
     );
     assert_eq!(
         store.current_logical_step_progress().unwrap(),
@@ -1113,8 +1117,8 @@ fn agent_status_start_fault_rolls_back_message_and_emission() {
     assert!(
         store
             .latest_contribution_emission(
-                &rustx_types::runtime::identity::ContextContributorIdentity::Native(
-                    rustx_types::runtime::identity::NativeContextContributor::AgentStatus
+                &rustx_identity::ContextContributorIdentity::Native(
+                    rustx_identity::NativeContextContributor::AgentStatus
                 ),
                 "active_actionable"
             )
@@ -1143,17 +1147,18 @@ fn agent_status_start_binds_metadata_to_the_exact_status_message() {
         expected_id,
         vec![emission],
     );
+    store.open_request_turn(&snapshot).unwrap();
     assert!(matches!(
         store.commit_model_turn_start(
             std::slice::from_ref(&actual),
             &snapshot,
             Utc.with_ymd_and_hms(2026, 8, 27, 6, 1, 0).unwrap(),
         ),
-        Err(ConversationStoreError::InvalidReference(_))
+        Err(StoreError::InvalidReference(_))
     ));
     assert_eq!(
-        store.read_events(None, 10).unwrap().events,
-        [] as [rustx_types::events::types::RuntimeEventEnvelope; 0]
+        store.read_events(Some(2), 10).unwrap().events,
+        [] as [rustx_events::types::RuntimeEventEnvelope; 0]
     );
     assert_eq!(store.load_canonical().unwrap(), vec![base]);
 }
@@ -1168,7 +1173,7 @@ fn contribution_head_resume_uses_one_bounded_lookup() {
         fingerprint: "resume-fingerprint".to_owned(),
     };
     {
-        let store = SqliteConversationStore::open(conversation_id.clone(), &path).unwrap();
+        let store = Session::open(conversation_id.clone(), &path).unwrap();
         let base = user_message("base", "base");
         store.initialize(std::slice::from_ref(&base)).unwrap();
         let message_id = MessageId::new("status-resume");
@@ -1183,6 +1188,7 @@ fn contribution_head_resume_uses_one_bounded_lookup() {
             vec![emission.clone()],
         );
         freeze_test_input(&store, &mut snapshot, std::slice::from_ref(&context));
+        store.open_request_turn(&snapshot).unwrap();
         store
             .commit_model_turn_start(
                 std::slice::from_ref(&context),
@@ -1191,11 +1197,11 @@ fn contribution_head_resume_uses_one_bounded_lookup() {
             )
             .unwrap();
     }
-    let reopened = SqliteConversationStore::open(conversation_id, &path).unwrap();
+    let reopened = Session::open(conversation_id, &path).unwrap();
     let found = reopened
         .latest_contribution_emission(
-            &rustx_types::runtime::identity::ContextContributorIdentity::Native(
-                rustx_types::runtime::identity::NativeContextContributor::AgentStatus,
+            &rustx_identity::ContextContributorIdentity::Native(
+                rustx_identity::NativeContextContributor::AgentStatus,
             ),
             &emission.key,
         )
@@ -1209,9 +1215,9 @@ fn contribution_head_resume_uses_one_bounded_lookup() {
 
 #[test]
 fn stale_projection_head_rejects_request_start_without_snapshot_or_context_admission() {
-    use crate::durable::sqlite::test_support::{checkpoint_commit_fixture, checkpoint_fixture};
+    use rustx_session::sqlite::test_support::{checkpoint_commit_fixture, checkpoint_fixture};
     let root = tempfile::tempdir().unwrap();
-    let store = SqliteConversationStore::open(
+    let store = Session::open(
         ConversationId::generate(),
         &root.path().join("start.sqlite"),
     )
@@ -1245,15 +1251,13 @@ fn stale_projection_head_rejects_request_start_without_snapshot_or_context_admis
             [],
         )
         .unwrap();
+    store.open_request_turn(&snapshot).unwrap();
     let before = store.load_canonical().unwrap();
     let events = store.read_events(None, 64).unwrap().events;
     let error = store
         .commit_model_turn_start(std::slice::from_ref(&context), &snapshot, Utc::now())
         .unwrap_err();
-    assert!(
-        matches!(error, ConversationStoreError::InvalidReference(_)),
-        "{error}"
-    );
+    assert!(matches!(error, StoreError::InvalidReference(_)), "{error}");
     assert_eq!(store.load_canonical().unwrap(), before);
     let after = store.read_events(None, 64).unwrap().events;
     assert_eq!(after, events);
@@ -1268,7 +1272,7 @@ fn stale_projection_head_rejects_request_start_without_snapshot_or_context_admis
         .lock()
         .unwrap()
         .query_row(
-            "SELECT count(*) FROM document_revisions WHERE kind='request'",
+            "SELECT count(*) FROM documents WHERE kind='request'",
             [],
             |r| r.get(0),
         )
@@ -1302,7 +1306,7 @@ fn stale_projection_head_rejects_request_start_without_snapshot_or_context_admis
             .lock()
             .unwrap()
             .query_row(
-                "SELECT count(*) FROM document_revisions WHERE kind='request'",
+                "SELECT count(*) FROM documents WHERE kind='request'",
                 [],
                 |r| r.get::<_, u64>(0)
             )
@@ -1321,23 +1325,23 @@ fn model_turn_start_commits_context_snapshot_and_event_atomically() {
     let mut snapshot = context_start_snapshot(base_revision.next(), vec![MessageId::new("ctx-1")]);
     snapshot
         .freeze_input(
-            &store.conversation_id,
+            store.conversation_id(),
             &ModelRequest {
                 prompt_fallback_authorization:
-                    crate::model::types::PromptFallbackAuthorization::default(),
+                    rustx_model::types::PromptFallbackAuthorization::default(),
                 response_schema: None,
                 response_byte_limit: None,
                 continuation_source: None,
-                images: rustx_types::model::images::ResolvedImages::new(),
+                images: rustx_model::images::ResolvedImages::new(),
                 invocation: snapshot.invocation.clone(),
-                messages: rustx_types::model::input::canonical_input(&[a.clone(), context.clone()])
-                    .into(),
+                messages: rustx_model::input::canonical_input(&[a.clone(), context.clone()]).into(),
                 tools: snapshot.tool_definitions.clone(),
                 effective_system_prompt: snapshot.effective_system_prompt.clone(),
                 continuation: snapshot.continuation.clone(),
             },
         )
         .unwrap();
+    store.open_request_turn(&snapshot).unwrap();
     let started = store
         .commit_model_turn_start(std::slice::from_ref(&context), &snapshot, Utc::now())
         .expect("start commits");
@@ -1354,16 +1358,18 @@ fn model_turn_start_commits_context_snapshot_and_event_atomically() {
         .expect("reconstruct");
     assert_eq!(
         reconstructed.messages.to_vec(),
-        rustx_types::model::input::canonical_input(&[a.clone(), context.clone()])
+        rustx_model::input::canonical_input(&[a.clone(), context.clone()])
     );
-    let retried = store
-        .commit_model_turn_start(std::slice::from_ref(&context), &snapshot, Utc::now())
-        .expect("exact retry");
-    assert_eq!(retried.started.sequence, started.started.sequence);
+    assert!(
+        store
+            .commit_model_turn_start(std::slice::from_ref(&context), &snapshot, Utc::now())
+            .is_err()
+    );
+
     let different = request_context_message("ctx-1", "different content");
     assert!(matches!(
         store.commit_model_turn_start(std::slice::from_ref(&different), &snapshot, Utc::now()),
-        Err(ConversationStoreError::InvalidReference(_))
+        Err(StoreError::InvalidReference(_))
     ));
     let missing = request_context_message("ctx-2", "never committed");
     assert!(
@@ -1374,7 +1380,7 @@ fn model_turn_start_commits_context_snapshot_and_event_atomically() {
 }
 
 #[test]
-fn model_turn_start_retry_enforces_exact_ordered_context_equality() {
+fn model_turn_start_rejects_duplicates_even_with_identical_context() {
     let store = store();
     let a = user_message("a", "A");
     store.initialize(std::slice::from_ref(&a)).unwrap();
@@ -1386,14 +1392,16 @@ fn model_turn_start_retry_enforces_exact_ordered_context_equality() {
         vec![MessageId::new("ctx-1"), MessageId::new("ctx-2")],
     );
     freeze_test_input(&store, &mut snapshot, &[ctx1.clone(), ctx2.clone()]);
+    store.open_request_turn(&snapshot).unwrap();
     let started = store
         .commit_model_turn_start(&[ctx1.clone(), ctx2.clone()], &snapshot, Utc::now())
         .expect("start commits");
 
-    let retried = store
-        .commit_model_turn_start(&[ctx1.clone(), ctx2.clone()], &snapshot, Utc::now())
-        .expect("exact ordered retry");
-    assert_eq!(retried.started.sequence, started.started.sequence);
+    assert!(
+        store
+            .commit_model_turn_start(&[ctx1.clone(), ctx2.clone()], &snapshot, Utc::now())
+            .is_err()
+    );
 
     assert!(
         store
@@ -1422,6 +1430,14 @@ fn model_turn_start_retry_enforces_exact_ordered_context_equality() {
             .commit_model_turn_start(&[different, ctx2], &snapshot, Utc::now())
             .is_err()
     );
+    assert_eq!(
+        store.presentation_frontier().unwrap(),
+        started.started.sequence
+    );
+    assert_eq!(
+        store.load_request_snapshot(&snapshot.request_id).unwrap(),
+        snapshot
+    );
 }
 
 #[test]
@@ -1438,6 +1454,7 @@ fn model_turn_start_fresh_commit_rejects_context_snapshot_mismatch() {
         vec![MessageId::new("ctx-1"), MessageId::new("ctx-2")],
     );
     freeze_test_input(&committed, &mut exact, &[ctx1.clone(), ctx2.clone()]);
+    committed.open_request_turn(&exact).unwrap();
     committed
         .commit_model_turn_start(&[ctx1.clone(), ctx2.clone()], &exact, Utc::now())
         .expect("the exact ordered fresh start commits");
@@ -1466,10 +1483,11 @@ fn model_turn_start_fresh_commit_rejects_context_snapshot_mismatch() {
         store.initialize(std::slice::from_ref(&a)).unwrap();
         let revision = store.load_head().unwrap().revision;
         let snapshot = context_start_snapshot(revision.next(), frozen_ids);
+        store.open_request_turn(&snapshot).unwrap();
         assert!(
             matches!(
                 store.commit_model_turn_start(&supplied, &snapshot, Utc::now()),
-                Err(ConversationStoreError::InvalidReference(_))
+                Err(StoreError::InvalidReference(_))
             ),
             "a fresh start whose supplied context differs from its frozen snapshot must be rejected"
         );
@@ -1492,7 +1510,7 @@ fn model_turn_start_fresh_commit_rejects_context_snapshot_mismatch() {
             "no RequestSnapshot was committed"
         );
         assert!(
-            store.read_events(None, 32).unwrap().events.is_empty(),
+            store.read_events(Some(2), 32).unwrap().events.is_empty(),
             "no ModelRequestStarted fact was committed"
         );
     }
@@ -1513,6 +1531,7 @@ fn model_turn_start_fault_at_each_stage_rolls_back_everything() {
         let context = request_context_message("ctx-1", "request-scoped context");
         let mut snapshot =
             context_start_snapshot(base_revision.next(), vec![MessageId::new("ctx-1")]);
+        store.open_request_turn(&snapshot).unwrap();
         store.arm_request_start_fault_script([fault]);
         freeze_test_input(&store, &mut snapshot, std::slice::from_ref(&context));
         assert!(
@@ -1540,7 +1559,7 @@ fn model_turn_start_fault_at_each_stage_rolls_back_everything() {
             "{fault:?}: no snapshot exists"
         );
         assert!(
-            store.read_events(None, 32).unwrap().events.is_empty(),
+            store.read_events(Some(2), 32).unwrap().events.is_empty(),
             "{fault:?}: no start fact exists"
         );
         store
@@ -1556,23 +1575,24 @@ fn request_snapshot_history_is_bounded_and_cursor_paged() {
     store.initialize(std::slice::from_ref(&message)).unwrap();
     let revision = store.load_head().unwrap().revision;
 
+    let mut starts = Vec::new();
     for index in 0..7_u64 {
         let mut snapshot = RequestSnapshot::new(
-            rustx_types::runtime::types::ApprovalMode::FullAccess,
+            rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
             RequestIdentity {
                 attempt_id: AttemptId::new(format!("request-page-attempt-{index}")),
                 turn: TurnId::new("1"),
                 retry_number: 0,
             },
-            rustx_types::context::resources::LedgerFrontier((revision).get()),
+            rustx_model::context::resources::LedgerFrontier((revision).get()),
             "frozen".to_owned(),
             Vec::new(),
-            rustx_types::runtime::identity::RuntimeResourceRevision::new(1),
+            rustx_identity::RuntimeResourceRevision::new(1),
             invocation(),
             1024,
             None,
             Vec::new(),
-            rustx_types::runtime::identity::CapabilityRevision::new(1),
+            rustx_identity::CapabilityRevision::new(1),
             ContextGeneration {
                 id: index,
                 contributors: Vec::new(),
@@ -1581,15 +1601,18 @@ fn request_snapshot_history_is_bounded_and_cursor_paged() {
             Vec::new(),
         );
         freeze_test_input(&store, &mut snapshot, &[]);
-        store
+        store.open_request_turn(&snapshot).unwrap();
+        let started = store
             .commit_model_turn_start(&[], &snapshot, Utc::now())
             .expect("persist request snapshot");
+        starts.push(started.started.sequence);
+        finish_attempt(&store, &snapshot);
     }
 
     let empty = store.read_request_snapshots(None, 0).expect("empty page");
     assert_eq!(
         empty.snapshots,
-        [] as [crate::durable::model::snapshot::RequestSnapshot; 0]
+        [] as [rustx_session::model::snapshot::RequestSnapshot; 0]
     );
     assert_eq!(empty.next_sequence, None);
 
@@ -1607,12 +1630,12 @@ fn request_snapshot_history_is_bounded_and_cursor_paged() {
     assert_eq!(page_one.snapshots.len(), 3);
     assert_eq!(page_two.snapshots.len(), 3);
     assert_eq!(page_three.snapshots.len(), 1);
-    assert_eq!(page_one.next_sequence, Some(3));
-    assert_eq!(page_two.next_sequence, Some(6));
-    assert_eq!(page_three.next_sequence, Some(7));
+    assert_eq!(page_one.next_sequence, Some(starts[2]));
+    assert_eq!(page_two.next_sequence, Some(starts[5]));
+    assert_eq!(page_three.next_sequence, Some(starts[6]));
     assert_eq!(
         page_four.snapshots,
-        [] as [crate::durable::model::snapshot::RequestSnapshot; 0]
+        [] as [rustx_session::model::snapshot::RequestSnapshot; 0]
     );
     assert_eq!(page_four.next_sequence, None);
 
@@ -1640,13 +1663,13 @@ fn request_snapshot_history_is_bounded_and_cursor_paged() {
 #[test]
 fn workflow_terminal_rejects_normal_agent_ownership_without_partial_facts() {
     let (store, terminal, output) = workflow_terminal_fixture(
-        &rustx_types::runtime::workflow::test_instance("review_pr", "review"),
+        &rustx_transcript::runtime::workflow::test_instance("review_pr", "review"),
         true,
     );
     let before = store.read_events(None, 100).unwrap().events;
     assert!(matches!(
         store.commit_workflow_agent_terminal(terminal.clone(), output),
-        Err(ConversationStoreError::InvalidReference(_))
+        Err(StoreError::InvalidReference(_))
     ));
     assert_eq!(store.read_events(None, 100).unwrap().events, before);
     let RuntimeEvent::SubagentTerminalSettled {
@@ -1675,17 +1698,15 @@ fn subagent_terminal_provenance_is_authorized_by_ownership_fact() {
     let conversation_id = store.conversation_id().clone();
 
     let own = |ordinal: u64, child_agent_id: &AgentId| {
-        let subagent_id =
-            rustx_types::runtime::identity::SubagentId::for_conversation(&conversation_id, ordinal);
+        let subagent_id = rustx_identity::SubagentId::for_conversation(&conversation_id, ordinal);
         own_normal_subagent(&store, &subagent_id, child_agent_id);
     };
     let publish = |ordinal: u64,
                    claimed_child: &AgentId,
                    authored_by: &AgentId,
                    suffix: &str|
-     -> Result<(), ConversationStoreError> {
-        let subagent_id =
-            rustx_types::runtime::identity::SubagentId::for_conversation(&conversation_id, ordinal);
+     -> Result<(), StoreError> {
+        let subagent_id = rustx_identity::SubagentId::for_conversation(&conversation_id, ordinal);
         let (report, event) = success_publication(
             &store,
             &subagent_id,
@@ -1704,35 +1725,37 @@ fn subagent_terminal_provenance_is_authorized_by_ownership_fact() {
 
     assert!(matches!(
         publish(50, &child_a, &child_a, "missing-ownership"),
-        Err(ConversationStoreError::InvalidReference(_))
+        Err(StoreError::InvalidReference(_))
     ));
 
     own(10, &child_a);
     assert!(matches!(
         publish(10, &child_b, &child_b, "wrong-child"),
-        Err(ConversationStoreError::InvalidReference(_))
+        Err(StoreError::InvalidReference(_))
     ));
+
+    publish(10, &child_a, &child_a, "corrected-10").expect("rejection left the owner active");
 
     own(11, &child_a);
     publish(11, &child_a, &child_a, "success").expect("correct Agent(A) success");
 
     own(12, &child_a);
     {
-        let subagent_id =
-            rustx_types::runtime::identity::SubagentId::for_conversation(&conversation_id, 12);
+        let subagent_id = rustx_identity::SubagentId::for_conversation(&conversation_id, 12);
         let (mut report, event) =
             success_publication(&store, &subagent_id, &child_a, "terminal-runtime-success");
         report.source = UserSource::Runtime;
         assert!(matches!(
             store.accept_subagent_terminal(report, event),
-            Err(ConversationStoreError::InvalidReference(_))
+            Err(StoreError::InvalidReference(_))
         ));
     }
 
+    publish(12, &child_a, &child_a, "corrected-12").expect("rejection left the owner active");
+
     own(13, &child_a);
     {
-        let subagent_id =
-            rustx_types::runtime::identity::SubagentId::for_conversation(&conversation_id, 13);
+        let subagent_id = rustx_identity::SubagentId::for_conversation(&conversation_id, 13);
         let (mut report, event) = non_success_publication(
             &store,
             &subagent_id,
@@ -1745,9 +1768,11 @@ fn subagent_terminal_provenance_is_authorized_by_ownership_fact() {
         };
         assert!(matches!(
             store.accept_subagent_terminal(report, event),
-            Err(ConversationStoreError::InvalidReference(_))
+            Err(StoreError::InvalidReference(_))
         ));
     }
+
+    publish(13, &child_a, &child_a, "corrected-13").expect("rejection left the owner active");
 
     for (ordinal, state) in [
         (14, SubagentTerminalState::Failed),
@@ -1755,8 +1780,7 @@ fn subagent_terminal_provenance_is_authorized_by_ownership_fact() {
         (16, SubagentTerminalState::Interrupted),
     ] {
         own(ordinal, &child_a);
-        let subagent_id =
-            rustx_types::runtime::identity::SubagentId::for_conversation(&conversation_id, ordinal);
+        let subagent_id = rustx_identity::SubagentId::for_conversation(&conversation_id, ordinal);
         let (report, event) =
             non_success_publication(&store, &subagent_id, &child_a, state, "runtime terminal");
         store
@@ -1773,23 +1797,23 @@ fn corrupt_frozen_request_revision_metadata_fails_closed() {
         .initialize(std::slice::from_ref(&message))
         .unwrap();
     let mut snapshot = RequestSnapshot::new(
-        rustx_types::runtime::types::ApprovalMode::FullAccess,
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
         RequestIdentity {
             attempt_id: AttemptId::new("request-corruption-attempt"),
             turn: TurnId::new("1"),
             retry_number: 0,
         },
-        rustx_types::context::resources::LedgerFrontier(
+        rustx_model::context::resources::LedgerFrontier(
             (request_store.load_head().unwrap().revision).get(),
         ),
         "frozen".to_owned(),
         Vec::new(),
-        rustx_types::runtime::identity::RuntimeResourceRevision::new(1),
+        rustx_identity::RuntimeResourceRevision::new(1),
         invocation(),
         1024,
         None,
         Vec::new(),
-        rustx_types::runtime::identity::CapabilityRevision::new(1),
+        rustx_identity::CapabilityRevision::new(1),
         ContextGeneration {
             id: 1,
             contributors: Vec::new(),
@@ -1798,14 +1822,15 @@ fn corrupt_frozen_request_revision_metadata_fails_closed() {
         Vec::new(),
     );
     freeze_test_input(&request_store, &mut snapshot, &[]);
+    request_store.open_request_turn(&snapshot).unwrap();
     request_store
         .commit_model_turn_start(&[], &snapshot, Utc::now())
         .unwrap();
     {
-        let connection = request_store.conn.lock().unwrap();
+        let connection = request_store.connection_owner().lock().unwrap();
         let json: String = connection
             .query_row(
-                "SELECT content->'$.snapshot' FROM document_revisions WHERE kind='request' AND key=?1",
+                "SELECT content->'$.snapshot' FROM documents WHERE kind='request' AND key=?1",
                 [snapshot.request_id.as_str()],
                 |row| row.get(0),
             )
@@ -1814,14 +1839,14 @@ fn corrupt_frozen_request_revision_metadata_fails_closed() {
         value["canonical_frontier"] = serde_json::json!(999_u64);
         connection
             .execute(
-                "UPDATE document_revisions SET content=json_set(content,'$.snapshot',json(?1)) WHERE kind='request' AND key=?2",
+                "UPDATE documents SET content=json_set(content,'$.snapshot',json(?1)) WHERE kind='request' AND key=?2",
                 params![value.to_string(), snapshot.request_id.as_str()],
             )
             .unwrap();
     }
     assert!(matches!(
         request_store.reconstruct_model_request(&snapshot.request_id),
-        Err(ConversationStoreError::InvalidReference(detail))
+        Err(StoreError::InvalidReference(detail))
             if detail.contains("manifest integrity mismatch")
     ));
 }
@@ -1830,21 +1855,21 @@ fn corrupt_frozen_request_revision_metadata_fails_closed() {
 #[allow(clippy::too_many_lines)] // One retained-input loss, independent current execution and real SQLite restart proof.
 fn incomplete_historical_snapshot_does_not_block_independently_complete_current_checkpoint_or_restart()
  {
-    use rustx_types::context::resources::LedgerFrontier;
+    use rustx_model::context::resources::LedgerFrontier;
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("snapshot-closure.sqlite");
     let id = ConversationId::generate();
-    let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
+    let store = Session::open(id.clone(), &path).unwrap();
     let reasoning = MessageBlock::Assistant(AssistantMessageBlock {
         aborted: false,
         id: MessageId::new("old-native"),
         content: vec![AssistantContentBlock::Reasoning(
-            rustx_types::message::types::ReasoningBlock {
+            rustx_transcript::message::types::ReasoningBlock {
                 origin: None,
                 text: None,
                 provider_state: Some(
-                    rustx_types::runtime::continuation::ProviderContinuationState::OpenAiResponses(
-                        rustx_types::runtime::continuation::OpenAiResponsesContinuation::Stateless {
+                    rustx_transcript::runtime::continuation::ProviderContinuationState::OpenAiResponses(
+                        rustx_transcript::runtime::continuation::OpenAiResponsesContinuation::Stateless {
                             items: vec![
                                 serde_json::json!({"type":"reasoning","id":"rs-old","encrypted_content":"retained-native-bytes"}),
                             ].into(),
@@ -1860,8 +1885,9 @@ fn incomplete_historical_snapshot_does_not_block_independently_complete_current_
     let mut first = test_request_snapshot(store.load_head().unwrap().revision, invocation());
     first.invocation.protocol = ModelProtocol::OpenAiResponses;
     first.invocation.compat.responses_storage =
-        rustx_types::model::capabilities::ResponsesStorageMode::Stateless;
+        rustx_model::capabilities::ResponsesStorageMode::Stateless;
     freeze_test_input(&store, &mut first, &[]);
+    store.open_request_turn(&first).unwrap();
     store
         .commit_model_turn_start(&[], &first, Utc::now())
         .unwrap();
@@ -1880,7 +1906,7 @@ fn incomplete_historical_snapshot_does_not_block_independently_complete_current_
         },
     );
     completed.turn_id = Some(first.identity.turn.clone());
-    store.append_event(completed).unwrap();
+    store.append_fixture_event(completed).unwrap();
     let exact_first = store.reconstruct_model_request(&first.request_id).unwrap();
     assert_eq!(
         exact_first.semantic_input_fingerprint(),
@@ -1888,15 +1914,15 @@ fn incomplete_historical_snapshot_does_not_block_independently_complete_current_
     );
     store
         .commit_projection(
-            crate::durable::sqlite::test_support::checkpoint_commit_fixture(
+            rustx_session::sqlite::test_support::checkpoint_commit_fixture(
                 &store,
-                crate::durable::sqlite::test_support::checkpoint_fixture(
+                rustx_session::sqlite::test_support::checkpoint_fixture(
                     &store,
                     "current-checkpoint",
                     2,
                     "independently complete current summary",
                 ),
-                None,
+                Some(first.identity.attempt_id.clone()),
             ),
         )
         .unwrap();
@@ -1905,7 +1931,7 @@ fn incomplete_historical_snapshot_does_not_block_independently_complete_current_
         connection.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
         connection
             .execute(
-                "DELETE FROM document_revisions WHERE kind='request' AND key=?1",
+                "DELETE FROM documents WHERE kind='request' AND key=?1",
                 [first.request_id.as_str()],
             )
             .unwrap();
@@ -1914,7 +1940,7 @@ fn incomplete_historical_snapshot_does_not_block_independently_complete_current_
     assert!(
         matches!(
             store.reconstruct_model_request(&first.request_id),
-            Err(ConversationStoreError::RequestNotFound(_))
+            Err(StoreError::RequestNotFound(_))
         ),
         "missing retained input never claims exact reconstruction"
     );
@@ -1922,17 +1948,18 @@ fn incomplete_historical_snapshot_does_not_block_independently_complete_current_
         .append_canonical(&user_message("new-user", "fresh current input"))
         .unwrap();
     let mut next = test_request_snapshot(store.load_head().unwrap().revision, invocation());
-    next.identity.turn = TurnId::new("next");
+    next.identity.turn = TurnId::new("2");
     next.request_id = next.identity.request_id();
     next.provisional_message_id = next.identity.provisional_message_id();
     freeze_test_input(&store, &mut next, &[]);
     assert_eq!(next.history_cut.base_frontier, LedgerFrontier(2));
+    prepare_numbered_turn(&store, &next);
     store
         .commit_model_turn_start(&[], &next, Utc::now())
         .unwrap();
     let before_restart = store.reconstruct_model_request(&next.request_id).unwrap();
     drop(store);
-    let reopened = SqliteConversationStore::open_existing(id, &path).unwrap();
+    let reopened = Session::open_existing(id, &path).unwrap();
     assert_eq!(
         reopened
             .reconstruct_model_request(&next.request_id)
@@ -1950,23 +1977,23 @@ fn missing_frozen_original_ledger_dependency_fails_closed() {
         .initialize(std::slice::from_ref(&missing_message))
         .unwrap();
     let mut missing_snapshot = RequestSnapshot::new(
-        rustx_types::runtime::types::ApprovalMode::FullAccess,
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
         RequestIdentity {
             attempt_id: AttemptId::new("missing-message-attempt"),
             turn: TurnId::new("1"),
             retry_number: 0,
         },
-        rustx_types::context::resources::LedgerFrontier(
+        rustx_model::context::resources::LedgerFrontier(
             (missing_message_store.load_head().unwrap().revision).get(),
         ),
         "frozen".to_owned(),
         Vec::new(),
-        rustx_types::runtime::identity::RuntimeResourceRevision::new(1),
+        rustx_identity::RuntimeResourceRevision::new(1),
         invocation(),
         1024,
         None,
         Vec::new(),
-        rustx_types::runtime::identity::CapabilityRevision::new(1),
+        rustx_identity::CapabilityRevision::new(1),
         ContextGeneration {
             id: 1,
             contributors: Vec::new(),
@@ -1976,16 +2003,16 @@ fn missing_frozen_original_ledger_dependency_fails_closed() {
     );
     missing_snapshot
         .freeze_input(
-            &missing_message_store.conversation_id,
+            missing_message_store.conversation_id(),
             &ModelRequest {
                 prompt_fallback_authorization:
-                    crate::model::types::PromptFallbackAuthorization::default(),
+                    rustx_model::types::PromptFallbackAuthorization::default(),
                 response_schema: None,
                 response_byte_limit: None,
                 continuation_source: None,
-                images: rustx_types::model::images::ResolvedImages::new(),
+                images: rustx_model::images::ResolvedImages::new(),
                 invocation: missing_snapshot.invocation.clone(),
-                messages: rustx_types::model::input::canonical_input(std::slice::from_ref(
+                messages: rustx_model::input::canonical_input(std::slice::from_ref(
                     &missing_message,
                 ))
                 .into(),
@@ -1996,11 +2023,14 @@ fn missing_frozen_original_ledger_dependency_fails_closed() {
         )
         .unwrap();
     missing_message_store
+        .open_request_turn(&missing_snapshot)
+        .unwrap();
+    missing_message_store
         .commit_model_turn_start(&[], &missing_snapshot, Utc::now())
         .unwrap();
     {
-        let connection = missing_message_store.conn.lock().unwrap();
-        let missing_message_id = rustx_conversation::message_id_of(&missing_message);
+        let connection = missing_message_store.connection_owner().lock().unwrap();
+        let missing_message_id = rustx_session::working_set::message_id_of(&missing_message);
         connection.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
         connection
             .execute(
@@ -2012,7 +2042,7 @@ fn missing_frozen_original_ledger_dependency_fails_closed() {
     }
     assert!(matches!(
         missing_message_store.reconstruct_model_request(&missing_snapshot.request_id),
-        Err(ConversationStoreError::InvalidReference(detail))
+        Err(StoreError::InvalidReference(detail))
             if detail == "incomplete historical Tail at frozen cut"
     ));
 }
@@ -2079,8 +2109,8 @@ fn new_schema_birth_rolls_back_late_ddl_and_commits_once_with_wal_normal() {
         "identity retains its separate native binding transaction"
     );
     drop(connection);
-    let reopened = SqliteConversationStore::open_existing(conversation.clone(), &path).unwrap();
-    assert_eq!(reopened.conversation_id, conversation);
+    let reopened = Session::open_existing(conversation.clone(), &path).unwrap();
+    assert_eq!(reopened.conversation_id(), &conversation);
 }
 
 #[test]
@@ -2090,20 +2120,21 @@ fn exact_frozen_request_needs_no_surface_history_replay() {
     store.initialize(std::slice::from_ref(&seed)).unwrap();
     let mut snapshot = test_request_snapshot(store.load_head().unwrap().revision, invocation());
     let request = ModelRequest {
-        prompt_fallback_authorization: crate::model::types::PromptFallbackAuthorization::default(),
+        prompt_fallback_authorization: rustx_model::types::PromptFallbackAuthorization::default(),
         response_schema: None,
         response_byte_limit: None,
         continuation_source: None,
-        images: rustx_types::model::images::ResolvedImages::new(),
+        images: rustx_model::images::ResolvedImages::new(),
         invocation: snapshot.invocation.clone(),
-        messages: rustx_types::model::input::canonical_input(&[seed]).into(),
+        messages: rustx_model::input::canonical_input(&[seed]).into(),
         tools: vec![],
         effective_system_prompt: snapshot.effective_system_prompt.clone(),
         continuation: None,
     };
     snapshot
-        .freeze_input(&store.conversation_id, &request)
+        .freeze_input(store.conversation_id(), &request)
         .unwrap();
+    store.open_request_turn(&snapshot).unwrap();
     store
         .commit_model_turn_start(&[], &snapshot, Utc::now())
         .unwrap();
@@ -2111,13 +2142,13 @@ fn exact_frozen_request_needs_no_surface_history_replay() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE entries SET record=json_set(record,'$.surface_revision',2) WHERE message_id='seed'",
+            "UPDATE conversations SET record=json_set(record,'$.surface_revision',0) WHERE rowid=1",
             [],
         )
         .unwrap();
     assert!(
         store
-            .reconstruct_surface(rustx_conversation::SurfaceRevision::new(
+            .reconstruct_surface(rustx_session::working_set::SurfaceRevision::new(
                 snapshot.canonical_frontier.0
             ))
             .is_err()
@@ -2135,6 +2166,7 @@ fn oversized_frozen_record_is_rejected_before_body_decode() {
     let store = store();
     store.initialize(&[]).unwrap();
     let snapshot = test_request_snapshot(store.load_head().unwrap().revision, invocation());
+    store.open_request_turn(&snapshot).unwrap();
     store
         .commit_model_turn_start(&[], &snapshot, Utc::now())
         .unwrap();
@@ -2142,22 +2174,23 @@ fn oversized_frozen_record_is_rejected_before_body_decode() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE document_revisions SET content=json_set(content,'$.snapshot',hex(zeroblob(33554433))) WHERE kind='request'",
+            "UPDATE documents SET content=json_set(content,'$.snapshot',hex(zeroblob(33554433))) WHERE kind='request'",
             [],
         )
         .unwrap();
     assert!(
-        matches!(store.load_request_snapshot(&snapshot.request_id), Err(ConversationStoreError::InvalidReference(detail)) if detail.contains("record exceeds the byte budget"))
+        matches!(store.load_request_snapshot(&snapshot.request_id), Err(StoreError::InvalidReference(detail)) if detail.contains("record exceeds the byte budget"))
     );
 }
 
 #[test]
 fn t10_t14_t19_native_single_receipt_preserves_large_other_reason_and_exact_cut() {
     let id = ConversationId::new("conv_2be184c1-ab11-725b-82c3-81daea936185");
-    let store = SqliteConversationStore::in_memory(id.clone()).unwrap();
+    let store = Session::in_memory(id.clone()).unwrap();
+    store.observe_commits();
     let attempt = AttemptId::new("native-receipt-reason");
     let started = store
-        .append_event(envelope(
+        .append_fixture_event(envelope(
             &id,
             "start",
             Some(attempt.clone()),
@@ -2174,7 +2207,7 @@ fn t10_t14_t19_native_single_receipt_preserves_large_other_reason_and_exact_cut(
     assert_eq!(source.journal_range, Some((1, 1)));
     let reason = "雪😀".repeat(300_000);
     let settled = store
-        .append_event(envelope(
+        .append_fixture_event(envelope(
             &id,
             "settled",
             Some(attempt.clone()),
@@ -2190,7 +2223,7 @@ fn t10_t14_t19_native_single_receipt_preserves_large_other_reason_and_exact_cut(
         .observation
         .native_batch()
         .expect("native terminal receipt");
-    let crate::durable::observation::NativeObservationTransition::Single(witness) =
+    let rustx_session::observation::NativeObservationTransition::Single(witness) =
         &receipt.transition
     else {
         panic!("scalar append family")
@@ -2244,33 +2277,34 @@ fn t10_t14_t19_native_single_receipt_preserves_large_other_reason_and_exact_cut(
 #[test]
 fn t14_t19_t20_status_receipt_preserves_giant_source_identity_and_placement() {
     let store = store();
+    store.observe_commits();
     // Native model-head identity admission is <=4096 UTF-8 bytes.
     // Escaped original JSON still exceeds16 KiB and must use Source ranges.
     let native_id = format!("native-input{}", "\u{1}".repeat(3900));
     let base = user_message(&native_id, "ordinary user");
     store.initialize(std::slice::from_ref(&base)).unwrap();
     let time = Utc.with_ymd_and_hms(2026, 8, 27, 6, 0, 0).unwrap();
-    let status = rustx_types::context::status::AgentStatus {
+    let status = rustx_transcript::context::status::AgentStatus {
         compaction_generation: 0,
         generated_at: time,
-        sections: vec![rustx_types::context::status::AgentStatusSection {
-            id: rustx_types::context::status::AgentStatusSectionId::new("temporal"),
-            data: rustx_types::context::status::AgentStatusSectionData::Temporal {
-                reasons: vec![rustx_types::context::status::TimeReminderReason::FirstRequest],
+        sections: vec![rustx_transcript::context::status::AgentStatusSection {
+            id: rustx_transcript::context::status::AgentStatusSectionId::new("temporal"),
+            data: rustx_transcript::context::status::AgentStatusSectionData::Temporal {
+                reasons: vec![rustx_transcript::context::status::TimeReminderReason::FirstRequest],
                 current_time: time,
                 timezone: None,
             },
         }],
     };
     let status_id = MessageId::new(format!("native-status{}", "\u{1}".repeat(3900)));
-    let rendered = rustx_types::context::status::render_agent_status(&status);
+    let rendered = rustx_transcript::context::status::render_agent_status(&status);
     let mut canonical =
         agent_status_message(status_id.as_str(), time, &[AgentStatusModuleId::Time]);
     let MessageBlock::User(user) = &mut canonical else {
         panic!("status User context")
     };
-    user.content = vec![rustx_types::message::types::UserContentBlock::Text(
-        rustx_types::message::content::TextBlock {
+    user.content = vec![rustx_transcript::message::types::UserContentBlock::Text(
+        rustx_transcript::message::content::TextBlock {
             text: rendered.clone(),
         },
     )];
@@ -2285,19 +2319,20 @@ fn t14_t19_t20_status_receipt_preserves_giant_source_identity_and_placement() {
     let contribution = snapshot.contributions.last_mut().unwrap();
     contribution.metadata = ContextKind::AgentStatus(status.generation_metadata());
     contribution.presentation =
-        Some(rustx_types::context::contribution::ContributionPresentation::AgentStatus(status));
+        Some(rustx_model::context::contribution::ContributionPresentation::AgentStatus(status));
     contribution.opportunities.fresh_inbound = Some(
-        rustx_types::context::contribution::FreshInboundOpportunity {
+        rustx_model::context::contribution::FreshInboundOpportunity {
             target_message_id: base.id().clone(),
         },
     );
     freeze_test_input(&store, &mut snapshot, std::slice::from_ref(&canonical));
+    store.open_request_turn(&snapshot).unwrap();
     let committed = store
         .commit_model_turn_start(&[canonical], &snapshot, time)
         .unwrap();
     assert_eq!(committed.status_sources.len(), 1);
     let native = committed.started.observation.native_batch().unwrap();
-    let crate::durable::observation::NativeObservationTransition::RequestStart { statuses, .. } =
+    let rustx_session::observation::NativeObservationTransition::RequestStart { statuses, .. } =
         &native.transition
     else {
         panic!("closed RequestStart family")
@@ -2307,25 +2342,17 @@ fn t14_t19_t20_status_receipt_preserves_giant_source_identity_and_placement() {
     assert!(view.status_message_id.is_none());
     assert_eq!(
         view.source_locator,
-        Some(
-            rustx_types::observation::content::CanonicalContentLocator::ByLedgerPosition {
-                position: 2
-            }
-        )
+        Some(rustx_observation::content::CanonicalContentLocator::ByLedgerPosition { position: 2 })
     );
     let fresh = view.opportunities.fresh_inbound.as_ref().unwrap();
     assert!(fresh.target_message_id.is_none());
     assert_eq!(
         fresh.target_locator,
-        Some(
-            rustx_types::observation::content::CanonicalContentLocator::ByLedgerPosition {
-                position: 1
-            }
-        )
+        Some(rustx_observation::content::CanonicalContentLocator::ByLedgerPosition { position: 1 })
     );
     assert_eq!(
         fresh.transcript_anchor,
-        Some(crate::durable::observation::transcript::RuntimeClientTranscriptCursor::new(1))
+        Some(rustx_session::observation::transcript::ViewTranscriptCursor::new(1))
     );
     assert_eq!(native.read_cut.ledger_through, 2);
     assert_eq!(native.read_cut.read.journal, committed.started.sequence);

@@ -58,7 +58,7 @@ async fn incomplete_stderr_capture_cannot_publish_a_clipped_credential() {
             cwd: None,
             environment: std::collections::BTreeMap::new(),
         },
-        policy: crate::tools::types::ToolInvocationPolicy::default(),
+        policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
         permissions: None,
         selection: None,
         resources: true,
@@ -171,7 +171,7 @@ async fn assert_malformed_stdio_redaction(secret: &str, test_name: &str) {
             ]
             .into(),
         },
-        policy: crate::tools::types::ToolInvocationPolicy::default(),
+        policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
         permissions: None,
         selection: None,
         resources: true,
@@ -227,9 +227,9 @@ async fn assert_malformed_stdio_redaction(secret: &str, test_name: &str) {
     let context = ToolExecutionContext::new(
         tools.conversation_id(),
         None,
-        crate::runtime::ExecutionCancellation::detached(
+        rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
             CancellationSignal::new(),
-            crate::runtime::types::CancellationReason::UserRequested,
+            rustx_transcript::runtime::types::CancellationReason::UserRequested,
         ),
         tools.workspace(),
         &Silent,
@@ -334,7 +334,8 @@ async fn assert_malformed_stdio_redaction(secret: &str, test_name: &str) {
         "no tool request crossed stdio"
     );
     assert_eq!(connection.established_count().await, 1);
-    let crate::tools::types::ToolExecutionStatus::Failed { error } = &result.status else {
+    let rustx_transcript::tools::types::ToolExecutionStatus::Failed { error } = &result.status
+    else {
         panic!("the invalid frame must fail before dispatch");
     };
     assert!(error.contains("MCP protocol violation"));

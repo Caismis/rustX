@@ -20,7 +20,7 @@
 //!
 //! Every suite below needs one of exactly two seams:
 //!
-//! - a scripted [`ModelAdapter`](rustx::model::ModelAdapter) behind a real
+//! - a scripted [`ModelAdapter`](rustx_host::adapter::ModelAdapter) behind a real
 //!   catalog binding, so the agent loop, the context plane, and the Runtime
 //!   Client host can be driven turn by turn without a provider;
 //! - a scripted [`ContextSummarizer`](rustx::context::ContextSummarizer)
@@ -69,7 +69,7 @@
 //!   arbitration, retry, deadlines, carryover, and publication interaction.
 //! - [`context`] — provider-independent projection/planning and the
 //!   committed compaction pipeline transition.
-//! - [`runtime_client`] — the host/endpoint/protocol/transport contracts.
+//! - [`session_view`] — the host/endpoint/protocol/transport contracts.
 //! - [`capability`] — capability snapshots, quiescent commits,
 //!   materialization.
 //! - [`interaction`] — the durable interaction audit's runtime half.
@@ -85,6 +85,7 @@
 
 #[path = "../common/mod.rs"]
 pub(crate) mod common;
+mod publication_capture;
 
 #[path = "../support/mod.rs"]
 pub(crate) mod support;
@@ -108,7 +109,7 @@ mod interaction;
 #[cfg(target_os = "linux")]
 mod observation_relocated;
 #[cfg(target_os = "linux")]
-mod runtime_client;
+mod session_view;
 #[cfg(target_os = "linux")]
 mod sqlite_event_kind;
 #[cfg(target_os = "linux")]

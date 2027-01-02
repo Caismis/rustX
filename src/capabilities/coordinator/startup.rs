@@ -5,7 +5,7 @@ use super::{
     CapabilityCoordinator, CapabilityPreparationError, ConversationLifecycle,
     McpPreparationOutcome, PreparedCapabilityCandidate,
 };
-use crate::runtime::cancellation::CancellationSignal;
+use rustx_transcript::runtime::cancellation::CancellationSignal;
 use std::future::Future;
 
 /// The initial MCP batch has no elapsed-time deadline during preparation.
@@ -278,10 +278,14 @@ mod deadline_tests {
 #[cfg(all(test, feature = "mcp-fixture"))]
 mod tests {
     use super::*;
-    use crate::capabilities::{CapabilityCommitError, CapabilitySourceState, ToolSourceId};
     use crate::tools::mcp::fixture::{FixtureServer, serve_if_fixture_mode};
     use crate::tools::mcp::test_sync::ConnectOwnershipPause;
     use std::sync::Arc;
+    use {
+        rustx_declarations::capabilities::availability::CapabilitySourceState,
+        rustx_declarations::capabilities::source::ToolSourceId,
+        rustx_transcript::capabilities::error::CapabilityCommitError,
+    };
 
     fn fixture(
         dir: &tempfile::TempDir,

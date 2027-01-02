@@ -13,39 +13,42 @@
 //!   provider streams deterministically;
 //! - the **shared transition** itself, driven through the real
 //!   `execute_compaction` implementation that automatic and manual
-//!   compaction both use, against a real `SqliteConversationStore`: one
+//!   compaction both use, against a real `Session`: one
 //!   committed transition, and failure atomicity — cancellation before or
 //!   during summary, summarizer failure, post-summary cannot-fit, and
 //!   durable commit failure each install no partial durable or hot-state
 //!   mutation.
 //!
 //! Lineage/metadata extraction contracts live in `compaction_metadata.rs`;
-//! boundary invocation through `AgentExecution`/`ConversationRuntime` lives
+//! boundary invocation through `AgentExecution`/`SessionDriver` lives
 //! in `runtime_integration.rs`.
 
 use super::super::support;
-use rustx::durable::{CanonicalStore, JournalStore, ProjectionStore};
 
 use std::sync::Arc;
 
-use rustx::context::{
-    AgentStatusConfig, AgentStatusEngine, CompactionBudgets, CompactionConstraints, ContextConfig,
-    ContextEngine, ContextErrorKind, ContextRuntime, ModelBackedSummarizer, SummaryRequest,
-};
-use rustx::conversation::ConversationState;
-use rustx::durable::{ConversationStore, SqliteConversationStore};
-use rustx::message::content::TextBlock;
-use rustx::message::types::{
+use rustx::runtime::identity::{ConversationId, MessageId};
+use rustx_model::event::ModelEvent;
+use rustx_model::types::ModelUsage;
+use rustx_session::Session;
+use rustx_session::working_set::WorkingSet;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
     ContentBlockIndex, InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
 };
-use rustx::model::event::ModelEvent;
-use rustx::model::finish::ModelFinishReason;
-use rustx::model::types::ModelUsage;
-use rustx::runtime::CancellationSignal;
-use rustx::runtime::identity::{ConversationId, MessageId};
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::runtime::cancellation::CancellationSignal;
 use support::context::ScriptedEstimator;
 use support::context::{FakeContextSummarizer, FakeSummaryStep};
 use support::fake::{FakeModel, FakeStep, ScriptedCall, fake_model, tool_call_events};
+use {
+    rustx::context::{
+        AgentStatusConfig, AgentStatusEngine, CompactionConstraints, ContextEngine, ContextRuntime,
+        ModelBackedSummarizer, SummaryRequest,
+    },
+    rustx_model::context::engine::{CompactionBudgets, ContextConfig},
+    rustx_model::context::error::ContextErrorKind,
+};
 
 use super::compaction_metadata::{file_operation_history, user as md_user};
 
@@ -54,34 +57,34 @@ use super::compaction_metadata::{file_operation_history, user as md_user};
 async fn carryover_degradation_reuses_accepted_chunks_before_one_commit() {
     use crate::context::compaction::{CompactionAttribution, execute_compaction_in_operation};
     use rustx::context::CompactionCarryover;
-    use rustx::events::types::{RuntimeEvent, RuntimeEventEnvelope};
-    use rustx::model::{
+    use rustx::runtime::identity::{EventId, PublicationStreamId, ToolCallId, ToolId};
+    use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
+    use rustx_model::input::{
         CarryoverDetailLevel, ModelInputMessage, RenderedCarryoverRecord,
         RenderedCarryoverToolCall, RenderedUnresolvedOutputCarryover, RequestOnlyInsertionAnchor,
         RequestOnlyModelContext, UnresolvedOutputSettlement,
     };
-    use rustx::runtime::identity::{EventId, PublicationStreamId, ToolCallId, ToolId};
 
     let history = vec![
         user_message("a", "marker-a"),
         user_message("b", "marker-b"),
         user_message("recent", "recent"),
     ];
-    let store = SqliteConversationStore::in_memory(conversation()).unwrap();
+    let store = Session::in_memory(conversation()).unwrap();
     store.initialize(&history).unwrap();
     let head = store.load_head().unwrap();
-    let mut state = ConversationState::from_durable_head(
+    let mut state = WorkingSet::from_durable_head(
         history.clone(),
         head.active_message_ids,
         head.revision,
         head.compaction_generation,
     )
     .unwrap();
-    let estimator = rustx::context::ClosureTokenEstimator::new(|messages, _, _| {
+    let estimator = rustx_host::tokens::ClosureTokenEstimator::new(|messages, _, _| {
         let text: String = messages
             .iter()
             .filter_map(|message| match message.view() {
-                rustx::model::projected::ModelMessageView::User(content) => Some(content),
+                rustx_model::projected::ModelMessageView::User(content) => Some(content),
                 _ => None,
             })
             .flatten()
@@ -139,7 +142,7 @@ async fn carryover_degradation_reuses_accepted_chunks_before_one_commit() {
     );
     let attribution = CompactionAttribution::default();
     store
-        .append_event(RuntimeEventEnvelope {
+        .append_fixture_event(RuntimeEventEnvelope {
             event_id: EventId::new("carryover-start"),
             sequence: 0,
             tool_occurrence: None,
@@ -150,7 +153,7 @@ async fn carryover_degradation_reuses_accepted_chunks_before_one_commit() {
             timestamp: chrono::DateTime::UNIX_EPOCH,
             event: RuntimeEvent::CompactionStarted {
                 operation_id: attribution.operation_id.clone(),
-                mode: crate::context::operation::CompactionMode::Blocking,
+                mode: rustx_events::context::operation::CompactionMode::Blocking,
             },
         })
         .unwrap();
@@ -173,7 +176,7 @@ async fn carryover_degradation_reuses_accepted_chunks_before_one_commit() {
                 omitted_argument_bytes: 0,
             },
         )],
-        omitted_blocks: rustx::model::CarryoverOmissionCounts::default(),
+        omitted_blocks: rustx_model::input::CarryoverOmissionCounts::default(),
     };
     let fallbacks = [CompactionCarryover {
         level: CarryoverDetailLevel::Reduced,
@@ -240,12 +243,12 @@ async fn carryover_degradation_reuses_accepted_chunks_before_one_commit() {
 #[tokio::test]
 async fn reduction_format_change_reprices_without_repeating_accepted_source() {
     let history = vec![user_message("a", "marker-a"), user_message("b", "marker-b")];
-    let store = SqliteConversationStore::in_memory(conversation()).unwrap();
-    let estimator = rustx::context::ClosureTokenEstimator::new(|messages, _, _| {
+    let store = Session::in_memory(conversation()).unwrap();
+    let estimator = rustx_host::tokens::ClosureTokenEstimator::new(|messages, _, _| {
         let text: String = messages
             .iter()
             .filter_map(|message| match message.view() {
-                rustx::model::projected::ModelMessageView::User(content) => Some(content),
+                rustx_model::projected::ModelMessageView::User(content) => Some(content),
                 _ => None,
             })
             .flatten()
@@ -267,7 +270,7 @@ async fn reduction_format_change_reprices_without_repeating_accepted_source() {
             messages
                 .iter()
                 .map(|message| {
-                    if matches!(message, rustx::model::ModelInputMessage::Derived(_)) {
+                    if matches!(message, rustx_model::input::ModelInputMessage::Derived(_)) {
                         10
                     } else {
                         300
@@ -278,7 +281,7 @@ async fn reduction_format_change_reprices_without_repeating_accepted_source() {
     });
     let summarizer = Arc::new(FakeContextSummarizer::new(vec![
         FakeSummaryStep::Return("expensive".into()),
-        FakeSummaryStep::Fail(rustx::context::ContextError::new(
+        FakeSummaryStep::Fail(rustx_model::context::error::ContextError::new(
             ContextErrorKind::SummaryFormatChanged,
             "downgrade",
         )),
@@ -323,12 +326,12 @@ async fn reduction_format_change_reprices_without_repeating_accepted_source() {
 #[tokio::test]
 async fn final_fit_reprices_a_longer_but_cheaper_reduction() {
     let history = vec![user_message("old", "historical work")];
-    let store = SqliteConversationStore::in_memory(conversation()).unwrap();
-    let estimator = rustx::context::ClosureTokenEstimator::new(|messages, _, _| {
+    let store = Session::in_memory(conversation()).unwrap();
+    let estimator = rustx_host::tokens::ClosureTokenEstimator::new(|messages, _, _| {
         let mut derived_text = String::new();
         for message in messages {
-            if let rustx::model::ModelInputMessage::Derived(derived) = message
-                && let rustx::model::projected::ProjectedMessage::User { content, .. } =
+            if let rustx_model::input::ModelInputMessage::Derived(derived) = message
+                && let rustx_model::projected::ProjectedMessage::User { content, .. } =
                     &derived.message
             {
                 for block in content {
@@ -371,7 +374,7 @@ async fn final_fit_reprices_a_longer_but_cheaper_reduction() {
         .unwrap();
     assert_eq!(summarizer.requests().len(), 2);
     let checkpoint = store.projection_head().unwrap().unwrap();
-    let rustx::context::checkpoint::CheckpointMessage::Derived(summary) =
+    let rustx_model::context::checkpoint::CheckpointMessage::Derived(summary) =
         &checkpoint.candidate.items.first().unwrap().message
     else {
         panic!("derived Summary")
@@ -386,12 +389,12 @@ async fn final_fit_reprices_a_longer_but_cheaper_reduction() {
 #[tokio::test]
 async fn small_window_overflow_excludes_the_known_rejected_request() {
     let history = vec![user_message("large", &"x".repeat(1_000))];
-    let store = SqliteConversationStore::in_memory(conversation()).unwrap();
-    let estimator = rustx::context::ClosureTokenEstimator::new(|messages, _, _| {
+    let store = Session::in_memory(conversation()).unwrap();
+    let estimator = rustx_host::tokens::ClosureTokenEstimator::new(|messages, _, _| {
         let text: String = messages
             .iter()
             .filter_map(|message| match message.view() {
-                rustx::model::projected::ModelMessageView::User(content) => Some(content),
+                rustx_model::projected::ModelMessageView::User(content) => Some(content),
                 _ => None,
             })
             .flatten()
@@ -404,7 +407,7 @@ async fn small_window_overflow_excludes_the_known_rejected_request() {
             (text.len() as u64).div_ceil(10)
         } else if matches!(
             messages.first(),
-            Some(rustx::model::ModelInputMessage::Derived(_))
+            Some(rustx_model::input::ModelInputMessage::Derived(_))
         ) {
             1
         } else {
@@ -412,7 +415,7 @@ async fn small_window_overflow_excludes_the_known_rejected_request() {
         }
     });
     let summarizer = Arc::new(FakeContextSummarizer::new(vec![
-        FakeSummaryStep::Fail(rustx::context::ContextError::new(
+        FakeSummaryStep::Fail(rustx_model::context::error::ContextError::new(
             ContextErrorKind::SummaryInputTooLarge,
             "provider overflow",
         )),
@@ -450,13 +453,13 @@ async fn small_window_overflow_excludes_the_known_rejected_request() {
 
 #[tokio::test]
 async fn summary_fragment_covers_the_frozen_upload_path_without_reading_the_file() {
-    use rustx::model::uploads::{ResolvedUpload, UploadProjection, UploadProjectionResolver};
+    use rustx_model::uploads::{ResolvedUpload, UploadProjection, UploadProjectionResolver};
     #[derive(Debug)]
     struct FixedUpload(ResolvedUpload);
     impl UploadProjectionResolver for FixedUpload {
         fn resolve(
             &self,
-            _: &[rustx::model::ModelInputMessage],
+            _: &[rustx_model::input::ModelInputMessage],
         ) -> Result<UploadProjection, String> {
             Ok(UploadProjection {
                 files: vec![self.0.clone()],
@@ -467,7 +470,7 @@ async fn summary_fragment_covers_the_frozen_upload_path_without_reading_the_file
         .unwrap()
         .join(format!("unread-upload-{}.csv", uuid::Uuid::now_v7()));
     assert!(!path.exists());
-    let reference = rustx::message::content::UploadedFileRef {
+    let reference = rustx_transcript::message::content::UploadedFileRef {
         batch_id: "batch".into(),
         name: "data.csv".into(),
     };
@@ -496,7 +499,7 @@ async fn summary_fragment_covers_the_frozen_upload_path_without_reading_the_file
             file: reference,
             path: path.to_string_lossy().into_owned(),
         })));
-    let store = SqliteConversationStore::in_memory(conversation()).unwrap();
+    let store = Session::in_memory(conversation()).unwrap();
     run_pipeline(&[message], &store, &context, &CancellationSignal::new())
         .await
         .unwrap();
@@ -550,7 +553,7 @@ fn user_message(id: &str, text: &str) -> MessageBlock {
 }
 
 fn summary_request(text: &str) -> SummaryRequest {
-    let source: rustx::model::ModelInputMessage = user_message("u1", text).into();
+    let source: rustx_model::input::ModelInputMessage = user_message("u1", text).into();
     let mut rendered = String::new();
     crate::context::summarizer::append_summary_message(&source, Some(1), &mut rendered);
     let chunk_refs = std::collections::BTreeMap::from([(1, MessageId::new("u1"))]);
@@ -561,9 +564,9 @@ fn summary_request(text: &str) -> SummaryRequest {
                 kind: rustx::context::chunks::SummarySourceKind::Message,
                 earlier_summary: false,
             }],
-            ranges: vec![rustx::model::auxiliary::AuxiliarySourceRange {
+            ranges: vec![rustx_model::auxiliary::AuxiliarySourceRange {
                 projection_index: 0,
-                role: rustx::model::auxiliary::AuxiliarySourceRole::User,
+                role: rustx_model::auxiliary::AuxiliarySourceRole::User,
                 byte_start: 0,
                 byte_end: u32::try_from(rendered.len()).unwrap(),
             }]
@@ -610,12 +613,12 @@ fn done_with_usage(reason: ModelFinishReason, input_tokens: u64) -> ModelEvent {
     }
 }
 
-fn fail(kind: rustx::model::ModelErrorKind, message: &str) -> ModelEvent {
+fn fail(kind: rustx_model::error::ModelErrorKind, message: &str) -> ModelEvent {
     ModelEvent::Failed {
-        error: rustx::model::ModelError {
+        error: rustx_model::error::ModelError {
             kind,
             message: message.to_owned(),
-            retry_disposition: rustx::model::error::ModelRetryDisposition::Never,
+            retry_disposition: rustx_model::error::ModelRetryDisposition::Never,
             retry_after_ms: None,
             provider_code: None,
             context_overflow: None,
@@ -640,12 +643,15 @@ async fn model_backed_summarizer_issues_a_canonical_request() {
     ]]);
     let summarizer = ModelBackedSummarizer::new(
         summary_invocation(&model, 128),
-        rustx::model::ModelTimeoutPolicy::default(),
-        Arc::new(rustx::runtime::SystemMonotonicClock::new()),
+        rustx_model::deadline::ModelTimeoutPolicy::default(),
+        Arc::new(rustx_transcript::runtime::monotonic::SystemMonotonicClock::new()),
     );
     let request = summary_request("hi");
     let text = summarizer
-        .summarize(request.clone(), rustx::runtime::CancellationSignal::new())
+        .summarize(
+            request.clone(),
+            rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+        )
         .await
         .expect("summary");
     assert!(text.contains("## Goal\n\n- summary text"));
@@ -655,12 +661,12 @@ async fn model_backed_summarizer_issues_a_canonical_request() {
     assert_eq!(requests[0].model(), "fake-model");
     assert_eq!(
         requests[0].protocol(),
-        rustx::model::ModelProtocol::OpenAiChatCompletions
+        rustx_declarations::model::protocol::ModelProtocol::OpenAiChatCompletions
     );
     assert_eq!(requests[0].max_output_tokens(), 128);
     assert_eq!(
         requests[0].tools,
-        [] as [crate::tools::types::ModelToolDefinition; 0]
+        [] as [rustx_transcript::tools::types::ModelToolDefinition; 0]
     );
     let schema = requests[0]
         .response_schema
@@ -673,7 +679,7 @@ async fn model_backed_summarizer_issues_a_canonical_request() {
             .ends_with(&schema.schema.prompt_instruction())
     );
     assert_eq!(requests[0].continuation, None);
-    let rustx::model::projected::ModelMessageView::User(content) = requests[0].messages[0].view()
+    let rustx_model::projected::ModelMessageView::User(content) = requests[0].messages[0].view()
     else {
         panic!("summary instruction must be a user message");
     };
@@ -719,7 +725,7 @@ async fn model_backed_summarizer_rejects_invalid_streams() {
         ),
         (
             vec![FakeStep::Emit(fail(
-                rustx::model::ModelErrorKind::ProviderError,
+                rustx_model::error::ModelErrorKind::ProviderError,
                 "provider down",
             ))],
             ContextErrorKind::SummaryFailed,
@@ -729,12 +735,15 @@ async fn model_backed_summarizer_rejects_invalid_streams() {
         let model = fake_model(vec![events]);
         let summarizer = ModelBackedSummarizer::new(
             summary_invocation(&model, 64),
-            rustx::model::ModelTimeoutPolicy::default(),
-            Arc::new(rustx::runtime::SystemMonotonicClock::new()),
+            rustx_model::deadline::ModelTimeoutPolicy::default(),
+            Arc::new(rustx_transcript::runtime::monotonic::SystemMonotonicClock::new()),
         );
         let request = summary_request("hi");
         let error = summarizer
-            .summarize(request, rustx::runtime::CancellationSignal::new())
+            .summarize(
+                request,
+                rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+            )
             .await
             .expect_err("must fail");
         assert_eq!(error.kind, expected);
@@ -762,12 +771,15 @@ async fn model_backed_summarizer_rejects_refusal_without_delta_and_empty_output(
         let model = fake_model(vec![events]);
         let summarizer = ModelBackedSummarizer::new(
             summary_invocation(&model, 64),
-            rustx::model::ModelTimeoutPolicy::default(),
-            Arc::new(rustx::runtime::SystemMonotonicClock::new()),
+            rustx_model::deadline::ModelTimeoutPolicy::default(),
+            Arc::new(rustx_transcript::runtime::monotonic::SystemMonotonicClock::new()),
         );
         let request = summary_request("hi");
         let error = summarizer
-            .summarize(request, rustx::runtime::CancellationSignal::new())
+            .summarize(
+                request,
+                rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+            )
             .await
             .expect_err("invalid summary must fail");
         assert_eq!(error.kind, ContextErrorKind::SummaryFailed);
@@ -796,8 +808,8 @@ async fn model_backed_summarizer_rejects_invalid_json_and_truncated_json() {
         ]]);
         let summarizer = ModelBackedSummarizer::new(
             summary_invocation(&model, 1_024),
-            rustx::model::ModelTimeoutPolicy::default(),
-            Arc::new(rustx::runtime::SystemMonotonicClock::new()),
+            rustx_model::deadline::ModelTimeoutPolicy::default(),
+            Arc::new(rustx_transcript::runtime::monotonic::SystemMonotonicClock::new()),
         );
         let error = summarizer
             .summarize(summary_request("hi"), CancellationSignal::new())
@@ -832,12 +844,15 @@ async fn model_backed_summarizer_rejects_malformed_stream_orderings() {
         let model = fake_model(vec![events]);
         let summarizer = ModelBackedSummarizer::new(
             summary_invocation(&model, 64),
-            rustx::model::ModelTimeoutPolicy::default(),
-            Arc::new(rustx::runtime::SystemMonotonicClock::new()),
+            rustx_model::deadline::ModelTimeoutPolicy::default(),
+            Arc::new(rustx_transcript::runtime::monotonic::SystemMonotonicClock::new()),
         );
         let request = summary_request("hi");
         let error = summarizer
-            .summarize(request, rustx::runtime::CancellationSignal::new())
+            .summarize(
+                request,
+                rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+            )
             .await
             .expect_err("malformed stream must fail");
         assert_eq!(error.kind, ContextErrorKind::SummaryFailed);
@@ -849,10 +864,10 @@ async fn model_backed_summarizer_aborts_on_cancellation() {
     let model = fake_model(vec![vec![FakeStep::ParkUntilCancelled]]);
     let summarizer = ModelBackedSummarizer::new(
         summary_invocation(&model, 64),
-        rustx::model::ModelTimeoutPolicy::default(),
-        Arc::new(rustx::runtime::SystemMonotonicClock::new()),
+        rustx_model::deadline::ModelTimeoutPolicy::default(),
+        Arc::new(rustx_transcript::runtime::monotonic::SystemMonotonicClock::new()),
     );
-    let cancellation = rustx::runtime::CancellationSignal::new();
+    let cancellation = rustx_transcript::runtime::cancellation::CancellationSignal::new();
     let request = summary_request("hi");
     let mut parked = model.parked();
     let controller_cancellation = cancellation.clone();
@@ -896,7 +911,7 @@ fn runtime(window: u64, summarizer: Arc<FakeContextSummarizer>) -> ContextRuntim
 
 async fn run_pipeline(
     history: &[MessageBlock],
-    store: &dyn ConversationStore,
+    store: &rustx_session::Session,
     context: &ContextRuntime,
     cancellation: &CancellationSignal,
 ) -> Result<
@@ -905,7 +920,7 @@ async fn run_pipeline(
 > {
     store.initialize(history).expect("initialize store");
     let head = store.load_head().expect("durable head");
-    let mut state = ConversationState::from_durable_head(
+    let mut state = WorkingSet::from_durable_head(
         history.to_vec(),
         head.active_message_ids.clone(),
         head.revision,
@@ -932,14 +947,16 @@ async fn run_pipeline(
             "compaction preserves canonical history without a summary insertion"
         );
         let compiled = store.projected_history().unwrap();
-        assert!(compiled.messages.iter().any(|m|matches!(m, rustx::model::ModelInputMessage::Derived(d) if d.transformations.contains(&rustx::model::projected::SemanticTransformation::Summary))));
+        assert!(compiled.messages.iter().any(|m|matches!(m, rustx_model::input::ModelInputMessage::Derived(d) if d.transformations.contains(&rustx_model::projected::SemanticTransformation::Summary))));
     }
     result
 }
 
 #[tokio::test]
 async fn oversized_source_round_trips_through_sqlite_compaction() {
-    use rustx::message::types::{AssistantContentBlock, AssistantMessageBlock, ReasoningBlock};
+    use rustx_transcript::message::types::{
+        AssistantContentBlock, AssistantMessageBlock, ReasoningBlock,
+    };
     let text = "界🦀".repeat(180_000);
     let history = vec![
         user_message("large", &text),
@@ -970,7 +987,7 @@ async fn oversized_source_round_trips_through_sqlite_compaction() {
                 reserve_tokens: 0,
                 keep_recent_tokens: 0,
             },
-            Arc::new(rustx::context::DefaultTokenEstimator),
+            Arc::new(rustx_host::tokens::DefaultTokenEstimator),
         )
         .unwrap(),
         summarizer.clone(),
@@ -979,7 +996,7 @@ async fn oversized_source_round_trips_through_sqlite_compaction() {
     );
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("large.sqlite");
-    let store = SqliteConversationStore::open(conversation(), &path).unwrap();
+    let store = Session::open(conversation(), &path).unwrap();
     run_pipeline(&history, &store, &context, &CancellationSignal::new())
         .await
         .unwrap();
@@ -1002,7 +1019,7 @@ async fn oversized_source_round_trips_through_sqlite_compaction() {
     assert_eq!(rendered[1], "[#2 Assistant]: visible");
     let receipt = store.projection_head().unwrap().unwrap();
     drop(store);
-    let reopened = SqliteConversationStore::open(conversation(), &path).unwrap();
+    let reopened = Session::open(conversation(), &path).unwrap();
     assert_eq!(reopened.projection_head().unwrap().unwrap(), receipt);
     assert_eq!(reopened.load_canonical().unwrap(), history);
 }
@@ -1010,10 +1027,10 @@ async fn oversized_source_round_trips_through_sqlite_compaction() {
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn retirement_expands_past_short_old_user_to_make_historical_progress() {
-    use rustx::context::{DefaultTokenEstimator, TokenEstimator};
-    use rustx::message::types::{AssistantContentBlock, AssistantMessageBlock};
-    use rustx::model::{ModelInputMessage, input::canonical_input};
     use rustx::runtime::inbound::FreshInboundTurn;
+    use rustx_host::tokens::{DefaultTokenEstimator, TokenEstimator};
+    use rustx_model::input::{ModelInputMessage, canonical_input};
+    use rustx_transcript::message::types::{AssistantContentBlock, AssistantMessageBlock};
 
     let history = vec![
         user_message("old-user", "first"),
@@ -1070,10 +1087,10 @@ async fn retirement_expands_past_short_old_user_to_make_historical_progress() {
         None,
         CompactionBudgets::new(1, 1, 1_000_000),
     );
-    let store = SqliteConversationStore::in_memory(conversation()).unwrap();
+    let store = Session::in_memory(conversation()).unwrap();
     store.initialize(&history).unwrap();
     let head = store.load_head().unwrap();
-    let mut state = ConversationState::from_durable_head(
+    let mut state = WorkingSet::from_durable_head(
         history.clone(),
         head.active_message_ids,
         head.revision,
@@ -1116,7 +1133,10 @@ async fn retirement_expands_past_short_old_user_to_make_historical_progress() {
     assert_eq!(store.load_canonical().unwrap(), history);
     assert_eq!(
         store
-            .projection_timeline(rustx::context::checkpoint::ProjectionActivationId(0), 64)
+            .projection_timeline(
+                rustx_model::context::checkpoint::ProjectionActivationId(0),
+                64
+            )
             .unwrap()
             .len(),
         1
@@ -1137,28 +1157,28 @@ async fn retirement_expands_past_short_old_user_to_make_historical_progress() {
 #[allow(clippy::too_many_lines)]
 async fn incomplete_synthetic_fit_replans_with_frozen_carryover_degradation() {
     use rustx::context::CompactionCarryover;
-    use rustx::model::{
+    use rustx::runtime::identity::{PublicationStreamId, ToolCallId, ToolId};
+    use rustx_model::input::{
         CarryoverDetailLevel, ModelInputMessage, RenderedCarryoverRecord,
         RenderedCarryoverToolCall, RenderedUnresolvedOutputCarryover, RequestOnlyInsertionAnchor,
         RequestOnlyModelContext, UnresolvedOutputSettlement,
     };
-    use rustx::runtime::identity::{PublicationStreamId, ToolCallId, ToolId};
 
     let history = vec![
         user_message("old", "old history"),
         user_message("recent", "protected recent history"),
     ];
-    let store = SqliteConversationStore::in_memory(conversation()).unwrap();
+    let store = Session::in_memory(conversation()).unwrap();
     store.initialize(&history).unwrap();
     let head = store.load_head().unwrap();
-    let mut state = ConversationState::from_durable_head(
+    let mut state = WorkingSet::from_durable_head(
         history.clone(),
         head.active_message_ids,
         head.revision,
         head.compaction_generation,
     )
     .unwrap();
-    let estimator = rustx::context::ClosureTokenEstimator::new(|messages, _, _| {
+    let estimator = rustx_host::tokens::ClosureTokenEstimator::new(|messages, _, _| {
         messages
             .iter()
             .map(|message| match message {
@@ -1204,7 +1224,7 @@ async fn incomplete_synthetic_fit_replans_with_frozen_carryover_degradation() {
                 omitted_argument_bytes: 0,
             },
         )],
-        omitted_blocks: rustx::model::CarryoverOmissionCounts::default(),
+        omitted_blocks: rustx_model::input::CarryoverOmissionCounts::default(),
     };
     let fallbacks = [CompactionCarryover {
         level: CarryoverDetailLevel::Reduced,
@@ -1237,18 +1257,21 @@ async fn incomplete_synthetic_fit_replans_with_frozen_carryover_degradation() {
     assert_eq!(store.load_canonical().unwrap(), history);
     assert_eq!(
         store
-            .projection_timeline(rustx::context::checkpoint::ProjectionActivationId(0), 64)
+            .projection_timeline(
+                rustx_model::context::checkpoint::ProjectionActivationId(0),
+                64
+            )
             .unwrap()
             .len(),
         1
     );
 }
 
-fn assert_no_transition(store: &dyn ConversationStore, history: &[MessageBlock]) {
+fn assert_no_transition(store: &rustx_session::Session, history: &[MessageBlock]) {
     let head = store.load_head().expect("durable head");
     assert_eq!(
         head.revision,
-        rustx::conversation::SurfaceRevision::new(history.len() as u64),
+        rustx_session::working_set::SurfaceRevision::new(history.len() as u64),
         "the durable Surface revision is untouched"
     );
     assert_eq!(head.compaction_generation, 0);
@@ -1256,9 +1279,12 @@ fn assert_no_transition(store: &dyn ConversationStore, history: &[MessageBlock])
     assert!(store.projection_head().unwrap().is_none());
     assert_eq!(
         store
-            .projection_timeline(rustx::context::checkpoint::ProjectionActivationId(0), 64)
+            .projection_timeline(
+                rustx_model::context::checkpoint::ProjectionActivationId(0),
+                64
+            )
             .unwrap(),
-        [] as [crate::durable::projection::ProjectionRecord; 0]
+        [] as [rustx_session::projection::ProjectionRecord; 0]
     );
 }
 
@@ -1273,18 +1299,18 @@ async fn committed_compaction_round_trips_through_the_durable_store() {
     let context = runtime(10_000, summarizer);
     let receipt;
     {
-        let store = SqliteConversationStore::open(conversation(), &path).expect("open store");
+        let store = Session::open(conversation(), &path).expect("open store");
         let executed = run_pipeline(&history, &store, &context, &CancellationSignal::new())
             .await
             .expect("compaction commits");
         assert!(matches!(
             executed.persisted_event.event,
-            rustx::events::RuntimeEvent::CompactionCompleted { .. }
+            rustx_events::types::RuntimeEvent::CompactionCompleted { .. }
         ));
         receipt = store.projection_head().unwrap().unwrap();
         assert_eq!(store.load_canonical().unwrap(), history);
     }
-    let reopened = SqliteConversationStore::open(conversation(), &path).expect("reopen store");
+    let reopened = Session::open(conversation(), &path).expect("reopen store");
     assert_eq!(reopened.projection_head().unwrap().unwrap(), receipt);
     assert_eq!(reopened.load_canonical().unwrap(), history);
     let metadata = receipt
@@ -1301,17 +1327,17 @@ async fn committed_compaction_round_trips_through_the_durable_store() {
     assert!(history.messages[0].canonical_id().is_none());
     assert_eq!(
         history.cut.activation,
-        crate::context::checkpoint::ProjectionActivationId(1)
+        rustx_model::context::checkpoint::ProjectionActivationId(1)
     );
 }
 
 #[tokio::test]
 async fn summarizer_failure_installs_nothing() {
     let history = file_operation_history();
-    let store = SqliteConversationStore::in_memory(conversation()).expect("store");
+    let store = Session::in_memory(conversation()).expect("store");
     let summarizer = Arc::new(FakeContextSummarizer::new(vec![FakeSummaryStep::Fail(
-        rustx::context::ContextError::new(
-            rustx::context::ContextErrorKind::SummaryFailed,
+        rustx_model::context::error::ContextError::new(
+            rustx_model::context::error::ContextErrorKind::SummaryFailed,
             "scripted summary failure",
         ),
     )]));
@@ -1324,7 +1350,7 @@ async fn summarizer_failure_installs_nothing() {
 #[tokio::test]
 async fn cancellation_before_compaction_installs_nothing() {
     let history = file_operation_history();
-    let store = SqliteConversationStore::in_memory(conversation()).expect("store");
+    let store = Session::in_memory(conversation()).expect("store");
     let summarizer = Arc::new(FakeContextSummarizer::new(vec![FakeSummaryStep::Return(
         "never used".to_owned(),
     )]));
@@ -1339,7 +1365,7 @@ async fn cancellation_before_compaction_installs_nothing() {
 #[tokio::test]
 async fn cancellation_during_summary_installs_nothing() {
     let history = file_operation_history();
-    let store = SqliteConversationStore::in_memory(conversation()).expect("store");
+    let store = Session::in_memory(conversation()).expect("store");
     let summarizer = support::context::shared_summarizer(FakeContextSummarizer::new(vec![
         FakeSummaryStep::ParkUntilCancelled,
     ]));
@@ -1368,7 +1394,7 @@ async fn cancellation_during_summary_installs_nothing() {
 #[tokio::test]
 async fn cannot_fit_after_summary_installs_nothing() {
     let history = vec![md_user("u1"), md_user("u2")];
-    let store = SqliteConversationStore::in_memory(conversation()).expect("store");
+    let store = Session::in_memory(conversation()).expect("store");
     let summarizer = Arc::new(FakeContextSummarizer::new(vec![
         FakeSummaryStep::Return("S".repeat(400)),
         FakeSummaryStep::Return("S".repeat(400)),
@@ -1397,10 +1423,10 @@ async fn cannot_fit_after_summary_installs_nothing() {
 async fn staged_context_cannot_mask_historical_summary_growth() {
     for with_staged in [false, true] {
         let history = vec![user_message("u1", "old"), user_message("u2", "old")];
-        let store = SqliteConversationStore::in_memory(conversation()).unwrap();
+        let store = Session::in_memory(conversation()).unwrap();
         store.initialize(&history).unwrap();
-        let mut state = ConversationState::from_messages(history.clone()).unwrap();
-        let estimator = rustx::context::ClosureTokenEstimator::new(|messages, _, _| {
+        let mut state = WorkingSet::from_messages(history.clone()).unwrap();
+        let estimator = rustx_host::tokens::ClosureTokenEstimator::new(|messages, _, _| {
             messages
                 .iter()
                 .map(|message| {
@@ -1437,7 +1463,8 @@ async fn staged_context_cannot_mask_historical_summary_growth() {
             unreachable!()
         };
         user.source = UserSource::Runtime;
-        user.kind = InboundKind::Context(rustx::message::types::ContextKind::NativeEnvironment);
+        user.kind =
+            InboundKind::Context(rustx_transcript::message::types::ContextKind::NativeEnvironment);
         let constraints = CompactionConstraints {
             staged_request_context: if with_staged {
                 std::slice::from_ref(&staged)
@@ -1474,9 +1501,9 @@ async fn staged_context_cannot_mask_historical_summary_growth() {
 #[tokio::test]
 async fn durable_commit_failure_installs_nothing() {
     let history = file_operation_history();
-    let store = SqliteConversationStore::in_memory(conversation()).expect("store");
+    let store = Session::in_memory(conversation()).expect("store");
     store.arm_compaction_fault_script([
-        crate::durable::sqlite::CompactionFaultOperation::BeforeContentInsert,
+        rustx_session::sqlite::CompactionFaultOperation::BeforeContentInsert,
     ]);
     let summarizer = Arc::new(FakeContextSummarizer::new(vec![FakeSummaryStep::Return(
         "## Goal\n\nShip the feature.".to_owned(),
@@ -1496,7 +1523,7 @@ async fn durable_commit_failure_installs_nothing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn delayed_older_receipt_installs_current_projection_head() {
     use rustx::runtime::identity::{CheckpointId, CompactionOperationId};
-    let store = Arc::new(SqliteConversationStore::in_memory(conversation()).unwrap());
+    let store = Arc::new(Session::in_memory(conversation()).unwrap());
     let history = vec![user_message("history", "immutable fact")];
     store.initialize(&history).unwrap();
     let mut context = runtime(
@@ -1522,7 +1549,7 @@ async fn delayed_older_receipt_installs_current_projection_head() {
     });
     let worker_store = store.clone();
     let worker = tokio::spawn(async move {
-        let mut state = ConversationState::from_messages(history).unwrap();
+        let mut state = WorkingSet::from_messages(history).unwrap();
         let completed = crate::context::compaction::execute_compaction(
             &mut state,
             &context,
@@ -1552,8 +1579,8 @@ async fn delayed_older_receipt_installs_current_projection_head() {
     let operation = CompactionOperationId::new("newer-operation");
     let signal = CancellationSignal::new();
     let second = store
-        .commit_projection(rustx::durable::projection::ProjectionCommitInput {
-            direct: rustx::durable::DirectDeclarations::default(),
+        .commit_projection(rustx_session::projection::ProjectionCommitInput {
+            direct: rustx_session::DirectDeclarations::default(),
             code_mode: None,
             prefix_proof: None,
             grant: signal
@@ -1562,9 +1589,9 @@ async fn delayed_older_receipt_installs_current_projection_head() {
             operation_id: operation,
             candidate,
             owner: store.projection_owner(None).unwrap(),
-            tokens_before: rustx::runtime::types::TokenMeasurement {
+            tokens_before: rustx_transcript::runtime::types::TokenMeasurement {
                 input_tokens: 100,
-                source: rustx::runtime::types::TokenMeasurementSource::Estimated,
+                source: rustx_transcript::runtime::types::TokenMeasurementSource::Estimated,
             },
             estimated_tokens_after: 10,
             occupancy: first.occupancy,
@@ -1575,7 +1602,7 @@ async fn delayed_older_receipt_installs_current_projection_head() {
     release_tx.send(()).unwrap();
     let (state, completed) = worker.await.unwrap();
     assert_eq!(
-        state.surface().compaction_generation(),
+        state.compaction_generation(),
         second.checkpoint.activation.activation.0
     );
     assert_eq!(store.projection_head().unwrap().unwrap(), second.checkpoint);
@@ -1588,15 +1615,15 @@ async fn delayed_older_receipt_installs_current_projection_head() {
 #[tokio::test]
 async fn cancellation_observed_during_planning_starts_no_summary_and_commits_nothing() {
     let history = file_operation_history();
-    let store = SqliteConversationStore::in_memory(conversation()).unwrap();
+    let store = Session::in_memory(conversation()).unwrap();
     let summarizer = Arc::new(FakeContextSummarizer::new(vec![FakeSummaryStep::Return(
         "must not run".into(),
     )]));
     let (planning, mut entered) = tokio::sync::watch::channel(false);
-    let estimator = rustx::context::ClosureTokenEstimator::new(move |messages, _, _| {
+    let estimator = rustx_host::tokens::ClosureTokenEstimator::new(move |messages, _, _| {
         if messages
             .iter()
-            .any(|m| matches!(m, rustx::model::ModelInputMessage::Derived(_)))
+            .any(|m| matches!(m, rustx_model::input::ModelInputMessage::Derived(_)))
         {
             planning.send_replace(true);
         }
@@ -1644,8 +1671,8 @@ async fn cancellation_observed_during_planning_starts_no_summary_and_commits_not
     let events = store.read_events(None, 64).unwrap().events;
     assert!(matches!(events.as_slice(), [started, cancelled]
         if matches!((&started.event, &cancelled.event),
-            (rustx::events::types::RuntimeEvent::CompactionStarted { operation_id: opened, .. },
-             rustx::events::types::RuntimeEvent::CompactionCancelled { operation_id: closed }) if opened == closed)
+            (rustx_events::types::RuntimeEvent::CompactionStarted { operation_id: opened, .. },
+             rustx_events::types::RuntimeEvent::CompactionCancelled { operation_id: closed }) if opened == closed)
     ));
 }
 
@@ -1654,7 +1681,7 @@ async fn n1_incomplete_search_invokes_no_summary_and_leaves_no_durable_transitio
     let history: Vec<_> = (1..=129)
         .map(|n| user_message(&format!("M{n}"), "history"))
         .collect();
-    let store = SqliteConversationStore::in_memory(conversation()).unwrap();
+    let store = Session::in_memory(conversation()).unwrap();
     let summarizer = Arc::new(FakeContextSummarizer::new(vec![FakeSummaryStep::Return(
         "must not run".into(),
     )]));
@@ -1664,7 +1691,9 @@ async fn n1_incomplete_search_invokes_no_summary_and_leaves_no_durable_transitio
             reserve_tokens: 0,
             keep_recent_tokens: 0,
         },
-        Arc::new(rustx::context::ClosureTokenEstimator::new(|_, _, _| 1000)),
+        Arc::new(rustx_host::tokens::ClosureTokenEstimator::new(|_, _, _| {
+            1000
+        })),
     )
     .unwrap();
     let context = ContextRuntime::with_scripted_summarizer(
@@ -1674,7 +1703,7 @@ async fn n1_incomplete_search_invokes_no_summary_and_leaves_no_durable_transitio
         CompactionBudgets::new(0, 1, 10),
     );
     store.initialize(&history).unwrap();
-    let mut state = ConversationState::from_messages(history.clone()).unwrap();
+    let mut state = WorkingSet::from_messages(history.clone()).unwrap();
     let operation = rustx::runtime::identity::CompactionOperationId::new("n1-incomplete");
     let result = crate::context::compaction::execute_compaction(
         &mut state,
@@ -1702,8 +1731,8 @@ async fn n1_incomplete_search_invokes_no_summary_and_leaves_no_durable_transitio
     assert_no_transition(&store, &history);
     let events = store.read_events(None, 64).unwrap().events;
     assert!(matches!(events.as_slice(), [started, failed]
-        if matches!(&started.event, rustx::events::types::RuntimeEvent::CompactionStarted { operation_id, .. } if operation_id == &operation)
-            && matches!(&failed.event, rustx::events::types::RuntimeEvent::CompactionFailed { operation_id, .. } if operation_id == &operation)
+        if matches!(&started.event, rustx_events::types::RuntimeEvent::CompactionStarted { operation_id, .. } if operation_id == &operation)
+            && matches!(&failed.event, rustx_events::types::RuntimeEvent::CompactionFailed { operation_id, .. } if operation_id == &operation)
     ));
     assert!(
         store

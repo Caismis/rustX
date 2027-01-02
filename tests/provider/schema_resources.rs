@@ -1,17 +1,23 @@
 use std::sync::Arc;
 
-use rustx::model::{
-    AnthropicAdapterConfig, AnthropicMessagesAdapter, ModelAdapter, ModelEvent, ModelProtocol,
-    OpenAiAdapterConfig, OpenAiChatCompletionsAdapter, OpenAiResponsesAdapter,
-};
 use rustx::runtime::identity::{McpServerId, ToolCallId, ToolId};
-use rustx::tools::executor::{
-    PreflightOutcome, ToolExecutionContext, ToolExecutionHandle, ToolExecutor, ToolRegistry,
-};
-use rustx::tools::types::{
+use rustx_transcript::tools::types::{
     ToolCall, ToolDefinition, ToolExecutionPolicy, ToolInvocation, ToolOrigin, ToolReplayPolicy,
 };
 use serde_json::{Value, json};
+use {
+    rustx::tools::executor::{PreflightOutcome, ToolExecutionContext, ToolExecutor, ToolRegistry},
+    rustx_host::tools::ToolExecutionHandle,
+};
+use {
+    rustx_declarations::model::protocol::ModelProtocol,
+    rustx_host::adapter::ModelAdapter,
+    rustx_host::adapter::anthropic::AnthropicMessagesAdapter,
+    rustx_host::adapter::openai::{OpenAiChatCompletionsAdapter, OpenAiResponsesAdapter},
+    rustx_model::event::ModelEvent,
+    rustx_provider::anthropic::config::AnthropicAdapterConfig,
+    rustx_provider::openai::config::OpenAiAdapterConfig,
+};
 
 struct UnusedExecutor;
 
@@ -24,8 +30,8 @@ impl ToolExecutor for UnusedExecutor {
         panic!("the schema/provider boundary never executes the tool")
     }
 
-    fn progress_capability(&self) -> rustx::tools::deadline::ToolProgressCapability {
-        rustx::tools::deadline::ToolProgressCapability::None
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::None
     }
 }
 

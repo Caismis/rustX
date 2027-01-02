@@ -59,7 +59,7 @@ impl ArtifactIndex {
         &self,
         manifest: &ArtifactManifest,
         digest: &[u8],
-    ) -> io::Result<rustx_durable::artifacts::ArtifactReadHandle> {
+    ) -> io::Result<rustx_session::artifacts::ArtifactReadHandle> {
         let file = ArtifactStore::open_archive_reader(&self.root, &manifest.artifact_id)?;
         if file.len != manifest.bytes || file.seal.digest() != digest {
             return Err(error("artifact changed after capture"));

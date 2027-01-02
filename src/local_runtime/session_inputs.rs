@@ -1,9 +1,9 @@
 //! Persisted Session authoring is content, with publication owned by the
 //! configuration application. It never describes process or private storage.
-use crate::plugins::{PluginBindingKey, PluginRef, PluginRelease, PluginSourceId};
 use crate::runtime::identity::McpServerId;
-use crate::runtime::subagent::SubagentName;
-use crate::runtime::workflow::WorkflowId;
+use rustx_declarations::plugins::{PluginBindingKey, PluginRef, PluginRelease, PluginSourceId};
+use rustx_events::runtime::subagent::SubagentName;
+use rustx_transcript::runtime::workflow::WorkflowId;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -86,7 +86,7 @@ impl SessionResources {
     pub(super) fn check_bounds(&self) -> Result<(), String> {
         for choice in self.plugins.values() {
             if let SessionPluginOverride::Bind(reference) = choice
-                && (!rustx_types::plugins::valid_plugin_name(&reference.name)
+                && (!rustx_declarations::plugins::valid_plugin_name(&reference.name)
                     || reference.source.authority.len() != 64
                     || !reference
                         .source

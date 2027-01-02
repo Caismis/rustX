@@ -1,19 +1,23 @@
 use super::*;
-use crate::durable::presentation::JournalObserver;
-use crate::durable::sqlite::AuxiliaryStartProbe;
-use crate::durable::{ConversationStore, RequestStore};
-use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
+use rustx_session::presentation::JournalObserver;
+use rustx_session::sqlite::AuxiliaryStartProbe;
+
 use crate::runtime::identity::EventId;
 use crate::runtime::observation::{ConversationObservation, PendingObservations};
+use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
 
 struct ObservedJournal {
     notifications: Mutex<Vec<Option<u64>>>,
     pending: Arc<PendingObservations>,
 }
 impl JournalObserver for ObservedJournal {
-    fn committed(&self, through: Option<u64>) {
+    fn committed(
+        &self,
+        through: Option<u64>,
+        events: Vec<rustx_session::observation::ObservationEventWitness>,
+    ) {
         lock(&self.notifications).push(through);
-        self.pending.committed(through);
+        self.pending.committed(through, events);
     }
 }
 
@@ -31,7 +35,7 @@ async fn cancelled_optional_start(request_start: bool, probe: AuxiliaryStartProb
     let history = fixture.store.load_canonical().unwrap();
     let head = fixture.store.load_head().unwrap();
     let transcript = fixture.store.load_transcript_page(None, 32).unwrap();
-    let store: Arc<dyn ConversationStore> = fixture.store.clone();
+    let store: Arc<rustx_session::Session> = fixture.store.clone();
     let pending = Arc::new(PendingObservations::new());
     pending.bind_journal(&store, 0);
     let observer = Arc::new(ObservedJournal {
@@ -45,8 +49,7 @@ async fn cancelled_optional_start(request_start: bool, probe: AuxiliaryStartProb
     } else {
         record.call_id.to_string()
     };
-    let (entered, release) =
-        SqliteConversationStore::hold_auxiliary_start_probe_for_test(identity, probe);
+    let (entered, release) = Session::hold_auxiliary_start_probe_for_test(identity, probe);
     let reply = fixture.reservation.submit(fixture.frozen).unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(10), entered)
         .await
@@ -99,7 +102,7 @@ async fn cancelled_optional_start(request_start: bool, probe: AuxiliaryStartProb
                 .store
                 .read_auxiliary_call_requests(&record.call_id, cut, None, 32)
                 .unwrap(),
-            [] as [crate::model::auxiliary::AuxiliaryRequestAudit; 0]
+            [] as [rustx_model::auxiliary::AuxiliaryRequestAudit; 0]
         );
         assert_eq!(
             fixture.store.auxiliary_integrity_counts_for_test(),
@@ -159,7 +162,7 @@ async fn cancelled_optional_start(request_start: bool, probe: AuxiliaryStartProb
 
     let appended = fixture
         .store
-        .append_event(RuntimeEventEnvelope {
+        .append_fixture_event(RuntimeEventEnvelope {
             event_id: EventId::new(uuid::Uuid::now_v7().to_string()),
             sequence: 0,
             conversation_id: fixture.store.conversation_id().clone(),
@@ -170,7 +173,7 @@ async fn cancelled_optional_start(request_start: bool, probe: AuxiliaryStartProb
             timestamp: chrono::Utc::now(),
             event: RuntimeEvent::CompactionStarted {
                 operation_id: CompactionOperationId::new(uuid::Uuid::now_v7().to_string()),
-                mode: crate::context::operation::CompactionMode::Blocking,
+                mode: rustx_events::context::operation::CompactionMode::Blocking,
             },
         })
         .unwrap();
@@ -217,22 +220,12 @@ async fn cancelled_optional_start(request_start: bool, probe: AuxiliaryStartProb
 
 #[tokio::test(flavor = "current_thread")]
 async fn cancelled_optional_call_start_preserves_journal_atomicity_and_observation_drain() {
-    for probe in [
-        AuxiliaryStartProbe::ObservationFields,
-        AuxiliaryStartProbe::ObservationJson,
-    ] {
-        cancelled_optional_start(false, probe).await;
-    }
+    cancelled_optional_start(false, AuxiliaryStartProbe::EntryInsert).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn cancelled_optional_request_start_preserves_journal_atomicity_and_observation_drain() {
-    for probe in [
-        AuxiliaryStartProbe::ObservationFields,
-        AuxiliaryStartProbe::ObservationJson,
-    ] {
-        cancelled_optional_start(true, probe).await;
-    }
+    cancelled_optional_start(true, AuxiliaryStartProbe::EntryInsert).await;
 }
 
 #[tokio::test(flavor = "current_thread")]

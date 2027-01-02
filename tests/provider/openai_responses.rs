@@ -7,16 +7,23 @@
 use crate::common::{
     collect_events, describe_events, error_fixture, model_tool, simple_request, sse_fixture,
 };
-use rustx::message::content::TextBlock;
-use rustx::message::types::{AssistantContentBlock, ContentBlockIndex, MessageBlock};
-use rustx::model::finish::ModelFinishReason;
-use rustx::model::{
-    ModelErrorKind, ModelEvent, ModelProtocol, ModelRequest, ModelUsage, OpenAiAdapterConfig,
-    OpenAiResponsesAdapter, ResponsesStorageMode, UsageDetails,
-};
-use rustx::runtime::continuation::{OpenAiResponsesContinuation, ProviderContinuationState};
 use rustx::runtime::identity::ToolCallId;
-use rustx::tools::types::{ToolCall, UNDECLARED_TOOL_ID};
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{AssistantContentBlock, ContentBlockIndex, MessageBlock};
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::runtime::continuation::{
+    OpenAiResponsesContinuation, ProviderContinuationState,
+};
+use rustx_transcript::tools::types::{ToolCall, UNDECLARED_TOOL_ID};
+use {
+    rustx_declarations::model::protocol::ModelProtocol,
+    rustx_host::adapter::openai::OpenAiResponsesAdapter,
+    rustx_model::capabilities::ResponsesStorageMode,
+    rustx_model::error::ModelErrorKind,
+    rustx_model::event::ModelEvent,
+    rustx_model::types::{ModelRequest, ModelUsage, UsageDetails},
+    rustx_provider::openai::config::OpenAiAdapterConfig,
+};
 
 const ARGUMENTS_ERROR: &str =
     "EOF while parsing a value at line 1 column 9\n\nReceived arguments:\n{\"path\":";
@@ -130,8 +137,8 @@ async fn plain_text_normalizes() {
 
 #[tokio::test]
 async fn canonical_assistant_history_uses_output_text() {
-    use rustx::message::types::{AssistantMessageBlock, ReasoningBlock};
     use rustx::runtime::identity::MessageId;
+    use rustx_transcript::message::types::{AssistantMessageBlock, ReasoningBlock};
 
     let server = crate::common::FixtureServer::start(|_, _| {
         sse_fixture("openai_responses", "plain_text.sse")
@@ -156,7 +163,7 @@ async fn canonical_assistant_history_uses_output_text() {
         }
         request.messages.insert(
             0,
-            rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
+            rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Assistant(
                 AssistantMessageBlock {
                     aborted: false,
                     id: MessageId::new("previous"),
@@ -185,9 +192,9 @@ async fn canonical_assistant_history_uses_output_text() {
 #[tokio::test]
 async fn synthesized_assistant_messages_follow_the_schema_and_do_not_relabel_native_items() {
     use async_openai::types::responses::{InputItem, Item, MessageItem};
-    use rustx::message::types::{AssistantMessageBlock, ReasoningBlock, RefusalBlock};
-    use rustx::model::{ModelInputMessage, RequestOnlyModelContext};
     use rustx::runtime::identity::MessageId;
+    use rustx_model::input::{ModelInputMessage, RequestOnlyModelContext};
+    use rustx_transcript::message::types::{AssistantMessageBlock, ReasoningBlock, RefusalBlock};
 
     let server = crate::common::FixtureServer::start(|_, _| {
         sse_fixture("openai_responses", "plain_text.sse")
@@ -338,7 +345,7 @@ async fn reasoning_then_function_call_normalizes() {
         ),
     )
     .await;
-    let starts: Vec<&rustx::tools::types::ToolCallStart> = events
+    let starts: Vec<&rustx_transcript::tools::types::ToolCallStart> = events
         .iter()
         .filter_map(|event| match event {
             ModelEvent::ToolCallStarted { call, .. } => Some(call),
@@ -481,9 +488,11 @@ data: [DONE]
 
 #[tokio::test]
 async fn failed_argument_call_replays_only_the_placeholder() {
-    use rustx::message::types::{AssistantMessageBlock, ToolCallOccurrenceRef, ToolMessageBlock};
     use rustx::runtime::identity::{MessageId, ToolId};
-    use rustx::tools::types::{ToolExecutionResult, ToolExecutionStatus};
+    use rustx_transcript::message::types::{
+        AssistantMessageBlock, ToolCallOccurrenceRef, ToolMessageBlock,
+    };
+    use rustx_transcript::tools::types::{ToolExecutionResult, ToolExecutionStatus};
 
     let server = crate::common::FixtureServer::start(|_, _| {
         sse_fixture("openai_responses", "plain_text.sse")
@@ -1075,23 +1084,27 @@ async fn stateless_plaintext_reasoning_is_preserved() {
             items: items.clone(),
         });
     request.messages.push(
-        MessageBlock::Assistant(rustx::message::types::AssistantMessageBlock {
+        MessageBlock::Assistant(rustx_transcript::message::types::AssistantMessageBlock {
             aborted: false,
             id: rustx::runtime::identity::MessageId::new("plaintext-output"),
             content: vec![
-                AssistantContentBlock::Reasoning(rustx::message::types::ReasoningBlock {
-                    origin: request.invocation.replay_origin(),
-                    text: Some(reasoning),
-                    provider_state: None,
-                }),
+                AssistantContentBlock::Reasoning(
+                    rustx_transcript::message::types::ReasoningBlock {
+                        origin: request.invocation.replay_origin(),
+                        text: Some(reasoning),
+                        provider_state: None,
+                    },
+                ),
                 AssistantContentBlock::Text(TextBlock {
                     text: "Answer.".into(),
                 }),
-                AssistantContentBlock::Reasoning(rustx::message::types::ReasoningBlock {
-                    origin: request.invocation.replay_origin(),
-                    text: None,
-                    provider_state: Some(state.clone()),
-                }),
+                AssistantContentBlock::Reasoning(
+                    rustx_transcript::message::types::ReasoningBlock {
+                        origin: request.invocation.replay_origin(),
+                        text: None,
+                        provider_state: Some(state.clone()),
+                    },
+                ),
             ],
         })
         .into(),
@@ -1119,8 +1132,8 @@ async fn stateless_continuation_replays_items_without_duplication() {
     let mut request = simple_request(ModelProtocol::OpenAiResponses, "gpt-test", "Continue");
     request.messages.insert(
         0,
-        rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
-            rustx::message::types::AssistantMessageBlock {
+        rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Assistant(
+            rustx_transcript::message::types::AssistantMessageBlock {
                 aborted: false,
                 id: rustx::runtime::identity::MessageId::new("msg-prev"),
                 content: vec![AssistantContentBlock::Text(TextBlock {
@@ -1322,11 +1335,11 @@ data: [DONE]
 
 #[tokio::test]
 async fn stateless_malformed_call_replays_after_failed_result() {
-    use rustx::message::types::{
+    use rustx::runtime::identity::{MessageId, ToolId};
+    use rustx_transcript::message::types::{
         AssistantMessageBlock, ReasoningBlock, ToolCallOccurrenceRef, ToolMessageBlock,
     };
-    use rustx::runtime::identity::{MessageId, ToolId};
-    use rustx::tools::types::{ToolExecutionResult, ToolExecutionStatus};
+    use rustx_transcript::tools::types::{ToolExecutionResult, ToolExecutionStatus};
 
     let first_server = crate::common::FixtureServer::start(|_, _| {
         crate::common::FixtureReply::body(200, "OK", "text/event-stream", STATELESS_TRUNCATED_SSE)
@@ -1478,8 +1491,8 @@ async fn stored_continuation_sends_only_tail_context() {
     let mut request = simple_request(ModelProtocol::OpenAiResponses, "gpt-test", "Continue");
     request.messages.insert(
         0,
-        rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
-            rustx::message::types::AssistantMessageBlock {
+        rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Assistant(
+            rustx_transcript::message::types::AssistantMessageBlock {
                 aborted: false,
                 id: rustx::runtime::identity::MessageId::new("msg-prev"),
                 content: vec![AssistantContentBlock::Text(TextBlock {
@@ -1514,8 +1527,8 @@ async fn stored_continuation_sends_only_tail_context() {
 
 #[tokio::test]
 async fn continuation_maps_actual_accepted_output_even_when_another_assistant_follows() {
-    use rustx::message::types::AssistantMessageBlock;
     use rustx::runtime::identity::MessageId;
+    use rustx_transcript::message::types::AssistantMessageBlock;
     let server = crate::common::FixtureServer::start(|_, _| {
         sse_fixture("openai_responses", "stored_completed.sse")
     })
@@ -1523,7 +1536,7 @@ async fn continuation_maps_actual_accepted_output_even_when_another_assistant_fo
     let mut request = simple_request(ModelProtocol::OpenAiResponses, "gpt-test", "Continue");
     request.messages.insert(
         0,
-        rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
+        rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Assistant(
             AssistantMessageBlock {
                 aborted: false,
                 id: MessageId::new("actual-output"),
@@ -1541,7 +1554,7 @@ async fn continuation_maps_actual_accepted_output_even_when_another_assistant_fo
     crate::common::bind_accepted_continuation_source(&mut request, 0);
     request.messages.insert(
         1,
-        rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
+        rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Assistant(
             AssistantMessageBlock {
                 aborted: false,
                 id: MessageId::new("later-history"),
@@ -1569,8 +1582,8 @@ async fn continuation_maps_actual_accepted_output_even_when_another_assistant_fo
 
 #[tokio::test]
 async fn stored_continuation_rejects_omitted_remote_coverage_and_changed_output() {
-    use rustx::message::types::AssistantMessageBlock;
     use rustx::runtime::identity::MessageId;
+    use rustx_transcript::message::types::AssistantMessageBlock;
     let server = crate::common::FixtureServer::start(|_, _| {
         sse_fixture("openai_responses", "stored_completed.sse")
     })
@@ -1582,7 +1595,7 @@ async fn stored_continuation_rejects_omitted_remote_coverage_and_changed_output(
     );
     request
         .messages
-        .push(rustx::model::ModelInputMessage::Canonical(
+        .push(rustx_model::input::ModelInputMessage::Canonical(
             MessageBlock::Assistant(AssistantMessageBlock {
                 aborted: false,
                 id: MessageId::new("actual-output"),
@@ -1605,7 +1618,7 @@ async fn stored_continuation_rejects_omitted_remote_coverage_and_changed_output(
     )
     .await;
     assert_terminal_failed(&events, &ModelErrorKind::InvalidRequest);
-    let rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(assistant)) =
+    let rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Assistant(assistant)) =
         &mut request.messages[1]
     else {
         unreachable!()
@@ -1646,8 +1659,8 @@ async fn continuation_without_accepted_native_coverage_is_rejected() {
         let mut request = simple_request(ModelProtocol::OpenAiResponses, "gpt-test", "hi");
         request.messages.insert(
             0,
-            rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
-                rustx::message::types::AssistantMessageBlock {
+            rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Assistant(
+                rustx_transcript::message::types::AssistantMessageBlock {
                     aborted: false,
                     id: rustx::runtime::identity::MessageId::new("msg-prev"),
                     content: vec![AssistantContentBlock::Text(TextBlock {
@@ -1752,9 +1765,9 @@ async fn http_errors_normalize() {
 
 #[tokio::test]
 async fn reasoning_without_responses_replay_state_is_readable_history() {
-    use rustx::message::types::{AssistantMessageBlock, ReasoningBlock};
-    use rustx::runtime::continuation::AnthropicContinuation;
     use rustx::runtime::identity::MessageId;
+    use rustx_transcript::message::types::{AssistantMessageBlock, ReasoningBlock};
+    use rustx_transcript::runtime::continuation::AnthropicContinuation;
 
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
         sse_fixture("openai_responses", "plain_text.sse")
@@ -1839,12 +1852,12 @@ async fn reasoning_with_provider_state_replays_items_verbatim() {
     })];
     request.messages.insert(
         0,
-        rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
-            rustx::message::types::AssistantMessageBlock {
+        rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Assistant(
+            rustx_transcript::message::types::AssistantMessageBlock {
                 aborted: false,
                 id: rustx::runtime::identity::MessageId::new("msg-reasoning"),
                 content: vec![AssistantContentBlock::Reasoning(
-                    rustx::message::types::ReasoningBlock {
+                    rustx_transcript::message::types::ReasoningBlock {
                         origin: request.invocation.replay_origin(),
                         text: None,
                         provider_state: Some(ProviderContinuationState::OpenAiResponses(
@@ -1887,8 +1900,10 @@ async fn reasoning_with_provider_state_replays_items_verbatim() {
 
 #[tokio::test]
 async fn complete_stateless_output_replays_text_and_calls_once_and_rejects_edits() {
-    use rustx::message::types::{AssistantMessageBlock, ToolCallOccurrenceRef, ToolMessageBlock};
     use rustx::runtime::identity::{MessageId, ToolCallId, ToolId};
+    use rustx_transcript::message::types::{
+        AssistantMessageBlock, ToolCallOccurrenceRef, ToolMessageBlock,
+    };
     for plaintext in [false, true] {
         let server = crate::common::FixtureServer::start(|_, _| {
             sse_fixture("openai_responses", "plain_text.sse")
@@ -1906,24 +1921,26 @@ async fn complete_stateless_output_replays_text_and_calls_once_and_rejects_edits
         let mut request = simple_request(ModelProtocol::OpenAiResponses, "gpt-test", "Continue");
         request.messages.insert(
             0,
-            rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
+            rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Assistant(
                 AssistantMessageBlock {
                     aborted: false,
                     id: MessageId::new("accepted-output"),
                     content: vec![
-                        AssistantContentBlock::Reasoning(rustx::message::types::ReasoningBlock {
-                            origin: request.invocation.replay_origin(),
-                            text: plaintext.then(|| "Original reasoning.".into()),
-                            provider_state: Some(ProviderContinuationState::OpenAiResponses(
-                                OpenAiResponsesContinuation::Stateless {
-                                    items: native.clone().into(),
-                                },
-                            )),
-                        }),
+                        AssistantContentBlock::Reasoning(
+                            rustx_transcript::message::types::ReasoningBlock {
+                                origin: request.invocation.replay_origin(),
+                                text: plaintext.then(|| "Original reasoning.".into()),
+                                provider_state: Some(ProviderContinuationState::OpenAiResponses(
+                                    OpenAiResponsesContinuation::Stateless {
+                                        items: native.clone().into(),
+                                    },
+                                )),
+                            },
+                        ),
                         AssistantContentBlock::Text(TextBlock {
                             text: "accepted text".into(),
                         }),
-                        AssistantContentBlock::ToolCall(rustx::tools::types::ToolCall {
+                        AssistantContentBlock::ToolCall(rustx_transcript::tools::types::ToolCall {
                             id: ToolCallId::new("call-original"),
                             tool_id: ToolId::new("tool-read"),
                             name: "read".into(),
@@ -1936,28 +1953,30 @@ async fn complete_stateless_output_replays_text_and_calls_once_and_rejects_edits
         );
         request.messages.insert(
             1,
-            rustx::model::ModelInputMessage::Canonical(MessageBlock::Tool(ToolMessageBlock {
-                id: MessageId::new("actual-result"),
-                occurrence: ToolCallOccurrenceRef::new(
-                    MessageId::new("accepted-output"),
-                    ContentBlockIndex::new(2),
-                ),
-                tool_call_id: ToolCallId::new("call-original"),
-                tool_id: ToolId::new("tool-read"),
-                result: rustx::tools::types::ToolExecutionResult {
-                    workflow: None,
-                    status: rustx::tools::types::ToolExecutionStatus::Success,
-                    content: Vec::new(),
-                    duration_ms: 0,
-                    exit_code: None,
-                    artifacts: Vec::new(),
-                    todo_effects: Vec::new(),
-                    deliveries: Vec::new(),
-                    truncation: None,
-                    managed_output: None,
-                }
-                .into(),
-            })),
+            rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Tool(
+                ToolMessageBlock {
+                    id: MessageId::new("actual-result"),
+                    occurrence: ToolCallOccurrenceRef::new(
+                        MessageId::new("accepted-output"),
+                        ContentBlockIndex::new(2),
+                    ),
+                    tool_call_id: ToolCallId::new("call-original"),
+                    tool_id: ToolId::new("tool-read"),
+                    result: rustx_transcript::tools::types::ToolExecutionResult {
+                        workflow: None,
+                        status: rustx_transcript::tools::types::ToolExecutionStatus::Success,
+                        content: Vec::new(),
+                        duration_ms: 0,
+                        exit_code: None,
+                        artifacts: Vec::new(),
+                        todo_effects: Vec::new(),
+                        deliveries: Vec::new(),
+                        truncation: None,
+                        managed_output: None,
+                    }
+                    .into(),
+                },
+            )),
         );
         let events = collect_events(&adapter(&server), request.clone()).await;
         assert!(matches!(events.last(), Some(ModelEvent::Completed { .. })));
@@ -1978,8 +1997,9 @@ async fn complete_stateless_output_replays_text_and_calls_once_and_rejects_edits
         );
         if plaintext {
             let mut edited = request.clone();
-            let rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(assistant)) =
-                &mut edited.messages[0]
+            let rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Assistant(
+                assistant,
+            )) = &mut edited.messages[0]
             else {
                 unreachable!()
             };
@@ -1991,7 +2011,7 @@ async fn complete_stateless_output_replays_text_and_calls_once_and_rejects_edits
             assert_terminal_failed(&events, &ModelErrorKind::Unsupported);
             assert_eq!(server.attempt_count(), 1);
         }
-        let rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(assistant)) =
+        let rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Assistant(assistant)) =
             &mut request.messages[0]
         else {
             unreachable!()
@@ -2039,10 +2059,10 @@ async fn request_serialization_is_model_facing_only() {
 
 #[tokio::test]
 async fn continuation_tail_preserves_tool_then_users_order() {
-    use rustx::message::types::{
+    use rustx::runtime::identity::MessageId;
+    use rustx_transcript::message::types::{
         AssistantMessageBlock, ToolMessageBlock, UserContentBlock, UserMessageBlock,
     };
-    use rustx::runtime::identity::MessageId;
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
         sse_fixture("openai_responses", "stored_completed.sse")
     })
@@ -2054,13 +2074,13 @@ async fn continuation_tail_preserves_tool_then_users_order() {
             content: vec![UserContentBlock::Text(TextBlock {
                 text: text.to_owned(),
             })],
-            source: rustx::message::types::UserSource::Human,
-            kind: rustx::message::types::InboundKind::Message,
+            source: rustx_transcript::message::types::UserSource::Human,
+            kind: rustx_transcript::message::types::InboundKind::Message,
             timestamp: None,
         })
     };
     request.messages = vec![
-        rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
+        rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Assistant(
             AssistantMessageBlock {
                 aborted: false,
                 id: MessageId::new("msg-boundary"),
@@ -2069,21 +2089,23 @@ async fn continuation_tail_preserves_tool_then_users_order() {
                 })],
             },
         )),
-        rustx::model::ModelInputMessage::Canonical(MessageBlock::Tool(ToolMessageBlock {
-            occurrence: rustx::message::types::ToolCallOccurrenceRef::new(
+        rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Tool(ToolMessageBlock {
+            occurrence: rustx_transcript::message::types::ToolCallOccurrenceRef::new(
                 rustx::runtime::identity::MessageId::new("assistant"),
-                rustx::message::types::ContentBlockIndex::new(0),
+                rustx_transcript::message::types::ContentBlockIndex::new(0),
             ),
             id: MessageId::new("msg-tool-1"),
             tool_call_id: ToolCallId::new("call_1"),
             tool_id: rustx::runtime::identity::ToolId::new("tool-list"),
-            result: rustx::tools::types::ToolExecutionResult {
+            result: rustx_transcript::tools::types::ToolExecutionResult {
                 todo_effects: Vec::new(),
                 deliveries: Vec::new(),
-                status: rustx::tools::types::ToolExecutionStatus::Success,
-                content: vec![rustx::tools::types::ToolResultContent::Text(TextBlock {
-                    text: "listed".to_owned(),
-                })],
+                status: rustx_transcript::tools::types::ToolExecutionStatus::Success,
+                content: vec![rustx_transcript::tools::types::ToolResultContent::Text(
+                    TextBlock {
+                        text: "listed".to_owned(),
+                    },
+                )],
                 duration_ms: 1,
                 exit_code: Some(0),
                 artifacts: Vec::new(),
@@ -2093,8 +2115,8 @@ async fn continuation_tail_preserves_tool_then_users_order() {
             }
             .into(),
         })),
-        rustx::model::ModelInputMessage::Canonical(user("A")),
-        rustx::model::ModelInputMessage::Canonical(user("B")),
+        rustx_model::input::ModelInputMessage::Canonical(user("A")),
+        rustx_model::input::ModelInputMessage::Canonical(user("B")),
     ]
     .into();
     request.continuation = Some(ProviderContinuationState::OpenAiResponses(
@@ -2142,8 +2164,10 @@ async fn continuation_tail_preserves_tool_then_users_order() {
 }
 #[tokio::test]
 async fn continuation_no_tool_tail_preserves_both_users() {
-    use rustx::message::types::{AssistantMessageBlock, UserContentBlock, UserMessageBlock};
     use rustx::runtime::identity::MessageId;
+    use rustx_transcript::message::types::{
+        AssistantMessageBlock, UserContentBlock, UserMessageBlock,
+    };
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
         sse_fixture("openai_responses", "stored_completed.sse")
     })
@@ -2155,13 +2179,13 @@ async fn continuation_no_tool_tail_preserves_both_users() {
             content: vec![UserContentBlock::Text(TextBlock {
                 text: text.to_owned(),
             })],
-            source: rustx::message::types::UserSource::Runtime,
-            kind: rustx::message::types::InboundKind::Message,
+            source: rustx_transcript::message::types::UserSource::Runtime,
+            kind: rustx_transcript::message::types::InboundKind::Message,
             timestamp: None,
         })
     };
     request.messages = vec![
-        rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
+        rustx_model::input::ModelInputMessage::Canonical(MessageBlock::Assistant(
             AssistantMessageBlock {
                 aborted: false,
                 id: MessageId::new("msg-boundary"),
@@ -2170,8 +2194,8 @@ async fn continuation_no_tool_tail_preserves_both_users() {
                 })],
             },
         )),
-        rustx::model::ModelInputMessage::Canonical(user("msg-a", "A")),
-        rustx::model::ModelInputMessage::Canonical(user("msg-b", "B")),
+        rustx_model::input::ModelInputMessage::Canonical(user("msg-a", "A")),
+        rustx_model::input::ModelInputMessage::Canonical(user("msg-b", "B")),
     ]
     .into();
     request.continuation = Some(ProviderContinuationState::OpenAiResponses(

@@ -5,25 +5,29 @@ use super::{common, support};
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustx::agent::{
-    AgentCancellation, AgentExecution, AgentExecutionObserver, AgentExecutionRequest,
-    AgentStatusObservation,
-};
 use rustx::capabilities::{CapabilityCoordinator, CapabilityCoordinatorConfig};
-use rustx::events::types::RuntimeEvent;
-use rustx::message::content::TextBlock;
-use rustx::message::types::{MessageBlock, UserContentBlock, UserMessageBlock, UserSource};
-use rustx::model::event::ModelEvent;
-use rustx::model::finish::ModelFinishReason;
-use rustx::publication::{PublicationFrame, PublicationStreamStart};
 use rustx::runtime::identity::{AgentId, AttemptId, McpServerId, MessageId};
-use rustx::runtime::types::CancellationReason;
-use rustx::runtime::{ManualMonotonicClock, MonotonicClock};
-use rustx::tools::deadline::{ToolDeadlineKind, ToolExecutionDeadlinePolicy};
 use rustx::tools::mcp::fixture::{recovery, streamable_http};
-use rustx::tools::types::ToolExecutionStatus;
+use rustx_events::types::RuntimeEvent;
+use rustx_model::event::ModelEvent;
+use rustx_session::stream::{PublicationFrame, PublicationStreamStart};
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{
+    MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
+};
+use rustx_transcript::model::finish::ModelFinishReason;
+use rustx_transcript::runtime::monotonic::{ManualMonotonicClock, MonotonicClock};
+use rustx_transcript::runtime::types::CancellationReason;
+use rustx_transcript::tools::deadline::{ToolDeadlineKind, ToolExecutionDeadlinePolicy};
+use rustx_transcript::tools::types::ToolExecutionStatus;
 use support::fake::{FakeModel, FakeStep, ScriptedCall, fake_model, tool_call_events};
 use tokio::sync::watch;
+use {
+    rustx::agent::{
+        AgentExecution, AgentExecutionRequest, AgentStatusObservation, ExecutionCapture,
+    },
+    rustx_host::cancellation::AgentCancellation,
+};
 
 fn recovery_binding(
     test_name: &str,
@@ -41,7 +45,7 @@ fn recovery_binding(
             cwd: None,
             environment: control.environment(script),
         },
-        policy: rustx::tools::types::ToolInvocationPolicy::default(),
+        policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
         permissions: None,
         selection: None,
         resources: true,
@@ -67,7 +71,7 @@ async fn recovery_capability(
     let server_id = McpServerId::new("recovery");
     let coordinator = CapabilityCoordinator::new(CapabilityCoordinatorConfig {
         source_demand: rustx::capabilities::source::ToolSourceDemand::new(
-            [rustx::capabilities::ToolSourceId::Mcp(server_id.clone())],
+            [rustx_declarations::capabilities::source::ToolSourceId::Mcp(server_id.clone())],
             rustx::runtime::resources::ManagedPythonCatalog::default(),
         ),
         conversation_id: tool_runtime.conversation_id().clone(),
@@ -76,11 +80,11 @@ async fn recovery_capability(
         extension_tools: tool_runtime.extension_tool_plane(),
         agent_activation: rustx::capabilities::AgentActivation {
             profile: rustx::local_runtime::config::AgentProfileDocument {
-                tools: rustx::capabilities::selection::ToolSelectionDocument {
-                    mode: rustx::capabilities::selection::CodeMode::Direct,
+                tools: rustx_declarations::capabilities::selection::ToolSelectionDocument {
+                    mode: rustx_declarations::capabilities::selection::CodeMode::Direct,
                     sources: [(
-                        rustx::capabilities::ToolSourceId::Mcp(server_id.clone()),
-                        rustx::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
+                        rustx_declarations::capabilities::source::ToolSourceId::Mcp(server_id.clone()),
+                        rustx_declarations::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
                     )]
                     .into(),
                     ..Default::default()
@@ -162,14 +166,14 @@ struct ExecutionSignals {
     ordered: Option<Arc<OrderedObservations>>,
 }
 
-impl AgentExecutionObserver for ExecutionSignals {
+impl ExecutionCapture for ExecutionSignals {
     fn observe_event(
         &self,
         _attempt_id: &AttemptId,
         event: &RuntimeEvent,
         _journal_sequence: u64,
-        _tool_occurrence: Option<&rustx::events::types::ToolObservationOccurrence>,
-        _receipt: Option<&rustx::durable::observation::NativeObservationBatch>,
+        _tool_occurrence: Option<&rustx_events::types::ToolObservationOccurrence>,
+        _receipt: Option<&rustx_session::observation::NativeObservationBatch>,
     ) {
         if matches!(event, RuntimeEvent::ToolExecutionStarted { .. }) {
             self.started.send_replace(true);
@@ -186,7 +190,7 @@ impl AgentExecutionObserver for ExecutionSignals {
         _attempt_id: &AttemptId,
         _tool_call_id: &rustx::runtime::identity::ToolCallId,
         _tool_id: &rustx::runtime::identity::ToolId,
-        _progress: &rustx::tools::types::ToolProgress,
+        _progress: &rustx_transcript::tools::types::ToolProgress,
     ) {
         if let Some(ordered) = &self.ordered {
             ordered.record(OrderedObservation::Progress);
@@ -198,14 +202,14 @@ impl AgentExecutionObserver for ExecutionSignals {
         &self,
         _attempt_id: &AttemptId,
         _block: &MessageBlock,
-        _receipt: &rustx::durable::TranscriptCommitReceipt,
+        _receipt: &rustx_session::TranscriptCommitReceipt,
     ) {
     }
 
     fn observe_status(
         &self,
         _observation: &AgentStatusObservation,
-        _source: Option<&rustx::durable::StatusObservationSource>,
+        _source: Option<&rustx_session::StatusObservationSource>,
     ) {
     }
 
@@ -216,7 +220,7 @@ impl AgentExecutionObserver for ExecutionSignals {
         &self,
         _attempt_id: &AttemptId,
         _frame: &PublicationFrame,
-        _receipt: &rustx::publication::PublicationFrameReceipt,
+        _receipt: &rustx_session::stream::ReleasedOutput,
     ) {
     }
 }
@@ -334,7 +338,7 @@ where
     turns.push(vec![
         FakeStep::Emit(ModelEvent::Started),
         FakeStep::Emit(ModelEvent::TextDelta {
-            block_index: rustx::message::types::ContentBlockIndex::new(0),
+            block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
             text: "done".to_owned(),
         }),
         FakeStep::Emit(ModelEvent::Completed {
@@ -347,10 +351,10 @@ where
     let clock = Arc::new(ManualMonotonicClock::new());
     let snapshot = support::attempt_model(model.clone(), "fake-model");
     let context_runtime = rustx::context::ContextRuntime::for_attempt(
-        Arc::new(rustx::context::DefaultTokenEstimator),
+        Arc::new(rustx_host::tokens::DefaultTokenEstimator),
         Some(rustx::context::AgentStatusEngine::default()),
         &snapshot,
-        rustx::model::ModelTimeoutPolicy::default(),
+        rustx_model::deadline::ModelTimeoutPolicy::default(),
         clock.clone(),
     )
     .expect("valid context runtime");
@@ -360,14 +364,14 @@ where
             agent_id: AgentId::new("agent-205-boundary"),
             conversation_id: fixture.runtime.conversation_id().clone(),
             attempt_id: AttemptId::new(format!("attempt-205-{attempt}")),
-            conversation: rustx::conversation::ConversationState::from_messages(vec![
+            conversation: rustx_session::working_set::WorkingSet::from_messages(vec![
                 MessageBlock::User(UserMessageBlock {
                     id: MessageId::new(format!("msg-user-205-{attempt}")),
                     content: vec![UserContentBlock::Text(TextBlock {
                         text: "call the mcp tool".to_owned(),
                     })],
                     source: UserSource::Human,
-                    kind: rustx::message::types::InboundKind::Message,
+                    kind: rustx_transcript::message::types::InboundKind::Message,
                     timestamp: None,
                 }),
             ])
@@ -380,15 +384,15 @@ where
         crate::agent::execution::AgentExecutionRuntimePolicy {
             asynchronous: None,
             workspace_changes: None,
-            model_timeout_policy: rustx::model::ModelTimeoutPolicy::default(),
+            model_timeout_policy: rustx_model::deadline::ModelTimeoutPolicy::default(),
             tool_deadline_policy: policy,
             monotonic_clock: clock.clone() as Arc<dyn MonotonicClock>,
             subagent_context: None,
-            workflow_output: None,
+            role: crate::runtime::ConversationRole::Root,
             last_permission_reminder_mode: None,
             permission_task_message: None,
-            recovered_permission_task_message: None,
-            approval_mode: rustx::runtime::ApprovalMode::FullAccess,
+            approval_mode:
+                rustx_declarations::runtime::permission::mode::ExecutionPermissionMode::FullAccess,
         },
         context_runtime,
         &fixture.runtime,
@@ -510,7 +514,7 @@ where
 
 fn tool_results(
     audit: &common::DurableExecutionAudit,
-) -> Vec<rustx::tools::types::ToolExecutionResult> {
+) -> Vec<rustx_transcript::tools::types::ToolExecutionResult> {
     audit
         .result
         .messages()
@@ -524,7 +528,7 @@ fn tool_results(
 
 fn single_tool_result(
     audit: &common::DurableExecutionAudit,
-) -> rustx::tools::types::ToolExecutionResult {
+) -> rustx_transcript::tools::types::ToolExecutionResult {
     let results = tool_results(audit);
     assert_eq!(
         results.len(),
@@ -557,10 +561,10 @@ async fn direct_mcp_call(
     fixture: &common::NativeFixture,
     snapshot: &Arc<rustx::capabilities::CapabilitySnapshot>,
     tool_name: &str,
-) -> rustx::tools::types::ToolExecutionResult {
+) -> rustx_transcript::tools::types::ToolExecutionResult {
     struct NoProgress;
-    impl rustx::tools::executor::ProgressReporter for NoProgress {
-        fn report(&self, _progress: rustx::tools::types::ToolProgress) {}
+    impl rustx_host::tools::ProgressReporter for NoProgress {
+        fn report(&self, _progress: rustx_transcript::tools::types::ToolProgress) {}
     }
     let definition = snapshot
         .tool_registry()
@@ -572,20 +576,20 @@ async fn direct_mcp_call(
     let progress = NoProgress;
     rustx::tools::executor::ToolExecutor::start(
         executor.as_ref(),
-        rustx::tools::types::ToolInvocation {
-            id: rustx::tools::types::ToolInvocationId::Agent {
+        rustx_transcript::tools::types::ToolInvocation {
+            id: rustx_transcript::tools::types::ToolInvocationId::Agent {
                 call_id: rustx::runtime::identity::ToolCallId::new("direct-call"),
             },
             tool_id: definition.id.clone(),
             tool_name: tool_name.to_owned(),
-            mode: rustx::tools::types::ToolInvocationMode::Foreground,
+            mode: rustx_transcript::tools::types::ToolInvocationMode::Foreground,
             arguments: serde_json::json!({}),
         },
         rustx::tools::executor::ToolExecutionContext::new(
             fixture.runtime.conversation_id(),
             None,
-            rustx::runtime::ExecutionCancellation::detached(
-                rustx::runtime::CancellationSignal::new(),
+            rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+                rustx_transcript::runtime::cancellation::CancellationSignal::new(),
                 CancellationReason::UserRequested,
             ),
             fixture.runtime.workspace(),
@@ -698,7 +702,7 @@ async fn an_unanswered_mcp_call_is_bounded_by_the_generic_hard_deadline() {
         facts.iter().any(|fact| matches!(
             fact,
             RuntimeEvent::ToolExecutionSettlementObserved {
-                certainty: rustx::tools::deadline::ToolSettlementCertainty::Unconfirmed,
+                certainty: rustx_transcript::tools::deadline::ToolSettlementCertainty::Unconfirmed,
                 ..
             }
         )),
@@ -1071,7 +1075,7 @@ async fn cancellation_without_a_remote_response_is_exactly_one_outcome_unknown()
         !facts.iter().any(|fact| matches!(
             fact,
             RuntimeEvent::ToolExecutionSettlementObserved {
-                certainty: rustx::tools::deadline::ToolSettlementCertainty::Confirmed,
+                certainty: rustx_transcript::tools::deadline::ToolSettlementCertainty::Confirmed,
                 ..
             } | RuntimeEvent::ToolExecutionSettlementControlFailed { .. }
         )),
@@ -1284,7 +1288,7 @@ async fn a_failed_capability_refresh_keeps_the_last_known_good_generation() {
         .expect_err("selected-source failure rejects the entire candidate");
     assert!(matches!(
         failure,
-        rustx::capabilities::CapabilityPreparationError::Mcp(ref diagnostic) if !diagnostic.is_empty()
+        rustx_transcript::capabilities::error::CapabilityPreparationError::Mcp(ref diagnostic) if !diagnostic.is_empty()
     ));
     wait_for_journal_entry(&control, &format!("{}2", recovery::JOURNAL_REFUSED_PREFIX));
     let after = capability.coordinator.current_snapshot();
@@ -1621,7 +1625,7 @@ async fn http_capability(
     let dir = tempfile::tempdir().expect("capability temp dir");
     let coordinator = CapabilityCoordinator::new(CapabilityCoordinatorConfig {
         source_demand: rustx::capabilities::source::ToolSourceDemand::new(
-            [rustx::capabilities::ToolSourceId::Mcp(server_id.clone())],
+            [rustx_declarations::capabilities::source::ToolSourceId::Mcp(server_id.clone())],
             rustx::runtime::resources::ManagedPythonCatalog::default(),
         ),
         conversation_id: tool_runtime.conversation_id().clone(),
@@ -1630,11 +1634,11 @@ async fn http_capability(
         extension_tools: tool_runtime.extension_tool_plane(),
         agent_activation: rustx::capabilities::AgentActivation {
             profile: rustx::local_runtime::config::AgentProfileDocument {
-                tools: rustx::capabilities::selection::ToolSelectionDocument {
-                    mode: rustx::capabilities::selection::CodeMode::Direct,
+                tools: rustx_declarations::capabilities::selection::ToolSelectionDocument {
+                    mode: rustx_declarations::capabilities::selection::CodeMode::Direct,
                     sources: [(
-                        rustx::capabilities::ToolSourceId::Mcp(server_id.clone()),
-                        rustx::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
+                        rustx_declarations::capabilities::source::ToolSourceId::Mcp(server_id.clone()),
+                        rustx_declarations::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
                     )]
                     .into(),
                     ..Default::default()
@@ -1747,7 +1751,7 @@ async fn a_silent_streamable_http_call_settles_inside_the_mcp_settlement_plane()
         !facts.iter().any(|fact| matches!(
             fact,
             RuntimeEvent::ToolExecutionSettlementObserved {
-                certainty: rustx::tools::deadline::ToolSettlementCertainty::Confirmed,
+                certainty: rustx_transcript::tools::deadline::ToolSettlementCertainty::Confirmed,
                 ..
             }
         )),
@@ -1954,17 +1958,17 @@ fn reload_inputs(
 ) -> rustx::capabilities::CapabilityResourceInputs {
     rustx::capabilities::CapabilityResourceInputs {
         source_demand: rustx::capabilities::source::ToolSourceDemand::new(
-            [rustx::capabilities::ToolSourceId::Mcp(server_id.clone())],
+            [rustx_declarations::capabilities::source::ToolSourceId::Mcp(server_id.clone())],
             rustx::runtime::resources::ManagedPythonCatalog::default(),
         ),
         base_tool_registry: Arc::new(rustx::tools::executor::ToolRegistry::new()),
         agent_activation: rustx::capabilities::AgentActivation {
             profile: rustx::local_runtime::config::AgentProfileDocument {
-                tools: rustx::capabilities::selection::ToolSelectionDocument {
-                    mode: rustx::capabilities::selection::CodeMode::Direct,
+                tools: rustx_declarations::capabilities::selection::ToolSelectionDocument {
+                    mode: rustx_declarations::capabilities::selection::CodeMode::Direct,
                     sources: [(
-                        rustx::capabilities::ToolSourceId::Mcp(server_id.clone()),
-                        rustx::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
+                        rustx_declarations::capabilities::source::ToolSourceId::Mcp(server_id.clone()),
+                        rustx_declarations::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
                     )]
                     .into(),
                     ..Default::default()
@@ -1990,7 +1994,7 @@ fn published_mcp_tools(
         .filter(|definition| {
             matches!(
                 &definition.origin,
-                rustx::tools::types::ToolOrigin::Mcp { server_id: owner , .. } if owner == server_id
+                rustx_transcript::tools::types::ToolOrigin::Mcp { server_id: owner , .. } if owner == server_id
             )
         })
         .map(|definition| definition.name)
@@ -2040,7 +2044,7 @@ async fn same_binding_failure_preserves_the_published_generation() {
         .expect_err("selected-source failure rejects the entire candidate");
     assert!(matches!(
         failure,
-        rustx::capabilities::CapabilityPreparationError::Mcp(ref diagnostic) if !diagnostic.is_empty()
+        rustx_transcript::capabilities::error::CapabilityPreparationError::Mcp(ref diagnostic) if !diagnostic.is_empty()
     ));
     wait_for_journal_entry(&control, &format!("{}2", recovery::JOURNAL_REFUSED_PREFIX));
 
@@ -2095,14 +2099,15 @@ async fn failed_refresh_preserves_a_ready_empty_catalog_and_its_owner() {
         .unwrap();
     capability.coordinator.commit(candidate).unwrap();
     let before = capability.coordinator.current_snapshot();
-    let source = rustx::capabilities::ToolSourceId::Mcp(capability.server_id.clone());
+    let source =
+        rustx_declarations::capabilities::source::ToolSourceId::Mcp(capability.server_id.clone());
     assert_eq!(
         published_mcp_tools(&before, &capability.server_id),
         [] as [std::string::String; 0]
     );
     assert_eq!(
         capability.coordinator.availability().get(&source),
-        Some(&rustx::capabilities::CapabilitySourceState::Ready)
+        Some(&rustx_declarations::capabilities::availability::CapabilitySourceState::Ready)
     );
     let owner = capability
         .coordinator
@@ -2114,7 +2119,7 @@ async fn failed_refresh_preserves_a_ready_empty_catalog_and_its_owner() {
         .await
         .expect_err("failure cannot replace a validated empty catalog");
     assert!(
-        matches!(failure, rustx::capabilities::CapabilityPreparationError::Mcp(ref diagnostic) if !diagnostic.is_empty())
+        matches!(failure, rustx_transcript::capabilities::error::CapabilityPreparationError::Mcp(ref diagnostic) if !diagnostic.is_empty())
     );
     wait_for_journal_entry(&control, &format!("{}3", recovery::JOURNAL_REFUSED_PREFIX));
     let after = capability.coordinator.current_snapshot();
@@ -2122,7 +2127,7 @@ async fn failed_refresh_preserves_a_ready_empty_catalog_and_its_owner() {
     assert_eq!(before.revision(), after.revision());
     assert_eq!(
         capability.coordinator.availability().get(&source),
-        Some(&rustx::capabilities::CapabilitySourceState::Ready)
+        Some(&rustx_declarations::capabilities::availability::CapabilitySourceState::Ready)
     );
     assert!(Arc::ptr_eq(
         &owner,
@@ -2173,7 +2178,7 @@ async fn a_changed_binding_never_publishes_the_previous_bindings_executors() {
         .expect_err("selected-source failure rejects the entire candidate");
     assert!(matches!(
         failure,
-        rustx::capabilities::CapabilityPreparationError::Mcp(ref diagnostic) if !diagnostic.is_empty()
+        rustx_transcript::capabilities::error::CapabilityPreparationError::Mcp(ref diagnostic) if !diagnostic.is_empty()
     ));
     wait_for_journal_entry(&second, &format!("{}1", recovery::JOURNAL_REFUSED_PREFIX));
 
@@ -2207,11 +2212,15 @@ async fn a_policy_change_failure_preserves_the_published_generation() {
     assert_eq!(published_mcp_tools(&before, &capability.server_id).len(), 3);
 
     let mut b2 = recovery_binding(test_name, &control, &script);
-    b2.permissions = Some(rustx::runtime::permission::ResourcePermissionSet {
-        plan: rustx::runtime::permission::ResourcePermissionValue::Ask,
-        automatic: rustx::runtime::permission::ResourcePermissionValue::Ask,
-        full_access: rustx::runtime::permission::ResourcePermissionValue::Allow,
-    });
+    b2.permissions = Some(
+        rustx_declarations::runtime::permission::resource::ResourcePermissionSet {
+            plan: rustx_declarations::runtime::permission::resource::ResourcePermissionValue::Ask,
+            automatic:
+                rustx_declarations::runtime::permission::resource::ResourcePermissionValue::Ask,
+            full_access:
+                rustx_declarations::runtime::permission::resource::ResourcePermissionValue::Allow,
+        },
+    );
     assert_ne!(
         before.mcp_servers().get(&capability.server_id),
         Some(&b2),
@@ -2229,7 +2238,7 @@ async fn a_policy_change_failure_preserves_the_published_generation() {
         .expect_err("selected-source failure rejects the entire candidate");
     assert!(matches!(
         failure,
-        rustx::capabilities::CapabilityPreparationError::Mcp(ref diagnostic) if !diagnostic.is_empty()
+        rustx_transcript::capabilities::error::CapabilityPreparationError::Mcp(ref diagnostic) if !diagnostic.is_empty()
     ));
     wait_for_journal_entry(&control, &format!("{}2", recovery::JOURNAL_REFUSED_PREFIX));
 
@@ -2490,8 +2499,8 @@ async fn a_correlated_response_never_deletes_progress_the_caller_has_not_claimed
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn drain_terminates_every_streamable_http_request_the_generation_still_owns() {
     struct NoProgress;
-    impl rustx::tools::executor::ProgressReporter for NoProgress {
-        fn report(&self, _progress: rustx::tools::types::ToolProgress) {}
+    impl rustx_host::tools::ProgressReporter for NoProgress {
+        fn report(&self, _progress: rustx_transcript::tools::types::ToolProgress) {}
     }
 
     let fixture = common::native_fixture_without_extensions();
@@ -2511,8 +2520,8 @@ async fn drain_terminates_every_streamable_http_request_the_generation_still_own
     let context = rustx::tools::executor::ToolExecutionContext::new(
         fixture.runtime.conversation_id(),
         None,
-        rustx::runtime::ExecutionCancellation::detached(
-            rustx::runtime::CancellationSignal::new(),
+        rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+            rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             CancellationReason::UserRequested,
         ),
         fixture.runtime.workspace(),
@@ -2521,13 +2530,13 @@ async fn drain_terminates_every_streamable_http_request_the_generation_still_own
         fixture.runtime.tool_output(),
         fixture.runtime.environment(),
     );
-    let invocation = rustx::tools::types::ToolInvocation {
-        id: rustx::tools::types::ToolInvocationId::Agent {
+    let invocation = rustx_transcript::tools::types::ToolInvocation {
+        id: rustx_transcript::tools::types::ToolInvocationId::Agent {
             call_id: rustx::runtime::identity::ToolCallId::new("http-drain-call"),
         },
         tool_id: rustx::runtime::identity::ToolId::new("http-drain-tool"),
         tool_name: server.control.withhold(),
-        mode: rustx::tools::types::ToolInvocationMode::Foreground,
+        mode: rustx_transcript::tools::types::ToolInvocationMode::Foreground,
         arguments: serde_json::json!({}),
     };
 
@@ -2801,18 +2810,18 @@ async fn direct_executor_call(
     executor: &rustx::tools::mcp::McpToolExecutor,
     tool_name: &str,
     index: usize,
-) -> rustx::tools::types::ToolExecutionResult {
+) -> rustx_transcript::tools::types::ToolExecutionResult {
     struct NoProgress;
-    impl rustx::tools::executor::ProgressReporter for NoProgress {
-        fn report(&self, _progress: rustx::tools::types::ToolProgress) {}
+    impl rustx_host::tools::ProgressReporter for NoProgress {
+        fn report(&self, _progress: rustx_transcript::tools::types::ToolProgress) {}
     }
 
     let progress = NoProgress;
     let context = rustx::tools::executor::ToolExecutionContext::new(
         fixture.runtime.conversation_id(),
         None,
-        rustx::runtime::ExecutionCancellation::detached(
-            rustx::runtime::CancellationSignal::new(),
+        rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+            rustx_transcript::runtime::cancellation::CancellationSignal::new(),
             CancellationReason::UserRequested,
         ),
         fixture.runtime.workspace(),
@@ -2821,15 +2830,15 @@ async fn direct_executor_call(
         fixture.runtime.tool_output(),
         fixture.runtime.environment(),
     );
-    let invocation = rustx::tools::types::ToolInvocation {
-        id: rustx::tools::types::ToolInvocationId::Agent {
+    let invocation = rustx_transcript::tools::types::ToolInvocation {
+        id: rustx_transcript::tools::types::ToolInvocationId::Agent {
             call_id: rustx::runtime::identity::ToolCallId::new(format!(
                 "http-cleanup-call-{index}"
             )),
         },
         tool_id: rustx::runtime::identity::ToolId::new("http-cleanup-tool"),
         tool_name: tool_name.to_owned(),
-        mode: rustx::tools::types::ToolInvocationMode::Foreground,
+        mode: rustx_transcript::tools::types::ToolInvocationMode::Foreground,
         arguments: serde_json::json!({}),
     };
     rustx::tools::executor::ToolExecutor::start(executor, invocation, context)
@@ -2988,8 +2997,8 @@ async fn a_streamable_http_request_cancelled_before_dispatch_never_reaches_the_s
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_terminal_tool_call_never_dispatches_from_its_stale_outbound_send() {
     struct NoProgress;
-    impl rustx::tools::executor::ProgressReporter for NoProgress {
-        fn report(&self, _progress: rustx::tools::types::ToolProgress) {}
+    impl rustx_host::tools::ProgressReporter for NoProgress {
+        fn report(&self, _progress: rustx_transcript::tools::types::ToolProgress) {}
     }
 
     let fixture = common::native_fixture_without_extensions();
@@ -3007,12 +3016,12 @@ async fn a_terminal_tool_call_never_dispatches_from_its_stale_outbound_send() {
     let executor = rustx::tools::mcp::McpToolExecutor::new(Arc::clone(&runtime), echo.clone());
     let (pause, _pause_guard) = rustx::tools::mcp::test_sync::OutboundDispatchPause::install(&echo);
 
-    let signal = rustx::runtime::CancellationSignal::new();
+    let signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
     let progress = NoProgress;
     let context = rustx::tools::executor::ToolExecutionContext::new(
         fixture.runtime.conversation_id(),
         None,
-        rustx::runtime::ExecutionCancellation::detached(
+        rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
             signal.clone(),
             CancellationReason::UserRequested,
         ),
@@ -3022,13 +3031,13 @@ async fn a_terminal_tool_call_never_dispatches_from_its_stale_outbound_send() {
         fixture.runtime.tool_output(),
         fixture.runtime.environment(),
     );
-    let invocation = rustx::tools::types::ToolInvocation {
-        id: rustx::tools::types::ToolInvocationId::Agent {
+    let invocation = rustx_transcript::tools::types::ToolInvocation {
+        id: rustx_transcript::tools::types::ToolInvocationId::Agent {
             call_id: rustx::runtime::identity::ToolCallId::new("http-stale-send-call"),
         },
         tool_id: rustx::runtime::identity::ToolId::new("http-stale-send-tool"),
         tool_name: echo.clone(),
-        mode: rustx::tools::types::ToolInvocationMode::Foreground,
+        mode: rustx_transcript::tools::types::ToolInvocationMode::Foreground,
         arguments: serde_json::json!({}),
     };
     let completion =

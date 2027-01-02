@@ -27,11 +27,13 @@ pub struct McpDocument {
 
 pub(crate) fn root_sources(
     servers: &crate::tools::mcp::McpServerBindings,
-) -> BTreeMap<crate::capabilities::ToolSourceId, crate::capabilities::selection::SourcePolicyDocument>
-{
-    use crate::capabilities::{
-        ToolSourceId,
-        selection::{SourcePolicyDocument, SourceToolSelection},
+) -> BTreeMap<
+    rustx_declarations::capabilities::source::ToolSourceId,
+    rustx_declarations::capabilities::selection::SourcePolicyDocument,
+> {
+    use {
+        rustx_declarations::capabilities::selection::{SourcePolicyDocument, SourceToolSelection},
+        rustx_declarations::capabilities::source::ToolSourceId,
     };
     servers
         .iter()
@@ -208,12 +210,7 @@ pub(crate) fn load(user_root: &Path, workspace: Option<&Path>) -> McpCatalog {
 pub(super) fn load_with_workspace(
     user_root: Option<&Path>,
     workspace: Option<&Path>,
-    read_workspace: impl FnOnce(
-        &Path,
-    ) -> Result<
-        Option<Vec<u8>>,
-        crate::runtime_client::types::RuntimeClientError,
-    >,
+    read_workspace: impl FnOnce(&Path) -> Result<Option<Vec<u8>>, crate::session_view::types::ViewError>,
 ) -> McpCatalog {
     let mut catalog = McpCatalog::default();
     let mut read_workspace = Some(read_workspace);
@@ -635,7 +632,7 @@ args = ["--require", "dotenv/config", "/bin/server.js", "--model=gpt-4.1-mini", 
             "[mcp_servers.docs]\nurl='https://user.example/mcp'\nselection=['read','write']\nresources=true",
         ).unwrap();
         let id = McpServerId::new("docs");
-        let source = crate::capabilities::ToolSourceId::Mcp(id.clone());
+        let source = rustx_declarations::capabilities::source::ToolSourceId::Mcp(id.clone());
         let capture = || {
             let catalog = load(&user, Some(&root));
             assert!(matches!(catalog.origins[&id], Origin::User { .. }));
@@ -687,7 +684,7 @@ args = ["--require", "dotenv/config", "/bin/server.js", "--model=gpt-4.1-mini", 
         )
         .unwrap();
         std::fs::write(root.join(".agents/mcp.toml"), "invalid = [").unwrap();
-        let (catalog, effects) = super::super::static_effects::measure(|| load(&user, None));
+        let (catalog, effects) = rustx_transcript::static_effects::measure(|| load(&user, None));
         let id = McpServerId::new("docs");
         assert!(catalog.definitions[&id].is_ok());
         assert_eq!(

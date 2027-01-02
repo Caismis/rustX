@@ -3,8 +3,8 @@ use super::{
     harness::{CONVERSATION, LIVENESS, Lab},
 };
 use crate::boundary_suites::common::{FixtureServer, HeaderGate, sse_fixture};
-use crate::events::types::{AgentActivationAdmissionPhase, RuntimeEvent, SubagentTerminalState};
 use crate::runtime::identity::{ConversationId, SubagentId};
+use rustx_events::types::{AgentActivationAdmissionPhase, RuntimeEvent, SubagentTerminalState};
 
 async fn start_provider_across_restarts(
     lab: &Lab,
@@ -96,7 +96,7 @@ async fn clean_native_settlement_survives_parent_death_before_terminal_commit() 
         0,
         "physical proof cannot fabricate the unpublished logical answer"
     );
-    let report = crate::durable::subagent_facts::terminal_message_id(&owned.0);
+    let report = rustx_session::subagent_facts::terminal_message_id(&owned.0);
     assert_eq!(
         durable
             .canonical()

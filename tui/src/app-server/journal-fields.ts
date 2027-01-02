@@ -1,4 +1,4 @@
-import type { ForegroundToolExecution, JournalFieldRef, RuntimeClientAttemptPhase } from '../../../protocol/app-server/v108.ts';
+import type { ForegroundToolExecution, JournalFieldRef, ViewAttemptPhase } from '../../../protocol/app-server/v109.ts';
 
 export interface DeferredJournalField {
   label: 'Tool result' | 'Attempt failure' | 'Finish reason' | 'Turn attempt identity';
@@ -6,7 +6,7 @@ export interface DeferredJournalField {
 }
 
 export function deferredJournalFields(attempt: {
-  phase: RuntimeClientAttemptPhase;
+  phase: ViewAttemptPhase;
   foreground?: readonly ForegroundToolExecution[];
 } | null | undefined): DeferredJournalField[] {
   if (!attempt) return [];

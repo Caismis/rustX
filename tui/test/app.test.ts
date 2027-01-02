@@ -41,14 +41,14 @@ import {
 } from "./support/fixtures.ts";
 
 const SESSION_SETTINGS = { cwd: "/work/project" };
-function observedChild(child:ReturnType<typeof subagent>):import('../../protocol/app-server/v108.ts').AgentObservation {
+function observedChild(child:ReturnType<typeof subagent>):import('../../protocol/app-server/v109.ts').AgentObservation {
   return {type:'checkpoint',agent_id:child.agent_id,conversation_id:child.child_conversation_id,activation_id:child.activation_id,source:'durable_only',cursor:null,checkpoint:checkpoint(snapshot({conversation_id:child.child_conversation_id}))};
 }
 
 
 function targetFor(sessionId: string): AttachmentTarget {
   return {
-    session_id: sessionId,
+    node_id: "node_35971be6-e9bb-724a-8955-82fe0e42e048", session_id: sessionId,
     conversation_id: `conv-${sessionId}`,
     runtime_incarnation: "1",
     attachment_id: `att-${sessionId}`,
@@ -156,6 +156,7 @@ function fakeHost(options: FakeHostOptions = {}): AppServerHost {
     retryInitialization: async () => {},
     inheritModelSelectionUncertainty: options.inheritModelSelectionUncertainty ?? (() => {}),
     inheritInputUncertainty: () => {},
+    inheritForkUncertainty: async () => [],
     threadStatus:()=>undefined,
     threadStatusLabel:()=>'Status unavailable',
     sessionStatusLabel:()=>'Status unavailable',
@@ -188,6 +189,7 @@ function fakeHost(options: FakeHostOptions = {}): AppServerHost {
       return () => {};
     },
     readSourceRepairs: options.readSourceRepairs ?? (async () => { throw new Error("this fake host has no authoritative source read"); }),
+    readNode: async (id:string) => ({conversation_id:fakeSession(undefined,id).target.conversation_id}),
     readSession:
       options.readSession ?? (async () => sessionView()),
     listSessions: async () => ({ sessions: [] as SessionSummaryView[] }),
@@ -2817,7 +2819,7 @@ it("remote recovery reconstructs selected child from replacement authority witho
   const child = subagent("researcher", "sha256:child");
   const old = fakeSession({ ...emptyPresentationState(sessionModel("alpha/model-a")), agents: [child] });
   const next = fakeSession({ ...emptyPresentationState(sessionModel("alpha/model-a")), agents: [child] });
-  const late = deferred<import('../../protocol/app-server/v108.ts').AgentObservation>();
+  const late = deferred<import('../../protocol/app-server/v109.ts').AgentObservation>();
   const reads: string[] = [];
   Object.assign(old, { observeAgent: (id: string) => { reads.push(`old:${id}`); return late.promise; } });
   Object.assign(next, { observeAgent: async (id: string) => { reads.push(`new:${id}`); return observedChild(child); } });
@@ -2844,7 +2846,7 @@ it("switching parent Session releases the old display and fences its late child 
   const child = subagent("researcher", "sha256:child");
   const old = fakeSession({ ...emptyPresentationState(sessionModel("alpha/model-a")), agents: [child] });
   const next = fakeSession(emptyPresentationState(sessionModel("beta/model-b")), "ses_e8de016f-bd70-782f-ad23-25e81df82550");
-  const late = deferred<import('../../protocol/app-server/v108.ts').AgentObservation>();
+  const late = deferred<import('../../protocol/app-server/v109.ts').AgentObservation>();
   const read = deferred<void>(); const attached = deferred<void>();
   let detached = 0;
   Object.assign(old, { observeAgent: () => { read.resolve(); return late.promise; }, detach: async () => { detached++; } });

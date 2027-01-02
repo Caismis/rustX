@@ -4,7 +4,7 @@
 //! commits. Origin references and model-visible history are never traversed.
 //! The Session execution workspace is never a deletion resource: children and
 //! Workflows share it, so deletion neither inspects nor removes it.
-use crate::durable::JournalStore;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -12,10 +12,10 @@ use sha2::{Digest, Sha256};
 
 use super::session::{SessionCatalog, SessionId, SessionNode};
 use super::session_ownership::{OwnedConversation, SessionOwnership};
-use crate::durable::{ConversationStore, SqliteConversationStore};
-use crate::events::types::RuntimeEvent;
 use crate::runtime::identity::{AgentId, ConversationId, SubagentId};
 use crate::runtime::local_storage::{ConversationExclusion, OwnershipSnapshot, ProductRoot};
+use rustx_events::types::RuntimeEvent;
+use rustx_session::Session;
 
 /// Finite durable ownership inspection. Holds the ownership snapshot while
 /// deriving the target, but never excludes live Conversation allocations.
@@ -46,11 +46,8 @@ impl DeletionTargetSnapshot {
         let nodes = selected.nodes;
         let conversations = selected.conversations;
         for owned in &conversations {
-            let store = SqliteConversationStore::open_existing(
-                owned.conversation_id.clone(),
-                &owned.database,
-            )
-            .map_err(invalid)?;
+            let store = Session::open_existing(owned.conversation_id.clone(), &owned.database)
+                .map_err(invalid)?;
             check_native_ownership(&store, || Ok(()))?;
         }
         let revision = ownership_revision(&authority, session_id, &nodes, &conversations)?;
@@ -88,7 +85,7 @@ fn invalid(error: impl std::fmt::Display) -> std::io::Error {
 }
 
 fn check_native_ownership(
-    store: &SqliteConversationStore,
+    store: &Session,
     check: impl Fn() -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     check()?;
@@ -142,7 +139,7 @@ struct OwnershipBarriers {
 
 impl OwnershipBarriers {
     fn apply(&mut self, event: RuntimeEvent) -> std::io::Result<()> {
-        use crate::events::types::{AgentActivationAdmissionPhase, SubagentOwnershipKind};
+        use rustx_events::types::{AgentActivationAdmissionPhase, SubagentOwnershipKind};
         match event {
             RuntimeEvent::AgentActivationAdmission {
                 activation_id,
@@ -269,11 +266,9 @@ fn ownership_revision(
         text(&mut hash, node.conversation_id.as_str());
     }
     for conversation in conversations {
-        let store = SqliteConversationStore::open_existing(
-            conversation.conversation_id.clone(),
-            &conversation.database,
-        )
-        .map_err(invalid)?;
+        let store =
+            Session::open_existing(conversation.conversation_id.clone(), &conversation.database)
+                .map_err(invalid)?;
         let schedule = store.schedule_summary().map_err(invalid)?;
         text(&mut hash, "scheduler-generation");
         field(&mut hash, &schedule.generation.to_be_bytes());

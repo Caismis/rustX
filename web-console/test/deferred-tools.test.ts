@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import type { ForegroundToolExecution, RuntimeClientMessageDescriptor, RuntimeClientTranscriptEntry, RuntimeClientTranscriptPage } from '../../protocol/app-server/v108';
+import type { ForegroundToolExecution, ViewMessageDescriptor, ViewTranscriptEntry, ViewTranscriptPage } from '../../protocol/app-server/v109';
 import { deferredToolDescriptors } from '../src/bindings/deferred-tools';
 
 const locator = {type:'by_ledger_position' as const,position:73};
@@ -9,9 +9,9 @@ const tool: ForegroundToolExecution = {
   state:{type:'running',arguments:"{\"command\":\"original\"}"},
   committed_result:{status:{type:'success'},content:[],duration_ms:'7'},
 };
-const descriptor = (tools=[tool]):RuntimeClientMessageDescriptor => ({locator,role:'assistant',kind:'message',
+const descriptor = (tools=[tool]):ViewMessageDescriptor => ({locator,role:'assistant',kind:'message',
   block_count:'9007199254740993',tool_call_count:'1',tool_calls:tools,turn_process:null,completed_response:null,content:[],collections:[]});
-const page = (value:unknown):RuntimeClientTranscriptPage => ({entries:[],deferred_entries:[{
+const page = (value:unknown):ViewTranscriptPage => ({entries:[],deferred_entries:[{
   offset:'72',identity:'native-ledger:73',value,content:[],deferred:true,
 }]});
 
@@ -38,7 +38,7 @@ it('T14 a frozen historical cut retains its own J evidence while a live head sup
 });
 
 it('T15 loaded native occurrences suppress only their exact canonical locator',()=>{
-  const loaded:RuntimeClientTranscriptEntry = {cursor:'73',tool_calls:[tool],item:{type:'message',message:{
+  const loaded:ViewTranscriptEntry = {cursor:'73',tool_calls:[tool],item:{type:'message',message:{
     role:'assistant',id:'short-original-id',content:[],
   }}};
   const same = descriptor(), other = {...descriptor(),locator:{type:'by_ledger_position' as const,position:74}};

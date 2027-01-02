@@ -8,16 +8,16 @@ use super::SubagentTerminalMode;
 use super::agents;
 use super::agents::AgentSnapshot;
 use super::interactions::ChildPendingHeadProof;
-use super::preparation::AgentActivationOrigin;
-use crate::events::types::SubagentOwnershipKind;
 use crate::runtime::identity::AgentId;
 use crate::runtime::identity::ConversationId;
 use crate::runtime::identity::SubagentId;
-use crate::runtime::interaction::InteractionOutcome;
-use crate::runtime::interaction::InteractionRef;
-use crate::runtime::types::CancellationReason;
 use chrono::DateTime;
 use chrono::Utc;
+use rustx_events::runtime::interaction::InteractionOutcome;
+use rustx_events::runtime::interaction::InteractionRef;
+use rustx_events::runtime::subagent::AgentActivationOrigin;
+use rustx_events::types::SubagentOwnershipKind;
+use rustx_transcript::runtime::types::CancellationReason;
 use std::sync::Arc;
 use std::sync::PoisonError;
 
@@ -226,7 +226,7 @@ pub trait SubagentObserver: Send + Sync {
         &self,
         agent: Option<&AgentSnapshot>,
         snapshot: &SubagentSnapshot,
-        _committed: &crate::events::types::RuntimeEventEnvelope,
+        _committed: &rustx_events::types::RuntimeEventEnvelope,
         cut: crate::runtime::identity::ObservationCollectionCut,
         ordinal: Option<u64>,
     ) {
@@ -256,7 +256,7 @@ pub trait SubagentObserver: Send + Sync {
     /// state can leave this callback empty.
     fn on_interaction_pending(
         &self,
-        _interaction: &crate::observation::interaction::RuntimeClientInteractionHeader,
+        _interaction: &crate::observation::interaction::ViewInteractionHeader,
         _proof: &ChildPendingHeadProof,
     ) {
     }
@@ -290,7 +290,7 @@ pub(super) fn publish_committed_snapshot(
     state: &mut RegistryState,
     version: &tokio::sync::watch::Sender<u64>,
     index: usize,
-    committed: &crate::events::types::RuntimeEventEnvelope,
+    committed: &rustx_events::types::RuntimeEventEnvelope,
 ) {
     state.refresh_activity(index);
     state
@@ -384,7 +384,7 @@ pub(crate) struct AgentObservationValue<'a> {
 #[derive(Clone)]
 pub(crate) struct AgentObservationSource {
     once: bool,
-    pub(super) layout: rustx_durable::read_layout::ObservationLayoutCache,
+    pub(super) layout: rustx_session::read_layout::ObservationLayoutCache,
     pub(super) authority: Arc<agents::DurableAgentAuthority>,
     profile: Option<Arc<SubagentExecutionProfile>>,
     title_agent_id: AgentId,
@@ -425,11 +425,11 @@ impl AgentObservationSource {
 
     pub(crate) fn indexed(
         &self,
-    ) -> Result<&rustx_durable::read_layout::SeekableObservationSource, &'static str> {
+    ) -> Result<&rustx_session::read_layout::SeekableObservationSource, &'static str> {
         self.layout
             .get_or_init(|| {
                 self.with_value(|value| {
-                    rustx_durable::read_layout::SeekableObservationSource::new(value)
+                    rustx_session::read_layout::SeekableObservationSource::new(value)
                 })
             })
             .as_ref()
@@ -463,9 +463,9 @@ impl RegistryState {
     fn oldest_pending_input(
         &self,
         record: &SubagentRecord,
-    ) -> Option<rustx_types::context::status::DelegatedWait> {
-        use crate::observation::interaction::RuntimeClientInteractionKind;
-        use rustx_types::context::status::DelegatedWait;
+    ) -> Option<rustx_transcript::context::status::DelegatedWait> {
+        use crate::observation::interaction::ViewInteractionKind;
+        use rustx_transcript::context::status::DelegatedWait;
         self.routed_by_child
             .get(&record.child_conversation_id)
             .and_then(|routes| {
@@ -474,9 +474,9 @@ impl RegistryState {
                     (header.conversation_id == record.child_conversation_id
                         && self.routed_direct.get(id) == Some(&record.subagent_id))
                     .then_some(match header.kind {
-                        RuntimeClientInteractionKind::Approval => DelegatedWait::Approval,
-                        RuntimeClientInteractionKind::Questionnaire => DelegatedWait::Questionnaire,
-                        RuntimeClientInteractionKind::Review => DelegatedWait::Review,
+                        ViewInteractionKind::Approval => DelegatedWait::Approval,
+                        ViewInteractionKind::Questionnaire => DelegatedWait::Questionnaire,
+                        ViewInteractionKind::Review => DelegatedWait::Review,
                     })
                 })
             })
@@ -484,13 +484,12 @@ impl RegistryState {
 }
 
 impl SubagentRegistry {
-    pub(crate) fn delegated_work(&self) -> Vec<rustx_types::context::status::DelegatedWork> {
-        use rustx_types::context::status::DelegatedWork;
+    pub(crate) fn delegated_work(&self) -> Vec<rustx_transcript::context::status::DelegatedWork> {
+        use rustx_transcript::context::status::DelegatedWork;
 
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state
-            .records
-            .iter()
+            .unresolved()
             .filter(|record| {
                 record.ownership == SubagentOwnershipKind::Normal
                     && matches!(
@@ -515,7 +514,7 @@ impl SubagentRegistry {
         state
             .agent_observation_index
             .get(id)
-            .map(|index| (state.agent_observation_order.len() - 1 - index) as u64)
+            .map(|(index, _)| (state.agent_total - 1 - index) as u64)
     }
 
     pub(super) fn observation_cut_locked(
@@ -523,7 +522,7 @@ impl SubagentRegistry {
     ) -> crate::runtime::identity::ObservationCollectionCut {
         crate::runtime::identity::ObservationCollectionCut {
             generation: state.observation_generation,
-            total: state.agent_observation_order.len() as u64,
+            total: state.agent_total as u64,
         }
     }
 
@@ -549,14 +548,16 @@ impl SubagentRegistry {
         cut: crate::runtime::identity::ObservationCollectionCut,
         id: &AgentId,
     ) -> Result<u64, crate::runtime::identity::ObservationCollectionReadError> {
+        self.ensure_agent(id);
+
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         cut.validate_current(Self::observation_cut_locked(&state))?;
-        let index = *state.agent_observation_index.get(id).ok_or(
+        let (index, _) = *state.agent_observation_index.get(id).ok_or(
             crate::runtime::identity::ObservationCollectionReadError::Unavailable(
                 "native Agent source unavailable",
             ),
         )?;
-        Ok((state.agent_observation_order.len() - 1 - index) as u64)
+        Ok((state.agent_total - 1 - index) as u64)
     }
 
     fn observation_source_locked(state: &RegistryState, id: &AgentId) -> AgentObservationSource {
@@ -599,6 +600,8 @@ impl SubagentRegistry {
         id: &AgentId,
         read: impl FnOnce(&AgentObservationValue<'_>) -> R,
     ) -> Result<R, crate::runtime::identity::ObservationCollectionReadError> {
+        self.ensure_agent(id);
+
         let source = {
             let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             cut.validate_current(Self::observation_cut_locked(&state))?;
@@ -621,6 +624,8 @@ impl SubagentRegistry {
         ordinal: u64,
         read: impl FnOnce(&AgentObservationValue<'_>) -> R,
     ) -> Result<R, crate::runtime::identity::ObservationCollectionReadError> {
+        self.ensure_ordinals(cut.total, ordinal, 1)?;
+
         let source = {
             let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             cut.validate_current(Self::observation_cut_locked(&state))?;
@@ -630,15 +635,14 @@ impl SubagentRegistry {
                 )
             })?;
             let index = state
-                .agent_observation_order
-                .len()
+                .agent_total
                 .checked_sub(ordinal.saturating_add(1))
                 .ok_or(
                     crate::runtime::identity::ObservationCollectionReadError::InvalidRequest(
                         "native collection ordinal exceeds frontier",
                     ),
                 )?;
-            Self::observation_source_locked(&state, &state.agent_observation_order[index])
+            Self::observation_source_locked(&state, &state.agent_observation_order[&index])
         };
         Ok(source.with_value(read))
     }
@@ -649,6 +653,8 @@ impl SubagentRegistry {
         id: &AgentId,
         read: impl FnOnce(&AgentObservationSource) -> R,
     ) -> Result<R, crate::runtime::identity::ObservationCollectionReadError> {
+        self.ensure_agent(id);
+
         let source = {
             let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             cut.validate_current(Self::observation_cut_locked(&state))?;
@@ -670,6 +676,8 @@ impl SubagentRegistry {
         ordinal: u64,
         read: impl FnOnce(&AgentObservationSource) -> R,
     ) -> Result<R, crate::runtime::identity::ObservationCollectionReadError> {
+        self.ensure_ordinals(cut.total, ordinal, 1)?;
+
         let source = {
             let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             cut.validate_current(Self::observation_cut_locked(&state))?;
@@ -679,15 +687,14 @@ impl SubagentRegistry {
                 )
             })?;
             let index = state
-                .agent_observation_order
-                .len()
+                .agent_total
                 .checked_sub(ordinal.saturating_add(1))
                 .ok_or(
                     crate::runtime::identity::ObservationCollectionReadError::InvalidRequest(
                         "native collection ordinal exceeds frontier",
                     ),
                 )?;
-            Self::observation_source_locked(&state, &state.agent_observation_order[index])
+            Self::observation_source_locked(&state, &state.agent_observation_order[&index])
         };
         Ok(read(&source))
     }
@@ -708,6 +715,8 @@ impl SubagentRegistry {
                 ),
             );
         }
+
+        self.ensure_ordinals(cut.total, offset, limit)?;
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         cut.validate_current(Self::observation_cut_locked(&state))?;
         let start = usize::try_from(offset).map_err(|_| {
@@ -715,16 +724,14 @@ impl SubagentRegistry {
                 "invalid native collection offset",
             )
         })?;
-        if start > state.agent_observation_order.len() {
+        if start > state.agent_total {
             return Err(
                 crate::runtime::identity::ObservationCollectionReadError::InvalidRequest(
                     "native collection offset exceeds frontier",
                 ),
             );
         }
-        let end = start
-            .saturating_add(limit)
-            .min(state.agent_observation_order.len());
+        let end = start.saturating_add(limit).min(state.agent_total);
         Ok(crate::runtime::identity::ObservationCollectionPage {
             cut,
             offset,
@@ -732,18 +739,19 @@ impl SubagentRegistry {
                 .map(|ordinal| {
                     Self::observation_source_locked(
                         &state,
-                        &state.agent_observation_order
-                            [state.agent_observation_order.len() - 1 - ordinal],
+                        &state.agent_observation_order[&(state.agent_total - 1 - ordinal)],
                     )
                 })
                 .collect(),
-            next_offset: (end < state.agent_observation_order.len()).then_some(end as u64),
+            next_offset: (end < state.agent_total).then_some(end as u64),
         })
     }
 
     /// The consistency snapshot of one subagent, if the registry knows it.
     #[must_use]
     pub fn snapshot(&self, subagent_id: &SubagentId) -> Option<SubagentSnapshot> {
+        self.ensure_activation(subagent_id);
+
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state
             .index
@@ -754,9 +762,10 @@ impl SubagentRegistry {
     pub(crate) fn transcript_store(
         &self,
         subagent_id: &SubagentId,
-    ) -> Result<crate::durable::SqliteConversationStore, super::super::SubagentTranscriptError>
-    {
+    ) -> Result<rustx_session::SessionReader, super::super::SubagentTranscriptError> {
         use super::super::SubagentTranscriptError;
+
+        self.ensure_activation(subagent_id);
         let child = {
             let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             let index = state
@@ -780,8 +789,8 @@ impl SubagentRegistry {
         let path = access
             .confined(&path)
             .map_err(|error| unavailable(error.to_string()))?;
-        crate::durable::SqliteConversationStore::open_existing(child, &path)
-            .map(|store| store.with_lifecycle(std::sync::Arc::new(access)))
+        rustx_session::SessionReader::open(child, &path)
+            .map(|store| store.with_allocation(std::sync::Arc::new(access)))
             .map_err(|error| unavailable(error.to_string()))
     }
 
@@ -832,7 +841,7 @@ impl SubagentRegistry {
     pub(crate) fn take_workflow_agent_output(
         &self,
         subagent_id: &SubagentId,
-        instance: &crate::runtime::workflow::WorkflowNodeInstance,
+        instance: &rustx_transcript::runtime::workflow::WorkflowNodeInstance,
     ) -> Option<serde_json::Value> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let &index = state.index.get(subagent_id)?;
@@ -883,13 +892,28 @@ impl SubagentRegistry {
     #[must_use]
     pub fn listing(&self, active_only: bool, limit: usize) -> SubagentListing {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let matching = state
-            .records
-            .iter()
-            .rev()
-            .filter(|record| !active_only || record.lifecycle.is_active());
-        let matched = matching.clone().count();
-        let snapshots = matching.take(limit).map(SubagentRecord::snapshot).collect();
+        let (snapshots, matched) = if active_only {
+            let matching = state
+                .unresolved()
+                .rev()
+                .filter(|record| record.lifecycle.is_active());
+            let matched = matching.clone().count();
+            (
+                matching.take(limit).map(SubagentRecord::snapshot).collect(),
+                matched,
+            )
+        } else {
+            (
+                state
+                    .records
+                    .iter()
+                    .rev()
+                    .take(limit)
+                    .map(SubagentRecord::snapshot)
+                    .collect(),
+                state.records.len(),
+            )
+        };
         SubagentListing { snapshots, matched }
     }
 
@@ -898,13 +922,8 @@ impl SubagentRegistry {
     pub fn unsettled_snapshot(&self) -> Vec<SubagentSnapshot> {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state
-            .records
-            .iter()
-            .filter(|record| {
-                (record.lifecycle.is_active()
-                    || matches!(record.lifecycle, SubagentLifecycle::PublishingTerminal))
-                    && !record.publication_abandoned
-            })
+            .unresolved()
+            .filter(|record| record.lifecycle.is_active() && !record.publication_abandoned)
             .map(SubagentRecord::snapshot)
             .collect()
     }
@@ -913,22 +932,7 @@ impl SubagentRegistry {
 impl super::RegistryState {
     pub(super) fn refresh_activity(&mut self, index: usize) {
         let record = &self.records[index];
-        let active = !record.publication_abandoned
-            && (record.lifecycle.is_active()
-                || matches!(
-                    record.lifecycle,
-                    super::SubagentLifecycle::PublishingTerminal
-                )
-                || record.lifecycle.is_terminal() && !record.physical_settlement_proven);
-        if !record.publication_abandoned
-            && record.lifecycle.is_terminal()
-            && !record.physical_settlement_proven
-        {
-            self.activity_fault_records.insert(index);
-        } else {
-            self.activity_fault_records.remove(&index);
-        }
-        if active {
+        if record.lifecycle.is_active() || !record.physical_settlement_proven {
             self.activity_records.insert(index);
         } else {
             self.activity_records.remove(&index);

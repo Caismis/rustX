@@ -65,6 +65,7 @@ PROCESS_CASES = (
     "code_mode_permissions::contracts::invalid_children_reject_and_bash_failures_keep_typed_job_results",
     "code_mode_permissions::contracts::output_limit_preserves_partial_output_and_the_transferred_job",
     "code_mode_permissions::contracts::direct_question_rejoins_a_completed_write_sibling",
+    "code_mode_permissions::contracts::restarted_script_keeps_its_running_fleet_membership",
     "code_mode_permissions::contracts::parked_agent_wait_recovers_the_captured_activation",
     "code_mode_permissions::contracts::parked_job_recovers_without_starting_another_process",
     "code_mode_permissions::contracts::parked_jobs_recover_twice_without_repeating_a_write",

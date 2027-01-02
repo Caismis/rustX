@@ -7,14 +7,16 @@
 //! Replacement acquires neither Socket nor the carrier fence. Teardown releases
 //! the carrier fence before closing routes. No await occurs in a slot.
 use super::protocol::RequestId;
-use crate::runtime_client::host::ViewSubscription;
+use crate::session_view::host::ViewSubscription;
 #[cfg(test)]
-use crate::runtime_client::types::RuntimeClientCursor;
+use crate::session_view::types::ViewCursor;
 use std::{
     io,
     sync::{Arc, Mutex},
     task::Poll,
 };
+
+type Following = (Registration, ViewSubscription, Option<tokio::time::Instant>);
 
 const DISPLAY_FRAME_INTERVAL: std::time::Duration = std::time::Duration::from_millis(33);
 
@@ -31,7 +33,7 @@ struct Current {
     native: ViewSubscription,
     next_frame: Option<tokio::time::Instant>,
     #[cfg(test)]
-    accepted: RuntimeClientCursor,
+    accepted: ViewCursor,
 }
 #[derive(Default)]
 pub(crate) struct Slot {
@@ -53,7 +55,7 @@ pub(super) enum Kind {
     },
     View {
         #[cfg(test)]
-        cursor: RuntimeClientCursor,
+        cursor: ViewCursor,
     },
     Unavailable,
     Auxiliary {
@@ -74,7 +76,7 @@ pub(crate) enum Acceptance<T> {
 }
 impl Slot {
     #[cfg(test)]
-    pub(crate) fn accepted_cursor(&self) -> Option<RuntimeClientCursor> {
+    pub(crate) fn accepted_cursor(&self) -> Option<ViewCursor> {
         self.current
             .lock()
             .expect("registration")
@@ -90,7 +92,7 @@ impl Slot {
     pub(crate) fn replace(
         self: &Arc<Self>,
         install: impl FnOnce() -> Result<ViewSubscription, super::protocol::RpcError>,
-        #[cfg(test)] after: RuntimeClientCursor,
+        #[cfg(test)] after: ViewCursor,
     ) -> Result<Registration, super::protocol::RpcError> {
         #[cfg(test)]
         if self.current.try_lock().is_err()
@@ -117,9 +119,7 @@ impl Slot {
             id,
         })
     }
-    pub(crate) fn following(
-        self: &Arc<Self>,
-    ) -> Option<(Registration, ViewSubscription, Option<tokio::time::Instant>)> {
+    pub(crate) fn following(self: &Arc<Self>) -> Option<Following> {
         let current = self.current.lock().expect("registration");
         let current = current
             .as_ref()
@@ -134,9 +134,7 @@ impl Slot {
             current.next_frame,
         ))
     }
-    pub(crate) async fn wait_following(
-        self: &Arc<Self>,
-    ) -> (Registration, ViewSubscription, Option<tokio::time::Instant>) {
+    pub(crate) async fn wait_following(self: &Arc<Self>) -> Following {
         loop {
             let wake = self.changed.notified();
             tokio::pin!(wake);
@@ -182,12 +180,15 @@ impl Registration {
             kind: Kind::Receipt { superseded },
         })
     }
-    pub(crate) fn view(self, #[cfg(test)] cursor: RuntimeClientCursor) -> Publication {
+    pub(crate) fn view(
+        self,
+        #[cfg(test)] view: &crate::session_view::checkpoint::ViewCheckpoint,
+    ) -> Publication {
         Publication {
             registration: self,
             kind: Kind::View {
                 #[cfg(test)]
-                cursor,
+                cursor: view.cursor,
             },
         }
     }

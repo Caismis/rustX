@@ -14,13 +14,9 @@ use crate::code_language::WorkflowCodeLanguage;
 use crate::list::{WorkflowAggregateGroup, WorkflowListFilter, WorkflowListSort};
 use crate::review::WorkflowReviewAction;
 use crate::selections::{WorkflowModelPolicy, WorkflowToolSelector};
+use crate::syntax::WorkflowPort;
 use crate::tool_result::WorkflowToolResult;
-use rustx_types::runtime::permission::resource::ResourcePermissionSet;
-use rustx_types::runtime::workflow::WorkflowPort;
-
-/// The Workflow content contract is the native, tagged stdout representation.
-/// A schema opts in with `type: object, x-rustx-content-ref: true`.
-pub use rustx_types::tools::output::stdout::BashStdout as WorkflowContentRef;
+use rustx_declarations::runtime::permission::resource::ResourcePermissionSet;
 
 /// The canonical YAML/domain representation of one workflow.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -31,7 +27,7 @@ pub struct WorkflowDefinition {
     pub description: String,
     /// Trusted finite total foreground lifetime, including descendant waits.
     #[serde(default = "default_workflow_timeout_seconds")]
-    pub timeout_seconds: rustx_types::Seconds,
+    pub timeout_seconds: rustx_execution_protocol::Seconds,
     /// Source-default three-mode permission object for this workflow Tool.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<ResourcePermissionSet>,
@@ -183,7 +179,7 @@ pub enum WorkflowNodeDefinition {
         /// an Agent's task.
         content: Vec<WorkflowValue>,
         actions: Vec<WorkflowReviewAction>,
-        timeout_seconds: rustx_types::Seconds,
+        timeout_seconds: rustx_execution_protocol::Seconds,
     },
     /// One statically selected, explicitly admitted foreground capability.
     Tool {
@@ -612,7 +608,7 @@ pub fn agent_value_schema(output: &WorkflowAgentOutput, routes: &[WorkflowAgentR
 pub struct WorkflowRetry {
     pub max_retries: u32,
     #[schemars(with = "f64", range(min = 0.1, max = 60))]
-    pub interval_seconds: rustx_types::Seconds,
+    pub interval_seconds: rustx_execution_protocol::Seconds,
 }
 
 /// As Dify's error handling, for a call that failed or timed out after its
@@ -829,6 +825,6 @@ where
 
 /// The default total foreground lifetime of one workflow run (one hour).
 #[must_use]
-pub const fn default_workflow_timeout_seconds() -> rustx_types::Seconds {
-    rustx_types::Seconds::from_secs(3600)
+pub const fn default_workflow_timeout_seconds() -> rustx_execution_protocol::Seconds {
+    rustx_execution_protocol::Seconds::from_secs(3600)
 }

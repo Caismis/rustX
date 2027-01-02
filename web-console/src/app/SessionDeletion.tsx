@@ -1,6 +1,6 @@
 import { useTranslation, useNotice } from '../locale/react';
 import { useEffect, useRef, useState } from 'react';
-import type { RuntimeClientSessionDeletePreview } from '../../../protocol/app-server/v108';
+import type { ViewSessionDeletePreview } from '../../../protocol/app-server/v109';
 import type { AppServerClient } from '../client/app-server';
 import { isOutcomeUncertain } from '../client/errors';
 import { useClientSelector, transportSelection, sameValue } from '../client/selectors';
@@ -17,7 +17,7 @@ export function SessionDeletion({ client, sessionId, title, close, deleted }: {
   const tx = useTranslation();
   const transport = useClientSelector(client, transportSelection, sameValue);
   const lifecycle = useClientSelector(client, state => state.views[sessionId]?.lifecycle, sameValue);
-  const [preview, setPreview] = useState<RuntimeClientSessionDeletePreview>();
+  const [preview, setPreview] = useState<ViewSessionDeletePreview>();
   const [busy, setBusy] = useState(true), [error, setError] = useNotice(), [uncertain, setUncertain] = useState(false);
   const guard = useRef(false);
   const generation = transport.generation;

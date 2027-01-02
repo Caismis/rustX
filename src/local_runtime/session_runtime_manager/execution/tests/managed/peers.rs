@@ -35,12 +35,14 @@ async fn address(agent: &FleetManager, actor: &SessionSnapshot) -> String {
         .address
 }
 
-async fn authority(agent: &FleetManager, actor: &SessionSnapshot) -> PeerAuthority {
-    let product = agent.catalog.lock().await.product.clone();
-    agent
-        .peer_authority(&product, &actor.id, &actor.active_conversation_id)
+fn authority(agent: &FleetManager, actor: &SessionSnapshot) -> PeerAuthority {
+    let Some(peer::Grant::Session(grant)) = agent
+        .collaboration_grant(&actor.id, &actor.active_conversation_id)
         .unwrap()
-        .unwrap()
+    else {
+        panic!("expected session grant")
+    };
+    grant
 }
 
 #[tokio::test]
@@ -51,8 +53,8 @@ async fn peer_directory_filters_before_paging_and_rechecks_inbox() {
     let agent = manager.fleet_manager();
     let owner = actor(&manager, root.path(), "first").await;
     let contact = actor(&manager, root.path(), "second").await;
-    let caller = authority(&agent, &owner).await;
-    let second = authority(&agent, &contact).await;
+    let caller = authority(&agent, &owner);
+    let second = authority(&agent, &contact);
     let state =
         SessionPersistentState::from_input(&SessionConfigInput::new(root.path().join("first")));
     let mut catalog = agent.catalog.lock().await;
@@ -62,7 +64,7 @@ async fn peer_directory_filters_before_paging_and_rechecks_inbox() {
         peer::set_inbox(&db, &hidden.id, true).unwrap();
     }
     drop(catalog);
-    let opens = rustx_durable::conversation_store_opens_on_this_thread();
+    let opens = rustx_session::conversation_store_opens_on_this_thread();
     let first = agent.peer_list(&caller, None).await.unwrap();
     assert_eq!(first["sessions"].as_array().unwrap().len(), 50);
     let cursor = first["next"].as_str().unwrap().to_owned();
@@ -83,7 +85,7 @@ async fn peer_directory_filters_before_paging_and_rechecks_inbox() {
     assert_eq!(last["sessions"][0]["name"], "second / Kernel review");
     assert_eq!(
         opens,
-        rustx_durable::conversation_store_opens_on_this_thread()
+        rustx_session::conversation_store_opens_on_this_thread()
     );
     assert!(manager.configuration_runtime(&contact.id).is_none());
     assert_eq!(
@@ -115,7 +117,13 @@ async fn peer_membership_and_archive_invalidate_addresses() {
     let manager = spawn_manager(root.path());
     let agent = manager.fleet_manager();
     let target = actor(&manager, root.path(), "first").await;
+    let product = agent.catalog.lock().await.product.clone();
+    let before = authority(&agent, &target);
     let old = address(&agent, &target).await;
+    assert_eq!(old, before.address);
+    assert_eq!(fleet::list(&product).unwrap().len(), 0);
+    assert!(!product.root().join("fleet.sqlite3").exists());
+    assert_eq!(authority(&agent, &target).address, old);
     let id = &target.active_conversation_id;
     agent
         .catalog
@@ -137,6 +145,7 @@ async fn peer_membership_and_archive_invalidate_addresses() {
             .unwrap()
             .is_none()
     );
+    assert_eq!(agent.collaboration_grant(&target.id, id).unwrap(), None);
     agent
         .catalog
         .lock()
@@ -145,8 +154,8 @@ async fn peer_membership_and_archive_invalidate_addresses() {
         .unwrap();
     let current = address(&agent, &target).await;
     assert_ne!(current, old);
-    let grant = authority(&agent, &target).await;
-    let product = agent.catalog.lock().await.product.clone();
+    assert_eq!(authority(&agent, &target).address, current);
+    let grant = authority(&agent, &target);
     agent
         .create(
             &target.id,
@@ -166,17 +175,12 @@ async fn peer_membership_and_archive_invalidate_addresses() {
             .unwrap()
             .is_none()
     );
-    assert!(
-        agent
-            .peer_authority(&product, &target.id, id)
-            .unwrap()
-            .is_none()
-    );
+    assert!(agent.collaboration_grant(&target.id, id).unwrap().is_none());
     let db = peer::open(&product).unwrap();
     assert_eq!(fleet::list(&product).unwrap().len(), 1);
     db.execute("UPDATE memberships SET departed=1", []).unwrap();
     assert_ne!(address(&agent, &target).await, current);
-    assert!(!agent.peer_current(&product, &grant));
+    assert_ne!(authority(&agent, &target), grant);
     manager.shutdown_workspace_machine().await.unwrap();
 }
 
@@ -243,7 +247,7 @@ async fn peer_reply_grants_and_lost_ack_survive_process_exit() {
         );
         manager.recover_peer_sends().await;
         let (stop, driver) = paused_driver(&manager).await;
-        let caller = authority(&agent, &other).await;
+        let caller = authority(&agent, &other);
         assert!(
             agent
                 .peer_answer(&caller, protected.clone(), 1)
@@ -293,8 +297,8 @@ async fn peer_reply_only_hides_answers_and_spends_oldest_first() {
     let third = actor(&manager, root.path(), "second").await;
     let protected = address(&agent, &owner).await;
     let open = address(&agent, &contact).await;
-    let caller = authority(&agent, &contact).await;
-    let observer = authority(&agent, &third).await;
+    let caller = authority(&agent, &contact);
+    let observer = authority(&agent, &third);
     let send = |id: &str, text: &str| {
         agent.peer_reply(
             &owner.id,

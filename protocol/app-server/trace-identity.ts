@@ -1,4 +1,4 @@
-import type {TraceFieldSource,TraceLocation,RuntimeClientToolOccurrence} from './v108.ts';
+import type {TraceFieldSource,TraceLocation,ViewToolOccurrence} from './v109.ts';
 import {attemptIdentitySourceKey} from './attempt-identity.ts';
 import {canonicalLocatorKey,contentRefKey} from './content-identity.ts';
 
@@ -32,11 +32,11 @@ export function sameTraceOwner(left:TraceLocation,right:TraceLocation):boolean {
 export function sameTraceStep(left:TraceLocation,right:TraceLocation):boolean {
  const step=traceStepKey(left);return sameTraceOwner(left,right)&&step!=null&&step===traceStepKey(right);
 }
-export function traceOccurrenceKey(occurrence:RuntimeClientToolOccurrence):string {
+export function traceOccurrenceKey(occurrence:ViewToolOccurrence):string {
  return JSON.stringify([canonicalLocatorKey(occurrence.locator),occurrence.block_index]);
 }
 
-export function traceFields(record:import('./v108.ts').TraceRecord):TraceFieldSource[] {
+export function traceFields(record:import('./v109.ts').TraceRecord):TraceFieldSource[] {
  const request=record.request;
  const fields=[...record.fields,record.location.step_id_source,...(record.tool?.fields??[]),
   ...record.calls.flatMap(call=>call.fields),request?.request_id_source,request?.assistant_message_id_source,request?.model_source,
@@ -45,14 +45,14 @@ export function traceFields(record:import('./v108.ts').TraceRecord):TraceFieldSo
 }
 
 /** Only canonical Message metadata proves an accepted Message locator. */
-export function traceCanonicalLocator(record:import('./v108.ts').TraceRecord) {
+export function traceCanonicalLocator(record:import('./v109.ts').TraceRecord) {
  for(const field of record.fields){
   if(field.field!=='message_id'||field.type!=='content')continue;
   const source=field.binding.content_ref.source;
   if(source.type==='canonical_message_block'&&source.component==='message_metadata')return source.locator;
  }
 }
-export function traceRequestAccepts(request:import('./v108.ts').TraceRecord,assistant:import('./v108.ts').TraceRecord):boolean {
+export function traceRequestAccepts(request:import('./v109.ts').TraceRecord,assistant:import('./v109.ts').TraceRecord):boolean {
  if(!request.request||assistant.kind!=='assistant')return false;
  const accepted=request.request.accepted_message_locator,canonical=traceCanonicalLocator(assistant);
  if(accepted&&canonical)return canonicalLocatorKey(accepted)===canonicalLocatorKey(canonical);

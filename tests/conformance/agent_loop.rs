@@ -3,7 +3,7 @@
 //! Every test here composes the **real** local runtime — the real model
 //! catalog, the resolved model binding, the production provider adapter, the
 //! real HTTP client and streaming parser, the Agent Loop, the context
-//! engine, the tool runtime, the capability plane, and the Runtime Client
+//! engine, the tool runtime, the capability plane, and the session view
 //! projection — and points its catalog at an external scripted provider
 //! process.
 //!
@@ -39,7 +39,7 @@ mod long_context;
 mod multi_source_summary;
 
 use crate::launch_fixture::LaunchFixture;
-use rustx::durable::{CanonicalStore, JournalStore, ObservationStore, ProjectionStore};
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -53,23 +53,24 @@ use rustx::app_server::protocol::{
 };
 use rustx::app_server::thread_status::ThreadStatus;
 use rustx::credentials::CredentialSnapshot;
-use rustx::durable::{ConversationStore, SqliteConversationStore};
 use rustx::local_runtime::HostEnvironment;
 use rustx::local_runtime::app_server_policy::AppServerPolicy;
-use rustx::local_runtime::composition::{HeadlessConversationRuntime, LocalRuntimeDependencies};
+use rustx::local_runtime::composition::{HeadlessSessionDriver, LocalRuntimeDependencies};
 use rustx::local_runtime::session::SessionPersistentState;
 use rustx::local_runtime::session_controller::{SessionAccess, SessionController};
 use rustx::local_runtime::session_runtime_manager::{
-    ManagedRuntimeClient, RuntimeManagerError, RuntimeResidencyPolicy, SessionRuntimeManager,
+    ManagedView, RuntimeManagerError, RuntimeResidencyPolicy, SessionRuntimeManager,
 };
-use rustx::message::content::TextBlock;
-use rustx::message::types::{MessageBlock, UserContentBlock};
-use rustx::model::catalog::{MapCredentialEnvironment, ModelRef};
 use rustx::model::session::{AuxiliaryModelPolicy, SessionModelConfig};
-use rustx::observation::failure::RuntimeClientAttemptFailure;
-use rustx::runtime::recovery::{AttemptRecoveryClass, ResumeDisposition};
-use rustx::runtime_client::snapshot::RuntimeClientAttemptPhase;
-use rustx::runtime_client::{RuntimeClientOutcome, checkpoint::RuntimeClientCheckpoint};
+use rustx::observation::failure::ViewAttemptFailure;
+use rustx::session_view::snapshot::ViewAttemptPhase;
+use rustx::session_view::{ViewOutcome, checkpoint::ViewCheckpoint};
+use rustx_session::Session;
+use rustx_transcript::message::content::TextBlock;
+use rustx_transcript::message::types::{MessageBlock, UserContentBlock};
+use {
+    rustx::model::catalog::MapCredentialEnvironment, rustx_declarations::model::catalog::ModelRef,
+};
 
 // ---------------------------------------------------------------------------
 // The scenario contract, mirrored from the Python scenarios
@@ -122,11 +123,11 @@ struct Driver {
     root: tempfile::TempDir,
     sessions: SessionController,
     manager: SessionRuntimeManager,
-    client: ManagedRuntimeClient,
+    client: ManagedView,
     connection: Arc<AppServerConnection>,
     target: AttachmentTarget,
     access: SessionAccess,
-    store: Arc<SqliteConversationStore>,
+    store: Arc<Session>,
     events: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<NotificationMethod>>,
     submitted_after: std::sync::atomic::AtomicU64,
     consumed_cursor: std::sync::atomic::AtomicU64,
@@ -135,7 +136,7 @@ struct Driver {
 
 #[derive(Debug)]
 struct ObservedTurn {
-    view: Arc<RuntimeClientCheckpoint>,
+    view: Arc<ViewCheckpoint>,
     records: usize,
 }
 impl ObservedTurn {
@@ -280,13 +281,10 @@ impl Driver {
             .session;
         if !setup.initial_history.is_empty() {
             let access = sessions.acquire_session(&session.id, None).await.unwrap();
-            SqliteConversationStore::open(
-                access.node.conversation_id.clone(),
-                &access.database_path,
-            )
-            .unwrap()
-            .append_canonical_batch(&setup.initial_history)
-            .unwrap();
+            Session::open(access.node.conversation_id.clone(), &access.database_path)
+                .unwrap()
+                .append_canonical_batch(&setup.initial_history)
+                .unwrap();
         }
         sessions
             .rename_session(&session.id, "Provider conformance fixture")
@@ -442,11 +440,8 @@ impl Driver {
             .await
             .expect("read access");
         let store = Arc::new(
-            SqliteConversationStore::open_existing(
-                access.node.conversation_id.clone(),
-                &access.database_path,
-            )
-            .expect("durable read handle"),
+            Session::open_existing(access.node.conversation_id.clone(), &access.database_path)
+                .expect("durable read handle"),
         );
         let (send, events) = tokio::sync::mpsc::channel(1);
         let notifications = connection.clone();
@@ -488,8 +483,8 @@ impl Driver {
         &self,
     ) -> Result<
         (
-            rustx::runtime_client::snapshot::RuntimeClientSnapshot,
-            rustx::runtime_client::RuntimeClientCursor,
+            rustx::session_view::snapshot::ViewSnapshot,
+            rustx::session_view::ViewCursor,
         ),
         RuntimeManagerError,
     > {
@@ -549,14 +544,16 @@ impl Driver {
     }
 
     fn request_history(&self) -> rustx::runtime::request_history::RequestHistory {
-        rustx::runtime::request_history::RequestHistory::new(self.store.clone())
+        rustx::runtime::request_history::RequestHistory::new(&self.store)
     }
 
     fn reconstruct_request(
         &self,
-        identity: &rustx::model::RequestIdentity,
-    ) -> Result<rustx::model::ModelRequest, rustx::runtime::request_history::RequestHistoryError>
-    {
+        identity: &rustx_model::snapshot::RequestIdentity,
+    ) -> Result<
+        rustx_model::types::ModelRequest,
+        rustx::runtime::request_history::RequestHistoryError,
+    > {
         self.request_history().reconstruct(identity)
     }
 
@@ -643,7 +640,7 @@ impl Driver {
     }
 
     fn submitted_attempt(&self) -> Option<(u64, rustx::runtime::identity::AttemptId)> {
-        use rustx::durable::presentation::{FactQuery, FactScope};
+        use rustx_session::presentation::{FactQuery, FactScope};
         let through = self
             .store
             .presentation_frontier()
@@ -663,7 +660,7 @@ impl Driver {
             })
             .expect("bounded original Attempt start");
         starts.into_iter().next().map(|start| {
-            let rustx::events::types::RuntimeEvent::AttemptStarted { attempt_id } = start.event
+            let rustx_events::types::RuntimeEvent::AttemptStarted { attempt_id } = start.event
             else {
                 panic!("original indexed AttemptStarted kind")
             };
@@ -675,8 +672,8 @@ impl Driver {
     }
 
     fn assert_original_terminal(&self, start: u64, owner: &rustx::runtime::identity::AttemptId) {
-        use rustx::durable::presentation::{FactQuery, FactScope};
-        use rustx::events::types::RuntimeEvent as E;
+        use rustx_events::types::RuntimeEvent as E;
+        use rustx_session::presentation::{FactQuery, FactScope};
         let through = self
             .store
             .presentation_frontier()
@@ -767,14 +764,14 @@ impl Driver {
         );
     }
 
-    async fn settle(&self) -> (ObservedTurn, RuntimeClientOutcome) {
+    async fn settle(&self) -> (ObservedTurn, ViewOutcome) {
         self.settle_observing(|_| {}).await
     }
 
     async fn settle_observing(
         &self,
-        mut observe: impl FnMut(&RuntimeClientCheckpoint),
-    ) -> (ObservedTurn, RuntimeClientOutcome) {
+        mut observe: impl FnMut(&ViewCheckpoint),
+    ) -> (ObservedTurn, ViewOutcome) {
         let mut records = 0;
         let mut events = self.events.lock().await;
         let mut owner = None;
@@ -819,7 +816,7 @@ impl Driver {
                 if view.read_cut.through < *start || attempt.attempt_id.as_ref() != Some(expected) {
                     return None;
                 }
-                if let RuntimeClientAttemptPhase::Settled { outcome } = &attempt.phase {
+                if let ViewAttemptPhase::Settled { outcome } = &attempt.phase {
                     Some(outcome.clone())
                 } else {
                     None
@@ -844,7 +841,7 @@ impl Driver {
             })
             .flat_map(|assistant| assistant.content.iter())
             .filter_map(|block| match block {
-                rustx::message::types::AssistantContentBlock::Text(text) => {
+                rustx_transcript::message::types::AssistantContentBlock::Text(text) => {
                     Some(text.text.as_str())
                 }
                 _ => None,
@@ -1041,7 +1038,7 @@ async fn responses_chat_responses_switch_preserves_history_and_tool_results() {
         driver.submit(prompt);
         let (_, outcome) = driver.settle().await;
         assert!(
-            matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+            matches!(outcome, ViewOutcome::Completed { .. }),
             "{model}: {outcome:?}"
         );
         assert!(
@@ -1104,8 +1101,8 @@ async fn responses_chat_responses_switch_preserves_history_and_tool_results() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn every_protocol_switch_keeps_native_owners_history_and_tools() {
-    use rustx::message::types::AssistantContentBlock;
-    use rustx::model::ModelProtocol;
+    use rustx_declarations::model::protocol::ModelProtocol;
+    use rustx_transcript::message::types::AssistantContentBlock;
     for stateless in [false, true] {
         let root = tempfile::tempdir().unwrap();
         let workspace = root.path().join("workspace");
@@ -1151,7 +1148,7 @@ async fn every_protocol_switch_keeps_native_owners_history_and_tools() {
             driver.submit(&format!("switch prompt {index}"));
             let (_, outcome) = driver.settle().await;
             assert!(
-                matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+                matches!(outcome, ViewOutcome::Completed { .. }),
                 "{model}: {outcome:?}"
             );
             let after = driver.canonical_history();
@@ -1168,7 +1165,10 @@ async fn every_protocol_switch_keeps_native_owners_history_and_tools() {
                     _ => None,
                 })
                 .collect::<Vec<_>>();
-            assert_ne!(owned, [] as [&rustx::model::replay::ReplayOrigin; 0]);
+            assert_ne!(
+                owned,
+                [] as [&rustx_transcript::model::replay::ReplayOrigin; 0]
+            );
             assert!(
                 owned
                     .iter()
@@ -1239,7 +1239,7 @@ async fn a_normal_streamed_turn_settles_once_on_every_protocol() {
                     .and_then(|a| a.in_flight.as_ref())
                 {
                     for block in &live.blocks {
-                        if let rustx::runtime_client::snapshot::InFlightBlock::Reasoning {
+                        if let rustx::session_view::snapshot::InFlightBlock::Reasoning {
                             text,
                             ..
                         } = block
@@ -1255,7 +1255,7 @@ async fn a_normal_streamed_turn_settles_once_on_every_protocol() {
             .await;
 
         assert!(
-            matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+            matches!(outcome, ViewOutcome::Completed { .. }),
             "{scenario}: {outcome:?}"
         );
         assert_eq!(
@@ -1282,7 +1282,7 @@ async fn a_normal_streamed_turn_settles_once_on_every_protocol() {
             .content
             .iter()
             .filter_map(|block| match block {
-                rustx::message::types::AssistantContentBlock::Reasoning(reasoning) => {
+                rustx_transcript::message::types::AssistantContentBlock::Reasoning(reasoning) => {
                     reasoning.text.as_deref()
                 }
                 _ => None,
@@ -1300,7 +1300,7 @@ async fn a_normal_streamed_turn_settles_once_on_every_protocol() {
         );
         assert_eq!(
             events.view.snapshot.attempt.as_ref().unwrap().phase,
-            RuntimeClientAttemptPhase::Settled { outcome }
+            ViewAttemptPhase::Settled { outcome }
         );
 
         let requests = emulator.requests().await;
@@ -1372,7 +1372,7 @@ async fn default_system_prompt_layers_project_instructions_on_every_protocol() {
         let driver = Driver::start_in(root, &emulator, &Setup::new(&model)).await;
         driver.submit(TURN_ONE);
         let (_, outcome) = driver.settle().await;
-        assert!(matches!(outcome, RuntimeClientOutcome::Completed { .. }));
+        assert!(matches!(outcome, ViewOutcome::Completed { .. }));
 
         let requests = emulator.requests().await;
         assert_eq!(requests.len(), 1);
@@ -1460,7 +1460,7 @@ async fn a_tool_call_runs_the_real_tool_and_continues() {
     driver.submit(READ_PROMPT);
     let (events, outcome) = driver.settle().await;
 
-    assert!(matches!(outcome, RuntimeClientOutcome::Completed { .. }));
+    assert!(matches!(outcome, ViewOutcome::Completed { .. }));
     assert!(
         events.has_tool_result(),
         "the real tool plane executed the call: {events:?}"
@@ -1524,7 +1524,7 @@ async fn a_real_skill_reaches_the_provider_and_is_read_by_the_real_tool() {
 
     driver.submit(SKILL_PROMPT);
     let (_, outcome) = driver.settle().await;
-    assert!(matches!(outcome, RuntimeClientOutcome::Completed { .. }));
+    assert!(matches!(outcome, ViewOutcome::Completed { .. }));
 
     let requests = emulator.requests().await;
     assert_eq!(requests.len(), 2);
@@ -1583,7 +1583,7 @@ async fn a_provider_failure_settles_once_without_a_retry() {
     driver.submit(TURN_ONE);
     let (events, outcome) = driver.settle().await;
 
-    let RuntimeClientOutcome::Failed {
+    let ViewOutcome::Failed {
         error,
         error_deferred,
         error_source,
@@ -1599,7 +1599,7 @@ async fn a_provider_failure_settles_once_without_a_retry() {
         error_source.is_none(),
         "a complete failure needs no deferred source"
     );
-    let RuntimeClientAttemptFailure::Model { message, .. } = error else {
+    let ViewAttemptFailure::Model { message, .. } = error else {
         panic!("the failure is projected as a model failure: {error:?}");
     };
     assert!(
@@ -1612,7 +1612,7 @@ async fn a_provider_failure_settles_once_without_a_retry() {
     );
     assert_eq!(
         events.view.snapshot.attempt.as_ref().unwrap().phase,
-        RuntimeClientAttemptPhase::Settled { outcome }
+        ViewAttemptPhase::Settled { outcome }
     );
     assert_eq!(driver.committed_assistant_text(), "");
     assert_eq!(
@@ -1644,7 +1644,7 @@ async fn cancellation_at_a_provider_gate_settles_once_and_closes_the_stream() {
         1,
         "exactly one started Request Snapshot exists before cancellation"
     );
-    let store = rustx::durable::SqliteConversationStore::open_existing(
+    let store = rustx_session::Session::open_existing(
         driver.access.node.conversation_id.clone(),
         &driver.access.database_path,
     )
@@ -1657,7 +1657,7 @@ async fn cancellation_at_a_provider_gate_settles_once_and_closes_the_stream() {
         .filter(|envelope| {
             matches!(
                 envelope.event,
-                rustx::events::types::RuntimeEvent::ModelRequestStarted { .. }
+                rustx_events::types::RuntimeEvent::ModelRequestStarted { .. }
             )
         })
         .count();
@@ -1680,12 +1680,12 @@ async fn cancellation_at_a_provider_gate_settles_once_and_closes_the_stream() {
 
     let (events, outcome) = driver.settle().await;
     assert!(
-        matches!(outcome, RuntimeClientOutcome::Cancelled { .. }),
+        matches!(outcome, ViewOutcome::Cancelled { .. }),
         "{outcome:?}"
     );
     assert_eq!(
         events.view.snapshot.attempt.as_ref().unwrap().phase,
-        RuntimeClientAttemptPhase::Settled { outcome }
+        ViewAttemptPhase::Settled { outcome }
     );
     assert!(
         !driver
@@ -1742,14 +1742,14 @@ async fn compaction_invokes_the_real_provider_on_both_summary_policies() {
         driver.submit(TURN_ONE);
         let (_, outcome) = driver.settle().await;
         assert!(
-            matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+            matches!(outcome, ViewOutcome::Completed { .. }),
             "{scenario}: the filling turn completes: {outcome:?}"
         );
 
         driver.submit(TURN_TWO);
         let (events, outcome) = driver.settle().await;
         assert!(
-            matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+            matches!(outcome, ViewOutcome::Completed { .. }),
             "{scenario}: {outcome:?}"
         );
         assert_eq!(
@@ -1821,10 +1821,10 @@ async fn compaction_invokes_the_real_provider_on_both_summary_policies() {
 /// summary for an `OpenAI` primary request through both real provider adapters.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn compaction_uses_an_explicit_cross_provider_summary_profile() {
-    use rustx::events::types::RuntimeEvent as E;
-    use rustx::model::auxiliary::AuxiliaryInputEvidence;
     use rustx::model::session::AuxiliaryModelView;
-    use rustx::model::structured::StructuredOutputStrategy;
+    use rustx_events::types::RuntimeEvent as E;
+    use rustx_model::auxiliary::AuxiliaryInputEvidence;
+    use rustx_model::structured::StructuredOutputStrategy;
 
     let Some(emulator) = ProviderEmulator::start("compaction_cross_provider_summary").await else {
         return;
@@ -1838,14 +1838,11 @@ async fn compaction_uses_an_explicit_cross_provider_summary_profile() {
     let driver = Driver::start(&emulator, &setup).await;
     driver.submit(TURN_ONE);
     let (_, first) = driver.settle().await;
-    assert!(
-        matches!(first, RuntimeClientOutcome::Completed { .. }),
-        "{first:?}"
-    );
+    assert!(matches!(first, ViewOutcome::Completed { .. }), "{first:?}");
     driver.submit(TURN_TWO);
     let (_, second) = driver.settle().await;
     assert!(
-        matches!(second, RuntimeClientOutcome::Completed { .. }),
+        matches!(second, ViewOutcome::Completed { .. }),
         "{second:?}"
     );
 
@@ -1862,7 +1859,7 @@ async fn compaction_uses_an_explicit_cross_provider_summary_profile() {
     assert_eq!(summary.model.to_string(), "logical-summary-alias");
     assert_eq!(
         summary.protocol,
-        rustx::model::ModelProtocol::AnthropicMessages
+        rustx_declarations::model::protocol::ModelProtocol::AnthropicMessages
     );
     assert_eq!(summary.profile.as_ref().unwrap().as_str(), "precise");
     assert_eq!(
@@ -1988,7 +1985,7 @@ async fn authored_responses_text_rejection_never_downgrades_the_summary() {
     driver.submit(TURN_ONE);
     assert!(matches!(
         driver.settle().await.1,
-        RuntimeClientOutcome::Completed { .. }
+        ViewOutcome::Completed { .. }
     ));
 
     let result = tokio::time::timeout(std::time::Duration::from_secs(30), async {
@@ -2026,9 +2023,9 @@ async fn assert_compaction_format_rejection(
     protocol: &str,
     wrapper: &str,
 ) {
-    use rustx::events::types::RuntimeEvent as E;
-    use rustx::model::auxiliary::AuxiliaryInputEvidence;
-    use rustx::model::structured::StructuredOutputStrategy;
+    use rustx_events::types::RuntimeEvent as E;
+    use rustx_model::auxiliary::AuxiliaryInputEvidence;
+    use rustx_model::structured::StructuredOutputStrategy;
 
     let Some(emulator) = ProviderEmulator::start(scenario).await else {
         return;
@@ -2044,7 +2041,7 @@ async fn assert_compaction_format_rejection(
         driver.submit(prompt);
         let (_, outcome) = driver.settle().await;
         assert!(
-            matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+            matches!(outcome, ViewOutcome::Completed { .. }),
             "{outcome:?}"
         );
     }
@@ -2075,24 +2072,25 @@ async fn assert_compaction_format_rejection(
         after = page.next_sequence;
         journal.extend(page.events);
     }
-    let calls: Vec<_> = journal
-        .iter()
-        .filter_map(|record| match &record.event {
-            E::AuxiliaryCallStarted {
-                call_id,
-                business_source:
-                    rustx::model::auxiliary::AuxiliaryBusinessSource::Compaction {
-                        operation_id, ..
-                    },
-                input:
-                    AuxiliaryInputEvidence::Compaction {
-                        output_strategy, ..
-                    },
-                ..
-            } => Some((call_id, operation_id, output_strategy)),
-            _ => None,
-        })
-        .collect();
+    let calls: Vec<_> =
+        journal
+            .iter()
+            .filter_map(|record| match &record.event {
+                E::AuxiliaryCallStarted {
+                    call_id,
+                    business_source:
+                        rustx_model::auxiliary::AuxiliaryBusinessSource::Compaction {
+                            operation_id, ..
+                        },
+                    input:
+                        AuxiliaryInputEvidence::Compaction {
+                            output_strategy, ..
+                        },
+                    ..
+                } => Some((call_id, operation_id, output_strategy)),
+                _ => None,
+            })
+            .collect();
     assert_eq!(calls.len(), 4);
     assert_ne!(
         calls[0].1, calls[2].1,
@@ -2112,7 +2110,7 @@ async fn assert_compaction_format_rejection(
         assert_eq!(failed.len(), 1, "the permanent format error is not retried");
         assert_eq!(
             failed[0].normalized_failure_kind,
-            Some(rustx::model::ModelErrorKind::NativeFormatUnsupported)
+            Some(rustx_model::error::ModelErrorKind::NativeFormatUnsupported)
         );
         let accepted = driver
             .store
@@ -2156,12 +2154,12 @@ async fn summary_retry_reuses_frozen_wire_input_and_commits_one_checkpoint() {
     driver.submit(TURN_ONE);
     assert!(matches!(
         driver.settle().await.1,
-        RuntimeClientOutcome::Completed { .. }
+        ViewOutcome::Completed { .. }
     ));
     driver.submit(TURN_TWO);
     assert!(matches!(
         driver.settle().await.1,
-        RuntimeClientOutcome::Completed { .. }
+        ViewOutcome::Completed { .. }
     ));
     assert_eq!(driver.snapshot().unwrap().0.context.compaction_count, 1);
     let requests = emulator.requests().await;
@@ -2176,11 +2174,11 @@ async fn summary_retry_reuses_frozen_wire_input_and_commits_one_checkpoint() {
         .find(|event| {
             matches!(
                 event.event,
-                rustx::events::types::RuntimeEvent::AuxiliaryRetryScheduled { .. }
+                rustx_events::types::RuntimeEvent::AuxiliaryRetryScheduled { .. }
             )
         })
         .unwrap();
-    let rustx::events::types::RuntimeEvent::AuxiliaryRetryScheduled {
+    let rustx_events::types::RuntimeEvent::AuxiliaryRetryScheduled {
         call_id,
         request_id,
         next_ordinal,
@@ -2191,23 +2189,23 @@ async fn summary_retry_reuses_frozen_wire_input_and_commits_one_checkpoint() {
         unreachable!()
     };
     assert_eq!((*next_ordinal, *delay_ms), (1, 2_000));
-    assert!(journal.iter().any(|event| event.sequence < retry.sequence && matches!(&event.event, rustx::events::types::RuntimeEvent::ModelRequestFailed { request_id: failed, .. } if failed == request_id)));
-    assert_eq!(journal.iter().filter(|event| matches!(&event.event, rustx::events::types::RuntimeEvent::ModelRequestStarted { owner: rustx::model::ModelRequestOwner::Auxiliary { call_id: actual, .. }, .. } if actual == call_id)).count(), 2);
+    assert!(journal.iter().any(|event| event.sequence < retry.sequence && matches!(&event.event, rustx_events::types::RuntimeEvent::ModelRequestFailed { request_id: failed, .. } if failed == request_id)));
+    assert_eq!(journal.iter().filter(|event| matches!(&event.event, rustx_events::types::RuntimeEvent::ModelRequestStarted { owner: rustx_model::snapshot::ModelRequestOwner::Auxiliary { call_id: actual, .. }, .. } if actual == call_id)).count(), 2);
     emulator.finish().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines)]
 async fn chunked_compaction_falls_back_once_across_real_provider_requests() {
-    use rustx::context::tokens::{DefaultTokenEstimator, TokenEstimator};
-    use rustx::events::types::RuntimeEvent as E;
-    use rustx::model::ModelRequestOwner;
-    use rustx::model::auxiliary::{
+    use rustx_events::types::RuntimeEvent as E;
+    use rustx_host::tokens::{DefaultTokenEstimator, TokenEstimator};
+    use rustx_model::auxiliary::{
         AuxiliaryBusinessSource, AuxiliaryCallOutcome, AuxiliaryInputEvidence,
         AuxiliaryRequestTerminal, AuxiliaryUsageCompleteness,
     };
-    use rustx::model::projected::ProjectedMessage;
-    use rustx::model::structured::{
+    use rustx_model::projected::ProjectedMessage;
+    use rustx_model::snapshot::ModelRequestOwner;
+    use rustx_model::structured::{
         PreparedResponseSchema, ResponseSchema, StructuredOutputStrategy,
     };
     use sha2::{Digest, Sha256};
@@ -2263,7 +2261,7 @@ async fn chunked_compaction_falls_back_once_across_real_provider_requests() {
     emulator.release_gate("first-prompt-summary").await;
     let (_, outcome) = driver.settle().await;
     assert!(
-        matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+        matches!(outcome, ViewOutcome::Completed { .. }),
         "{outcome:?}"
     );
 
@@ -2325,7 +2323,7 @@ async fn chunked_compaction_falls_back_once_across_real_provider_requests() {
     };
     let estimate = |body: &serde_json::Value, force_prompt: bool| {
         let mut request = crate::common::simple_request(
-            rustx::model::ModelProtocol::OpenAiChatCompletions,
+            rustx_declarations::model::protocol::ModelProtocol::OpenAiChatCompletions,
             SUMMARY_MODEL,
             "",
         );
@@ -2348,7 +2346,7 @@ async fn chunked_compaction_falls_back_once_across_real_provider_requests() {
         let mut input = rustx::context::summarizer::SummaryRequest::default()
             .model_input()
             .messages;
-        let rustx::model::ModelInputMessage::Derived(message) = &mut input[0] else {
+        let rustx_model::input::ModelInputMessage::Derived(message) = &mut input[0] else {
             unreachable!()
         };
         let ProjectedMessage::User { content, .. } = &mut message.message else {
@@ -2623,13 +2621,13 @@ async fn chunked_compaction_falls_back_once_across_real_provider_requests() {
             );
             assert_eq!(
                 requests[0].normalized_failure_kind,
-                Some(rustx::model::ModelErrorKind::NativeFormatUnsupported)
+                Some(rustx_model::error::ModelErrorKind::NativeFormatUnsupported)
             );
             assert_eq!(
                 evidence.observed_provider_terminal,
                 Some(
-                    rustx::model::auxiliary::AuxiliaryObservedProviderTerminal::Failed {
-                        kind: rustx::model::ModelErrorKind::NativeFormatUnsupported,
+                    rustx_model::auxiliary::AuxiliaryObservedProviderTerminal::Failed {
+                        kind: rustx_model::error::ModelErrorKind::NativeFormatUnsupported,
                     }
                 )
             );
@@ -2696,13 +2694,16 @@ async fn chunked_compaction_falls_back_once_across_real_provider_requests() {
     assert_eq!(
         driver
             .store
-            .projection_timeline(rustx::context::checkpoint::ProjectionActivationId(0), 64,)
+            .projection_timeline(
+                rustx_model::context::checkpoint::ProjectionActivationId(0),
+                64,
+            )
             .unwrap()
             .len(),
         1
     );
     let mut at_cut = Vec::new();
-    let mut after = rustx::context::resources::LedgerFrontier(0);
+    let mut after = rustx_model::context::resources::LedgerFrontier(0);
     loop {
         let page = driver
             .store
@@ -2716,7 +2717,7 @@ async fn chunked_compaction_falls_back_once_across_real_provider_requests() {
         if page.rows.is_empty() {
             break;
         }
-        after = rustx::context::resources::LedgerFrontier(page.rows.last().unwrap().0);
+        after = rustx_model::context::resources::LedgerFrontier(page.rows.last().unwrap().0);
         at_cut.extend(page.rows.into_iter().map(|(_, message)| message));
     }
     let installed = driver.store.projection_head().unwrap().unwrap();
@@ -2725,7 +2726,7 @@ async fn chunked_compaction_falls_back_once_across_real_provider_requests() {
         .items
         .iter()
         .filter_map(|item| {
-            if let rustx::context::checkpoint::CheckpointMessage::Original(source) =
+            if let rustx_model::context::checkpoint::CheckpointMessage::Original(source) =
                 &item.unwrap().message
             {
                 Some(source.message_id.clone())
@@ -2817,14 +2818,14 @@ async fn repeated_compaction_invokes_the_real_provider_on_both_summary_policies(
         driver.submit(TURN_ONE);
         let (_, outcome) = driver.settle().await;
         assert!(
-            matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+            matches!(outcome, ViewOutcome::Completed { .. }),
             "{scenario}: the filling turn completes: {outcome:?}"
         );
 
         driver.submit(TURN_TWO);
         let (events_two, outcome) = driver.settle().await;
         assert!(
-            matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+            matches!(outcome, ViewOutcome::Completed { .. }),
             "{scenario}: {outcome:?}"
         );
         assert_eq!(events_two.view.snapshot.context.compaction_count, 1);
@@ -2832,7 +2833,7 @@ async fn repeated_compaction_invokes_the_real_provider_on_both_summary_policies(
         driver.submit(TURN_THREE);
         let (events_three, outcome) = driver.settle().await;
         assert!(
-            matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+            matches!(outcome, ViewOutcome::Completed { .. }),
             "{scenario}: {outcome:?}"
         );
 
@@ -2885,7 +2886,10 @@ async fn repeated_compaction_invokes_the_real_provider_on_both_summary_policies(
         );
         let projections = driver
             .store
-            .projection_timeline(rustx::context::checkpoint::ProjectionActivationId(0), 64)
+            .projection_timeline(
+                rustx_model::context::checkpoint::ProjectionActivationId(0),
+                64,
+            )
             .unwrap();
         assert_eq!(projections.len(), 2);
         for (record, expected) in projections.iter().zip([SUMMARY_ONE_TEXT, SUMMARY_TWO_TEXT]) {
@@ -3018,16 +3022,13 @@ async fn a_running_attempt_keeps_its_frozen_model_while_the_session_moves_on() {
     emulator.release_gate("session-model-updated").await;
     let (_, outcome) = driver.settle().await;
     assert!(
-        matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+        matches!(outcome, ViewOutcome::Completed { .. }),
         "{outcome:?}"
     );
 
     let (snapshot, _) = driver.snapshot().expect("snapshot");
     let attempt = snapshot.attempt.as_ref().expect("the settled attempt");
-    assert!(matches!(
-        attempt.phase,
-        RuntimeClientAttemptPhase::Settled { .. }
-    ));
+    assert!(matches!(attempt.phase, ViewAttemptPhase::Settled { .. }));
     assert_eq!(
         attempt.model.as_ref().unwrap().primary.model.to_string(),
         format!("emulator/{CHAT_MODEL}"),
@@ -3048,7 +3049,7 @@ async fn a_running_attempt_keeps_its_frozen_model_while_the_session_moves_on() {
     driver.submit(SECOND_ATTEMPT);
     let (_, outcome) = driver.settle().await;
     assert!(
-        matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+        matches!(outcome, ViewOutcome::Completed { .. }),
         "{outcome:?}"
     );
 
@@ -3059,53 +3060,37 @@ async fn a_running_attempt_keeps_its_frozen_model_while_the_session_moves_on() {
     emulator.finish().await;
 }
 
-/// A crash after the request-start commit resends nothing, proven at the real
-/// provider boundary.
-///
-/// The first runtime is composed inside its **own** Tokio runtime on a
-/// dedicated thread, using a current-thread executor. Once its driver returns,
-/// no concurrent executor worker can process cancellation and commit a provider
-/// outcome before teardown drops the parked tasks. The provider-side gate
-/// proves request #1 arrived after its start commit, the disconnect observation
-/// proves the provider connection vanished, and the execution fence confirms
-/// physical settlement before the second composition. The fixture exercises
-/// this exact stopped-task prefix. Real process-death tests remain separate.
-///
-/// ```text
-/// runtime #1 -> request-start durable commit -> provider observes request #1
-///            -> provider suspends at the gate
-///            -> the Tokio runtime hosting runtime #1 is dropped   (crash)
-/// same SQLite conversation reopened
-///            -> runtime #2 recovers
-/// ```
-///
-/// The scenario declares exactly one step, so a resent request would be an
-/// unexpected provider request and would fail the run rather than pass
-/// quietly.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)]
-async fn a_crash_after_the_request_start_commit_never_resends_the_request() {
-    let Some(emulator) = ProviderEmulator::start("restart_after_request_start").await else {
-        return;
-    };
-    let root = tempfile::tempdir().expect("temp root");
+async fn a_crash_after_request_start_retries_the_frozen_input_once() {
+    restart_after_request_start(CHAT_MODEL).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_crash_after_request_start_never_resends_to_a_changed_model() {
+    restart_after_request_start("changed-chat-model").await;
+}
+
+async fn interrupt_request_on_http(
+    emulator: &ProviderEmulator,
+    root: &std::path::Path,
+) -> (LaunchFixture, rustx_session::work::Task) {
     let setup = Setup::new(&format!("emulator/{CHAT_MODEL}"));
-    let workspace = root.path().join("workspace");
+    let workspace = root.join("workspace");
     std::fs::create_dir_all(&workspace).expect("workspace");
     std::fs::write(
-        root.path().join("rustx.toml"),
+        root.join("rustx.toml"),
         format!(
             "{}\n{}",
             session_json(&setup),
-            models_json(&emulator, &setup)
+            models_json(emulator, &setup)
         ),
     )
     .expect("rustx.toml");
     let paths = LaunchFixture {
-        config: root.path().join("rustx.toml"),
+        config: root.join("rustx.toml"),
         startup_session: rustx::local_runtime::StartupSession::Empty,
         workspace,
-        runtime_root: root.path().join("private"),
+        runtime_root: root.join("private"),
     };
 
     let (crash_tx, crash_rx) = tokio::sync::oneshot::channel::<()>();
@@ -3115,11 +3100,10 @@ async fn a_crash_after_the_request_start_commit_never_resends_the_request() {
             .enable_all()
             .build()
             .expect("the first runtime's execution runtime");
-        execution.block_on(async move {
-            let runtime =
-                HeadlessConversationRuntime::compose(&(first_paths).resolve(), &dependencies())
-                    .await
-                    .expect("the first runtime composes");
+        let conversation = execution.block_on(async move {
+            let runtime = HeadlessSessionDriver::compose(&first_paths.resolve(), &dependencies())
+                .await
+                .expect("the first runtime composes");
             runtime
                 .runtime()
                 .submit_inbound(vec![UserContentBlock::Text(TextBlock {
@@ -3128,11 +3112,13 @@ async fn a_crash_after_the_request_start_commit_never_resends_the_request() {
                 .await
                 .expect("inbound accepted");
             let _ = crash_rx.await;
+            runtime.runtime().conversation_id().clone()
         });
         // Dropping the execution runtime drops every runtime-owned task —
         // the attempt, the admission worker, the HTTP stream — at its await
         // point, and releases the durable store handle.
         drop(execution);
+        conversation
     });
 
     emulator.await_gate("before-remaining-text").await;
@@ -3142,7 +3128,7 @@ async fn a_crash_after_the_request_start_commit_never_resends_the_request() {
     crash_tx
         .send(())
         .expect("the first runtime is still parked");
-    first.join().expect("the first runtime's thread exits");
+    let conversation = first.join().expect("the first runtime's thread exits");
     emulator.await_client_disconnect().await;
     emulator.release_gate("before-remaining-text").await;
 
@@ -3171,12 +3157,96 @@ async fn a_crash_after_the_request_start_commit_never_resends_the_request() {
     )
     .await
     .expect("the prior execution domain publishes physical settlement after the crash");
-    let mut resume_paths = paths.clone();
+    let database = paths
+        .runtime_root
+        .join("sessions")
+        .join(session.as_str())
+        .join("store.sqlite");
+    let task = Session::open_existing(conversation, &database)
+        .unwrap()
+        .open_work()
+        .unwrap()
+        .task
+        .unwrap();
+    let mut resume_paths = paths;
     resume_paths.startup_session = rustx::local_runtime::StartupSession::Select {
         session,
         node: None,
     };
-    let recovered = HeadlessConversationRuntime::compose(
+    (resume_paths, task)
+}
+
+fn check_recovered_request(recovered: &HeadlessSessionDriver, task: &rustx_session::work::Task) {
+    let attempt_id = task.attempt.as_ref().unwrap();
+    let request_id = task
+        .request
+        .clone()
+        .expect("the started request is named explicitly");
+    assert!(matches!(
+        task.step,
+        rustx_session::work::Step::Request { .. }
+    ));
+
+    let history = recovered.runtime().request_history();
+    let page = history.page(None, 8).expect("the retained snapshot page");
+    let snapshot = page
+        .snapshots
+        .iter()
+        .find(|snapshot| snapshot.request_id == request_id)
+        .expect("the started request retained its immutable snapshot");
+    assert_eq!(
+        snapshot.identity.attempt_id, *attempt_id,
+        "the snapshot belongs to the interrupted attempt"
+    );
+    let historical = history
+        .reconstruct(&snapshot.identity)
+        .expect("the historical request reconstructs");
+    assert_eq!(
+        historical.invocation.model, CHAT_MODEL,
+        "the historical request keeps its frozen model, not the current one"
+    );
+    assert!(
+        historical.messages.iter().any(
+            |block| matches!(block.as_canonical(), Some(MessageBlock::User(user))
+            if user.content.iter().any(|content| matches!(
+                content,
+                UserContentBlock::Text(text) if text.text == TURN_ONE
+            )))
+        ),
+        "the reconstruction is the exact historical request"
+    );
+}
+
+async fn restart_after_request_start(resolved_model: &str) {
+    use rustx_events::types::{AttemptFailure, RuntimeEvent};
+    use rustx_session::canonical::TranscriptItem;
+    use rustx_transcript::message::types::{AssistantContentBlock, InboundKind};
+    use rustx_transcript::runtime::types::RuntimeError;
+
+    let unchanged = resolved_model == CHAT_MODEL;
+    let scenario = if unchanged {
+        "restart_with_frozen_input"
+    } else {
+        "restart_after_request_start"
+    };
+    let Some(emulator) = ProviderEmulator::start(scenario).await else {
+        return;
+    };
+    let root = tempfile::tempdir().expect("temp root");
+    let (resume_paths, interrupted) = interrupt_request_on_http(&emulator, root.path()).await;
+    if !unchanged {
+        let mut config = std::fs::read_to_string(&resume_paths.config)
+            .unwrap()
+            .parse::<toml::Table>()
+            .unwrap();
+        config["models"][format!("emulator/{CHAT_MODEL}").as_str()]["id"] = resolved_model.into();
+        std::fs::write(
+            &resume_paths.config,
+            toml::to_string_pretty(&config).unwrap(),
+        )
+        .unwrap();
+    }
+    let recovered = HeadlessSessionDriver::compose(
         &resume_paths.resolve(),
         &LocalRuntimeDependencies {
             startup_session: resume_paths.startup_session.clone(),
@@ -3185,67 +3255,72 @@ async fn a_crash_after_the_request_start_commit_never_resends_the_request() {
     )
     .await
     .expect("the second runtime recovers the durable conversation");
-    let report = recovered.runtime().recovery();
-
-    match report.attempt_class() {
-        AttemptRecoveryClass::IndeterminateExternalOutcome {
-            attempt_id,
-            model_request,
-            ..
-        } => {
-            let request_id = model_request
-                .clone()
-                .expect("the started request is named explicitly");
-            assert_eq!(
-                report.resume(),
-                ResumeDisposition::BlockedIndeterminate,
-                "an unknown provider outcome never authorizes a continuation"
-            );
-            assert_eq!(
-                report.reconciliation().attempt_terminal.as_ref(),
-                Some(attempt_id),
-                "the interrupted attempt is settled exactly once by recovery"
-            );
-
-            let history = recovered.runtime().request_history();
-            let page = history.page(None, 8).expect("the retained snapshot page");
-            let snapshot = page
-                .snapshots
-                .iter()
-                .find(|snapshot| snapshot.request_id == request_id)
-                .expect("the started request retained its immutable snapshot");
-            assert_eq!(
-                snapshot.identity.attempt_id, *attempt_id,
-                "the snapshot belongs to the interrupted attempt"
-            );
-            let historical = history
-                .reconstruct(&snapshot.identity)
-                .expect("the historical request reconstructs");
-            assert_eq!(
-                historical.invocation.model, CHAT_MODEL,
-                "the historical request keeps its frozen model, not the current one"
-            );
-            assert!(
-                historical.messages.iter().any(
-                    |block| matches!(block.as_canonical(), Some(MessageBlock::User(user))
-                    if user.content.iter().any(|content| matches!(
-                        content,
-                        UserContentBlock::Text(text) if text.text == TURN_ONE
-                    )))
-                ),
-                "the reconstruction is the exact historical request"
-            );
-        }
-        other => {
-            panic!("the stopped request must have an indeterminate external outcome: {other:?}");
-        }
+    check_recovered_request(&recovered, &interrupted);
+    let runtime = recovered.runtime();
+    let settled = runtime.settlement_signal().notified();
+    tokio::pin!(settled);
+    settled.as_mut().enable();
+    if unchanged {
+        emulator.await_gate("before-answer").await;
+        emulator.release_gate("before-answer").await;
     }
-
-    assert_eq!(
-        emulator.requests().await.len(),
-        1,
-        "recovery performed zero automatic provider resend"
-    );
+    // A changed binding can fail before compose returns.
+    let failed = || {
+        runtime
+            .transcript_page(None, 16)
+            .unwrap()
+            .entries
+            .into_iter()
+            .find_map(|entry| match entry.item {
+                TranscriptItem::AttemptTerminal { event } => Some(event),
+                _ => None,
+            })
+    };
+    if failed().is_none() {
+        tokio::time::timeout(std::time::Duration::from_secs(30), settled)
+            .await
+            .expect("the recovered attempt settles");
+    }
+    let mut messages = runtime.historical_canonical_history().unwrap();
+    messages.retain(|block| !matches!(block, MessageBlock::User(user) if matches!(user.kind, InboundKind::Context(_))));
+    assert!(matches!(messages.first(), Some(MessageBlock::User(user))
+        if matches!(user.content.as_slice(), [UserContentBlock::Text(text)] if text.text == TURN_ONE)));
+    let requests = emulator.requests().await;
+    if unchanged {
+        assert!(failed().is_none());
+        let snapshots = runtime.request_history().page(None, 8).unwrap().snapshots;
+        assert_eq!(snapshots.len(), 2);
+        assert_eq!(
+            snapshots[0].identity.attempt_id,
+            snapshots[1].identity.attempt_id
+        );
+        assert_eq!(snapshots[1].identity.retry_number, 1);
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0]["body"], requests[1]["body"]);
+        let [MessageBlock::User(_), MessageBlock::Assistant(answer)] = messages.as_slice() else {
+            panic!("one adoption and one answer expected: {messages:?}");
+        };
+        assert!(
+            matches!(answer.content.as_slice(), [AssistantContentBlock::Text(text)] if text.text == "recovered answer")
+        );
+    } else {
+        let terminal = failed().expect("binding change interrupts the attempt");
+        assert_eq!(interrupted.attempt, terminal.attempt_id);
+        assert!(
+            matches!(
+                terminal.event,
+                RuntimeEvent::AttemptFailed {
+                    error: AttemptFailure::Runtime {
+                        error: RuntimeError::RestartInterrupted { .. }
+                    },
+                    ..
+                }
+            ),
+            "{terminal:?}"
+        );
+        assert_eq!(requests.len(), 1);
+        assert!(matches!(messages.as_slice(), [MessageBlock::User(_)]));
+    }
     emulator.finish().await;
 }
 
@@ -3305,7 +3380,7 @@ async fn image_tool_round_trip_and_text_model_switch() {
     emulator.release_gate("image-admitted").await;
     let (_, outcome) = driver.settle().await;
     assert!(
-        matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+        matches!(outcome, ViewOutcome::Completed { .. }),
         "{outcome:?}"
     );
     std::fs::remove_file(workspace.join("sample.png")).unwrap();
@@ -3344,7 +3419,7 @@ async fn image_tool_round_trip_and_text_model_switch() {
     emulator.release_gate("text-admitted").await;
     let (_, outcome) = driver.settle().await;
     assert!(
-        matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+        matches!(outcome, ViewOutcome::Completed { .. }),
         "{outcome:?}"
     );
     let requests = emulator.requests().await;
@@ -3383,7 +3458,7 @@ async fn image_tool_round_trip_and_text_model_switch() {
     driver.submit("inspect the retained image");
     let (_, outcome) = driver.settle().await;
     assert!(
-        matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+        matches!(outcome, ViewOutcome::Completed { .. }),
         "{outcome:?}"
     );
     let requests = emulator.requests().await;
@@ -3396,7 +3471,7 @@ async fn image_tool_round_trip_and_text_model_switch() {
     driver.submit("delegate the retained image context as text");
     let (_, outcome) = driver.settle().await;
     assert!(
-        matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+        matches!(outcome, ViewOutcome::Completed { .. }),
         "{outcome:?}: {}",
         emulator.diagnostics()
     );
@@ -3524,12 +3599,12 @@ async fn image_tool_round_trip_and_text_model_switch() {
     );
     await_history_len(&driver, 6).await;
     driver.shutdown().await.unwrap();
-    let reopened = rustx::durable::SqliteConversationStore::open_existing(
+    let reopened = rustx_session::Session::open_existing(
         driver.access.node.conversation_id.clone(),
         &driver.access.database_path,
     )
     .unwrap();
-    let history = rustx::runtime::request_history::RequestHistory::new(Arc::new(reopened));
+    let history = rustx::runtime::request_history::RequestHistory::new(&reopened);
     let snapshots = crate::common::request_snapshots(&history);
     assert_eq!(snapshots.len(), 6);
     for (index, snapshot) in snapshots.iter().enumerate() {
@@ -3574,7 +3649,7 @@ async fn cross_turn_image_projection_reconciles_native_coverage_before_frozen_re
         driver.submit("Read sixteen images, then one more.");
         let outcome = driver.settle().await.1;
         assert!(
-            matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+            matches!(outcome, ViewOutcome::Completed { .. }),
             "{scenario}: {outcome:?}"
         );
         let requests = emulator.requests().await;
@@ -3609,12 +3684,10 @@ async fn cross_turn_image_projection_reconciles_native_coverage_before_frozen_re
         );
         for m in &canonical {
             if let MessageBlock::Tool(t) = m {
-                assert!(
-                    t.result
-                        .content
-                        .iter()
-                        .any(|b| matches!(b, rustx::tools::types::ToolResultContent::Image(_)))
-                );
+                assert!(t.result.content.iter().any(|b| matches!(
+                    b,
+                    rustx_transcript::tools::types::ToolResultContent::Image(_)
+                )));
             }
         }
         let history = driver.request_history();
@@ -3721,7 +3794,7 @@ async fn retired_native_coverage_does_not_anchor_overflow_compaction_or_frozen_r
     ));
     let outcome = driver.settle().await.1;
     assert!(
-        matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+        matches!(outcome, ViewOutcome::Completed { .. }),
         "{outcome:?}"
     );
     let requests = emulator.requests().await;
@@ -3828,7 +3901,7 @@ async fn invalidated_stored_reasoning_replays_readable_history_without_stale_cov
     driver.submit("Read sixteen images, then one more.");
     let outcome = driver.settle().await.1;
     assert!(
-        matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+        matches!(outcome, ViewOutcome::Completed { .. }),
         "{outcome:?}"
     );
     let requests = emulator.requests().await;
@@ -3938,7 +4011,7 @@ async fn image_budget_continuation(scenario: &str, image_model: &str, text_model
     emulator.release_gate("image-budget-admitted").await;
     let (_, outcome) = driver.settle().await;
     assert!(
-        matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+        matches!(outcome, ViewOutcome::Completed { .. }),
         "{outcome:?}; canonical tool outcomes: {:?}",
         driver
             .canonical_history()
@@ -4077,9 +4150,9 @@ async fn image_budget_continuation(scenario: &str, image_model: &str, text_model
     let canonical = driver.canonical_history();
     let mut ids = std::collections::BTreeSet::new();
     for message in &canonical {
-        if let rustx::message::types::MessageBlock::Tool(tool) = message {
+        if let rustx_transcript::message::types::MessageBlock::Tool(tool) = message {
             for block in &tool.result.content {
-                if let rustx::tools::types::ToolResultContent::Image(image) = block {
+                if let rustx_transcript::tools::types::ToolResultContent::Image(image) = block {
                     ids.insert(image.artifact_id.clone());
                 }
             }
@@ -4100,7 +4173,7 @@ async fn image_budget_continuation(scenario: &str, image_model: &str, text_model
         driver.submit("continue as text");
         let outcome = driver.settle().await.1;
         assert!(
-            matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+            matches!(outcome, ViewOutcome::Completed { .. }),
             "{outcome:?}"
         );
         driver
@@ -4112,7 +4185,7 @@ async fn image_budget_continuation(scenario: &str, image_model: &str, text_model
         driver.submit("restore images");
         let outcome = driver.settle().await.1;
         assert!(
-            matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+            matches!(outcome, ViewOutcome::Completed { .. }),
             "{outcome:?}"
         );
         let requests = emulator.requests().await;
@@ -4126,12 +4199,12 @@ async fn image_budget_continuation(scenario: &str, image_model: &str, text_model
     }
     await_history_len(&driver, if text_model.is_some() { 4 } else { 2 }).await;
     driver.shutdown().await.unwrap();
-    let reopened = rustx::durable::SqliteConversationStore::open_existing(
+    let reopened = rustx_session::Session::open_existing(
         driver.access.node.conversation_id.clone(),
         &driver.access.database_path,
     )
     .unwrap();
-    let history = rustx::runtime::request_history::RequestHistory::new(Arc::new(reopened));
+    let history = rustx::runtime::request_history::RequestHistory::new(&reopened);
     let snapshots = crate::common::request_snapshots(&history);
     let reconstructed = history
         .reconstruct(&snapshots.last().unwrap().identity)
@@ -4166,44 +4239,44 @@ async fn image_budget_continuation(scenario: &str, image_model: &str, text_model
             .unwrap()
             .input
             .iter()
-            .any(|item| matches!(item, rustx::model::projected::FrozenModelInput::Derived(_)))
+            .any(|item| matches!(item, rustx_model::projected::FrozenModelInput::Derived(_)))
     );
 
     let protocol = reconstructed.protocol();
     let server = crate::common::FixtureServer::start(move |_, _| match protocol {
-        rustx::model::ModelProtocol::OpenAiChatCompletions => {
+        rustx_declarations::model::protocol::ModelProtocol::OpenAiChatCompletions => {
             crate::common::sse_fixture("openai_chat", "plain_text.sse")
         }
-        rustx::model::ModelProtocol::OpenAiResponses => {
+        rustx_declarations::model::protocol::ModelProtocol::OpenAiResponses => {
             crate::common::sse_fixture("openai_responses", "plain_text.sse")
         }
-        rustx::model::ModelProtocol::AnthropicMessages => {
+        rustx_declarations::model::protocol::ModelProtocol::AnthropicMessages => {
             crate::common::sse_fixture("anthropic", "text.sse")
         }
     })
     .await;
-    let adapter: Box<dyn rustx::model::ModelAdapter> = match protocol {
-        rustx::model::ModelProtocol::OpenAiChatCompletions => {
-            Box::new(rustx::model::OpenAiChatCompletionsAdapter::new(
-                rustx::model::OpenAiAdapterConfig::new("k", server.url("/v1")),
+    let adapter: Box<dyn rustx_host::adapter::ModelAdapter> = match protocol {
+        rustx_declarations::model::protocol::ModelProtocol::OpenAiChatCompletions => Box::new(
+            rustx_host::adapter::openai::OpenAiChatCompletionsAdapter::new(
+                rustx_provider::openai::config::OpenAiAdapterConfig::new("k", server.url("/v1")),
+            ),
+        ),
+        rustx_declarations::model::protocol::ModelProtocol::OpenAiResponses => {
+            Box::new(rustx_host::adapter::openai::OpenAiResponsesAdapter::new(
+                rustx_provider::openai::config::OpenAiAdapterConfig::new("k", server.url("/v1")),
             ))
         }
-        rustx::model::ModelProtocol::OpenAiResponses => {
-            Box::new(rustx::model::OpenAiResponsesAdapter::new(
-                rustx::model::OpenAiAdapterConfig::new("k", server.url("/v1")),
-            ))
-        }
-        rustx::model::ModelProtocol::AnthropicMessages => {
-            Box::new(rustx::model::AnthropicMessagesAdapter::new(
-                rustx::model::AnthropicAdapterConfig::new("k", server.url("")),
-            ))
-        }
+        rustx_declarations::model::protocol::ModelProtocol::AnthropicMessages => Box::new(
+            rustx_host::adapter::anthropic::AnthropicMessagesAdapter::new(
+                rustx_provider::anthropic::config::AnthropicAdapterConfig::new("k", server.url("")),
+            ),
+        ),
     };
     let events = crate::common::collect_events(adapter.as_ref(), reconstructed).await;
     assert!(
         matches!(
             events.last(),
-            Some(rustx::model::ModelEvent::Completed { .. })
+            Some(rustx_model::event::ModelEvent::Completed { .. })
         ),
         "{events:?}"
     );

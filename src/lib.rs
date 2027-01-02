@@ -9,29 +9,21 @@ pub mod app_server;
 pub mod capabilities;
 mod catalog_index;
 pub mod context;
-pub mod conversation;
-pub mod durable;
-pub mod events;
 pub mod extensions;
 pub mod goal;
 pub mod local_runtime;
-pub mod message;
 pub mod model;
 pub mod observation;
-pub(crate) use rustx_types::package_io;
 pub mod plugins;
 pub mod protocol;
-pub mod publication;
 pub mod runtime;
-pub mod runtime_client;
 pub mod scheduler;
 pub mod session_archive;
 #[cfg(feature = "issue-387-profile")]
 mod session_cost;
+pub mod session_view;
 pub mod skills;
-pub mod toml_authoring {
-    pub use rustx_types::toml_authoring::*;
-}
+pub mod toml_authoring;
 pub mod tools;
 pub mod workflow_file;
 pub mod workspace_changes;
@@ -44,7 +36,7 @@ mod launch_fixture;
 
 /// The deterministic scripted contract suites.
 ///
-/// They drive the agent loop, the context plane, and the Runtime Client host
+/// They drive the agent loop, the context plane, and the session view host
 /// against a scripted `ModelAdapter` and a scripted `ContextSummarizer`.
 /// Both seams are `#[cfg(test)] pub(crate)`, so neither exists in the
 /// published API and neither is reachable from an external test binary;

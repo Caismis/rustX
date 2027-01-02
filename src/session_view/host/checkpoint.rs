@@ -1,0 +1,751 @@
+use super::super::trace_observation;
+use super::read::model_name_page_item;
+use super::read::transcript_native_field;
+use super::{ClientInner, ConversationObservation, Ordering, TranscriptFieldSource, ViewError};
+use crate::session_view::checkpoint::ViewCheckpoint;
+use std::sync::Arc;
+
+impl ClientInner {
+    pub(crate) fn checkpoint_page(
+        &self,
+        cut: &crate::observation::cut::ViewSources,
+        domain: &str,
+        offset: u64,
+        limit: usize,
+    ) -> Result<super::super::checkpoint::CheckpointPage, ViewError> {
+        use super::read::DetailSource;
+        let source = self.detail_source(cut, domain)?;
+        #[cfg(test)]
+        {
+            let hook = self.checkpoint_page_admitted_hook.lock().unwrap().take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+        if let DetailSource::History = source {
+            if trace_observation::workflow_selection(domain).is_some() && self.runtime.is_some() {
+                let published = self.lock_published_state().projection.checkpoint_seed();
+                if let Some(live) = published.live_workflows_at(cut) {
+                    return trace_observation::workflow_page(
+                        self.store.as_ref(),
+                        cut,
+                        domain,
+                        offset,
+                        limit,
+                        Some(live),
+                    );
+                }
+            }
+            return trace_observation::history_page(
+                self.store.as_ref(),
+                cut,
+                domain,
+                offset,
+                limit,
+            );
+        }
+        if domain == crate::session_view::auxiliary::DOMAIN {
+            return crate::session_view::auxiliary::page(self.store.as_ref(), cut, offset, limit);
+        }
+        if let Some(page) = self.domain_source_page(cut, domain, offset, limit)? {
+            return Ok(page);
+        }
+        if let DetailSource::Live { source, revision } = source {
+            return self.live_page(cut, domain, offset, limit, &source, revision);
+        }
+        if domain == "attempt.foreground" && cut.canonical_foreground.is_some() {
+            return self.canonical_foreground_page(cut, offset, limit);
+        }
+        if domain == "pending_interactions" {
+            return self.pending_page(cut, offset, limit);
+        }
+        if domain.starts_with("jobs.") || domain.starts_with("agents.") {
+            return self.collection_identity_page(cut, domain, offset, limit);
+        }
+        if domain == "jobs" || domain == "agents" {
+            return self.collection_page(cut, domain, offset, limit);
+        }
+        if let Some(source) = self.state_source(cut, domain)? {
+            return source.page(offset, limit);
+        }
+        if let Some(field) = transcript_native_field(domain) {
+            return self.transcript_field_page(cut, domain, field.0, field.1, offset, limit);
+        }
+        if matches!(domain, "inbound.pending" | "inbound.followups")
+            && let Some(native) = cut.source_cut.as_ref()
+        {
+            return self.pending_checkpoint_page(cut, native, domain, offset, limit);
+        }
+        self.published_checkpoint_page(cut, domain, offset, limit)
+    }
+
+    pub(super) fn published_checkpoint_page(
+        &self,
+        cut: &crate::observation::cut::ViewSources,
+        domain: &str,
+        offset: u64,
+        limit: usize,
+    ) -> Result<super::super::checkpoint::CheckpointPage, ViewError> {
+        let seed = self.lock_published_state().projection.checkpoint_seed();
+        let mut page = seed.checkpoint_page(cut, domain, offset, limit)?;
+        for item in &mut page.items {
+            self.materialize_content_bindings(&mut item.content)?;
+        }
+        Ok(page)
+    }
+
+    pub(super) fn pending_checkpoint_page(
+        &self,
+        cut: &crate::observation::cut::ViewSources,
+        source_cut: &rustx_session::observation::ObservationReadCut,
+        domain: &str,
+        offset: u64,
+        limit: usize,
+    ) -> Result<super::super::checkpoint::CheckpointPage, ViewError> {
+        use rustx_session::observation::PendingPosition;
+        let followups = domain == "inbound.followups";
+        let position = if followups {
+            PendingPosition::FollowupOffset(offset)
+        } else {
+            PendingPosition::AfterSequence(offset)
+        };
+        let source = self
+            .store
+            .pending_header_page(&source_cut.read, position, limit)
+            .map_err(ViewError::observation_store_error)?;
+        let items = source
+            .headers
+            .into_iter()
+            .enumerate()
+            .map(|(index, header)| {
+                if followups {
+                    followup_checkpoint_item(&header, offset + index as u64)
+                } else {
+                    Ok(pending_checkpoint_item(header))
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(super::super::checkpoint::CheckpointPage {
+            collections: Vec::new(),
+
+            read_cut: cut.clone(),
+            domain: domain.into(),
+            total: source.total,
+            items,
+            next_offset: source.next_offset,
+        })
+    }
+
+    pub(super) fn transcript_field_source(
+        &self,
+        cut: &crate::observation::cut::ViewSources,
+        cursor: u64,
+    ) -> Result<TranscriptFieldSource, ViewError> {
+        let source_cut = cut.source_cut.as_ref().ok_or(ViewError::ReadCutExpired)?;
+        if cursor > source_cut.read.transcript {
+            return Err(ViewError::ReadCutExpired);
+        }
+        self.store
+            .response_identity_source(source_cut, cursor)
+            .map_err(ViewError::observation_store_error)?
+            .map(|source| match source {
+                rustx_session::observation::ResponseIdentitySource::Attempt { sequence } => {
+                    TranscriptFieldSource::Live(sequence)
+                }
+                rustx_session::observation::ResponseIdentitySource::Inherited { ordinal } => {
+                    TranscriptFieldSource::Inherited(ordinal)
+                }
+            })
+            .ok_or(ViewError::ContentSourceUnavailable)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn transcript_field_page(
+        &self,
+        cut: &crate::observation::cut::ViewSources,
+        domain: &str,
+        cursor: u64,
+        field: &str,
+        offset: u64,
+        limit: usize,
+    ) -> Result<super::super::checkpoint::CheckpointPage, ViewError> {
+        if !(1..=crate::observation::bounded::CHECKPOINT_PAGE_ITEMS).contains(&limit) {
+            return Err(ViewError::InvalidRequest {
+                message: "native field page limit must be in 1..=32".into(),
+            });
+        }
+        let source = self.transcript_field_source(cut, cursor)?;
+        let native = cut.source_cut.as_ref().ok_or(ViewError::ReadCutExpired)?;
+        let (total, items, next_offset) = match (source, field) {
+            (TranscriptFieldSource::Live(sequence), "completed_response.models") => {
+                let page = self
+                    .store
+                    .observation_models_at(native, sequence, offset, limit)
+                    .map_err(ViewError::observation_store_error)?;
+                let items = page
+                    .names
+                    .into_iter()
+                    .map(|name| {
+                        model_name_page_item(
+                            name.ordinal,
+                            name.request_id.as_ref().map_or_else(
+                                || format!("trace:{}", name.source_sequence),
+                                ToString::to_string,
+                            ),
+                            &super::super::snapshot::ViewModelName {
+                                request_id: name.request_id,
+                                request_id_source: name.request_id_source,
+                                source_sequence: Some(name.source_sequence),
+                                encoded_bytes: name.encoded_bytes,
+                                value: name.value,
+                            },
+                        )
+                    })
+                    .collect();
+                (page.total, items, page.next_offset)
+            }
+            (TranscriptFieldSource::Inherited(ordinal), "completed_response.models") => {
+                let page = self
+                    .store
+                    .observation_inherited_models(ordinal, offset, limit)
+                    .map_err(ViewError::observation_store_error)?;
+                let items = page
+                    .names
+                    .into_iter()
+                    .map(|name| {
+                        model_name_page_item(
+                            name.ordinal,
+                            name.ordinal.to_string(),
+                            &super::super::snapshot::ViewModelName {
+                                request_id: None,
+                                request_id_source: None,
+                                source_sequence: None,
+                                encoded_bytes: name.encoded_bytes,
+                                value: name.value,
+                            },
+                        )
+                    })
+                    .collect();
+                (page.total, items, page.next_offset)
+            }
+            (TranscriptFieldSource::Live(sequence), "turn_process.failure") => {
+                let summary = self
+                    .store
+                    .observation_execution_at(native, sequence)
+                    .map_err(ViewError::observation_store_error)?;
+                let items = if offset == 0 {
+                    summary
+                        .failure
+                        .map(|failure| crate::observation::cut::CheckpointPageItem {
+                            body_complete: None,
+                            key: None,
+                            offset: 0,
+                            identity: format!("attempt:{sequence}"),
+                            deferred: summary.failure_deferred,
+                            value: crate::observation::bounded::structural_value(&failure),
+                            content: Vec::new(),
+                        })
+                        .into_iter()
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                (u64::from(summary.failure_readable_end > 0), items, None)
+            }
+            _ => return Err(ViewError::ReadCutExpired),
+        };
+        Ok(super::super::checkpoint::CheckpointPage {
+            collections: Vec::new(),
+
+            read_cut: cut.clone(),
+            domain: domain.into(),
+            total,
+            items,
+            next_offset,
+        })
+    }
+
+    fn materialize_content_binding(
+        &self,
+        binding: &crate::observation::cut::ContentBinding,
+    ) -> Result<Option<rustx_observation::content::ContentRef>, ViewError> {
+        if matches!(
+            binding.content_ref.source,
+            rustx_observation::content::ContentSource::LivePublicationPrefix { .. }
+        ) {
+            return Ok(None);
+        }
+        let raw = if matches!(
+            binding.content_ref.source,
+            rustx_observation::content::ContentSource::CanonicalMessageBlock { .. }
+        ) && binding
+            .path
+            .last()
+            .is_some_and(|field| field == "arguments")
+        {
+            self.store
+                .content_descriptor(
+                    &binding.content_ref.source,
+                    rustx_observation::content::ContentRepresentation::RawJsonUtf8,
+                )
+                .map_err(|_| ViewError::ContentSourceUnavailable)?
+        } else {
+            None
+        };
+        Ok(Some(match raw {
+            Some(reference) => reference,
+            None => self
+                .store
+                .content_descriptor(
+                    &binding.content_ref.source,
+                    binding.content_ref.representation,
+                )
+                .map_err(|_| ViewError::ContentSourceUnavailable)?
+                .ok_or(ViewError::ContentSourceUnavailable)?,
+        }))
+    }
+
+    pub(super) fn materialize_content_bindings(
+        &self,
+        bindings: &mut [crate::observation::cut::ContentBinding],
+    ) -> Result<(), ViewError> {
+        for binding in bindings {
+            if let Some(reference) = self.materialize_content_binding(binding)? {
+                binding.content_ref = reference.into();
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn wait_checkpoint_retry(
+        &self,
+        cut: Option<&rustx_session::observation::ObservationReadCut>,
+        progress: u64,
+        deadline: std::time::Instant,
+    ) -> Result<(), ViewError> {
+        if let Some(cut) = cut {
+            let actual = self
+                .store
+                .observation_read_cut()
+                .map_err(ViewError::observation_store_error)?;
+            if actual.read.mutation_revision > cut.read.mutation_revision {
+                loop {
+                    let progress = self.publication_gate.generation();
+                    let published = self.lock_published_state().projection.checkpoint_read_cut();
+                    if published.source_cut.as_ref().is_some_and(|source| {
+                        source.read.mutation_revision >= actual.read.mutation_revision
+                    }) {
+                        return Ok(());
+                    }
+                    if self.pending.is_closed() || std::time::Instant::now() >= deadline {
+                        return Err(ViewError::ReadCutExpired);
+                    }
+                    #[cfg(test)]
+                    if let Some(hook) = self.checkpoint_source_wait_hook.lock().unwrap().as_mut() {
+                        hook();
+                    }
+                    self.publication_gate.wait_after(progress, deadline);
+                }
+            }
+        }
+        self.publication_gate.wait_after(progress, deadline);
+        Ok(())
+    }
+
+    pub(crate) fn checkpoint_with_trace(
+        &self,
+        records: &[crate::observation::trace::TraceCursor],
+    ) -> Result<ViewCheckpoint, ViewError> {
+        if records.len() > super::super::trace::TRACE_RECORD_LIMIT {
+            return Err(ViewError::InvalidRequest {
+                message: "Trace refresh limit is 8".into(),
+            });
+        }
+        let deadline = std::time::Instant::now()
+            + std::time::Duration::from_secs(
+                super::super::checkpoint::CHECKPOINT_MATERIALIZATION_SECONDS,
+            );
+        let mut last = ViewError::ReadCutExpired;
+        for attempt in 0..super::super::checkpoint::CHECKPOINT_ATTEMPTS {
+            let progress = self.publication_gate.generation();
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            let mut captured_seed = None;
+            let result = self
+                .hydrate_read_domains_for_checkpoint(deadline)
+                .and_then(|()| {
+                    let seed = {
+                        let state = self.lock_published_state();
+                        #[cfg(test)]
+                        state.projection.probe_snapshot_enter();
+                        state.projection.validate_published_source()?;
+                        state.projection.checkpoint_seed()
+                    };
+                    let result = self.materialize_checkpoint(&seed, records, deadline);
+                    captured_seed = Some(seed);
+                    result
+                });
+            match result {
+                Ok(checkpoint) => return Ok(checkpoint),
+                Err(ViewError::ReadCutExpired) => {
+                    last = ViewError::ReadCutExpired;
+                    if attempt + 1 < super::super::checkpoint::CHECKPOINT_ATTEMPTS {
+                        self.wait_checkpoint_retry(
+                            captured_seed
+                                .as_ref()
+                                .and_then(|seed| seed.native_read_cut()),
+                            progress,
+                            deadline,
+                        )?;
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(last)
+    }
+
+    pub(super) fn hydrate_read_domains_for_checkpoint(
+        &self,
+        deadline: std::time::Instant,
+    ) -> Result<(), ViewError> {
+        if self.read_only || !self.worker_started.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let cut = {
+            let mut state = self.lock_published_state();
+            if self.pending.is_closed()
+                || !self.pending.can_publish_prepared_reads()
+                || state.projection.base_snapshot().shutting_down
+            {
+                return Ok(());
+            }
+            state.projection.request_failed_read_domains()
+        };
+        let Some((cut, newly_requested)) = cut else {
+            return Ok(());
+        };
+        if newly_requested {
+            self.pending
+                .push(ConversationObservation::JournalSourceReady);
+        }
+        #[cfg(test)]
+        {
+            let hook = self
+                .publication_gate
+                .repair_request_hook
+                .lock()
+                .unwrap()
+                .take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+        loop {
+            let progress = self.publication_gate.generation();
+            {
+                let state = self.lock_published_state();
+                // This request has no client-supplied cut. If a newer publication
+                // wins, capture its seed instead of spending a retry on the old one.
+                if state.projection.read_domain_cut().as_ref() != Some(&cut) {
+                    return Ok(());
+                }
+                if self.pending.is_closed()
+                    || !self.pending.can_publish_prepared_reads()
+                    || state.projection.base_snapshot().shutting_down
+                {
+                    return Err(ViewError::ObservationUnavailable {
+                        message: "native Source repair awaits its observation owner".into(),
+                    });
+                }
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(ViewError::ObservationUnavailable {
+                    message: "checkpoint Source repair deadline exhausted".into(),
+                });
+            }
+            #[cfg(test)]
+            if let Some(hook) = self
+                .publication_gate
+                .repair_settle_hook
+                .lock()
+                .unwrap()
+                .take()
+            {
+                hook();
+            }
+            self.publication_gate.wait_after(progress, deadline);
+        }
+    }
+
+    pub(super) fn materialize_checkpoint(
+        &self,
+        seed: &crate::session_view::projection::CheckpointSeed,
+        records: &[crate::observation::trace::TraceCursor],
+        deadline: std::time::Instant,
+    ) -> Result<ViewCheckpoint, ViewError> {
+        #[cfg(test)]
+        {
+            let hook = self.checkpoint_read_hook.lock().unwrap().take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+        // Read outside the publication lock. A current result belongs to the
+        // shared projection. An overtaken reader still owns its immutable cut.
+        let mut checkpoint = if let Some((cut, values)) = seed.load_domains(self.store.as_ref())? {
+            let mut state = self.lock_published_state();
+            if state.projection.can_install_checkpoint(seed, cut) {
+                state.projection.install_read_domains(cut, Ok(values), true);
+                let current = state.projection.checkpoint_seed();
+                drop(state);
+                current.checkpoint_candidate()?
+            } else {
+                drop(state);
+                seed.frozen_checkpoint(values)?
+            }
+        } else {
+            seed.checkpoint_candidate()?
+        };
+        if !records.is_empty() {
+            self.materialize_trace(&mut checkpoint.snapshot, &checkpoint.read_cut, records)?;
+            let collections = Arc::make_mut(&mut checkpoint.collections);
+            collections.retain(|frontier| frontier.domain != "trace_updates");
+            collections.push(
+                crate::observation::cut::CollectionFrontier {
+                    domain: "trace_updates".into(),
+                    revision: checkpoint.read_cut.through,
+                    total: checkpoint.snapshot.trace_updates.len() as u64,
+                    loaded: checkpoint.snapshot.trace_updates.len() as u64,
+                    next_offset: None,
+                }
+                .into(),
+            );
+            super::super::checkpoint::fit_checkpoint(&mut checkpoint)?;
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(ViewError::ObservationUnavailable {
+                message: "checkpoint materialization deadline exhausted".into(),
+            });
+        }
+        Ok(checkpoint)
+    }
+
+    pub(crate) fn attachment_checkpoint(
+        &self,
+        id: &super::AttachmentId,
+        records: &[crate::observation::trace::TraceCursor],
+    ) -> Result<ViewCheckpoint, ViewError> {
+        self.state
+            .lock()
+            .expect("native projection lock")
+            .attachments
+            .get_mut(id)
+            .ok_or(ViewError::NotAttached)?
+            .view
+            .get_or_insert_with(|| self.read_store.mount_view());
+        self.checkpoint_with_trace(records)
+    }
+
+    pub(crate) fn checkpoint(&self) -> Result<ViewCheckpoint, ViewError> {
+        self.checkpoint_with_trace(&[])
+    }
+
+    pub(super) fn materialize_trace(
+        &self,
+        snapshot: &mut super::super::snapshot::ViewSnapshot,
+        cut: &crate::observation::cut::ViewSources,
+        records: &[crate::observation::trace::TraceCursor],
+    ) -> Result<(), ViewError> {
+        snapshot.trace_updates = super::super::trace::TraceProjection::at_cut(
+            self.store.as_ref(),
+            cut.source_cut.as_ref().ok_or(ViewError::ReadCutExpired)?,
+        )
+        .and_then(|projection| {
+            projection.refresh(records, self.runtime.as_ref().map(|_| &*snapshot))
+        })
+        .map_err(ViewError::observation_store_error)?;
+        Ok(())
+    }
+}
+
+fn followup_checkpoint_item(
+    header: &rustx_session::observation::PendingHeader,
+    offset: u64,
+) -> Result<crate::observation::cut::CheckpointPageItem, ViewError> {
+    let unavailable = || ViewError::ObservationUnavailable {
+        message: "Followup identity exceeds the checkpoint item limit".into(),
+    };
+    let mut row =
+        crate::session_view::InboundItemView::from_header(header).ok_or_else(unavailable)?;
+    let value = crate::observation::bounded::structural_value(&row)
+        .or_else(|| {
+            row.message.content.clear();
+            row.deferred = true;
+            crate::observation::bounded::structural_value(&row)
+        })
+        .ok_or_else(unavailable)?;
+    Ok(crate::observation::cut::CheckpointPageItem {
+        body_complete: None,
+        key: None,
+        offset,
+        identity: row.message.id.to_string(),
+        deferred: row.deferred,
+        value: Some(value),
+        content: Vec::new(),
+    })
+}
+
+fn pending_checkpoint_item(
+    header: rustx_session::observation::PendingHeader,
+) -> crate::observation::cut::CheckpointPageItem {
+    #[derive(serde::Serialize, schemars::JsonSchema)]
+    struct PendingSummary {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delivery: Option<rustx_transcript::message::types::ProducerDelivery>,
+
+        sequence: crate::runtime::inbound::InboundSequence,
+        revision: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input_id: Option<String>,
+        message: Option<rustx_transcript::message::types::UserMessageBlock>,
+    }
+    let sequence = header.sequence;
+    let identity = header
+        .message
+        .identity
+        .as_ref()
+        .map_or_else(|| format!("pending:{sequence}"), ToString::to_string);
+    let mut deferred = header.message.deferred;
+    let mut summary = PendingSummary {
+        sequence: crate::runtime::inbound::InboundSequence::new(sequence),
+        revision: header.revision,
+        delivery: header.delivery,
+        input_id: header.input_id,
+        message: match header.message.display {
+            Some(rustx_transcript::message::types::MessageBlock::User(message)) => Some(message),
+            _ => None,
+        },
+    };
+    let mut value = crate::observation::bounded::structural_value(&summary);
+    if value.is_none() && summary.message.take().is_some() {
+        deferred = true;
+        value = crate::observation::bounded::structural_value(&summary);
+    }
+    crate::observation::cut::CheckpointPageItem {
+        body_complete: None,
+        key: None,
+        offset: sequence,
+        identity,
+        deferred,
+        value,
+        content: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pending_checkpoint_item;
+    use crate::runtime::identity::ConversationId;
+    use rustx_session::Session;
+    use rustx_transcript::message::content::TextBlock;
+    use rustx_transcript::message::types::{InboundKind, UserContentBlock, UserSource};
+
+    fn accept(
+        store: &Session,
+        correlation: Option<&str>,
+        text: &str,
+    ) -> rustx_session::AcceptedInbound {
+        store
+            .accept_inbound(rustx_session::InboundDraft {
+                message_id: None,
+                source: UserSource::Human,
+                kind: InboundKind::QueuedMessage,
+                content: vec![UserContentBlock::Text(TextBlock {
+                    text: text.to_owned(),
+                })],
+                timestamp: chrono::DateTime::UNIX_EPOCH,
+                correlation: correlation.map(str::to_owned),
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn pending_checkpoint_header_keeps_app_server_input_id_when_body_is_deferred() {
+        let store = Session::in_memory(ConversationId::new(
+            "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
+        ))
+        .unwrap();
+        accept(&store, Some("app-server:send-1"), "queued preview");
+        accept(&store, Some("background:execution-1"), "not a public input");
+        let deferred = accept(&store, Some("app-server:big-1"), &"x".repeat(20_000));
+        let page = store
+            .pending_header_page(
+                &deferred.read_cut,
+                rustx_session::observation::PendingPosition::AfterSequence(0),
+                32,
+            )
+            .unwrap();
+        assert_eq!(page.headers.len(), 3);
+        assert_eq!(page.headers[0].input_id.as_deref(), Some("send-1"));
+        assert!(page.headers[1].input_id.is_none());
+        assert_eq!(page.headers[2].input_id.as_deref(), Some("big-1"));
+        assert!(
+            page.headers[2].message.deferred,
+            "oversized pending body must defer without dropping correlation"
+        );
+        let inline_item = pending_checkpoint_item(page.headers[0].clone());
+        assert_eq!(inline_item.value.as_ref().unwrap()["input_id"], "send-1");
+        assert!(inline_item.value.as_ref().unwrap()["message"].is_object());
+        let foreign_item = pending_checkpoint_item(page.headers[1].clone());
+        assert!(
+            foreign_item
+                .value
+                .as_ref()
+                .unwrap()
+                .get("input_id")
+                .is_none()
+        );
+        let deferred_item = pending_checkpoint_item(page.headers[2].clone());
+        assert!(deferred_item.deferred);
+        let deferred_value = deferred_item
+            .value
+            .expect("deferred header remains readable");
+        assert_eq!(deferred_value["input_id"], "big-1");
+        assert_ne!(
+            deferred_value["message"]["content"][0]["text"]
+                .as_str()
+                .map(str::len),
+            Some(20_000)
+        );
+
+        let mut overflow = page.headers[0].clone();
+        overflow.input_id = Some("overflow-1".into());
+        overflow.message.deferred = false;
+        let Some(rustx_transcript::message::types::MessageBlock::User(message)) =
+            overflow.message.display.as_mut()
+        else {
+            panic!("inline pending header has a user body");
+        };
+        message.content = vec![UserContentBlock::Text(TextBlock {
+            text: "y".repeat(20_000),
+        })];
+        let lane_item = super::followup_checkpoint_item(&overflow, 42).unwrap();
+        let lane_value = lane_item.value.unwrap();
+        assert_eq!(lane_item.offset, 42);
+        assert!(lane_item.deferred);
+        assert_eq!(lane_value["deferred"], true);
+        assert_eq!(lane_value["sequence"], overflow.sequence.to_string());
+        assert_eq!(lane_value["revision"], "0");
+        assert_eq!(lane_value["message"]["id"], lane_item.identity);
+        assert_eq!(lane_value["message"]["content"], serde_json::json!([]));
+        let overflow_item = pending_checkpoint_item(overflow);
+        assert!(overflow_item.deferred);
+        let overflow_value = overflow_item
+            .value
+            .expect("overflow keeps the correlation header");
+        assert_eq!(overflow_value["input_id"], "overflow-1");
+        assert!(overflow_value["message"].is_null());
+    }
+}

@@ -3,12 +3,12 @@ import { afterEach, expect, it } from 'vitest';
 import { ConversationTotals } from '../src/app/agent/ConversationLive';
 import { Server, snapshot } from './fixture';
 import { agentMetrics } from './agent-statistics-fixture';
-import type { RuntimeClientSnapshot } from '../../protocol/app-server/v108';
+import type { ViewSnapshot } from '../../protocol/app-server/v109';
 
 let server: Server;
 afterEach(() => { cleanup(); server?.client.disconnect(); });
 
-function measured(id: string): RuntimeClientSnapshot {
+function measured(id: string): ViewSnapshot {
   const state = snapshot(id);
   state.transcript = { ...state.transcript, statistics: agentMetrics.statistics };
   state.context = { compaction_in_progress: false, compaction_count: 0, occupancy: agentMetrics.occupancy ?? null };

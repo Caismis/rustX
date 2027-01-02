@@ -7,22 +7,35 @@ use std::time::Duration;
 
 use crate::common::{error_fixture, simple_request, sse_fixture};
 use futures_util::StreamExt as _;
-use rustx::model::adapter::ModelStreamProgress;
-use rustx::model::{
-    AnthropicAdapterConfig, AnthropicMessagesAdapter, ModelAdapter, ModelErrorKind, ModelEvent,
-    ModelProtocol, ModelRequest, ModelStreamItem, OpenAiAdapterConfig,
-    OpenAiChatCompletionsAdapter, OpenAiResponsesAdapter,
-};
-use rustx::model::{
+use rustx::runtime::identity::PublicationStreamId;
+use rustx::runtime::identity::RequestId;
+use rustx_host::auxiliary::{AuxiliaryStreamExit, AuxiliaryStreamFold, poll_stream};
+use rustx_model::input::{
     CarryoverBlockKind, CarryoverOmissionCounts, ModelInputMessage, RenderedCarryoverRecord,
     RenderedCarryoverText, RenderedUnresolvedOutputCarryover, RequestOnlyModelContext,
     UnresolvedOutputSettlement,
 };
-use rustx::model::{GenerationSafetyPolicy, ModelTimeoutPhase, ModelTimeoutPolicy};
-use rustx::runtime::auxiliary::stream::{AuxiliaryStreamExit, AuxiliaryStreamFold, poll_stream};
-use rustx::runtime::identity::PublicationStreamId;
-use rustx::runtime::identity::RequestId;
-use rustx::runtime::{CancellationSignal, ManualMonotonicClock, MonotonicClock as _};
+use rustx_model::stream::ModelStreamProgress;
+use {
+    rustx_declarations::model::protocol::ModelProtocol,
+    rustx_host::adapter::ModelAdapter,
+    rustx_host::adapter::anthropic::AnthropicMessagesAdapter,
+    rustx_host::adapter::openai::{OpenAiChatCompletionsAdapter, OpenAiResponsesAdapter},
+    rustx_model::error::ModelErrorKind,
+    rustx_model::event::ModelEvent,
+    rustx_model::stream::ModelStreamItem,
+    rustx_model::types::ModelRequest,
+    rustx_provider::anthropic::config::AnthropicAdapterConfig,
+    rustx_provider::openai::config::OpenAiAdapterConfig,
+};
+use {
+    rustx_model::deadline::{ModelTimeoutPhase, ModelTimeoutPolicy},
+    rustx_model::generation::GenerationSafetyPolicy,
+};
+use {
+    rustx_transcript::runtime::cancellation::CancellationSignal,
+    rustx_transcript::runtime::monotonic::{ManualMonotonicClock, MonotonicClock as _},
+};
 
 fn openai_chat(server: &crate::common::FixtureServer) -> OpenAiChatCompletionsAdapter {
     OpenAiChatCompletionsAdapter::new(OpenAiAdapterConfig::new("test-key", server.url("/v1")))
@@ -66,7 +79,7 @@ fn heartbeat_stream(
     server: &crate::common::FixtureServer,
     protocol: ModelProtocol,
     cancellation: CancellationSignal,
-) -> rustx::model::ModelStream {
+) -> rustx_model::stream::ModelStream {
     match protocol {
         ModelProtocol::OpenAiChatCompletions => {
             openai_chat(server).stream(chat_request(), cancellation)
@@ -283,7 +296,7 @@ async fn broad_permanent_http_types_preserve_context_codes_in_every_adapter() {
         );
         assert_eq!(
             error.retry_disposition,
-            rustx::model::error::ModelRetryDisposition::Never
+            rustx_model::error::ModelRetryDisposition::Never
         );
         assert_eq!(server.attempt_count(), 1);
     }
@@ -712,7 +725,7 @@ async fn assert_cancelled_while_headers_gated(
     make_stream: impl FnOnce(
         &crate::common::FixtureServer,
         CancellationSignal,
-    ) -> rustx::model::ModelStream,
+    ) -> rustx_model::stream::ModelStream,
 ) {
     use futures_util::StreamExt;
     let gate = crate::common::HeaderGate::new();
@@ -748,10 +761,10 @@ async fn assert_cancelled_while_headers_gated(
     assert_eq!(
         events,
         vec![ModelEvent::Failed {
-            error: rustx::model::ModelError {
+            error: rustx_model::error::ModelError {
                 kind: ModelErrorKind::Cancelled,
                 message: "model invocation cancelled".to_owned(),
-                retry_disposition: rustx::model::error::ModelRetryDisposition::Never,
+                retry_disposition: rustx_model::error::ModelRetryDisposition::Never,
                 retry_after_ms: None,
                 provider_code: None,
                 context_overflow: None,
@@ -812,8 +825,8 @@ fn budget_adapter(
 
 #[tokio::test]
 async fn auxiliary_raw_response_budget_allows_escaped_reasoning_and_provider_exhaustion() {
-    use rustx::model::ModelFinishReason;
-    use rustx_types::model::adapter::response_budget::auxiliary_limit;
+    use rustx_provider::response_budget::auxiliary_limit;
+    use rustx_transcript::model::finish::ModelFinishReason;
 
     const COUNT: usize = 180_000;
     let limit = auxiliary_limit(2 * COUNT as u64 + 64, 32_768);
@@ -937,7 +950,7 @@ async fn auxiliary_raw_response_budget_precedes_success_and_error_parsers() {
             assert_eq!(error.message, "provider response byte budget exceeded");
             assert_eq!(
                 error.retry_disposition,
-                rustx::model::error::ModelRetryDisposition::Never
+                rustx_model::error::ModelRetryDisposition::Never
             );
             assert_eq!(error.provider_code, None);
             assert_eq!(error.generation, None);

@@ -1,11 +1,11 @@
-import type { ReviewSpecification, RuntimeClientSnapshot, RuntimeClientTranscriptEntry } from '../../../protocol/app-server/v108';
+import type { ReviewSpecification, ViewSnapshot, ViewTranscriptEntry } from '../../../protocol/app-server/v109';
 import type { Server } from '../fixture';
 import { workflowRunsFixture } from './workflow-runs';
 
 /** Two visits of the same review node: one answered, the other cancelled. */
-export function workflowReviewHistoryFixture(server: Server, current: RuntimeClientSnapshot) {
+export function workflowReviewHistoryFixture(server: Server, current: ViewSnapshot) {
   workflowRunsFixture(server, current);
-  const [user, calls, answer] = current.transcript.entries!, reviews: RuntimeClientTranscriptEntry[] = [];
+  const [user, calls, answer] = current.transcript.entries!, reviews: ViewTranscriptEntry[] = [];
   current.workflows!.runs.forEach((run, index) => {
     run.instances[2].node = 'review'; run.instances[2].kind = 'review';
     const review: ReviewSpecification = { instance: { block: run.instances[2].block, node: 'review', visit: 1 }, questionnaire: { questions: [{

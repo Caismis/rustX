@@ -85,7 +85,7 @@
 use sha2::Digest;
 
 use crate::runtime::identity::{McpServerId, SourceToolIdentity};
-use crate::tools::types::{ToolDefinition, ToolExecutionPolicy};
+use rustx_transcript::tools::types::{ToolDefinition, ToolExecutionPolicy};
 
 /// The versioned domain separator of the canonical MCP Tool identity.
 ///
@@ -106,7 +106,7 @@ pub fn mcp_tool_identity(
     input_schema: &serde_json::Value,
     output_schema: Option<&serde_json::Value>,
     execution: ToolExecutionPolicy,
-    annotations: Option<crate::tools::types::McpToolAnnotations>,
+    annotations: Option<rustx_transcript::tools::types::McpToolAnnotations>,
 ) -> SourceToolIdentity {
     let frame = identity_frame(
         server_id,
@@ -134,7 +134,7 @@ fn identity_frame(
     input_schema: &serde_json::Value,
     output_schema: Option<&serde_json::Value>,
     execution: ToolExecutionPolicy,
-    annotations: Option<crate::tools::types::McpToolAnnotations>,
+    annotations: Option<rustx_transcript::tools::types::McpToolAnnotations>,
 ) -> Vec<u8> {
     let mut frame = Vec::new();
     let mut field = |value: &str| {
@@ -267,7 +267,7 @@ fn write_string(value: &str, output: &mut String) {
 mod tests {
     use super::{canonical_json, identity_frame, mcp_tool_identity};
     use crate::runtime::identity::McpServerId;
-    use crate::tools::types::ToolExecutionPolicy;
+    use rustx_transcript::tools::types::ToolExecutionPolicy;
 
     fn identity(schema: &serde_json::Value) -> String {
         mcp_tool_identity(
@@ -367,7 +367,7 @@ mod tests {
                 &schema,
                 None,
                 ToolExecutionPolicy::ForegroundOnly,
-                Some(crate::tools::types::McpToolAnnotations {
+                Some(rustx_transcript::tools::types::McpToolAnnotations {
                     read_only_hint: Some(true),
                     ..Default::default()
                 }),

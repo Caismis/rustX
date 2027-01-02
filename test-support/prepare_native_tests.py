@@ -302,7 +302,7 @@ def write_receipt(records: list[dict]) -> None:
             print(json.dumps(row), file=stream)
 
 
-def run_cargo_json(cmd: list[str], cwd: Path, *, running_tests: bool = False) -> list[dict]:
+def run_cargo_json(cmd: list[str], cwd: Path, *, test_output: list[str] | None = None) -> list[dict]:
     """Execute Cargo with ``--message-format=json``, relaying diagnostics cleanly."""
     start = time.monotonic()
     proc = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=None, text=True, check=False)
@@ -310,7 +310,8 @@ def run_cargo_json(cmd: list[str], cwd: Path, *, running_tests: bool = False) ->
     records: list[dict] = []
     for line_no, raw in enumerate(proc.stdout.splitlines(), start=1):
         # Cargo switches from JSON to ordinary libtest output after build-finished.
-        if running_tests and records and records[-1].get("reason") == "build-finished":
+        if test_output is not None and records and records[-1].get("reason") == "build-finished":
+            test_output.append(raw)
             print(raw)
             continue
         stripped = raw.strip()

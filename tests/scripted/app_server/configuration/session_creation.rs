@@ -341,7 +341,7 @@ async fn issue402_workspace_session_models_are_the_created_session_catalog() {
         let error = fixture.manager.create_session(SessionPersistentState {
             cwd: removed,
             model: Some(crate::model::session::SessionModelConfig::of(
-                crate::model::catalog::ModelRef::parse("local/0-unselectable").unwrap(),
+                rustx_declarations::model::catalog::ModelRef::parse("local/0-unselectable").unwrap(),
             )),
             session_config: None,
             session_resources: None,
@@ -399,7 +399,7 @@ async fn issue402_workspace_session_models_are_the_created_session_catalog() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn discovered_roles_follow_new_session_models_after_catalog_deletion() {
     use crate::local_runtime::configuration::settings::{SessionModelsView, SourceTarget};
-    use crate::runtime::subagent::SubagentName;
+    use rustx_events::runtime::subagent::SubagentName;
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(None, 0).await;
         let directory = fixture.workspaces[0].clone();
@@ -724,14 +724,14 @@ async fn hidden_default_models_and_providers_recover_creation_without_reselectin
                 assert_eq!(
                     bindings[&restored].config.agent.agents,
                     [
-                        rustx_types::runtime::subagent::SubagentName::parse("explore").unwrap(),
-                        rustx_types::runtime::subagent::SubagentName::general_purpose()
+                        rustx_events::runtime::subagent::SubagentName::parse("explore").unwrap(),
+                        rustx_events::runtime::subagent::SubagentName::general_purpose()
                     ]
                 );
                 assert!(
                     bindings[&restored]
                         .subagents
-                        .get(&rustx_types::runtime::subagent::SubagentName::general_purpose())
+                        .get(&rustx_events::runtime::subagent::SubagentName::general_purpose())
                         .is_some()
                 );
             }
@@ -759,7 +759,7 @@ async fn issue419_initial_model_commit_readback_admission_and_later_switch() {
         for explicit in [false, true] {
             let f = Fixture::with_session_count(None, 0).await;
             let selection = crate::model::session::SessionModelConfig::of(
-                crate::model::catalog::ModelRef::parse(if explicit {
+                rustx_declarations::model::catalog::ModelRef::parse(if explicit {
                     "local/b"
                 } else {
                     "local/a"
@@ -814,7 +814,7 @@ async fn issue419_initial_model_commit_readback_admission_and_later_switch() {
                 selection.model
             );
             let later = crate::model::session::SessionModelConfig::of(
-                crate::model::catalog::ModelRef::parse(if explicit {
+                rustx_declarations::model::catalog::ModelRef::parse(if explicit {
                     "local/a"
                 } else {
                     "local/b"
@@ -936,7 +936,7 @@ async fn issue419_rejected_explicit_model_does_not_publish_or_substitute() {
             session_resources: None,
             cwd: f.workspaces[0].clone(),
             model: Some(crate::model::session::SessionModelConfig::of(
-                crate::model::catalog::ModelRef::parse("local/missing").unwrap(),
+                rustx_declarations::model::catalog::ModelRef::parse("local/missing").unwrap(),
             )),
         })
         .await;
@@ -959,7 +959,7 @@ async fn issue422_creation_binding_precedes_multi_client_visibility() {
     use crate::app_server::{connection::AppServerConnection, protocol::*};
     use crate::local_runtime::configuration::settings::SourceTarget;
     Box::pin(bounded(async {
-        for (uncertain, submitted) in [(false, false), (true, false), (false, true), (true, true)] {
+        for uncertain in [false, true] {
             let f = Fixture::with_session_count(None, 1).await;
             f.manager.load(&f.sessions[0].id, None).await.unwrap();
             f.manager
@@ -972,7 +972,7 @@ async fn issue422_creation_binding_precedes_multi_client_visibility() {
             let observer = AppServerConnection::new(f.host.clone());
             super::super::protocol::initialize(&creator).await;
             super::super::protocol::initialize(&observer).await;
-            let gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
+            let gate = Arc::new(crate::runtime::driver::Gate::default());
             let release = gate.arm_scoped();
             *f.manager.sessions.create_gate.lock().unwrap() = Some(gate.clone());
             let (visible, visibility) = tokio::sync::oneshot::channel();
@@ -992,7 +992,6 @@ async fn issue422_creation_binding_precedes_multi_client_visibility() {
                     Method::SessionCreate {
                         input_references: None,
                         dynamic_tools: crate::app_server::protocol::DynamicTools::default(),
-                        submission: submitted,
                         settings: SessionPersistentState {
                             cwd,
                             model: None,
@@ -1370,9 +1369,9 @@ args = ["--", "server.py"]
         std::fs::write(agents.join("mcp.toml"), document).unwrap();
         let scope = fixture.manager.execution_scope(&fixture.sessions[0].id);
         let binding = scope.bind_stdio_mcp(directory).unwrap();
-        let cancellation = crate::runtime::cancellation::ExecutionCancellation::detached(
-            crate::runtime::CancellationSignal::new(),
-            crate::runtime::types::CancellationReason::UserRequested,
+        let cancellation = rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+            rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+            rustx_transcript::runtime::types::CancellationReason::UserRequested,
         );
         let reply = binding
             .exchange(
@@ -1465,7 +1464,7 @@ async fn disabled_workflow_missing_agent_does_not_block_session_creation() {
         .unwrap();
     let resources = loaded.inspect_runtime().unwrap().runtime_resources();
     assert!(resources.workflows().enabled_exposures().is_empty());
-    let id = crate::runtime::workflow::WorkflowId::parse("review").unwrap();
+    let id = rustx_transcript::runtime::workflow::WorkflowId::parse("review").unwrap();
     assert!(matches!(&resources.workflows().entries()[&id].admission,
         crate::runtime::workflow::WorkflowAdmission::Disabled(diagnostics)
         if diagnostics.iter().any(|diagnostic| matches!(&diagnostic.reason,
@@ -1552,7 +1551,7 @@ async fn unresolved_workflow_external_sources_do_not_block_session_creation_or_r
                 resources.workflows().enabled_exposures().is_empty(),
                 "{case}, reload={reload}"
             );
-            let id = crate::runtime::workflow::WorkflowId::parse("inspect").unwrap();
+            let id = rustx_transcript::runtime::workflow::WorkflowId::parse("inspect").unwrap();
             let admission = &resources.workflows().entries()[&id].admission;
             match case {
                 "failed_mcp" | "failed_python" => assert!(
@@ -1696,7 +1695,7 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --bind "$bin/client-home" "$
         let runtime = fixture.manager.configuration_runtime(&fixture.sessions[0].id).unwrap();
         assert!(runtime.runtime_resources().capability().skills().diagnostics().iter().any(|diagnostic| matches!(
             diagnostic,
-            crate::skills::SkillDiagnostic::PackageInvalid { source: crate::skills::SkillSource::User, package, .. }
+            crate::skills::SkillDiagnostic::PackageInvalid { source: rustx_packages::skills::source::SkillSource::User, package, .. }
                 if package.ends_with("malformed/SKILL.md")
         )));
         let retained = runtime.runtime_resources();
@@ -1790,9 +1789,9 @@ async fn bound_configuration_load_and_reconcile_without_any_server_workspace_dir
         protocol::{ErrorData, Method, MethodResult},
     };
     use crate::local_runtime::configuration::settings::SourceTarget;
-    use crate::runtime::subagent::SubagentName;
-    use crate::runtime::workflow::WorkflowId;
     use base64::Engine as _;
+    use rustx_events::runtime::subagent::SubagentName;
+    use rustx_transcript::runtime::workflow::WorkflowId;
     assert!(std::env::var_os("RUSTX_MOUNT_VIEW_PROOF").is_some());
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(None, 1).await;
@@ -2006,7 +2005,7 @@ async fn bound_configuration_load_and_reconcile_without_any_server_workspace_dir
 #[ignore = "opt-in bwrap proof; run test-support/prove_execution_mount_view.sh"]
 async fn bound_reconcile_withdraws_unreadable_agents_without_falling_back_to_user_roles() {
     use crate::local_runtime::configuration::settings::{EffectiveConfiguration, SourceTarget};
-    use crate::runtime::subagent::SubagentName;
+    use rustx_events::runtime::subagent::SubagentName;
     assert!(std::env::var_os("RUSTX_MOUNT_VIEW_PROOF").is_some());
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(None, 1).await;
@@ -2196,8 +2195,8 @@ async fn session_inputs_commit_together_and_require_permission_for_a_replaced_wo
         SessionConfigContent, SessionInputChange, SessionInputReference, SessionInputReferences,
         SessionResources,
     };
-    use crate::runtime::subagent::SubagentName;
-    use crate::runtime::workflow::WorkflowId;
+    use rustx_events::runtime::subagent::SubagentName;
+    use rustx_transcript::runtime::workflow::WorkflowId;
     use std::collections::BTreeMap;
 
     Box::pin(bounded(async {
@@ -2303,7 +2302,6 @@ async fn session_inputs_commit_together_and_require_permission_for_a_replaced_wo
                     resource_upload: None,
                     session_config: Some(source.clone()), session_resources: Some(source.clone()),
                 }),
-                submission: false,
                 dynamic_tools: crate::app_server::protocol::DynamicTools::default(),
             },
         ).await else { panic!("created from exact saved Session inputs"); };
@@ -2388,8 +2386,8 @@ async fn session_inputs_commit_together_and_require_permission_for_a_replaced_wo
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn client_package_watch_refreshes_permissions_and_nested_source_from_the_same_binding() {
-    use crate::capabilities::ToolSourceId;
-    use crate::runtime::permission::ResourcePermissionValue;
+    use rustx_declarations::capabilities::source::ToolSourceId;
+    use rustx_declarations::runtime::permission::resource::ResourcePermissionValue;
 
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(None, 1).await;
@@ -2829,7 +2827,7 @@ async fn bound_skill_watch_keeps_the_failed_target_observable() {
                     .any(|diagnostic| matches!(
                         diagnostic,
                         crate::skills::SkillDiagnostic::PackageInvalid {
-                            source: crate::skills::SkillSource::Workspace,
+                            source: rustx_packages::skills::source::SkillSource::Workspace,
                             ..
                         }
                     ))
@@ -3052,7 +3050,7 @@ async fn bound_session_settings_settle_across_catalog_faults_and_drain() {
         protocol::{ErrorData, JsonRpcVersion, Method, Request, RequestId, Response},
     };
     use crate::local_runtime::session_inputs::{SessionConfigContent, SessionInputChange};
-    use crate::runtime::conversation_runtime::Gate;
+    use crate::runtime::driver::Gate;
 
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(None, 1).await;
@@ -3211,7 +3209,7 @@ async fn bound_skill_capture_fences_older_settings(already_published: bool) {
         protocol::{ErrorData, JsonRpcVersion, Method, Request, RequestId, Response},
     };
     use crate::local_runtime::session_inputs::{SessionConfigContent, SessionInputChange};
-    use crate::runtime::conversation_runtime::Gate;
+    use crate::runtime::driver::Gate;
 
     assert!(std::env::var_os("RUSTX_MOUNT_VIEW_PROOF").is_some());
     Box::pin(bounded(async {
@@ -3807,7 +3805,7 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --tmpfs "${{works
         let deadline = std::time::Instant::now()
             + crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint::MCP_ENVIRONMENT_BUDGET;
         let granted = tokio::task::spawn_blocking(move || {
-            let no_cancel = crate::runtime::CancellationSignal::new();
+            let no_cancel = rustx_transcript::runtime::cancellation::CancellationSignal::new();
             endpoint.mcp_environment_by(&grant_request, deadline, &no_cancel)
         })
         .await
@@ -3842,24 +3840,23 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --tmpfs "${{works
         let runtime = fixture.manager.configuration_runtime(&fixture.sessions[0].id).unwrap();
         let resources = runtime.runtime_resources();
         let directory = runtime.capability().build_code_directory(resources.capability());
-        let cancellation = crate::runtime::cancellation::ExecutionCancellation::detached(
-            crate::runtime::CancellationSignal::new(),
-            crate::runtime::types::CancellationReason::UserRequested,
+        let cancellation = rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
+            rustx_transcript::runtime::cancellation::CancellationSignal::new(),
+            rustx_transcript::runtime::types::CancellationReason::UserRequested,
         );
         let method = ["mcp__inventory".to_owned(), control.echo()];
         let (registration, _) = directory.resolve(&method, &cancellation).await.unwrap();
         let tool = &registration.definition;
         assert!(matches!(&tool.origin,
-            crate::tools::types::ToolOrigin::Mcp { server_id, source: Some(source), .. }
+            rustx_transcript::tools::types::ToolOrigin::Mcp { server_id, source: Some(source), .. }
                 if server_id.as_str() == "inventory" && source == "workspace"));
         let encoded = serde_json::to_string(tool).unwrap();
         assert!(!encoded.contains(&sentinel));
-        assert_eq!(serde_json::from_str::<crate::tools::types::ToolDefinition>(&encoded).unwrap(), *tool);
+        assert_eq!(serde_json::from_str::<rustx_transcript::tools::types::ToolDefinition>(&encoded).unwrap(), *tool);
         assert_eq!(serde_json::to_value(&tool.origin).unwrap()["mcp"]["source"], "workspace");
         let exported = crate::observation::capability_source::CapabilityReadSource::new(
             Arc::clone(runtime.runtime_resources().capability()), runtime.capability().availability(),
         );
-        exported.prepare();
         let view = exported.header();
         assert!(!serde_json::to_string(&exported).unwrap().contains(&sentinel));
         assert!(!view.tools.iter().any(|candidate| candidate.name == tool.name));
@@ -4080,7 +4077,7 @@ async fn selective_python_watch_fallback_recovers_after_configuration_read_failu
 
 #[allow(clippy::too_many_lines)]
 async fn python_watch_fallback(fail_configuration_read: bool) {
-    use crate::capabilities::ToolSourceId;
+    use rustx_declarations::capabilities::source::ToolSourceId;
     use rustx_execution_protocol::{
         Bootstrap, BootstrapEndpoint, ClientReply, ClientRequest, ControlHelloReply,
         DataHelloReply, PeerHello, ReadError,
@@ -4468,9 +4465,9 @@ async fn failed_python_recheck_fences_older_session_settings() {
         connection::AppServerConnection,
         protocol::{ErrorData, JsonRpcVersion, Method, Request, RequestId, Response},
     };
-    use crate::capabilities::ToolSourceId;
     use crate::local_runtime::session_inputs::{SessionConfigContent, SessionInputChange};
-    use crate::runtime::conversation_runtime::Gate;
+    use crate::runtime::driver::Gate;
+    use rustx_declarations::capabilities::source::ToolSourceId;
 
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(None, 1).await;
@@ -4623,9 +4620,9 @@ async fn unchanged_client_observations_do_not_conflict_with_session_settings() {
         connection::AppServerConnection,
         protocol::{Method, MethodResult},
     };
-    use crate::capabilities::ToolSourceId;
     use crate::local_runtime::session_inputs::{SessionConfigContent, SessionInputChange};
-    use crate::runtime::conversation_runtime::Gate;
+    use crate::runtime::driver::Gate;
+    use rustx_declarations::capabilities::source::ToolSourceId;
 
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(None, 1).await;
@@ -4742,8 +4739,8 @@ async fn session_input_commit_fences_a_parked_python_fallback() {
         connection::AppServerConnection,
         protocol::{Method, MethodResult},
     };
-    use crate::capabilities::ToolSourceId;
     use crate::local_runtime::session_inputs::{SessionConfigContent, SessionInputChange};
+    use rustx_declarations::capabilities::source::ToolSourceId;
 
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(None, 1).await;
@@ -5279,7 +5276,6 @@ async fn burst_edits_and_atomic_saves_coalesce_and_converge_two_sessions_on_one_
                     session_resources: None,
                 },
                 input_references: None,
-                submission: false,
                 dynamic_tools: crate::app_server::protocol::DynamicTools::default(),
             },
         )
@@ -5327,7 +5323,7 @@ async fn burst_edits_and_atomic_saves_coalesce_and_converge_two_sessions_on_one_
             std::fs::write(workspace.join("AGENTS.md"), format!("Guidance {version}")).unwrap();
         }
 
-        let converged = |runtime: &crate::runtime::conversation_runtime::ConversationRuntime| {
+        let converged = |runtime: &crate::runtime::driver::SessionDriver| {
             let resources = runtime.runtime_resources();
             resources
                 .capability()
@@ -5360,7 +5356,7 @@ async fn burst_edits_and_atomic_saves_coalesce_and_converge_two_sessions_on_one_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn skill_edit_preserves_managed_python_and_unrelated_workspace_caches() {
-    use crate::capabilities::ToolSourceId;
+    use rustx_declarations::capabilities::source::ToolSourceId;
 
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(None, 2).await;
@@ -5523,7 +5519,6 @@ async fn two_sessions_on_one_workspace_deliver_independently_and_release_on_clos
                     session_resources: None,
                 },
                 input_references: None,
-                submission: false,
                 dynamic_tools: crate::app_server::protocol::DynamicTools::default(),
             },
         )
@@ -5547,8 +5542,7 @@ async fn two_sessions_on_one_workspace_deliver_independently_and_release_on_clos
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
 
-        let has_guidance = |runtime: &crate::runtime::conversation_runtime::ConversationRuntime,
-                            expected: &str| {
+        let has_guidance = |runtime: &crate::runtime::driver::SessionDriver, expected: &str| {
             runtime
                 .runtime_resources()
                 .project_context_files()
@@ -5673,7 +5667,6 @@ async fn coverage_lost_invalidates_complete_repairs_unchanged_plan_and_delivers_
                     session_resources: None,
                 },
                 input_references: None,
-                submission: false,
                 dynamic_tools: crate::app_server::protocol::DynamicTools::default(),
             },
         )
@@ -5722,7 +5715,7 @@ async fn coverage_lost_invalidates_complete_repairs_unchanged_plan_and_delivers_
         telemetry.arm_coverage_lost_drains(2);
         telemetry.arm_incomplete_syncs(2);
 
-        let has_skill_desc = |runtime: &crate::runtime::conversation_runtime::ConversationRuntime,
+        let has_skill_desc = |runtime: &crate::runtime::driver::SessionDriver,
                               expected: &str| {
             runtime
                 .runtime_resources()

@@ -1,12 +1,11 @@
-use rustx::durable::{InboxStore, JournalStore};
 use std::sync::Arc;
 
 use super::super::support::domain_controls::{background_invocation, json_content};
 use super::super::{common, support};
-use rustx::runtime::CancellationSignal;
 use rustx::tools::background::BackgroundDispatchOutcome;
 use rustx::tools::executor::ToolExecutor;
-use rustx::tools::types::{ToolExecutionPolicy, ToolExecutionStatus};
+use rustx_transcript::runtime::cancellation::CancellationSignal;
+use rustx_transcript::tools::types::{ToolExecutionPolicy, ToolExecutionStatus};
 
 fn job_fixture() -> common::NativeFixture {
     let fixture = common::native_fixture();
@@ -22,12 +21,12 @@ fn job_fixture() -> common::NativeFixture {
 }
 
 fn direct_observation(fixture: &common::NativeFixture) -> crate::runtime::wait::NativeWait {
-    use rustx::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
     use rustx::runtime::identity::{AttemptId, MessageId, ToolCallId};
+    use rustx_transcript::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
     crate::runtime::wait::NativeWait::direct(
         fixture.store.clone(),
         AttemptId::new("job-tool"),
-        rustx::tools::types::ToolInvocationId::Agent {
+        rustx_transcript::tools::types::ToolInvocationId::Agent {
             call_id: ToolCallId::new("call-m5"),
         },
         &ToolCallOccurrenceRef::new(MessageId::new("job-observer"), ContentBlockIndex::new(0)),
@@ -39,25 +38,25 @@ struct GatedSettlement {
     release: tokio::sync::watch::Receiver<bool>,
 }
 impl ToolExecutor for GatedSettlement {
-    fn progress_capability(&self) -> rustx::tools::ToolProgressCapability {
-        rustx::tools::ToolProgressCapability::None
+    fn progress_capability(&self) -> rustx_transcript::tools::deadline::ToolProgressCapability {
+        rustx_transcript::tools::deadline::ToolProgressCapability::None
     }
 
     fn start<'a>(
         &'a self,
-        _invocation: rustx::tools::types::ToolInvocation,
+        _invocation: rustx_transcript::tools::types::ToolInvocation,
         context: rustx::tools::executor::ToolExecutionContext<'a>,
-    ) -> rustx::tools::executor::ToolExecutionHandle<'a> {
+    ) -> rustx_host::tools::ToolExecutionHandle<'a> {
         let mut release = self.release.clone();
         let cancellation = context.cancellation.clone();
-        rustx::tools::executor::ToolExecutionHandle::settled_by_operation(
+        rustx_host::tools::ToolExecutionHandle::settled_by_operation(
             Box::pin(async move {
                 self.started.send_replace(true);
                 release.wait_for(|released| *released).await.unwrap();
                 let mut result = support::fake::success_result("settled");
                 result.status = ToolExecutionStatus::Cancelled {
                     reason: cancellation.reason(),
-                    phase: rustx::tools::types::ToolCancellationPhase::DuringExecution,
+                    phase: rustx_transcript::tools::types::ToolCancellationPhase::DuringExecution,
                 };
                 result
             }),
@@ -170,10 +169,13 @@ async fn job_output_wait_is_finite_repeatable_and_does_not_cancel() {
 
 #[tokio::test]
 async fn supervised_programmatic_job_keeps_its_exact_owner_and_caller() {
-    use rustx::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
     use rustx::runtime::identity::{AgentId, AttemptId, MessageId};
-    use rustx::tools::background::{JobControlError, JobKillOutcome};
-    use rustx::tools::types::ToolInvocationId;
+    use rustx_transcript::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
+    use rustx_transcript::tools::types::ToolInvocationId;
+    use {
+        rustx::tools::background::JobControlError,
+        rustx_transcript::tools::background::JobKillOutcome,
+    };
 
     let root = common::native_fixture();
     let child = job_fixture();
@@ -229,7 +231,7 @@ async fn supervised_programmatic_job_keeps_its_exact_owner_and_caller() {
     starts.wait_for(|started| *started).await.unwrap();
     let events = child.store.read_events(None, 10).unwrap().events;
     assert!(events.iter().any(|entry| matches!(&entry.event,
-        rustx::events::RuntimeEvent::BackgroundExecutionCommitted { invocation_id, .. } if invocation_id == &invocation.id)));
+        rustx_events::types::RuntimeEvent::BackgroundExecutionCommitted { invocation_id, .. } if invocation_id == &invocation.id)));
     assert_eq!(peer.job_list().unwrap().jobs.len(), 0);
     assert_eq!(
         peer.job_output(job_id, None).await,
@@ -255,7 +257,7 @@ async fn supervised_programmatic_job_keeps_its_exact_owner_and_caller() {
     assert_eq!(pending.len(), 1);
     assert_eq!(
         pending[0].message.kind,
-        rustx::message::types::InboundKind::Inject
+        rustx_transcript::message::types::InboundKind::Inject
     );
     let wait = direct_observation(&root);
     let read = || common::run_tool(&root, "job_output", serde_json::json!({"job_id":job_id}));
@@ -316,7 +318,7 @@ async fn job_kill_waits_for_physical_settlement_and_preserves_one_notification()
         assert!(futures_util::poll!(&mut cancel).is_pending());
         assert_eq!(
             registry.snapshot(&execution_id).unwrap().state,
-            rustx::tools::background::BackgroundLifecycle::Cancelling
+            rustx_transcript::tools::background::BackgroundLifecycle::Cancelling
         );
     }
     assert!(
@@ -352,7 +354,7 @@ async fn job_kill_waits_for_physical_settlement_and_preserves_one_notification()
             .iter()
             .filter(|event| matches!(
                 event.event,
-                rustx::events::RuntimeEvent::BackgroundTerminalPublished { .. }
+                rustx_events::types::RuntimeEvent::BackgroundTerminalPublished { .. }
             ))
             .count(),
         1
@@ -421,7 +423,7 @@ async fn abandoned_publication_fails_job_output_and_kill_with_typed_failure() {
     }
     assert_eq!(
         registry.snapshot(&execution_id).unwrap().state,
-        rustx::tools::background::BackgroundLifecycle::PublishingTerminal
+        rustx_transcript::tools::background::BackgroundLifecycle::PublishingTerminal
     );
     assert_eq!(
         registry.wait_until_terminal(&execution_id).await,
@@ -429,7 +431,7 @@ async fn abandoned_publication_fails_job_output_and_kill_with_typed_failure() {
     );
     assert_eq!(
         fixture.store.load_pending().unwrap(),
-        [] as [crate::durable::inbox::PendingInboundItem; 0]
+        [] as [rustx_session::inbox::PendingInboundItem; 0]
     );
     assert!(
         fixture
@@ -440,14 +442,14 @@ async fn abandoned_publication_fails_job_output_and_kill_with_typed_failure() {
             .iter()
             .all(|event| !matches!(
                 event.event,
-                rustx::events::RuntimeEvent::BackgroundTerminalPublished { .. }
+                rustx_events::types::RuntimeEvent::BackgroundTerminalPublished { .. }
             ))
     );
     assert!(registry.snapshot(&execution_id).unwrap().result.is_none());
     let listing = registry.job_list().unwrap();
     assert_eq!(
         listing.jobs[0].status,
-        rustx::tools::background::JobStatus::Settling
+        rustx_transcript::tools::background::JobStatus::Settling
     );
     assert!(listing.jobs[0].finished_at.is_none());
     let repeated = common::run_tool(&fixture, "job_kill", input).await;
@@ -512,13 +514,16 @@ async fn job_list_preserves_membership_beyond_one_native_page_and_spills() {
     );
     assert!(matches!(
         result.managed_output.as_deref(),
-        Some(rustx::tools::types::ManagedOutputContinuation::Complete { .. })
+        Some(rustx_transcript::tools::types::ManagedOutputContinuation::Complete { .. })
     ));
 }
 
-fn failure_json(result: &rustx::tools::types::ToolExecutionResult) -> &serde_json::Value {
+fn failure_json(
+    result: &rustx_transcript::tools::types::ToolExecutionResult,
+) -> &serde_json::Value {
     assert!(matches!(result.status, ToolExecutionStatus::Failed { .. }));
-    let rustx::tools::types::ToolResultContent::Json { value } = &result.content[0] else {
+    let rustx_transcript::tools::types::ToolResultContent::Json { value } = &result.content[0]
+    else {
         panic!("typed Job failure JSON")
     };
     value

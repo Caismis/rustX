@@ -1,13 +1,13 @@
 import { cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
-import type { InteractionSettlement, RuntimeClientTranscriptEntry } from '../../protocol/app-server/v108';
+import type { InteractionSettlement, ViewTranscriptEntry } from '../../protocol/app-server/v109';
 import { InteractionAudit } from '../src/app/agent/InteractionAudit';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { workflowReview } from './workflow-data';
 import { snapshot } from './fixture';
 
 afterEach(cleanup);
-type Requested = Extract<RuntimeClientTranscriptEntry['item'], { type: 'interaction_requested' }>;
+type Requested = Extract<ViewTranscriptEntry['item'], { type: 'interaction_requested' }>;
 const request = (id = 'review-1'): Requested => ({ type: 'interaction_requested', event_id: `${id}-request`, timestamp: '2026-11-03T06:43:00Z',
   attempt_id: 'review-attempt', turn_id: 'review-turn', interaction_id: id, subject: { type: 'review', review: workflowReview() } });
 const settle = (settlement: InteractionSettlement, id = 'review-1') => ({ type: 'interaction_settled' as const, event_id: `${id}-settle`,

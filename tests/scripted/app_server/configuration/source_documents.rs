@@ -6,7 +6,7 @@ use super::*;
 async fn reasoning_order_semantic_source_repair_is_atomic_and_restores_editing() {
     use crate::local_runtime::configuration::settings::{SettingsError, SourceTarget};
     use crate::local_runtime::session_runtime_manager::SourceSettingsError::Source;
-    use crate::model::catalog::ModelProfileId;
+    use rustx_declarations::model::catalog::ModelProfileId;
     Box::pin(bounded(async {
         let f = Fixture::with_session_count(None, 0).await;
         for target in [
@@ -107,7 +107,7 @@ async fn reasoning_order_semantic_source_repair_is_atomic_and_restores_editing()
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn reasoning_order_writes_are_atomic_revision_fenced_and_whole_model_scoped() {
     use crate::local_runtime::configuration::settings::SourceTarget;
-    use crate::model::catalog::ModelProfileId;
+    use rustx_declarations::model::catalog::ModelProfileId;
     Box::pin(bounded(async {
         let f = Fixture::with_session_count(None, 0).await;
         let user = SourceTarget::User;
@@ -313,8 +313,8 @@ async fn issue456_json_string_sources_round_trip_and_formatting_is_semantically_
         AuxiliaryModelAuthoring, AuxiliaryProfileAuthoring, ModelLayer, ModelOutput, RuntimeLayer,
     };
     use crate::local_runtime::configuration::settings::SourceTarget;
-    use crate::model::catalog::{ModelProfileId, ModelRef};
     use crate::toml_authoring::AuthoredRequestParams;
+    use rustx_declarations::model::catalog::{ModelProfileId, ModelRef};
     let params =
         |value: serde_json::Value| AuthoredRequestParams(serde_json::from_value(value).unwrap());
     Box::pin(bounded(async {
@@ -377,7 +377,7 @@ async fn issue456_json_string_sources_round_trip_and_formatting_is_semantically_
         fixture
             .manager
             .write_source_settings(&SourceTarget::User, source.absent_resource_revision.clone(), SourceMutation::Agent {
-                        name: crate::runtime::subagent::SubagentName::parse("profiled").unwrap(),
+                        name: rustx_events::runtime::subagent::SubagentName::parse("profiled").unwrap(),
                         authored: Some(agent.clone()),
                     })
             .await
@@ -484,15 +484,16 @@ async fn issue456_json_string_sources_round_trip_and_formatting_is_semantically_
 async fn issue456_effective_invocation_decides_preparation_and_commit() {
     use crate::local_runtime::configuration::settings::SourceTarget;
     use crate::model::authoring::Profile;
-    use crate::model::catalog::{ModelProfileId, ModelRef};
     use crate::model::session::{AuxiliaryModelPolicy, SessionModelConfig};
     use crate::toml_authoring::AuthoredRequestParams;
+    use rustx_declarations::model::catalog::{ModelProfileId, ModelRef};
     use serde_json::json;
     let params =
         |value: serde_json::Value| AuthoredRequestParams(serde_json::from_value(value).unwrap());
-    let object = |value: serde_json::Value| -> crate::model::invocation::RequestParams {
-        serde_json::from_value(value).unwrap()
-    };
+    let object =
+        |value: serde_json::Value| -> rustx_declarations::model::request_params::RequestParams {
+            serde_json::from_value(value).unwrap()
+        };
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(None, 1).await;
         let id = fixture.sessions[0].id.clone();
@@ -819,7 +820,7 @@ async fn issue456_effective_invocation_decides_preparation_and_commit() {
             display_name: None,
             hidden: false,
             icon: None,
-            protocol: crate::model::ModelProtocol::OpenAiChatCompletions,
+            protocol: rustx_declarations::model::protocol::ModelProtocol::OpenAiChatCompletions,
             base_url: fixture.provider.url("/v2"),
             credential: crate::local_runtime::configuration::settings::CredentialEdit::Retain,
         };
@@ -860,8 +861,8 @@ async fn issue456_inexact_numbers_are_refused_before_any_write_and_exact_ones_ro
     use crate::local_runtime::authoring::ModelLayer;
     use crate::local_runtime::configuration::settings::SourceTarget;
     use crate::model::authoring::Profile;
-    use crate::model::catalog::{ModelProfileId, ModelRef};
     use crate::toml_authoring::AuthoredRequestParams;
+    use rustx_declarations::model::catalog::{ModelProfileId, ModelRef};
     use serde_json::json;
     let params =
         |value: serde_json::Value| AuthoredRequestParams(serde_json::from_value(value).unwrap());
@@ -1017,11 +1018,11 @@ async fn issue456_raw_request_param_literals_are_judged_before_any_rounding() {
     };
     use crate::local_runtime::configuration::settings::SourceTarget;
     use crate::model::authoring::Profile;
-    use crate::model::catalog::{ModelProfileId, ModelRef};
     use crate::model::session::{AuxiliaryModelPolicy, SessionModelConfig};
     use crate::toml_authoring::AuthoredRequestParams;
+    use rustx_declarations::model::catalog::{ModelProfileId, ModelRef};
     use serde_json::json;
-    let holes = || -> crate::model::invocation::RequestParams {
+    let holes = || -> rustx_declarations::model::request_params::RequestParams {
         serde_json::from_value(json!({
             "sk-SECRET_KEY": "LITERAL",
             "nested": [1, {"deep": ["LITERAL"]}]
@@ -1197,9 +1198,9 @@ async fn issue456_profile_key_collisions_are_refused_without_echoing_the_key() {
     };
     use crate::local_runtime::configuration::settings::SourceTarget;
     use crate::model::authoring::Profile;
-    use crate::model::catalog::{ModelProfileId, ModelRef};
     use crate::model::session::{AuxiliaryModelPolicy, SessionModelConfig};
     use crate::toml_authoring::AuthoredRequestParams;
+    use rustx_declarations::model::catalog::{ModelProfileId, ModelRef};
     use serde_json::json;
     const MARKER: &str = "SECRET_MARKER";
     const KEY: &str = "sk-SECRET_MARKER";
@@ -1235,9 +1236,10 @@ async fn issue456_profile_key_collisions_are_refused_without_echoing_the_key() {
                 .contains(MARKER)
         );
     }
-    let object = |value: serde_json::Value| -> crate::model::invocation::RequestParams {
-        serde_json::from_value(value).unwrap()
-    };
+    let object =
+        |value: serde_json::Value| -> rustx_declarations::model::request_params::RequestParams {
+            serde_json::from_value(value).unwrap()
+        };
     Box::pin(bounded(async {
         let f = Fixture::with_session_count(None, 1).await;
         let connection = AppServerConnection::new(f.host.clone());
@@ -1378,9 +1380,9 @@ async fn issue456_profile_key_collisions_are_refused_without_echoing_the_key() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue456_following_and_pinned_default_profiles_diverge_only_when_the_default_moves() {
     use crate::model::authoring::Profile;
-    use crate::model::catalog::{ModelProfileId, ModelRef};
     use crate::model::session::SessionModelConfig;
     use crate::toml_authoring::AuthoredRequestParams;
+    use rustx_declarations::model::catalog::{ModelProfileId, ModelRef};
     use serde_json::json;
     Box::pin(bounded(async {
         let f = Fixture::new().await;

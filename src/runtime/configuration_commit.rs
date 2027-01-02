@@ -53,7 +53,7 @@ pub(crate) type RuntimeCatalogPreparer = dyn Fn(
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 pub struct AdmittedConfiguration {
-    pub approval_mode: crate::runtime::ApprovalMode,
+    pub approval_mode: rustx_declarations::runtime::permission::mode::ExecutionPermissionMode,
     pub model_timeout: Option<crate::local_runtime::config::ModelTimeoutPolicyDocument>,
     pub tool_deadline: Option<crate::local_runtime::config::ToolDeadlinePolicyDocument>,
     pub attempt: crate::runtime::identity::AttemptId,
@@ -103,9 +103,12 @@ pub(crate) struct StagedConfiguration {
     pub(crate) settled:
         Box<dyn FnOnce(StagedOutcome) -> futures_util::future::BoxFuture<'static, ()> + Send>,
 }
-pub use rustx_types::runtime::configuration_commit::{
-    BoundedNames, CONFIGURATION_CHANGE_NAME_BYTES, CONFIGURATION_CHANGE_NAME_LIMIT,
-    ConfigurationChange, ConfigurationChangeReason, ConfigurationDomain, NamedChanges,
+#[cfg(test)]
+use rustx_transcript::runtime::configuration_commit::{
+    CONFIGURATION_CHANGE_NAME_BYTES, CONFIGURATION_CHANGE_NAME_LIMIT, NamedChanges,
+};
+use rustx_transcript::runtime::configuration_commit::{
+    ConfigurationChange, ConfigurationChangeReason,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,7 +118,7 @@ pub(crate) struct ConfigurationContent {
 }
 
 pub(crate) fn configuration_change_between(
-    store: &dyn crate::durable::ConversationStore,
+    store: &rustx_session::Session,
     reason: ConfigurationChangeReason,
     (previous_binding_revision, binding_revision): (u64, u64),
     before: (&RuntimeResourceSnapshot, &SessionModelState),
@@ -154,27 +157,36 @@ pub(crate) fn configuration_change_between(
         "skills": affected(&old_skills, &new_skills),
     })
     .to_string();
-    let tools = NamedChanges::between(&old_tools, &new_tools);
-    let skills = NamedChanges::between(&old_skills, &new_skills);
+    let tools = rustx_transcript::runtime::configuration_commit::NamedChanges::between(
+        &old_tools, &new_tools,
+    );
+    let skills = rustx_transcript::runtime::configuration_commit::NamedChanges::between(
+        &old_skills,
+        &new_skills,
+    );
     let mut domains = Vec::new();
     let instructions = prompt(new)?;
     if prompt(old)? != instructions {
-        domains.push(ConfigurationDomain::Instructions);
+        domains.push(
+            rustx_transcript::runtime::configuration_commit::ConfigurationDomain::Instructions,
+        );
     }
     let (old_configuration, new_configuration) = (configuration(old), configuration(new));
     if !tools.is_empty() {
-        domains.push(ConfigurationDomain::Tools);
+        domains.push(rustx_transcript::runtime::configuration_commit::ConfigurationDomain::Tools);
     }
     if !skills.is_empty() {
-        domains.push(ConfigurationDomain::Skills);
+        domains.push(rustx_transcript::runtime::configuration_commit::ConfigurationDomain::Skills);
     }
     if old_model.view() != new_model.view() || !same_invocations(before, after) {
-        domains.push(ConfigurationDomain::Model);
+        domains.push(rustx_transcript::runtime::configuration_commit::ConfigurationDomain::Model);
     }
     if old_configuration != new_configuration
         || old.capability().effective_environment() != new.capability().effective_environment()
     {
-        domains.push(ConfigurationDomain::ExecutionPolicy);
+        domains.push(
+            rustx_transcript::runtime::configuration_commit::ConfigurationDomain::ExecutionPolicy,
+        );
     }
     Ok((!domains.is_empty()).then_some((
         ConfigurationChange {
@@ -196,19 +208,19 @@ pub(crate) fn configuration_change_between(
 
 #[derive(Debug, PartialEq, serde::Serialize)]
 struct ToolEntry {
-    definition: crate::tools::types::ToolDefinition,
+    definition: rustx_transcript::tools::types::ToolDefinition,
     model_input_schema: std::sync::Arc<serde_json::Value>,
     #[serde(skip)]
     binding: Option<crate::tools::mcp::McpServerBinding>,
     server_binding_digest: Option<String>,
-    workflow: Option<crate::runtime::workflow::WorkflowToolIdentity>,
+    workflow: Option<rustx_transcript::runtime::workflow::WorkflowToolIdentity>,
     runs: Dependencies,
     agents: BTreeMap<String, AgentEntry>,
 }
 
 #[derive(Debug, Default, PartialEq, serde::Serialize)]
 struct Dependencies {
-    tools: BTreeMap<String, crate::tools::types::ToolDefinition>,
+    tools: BTreeMap<String, rustx_transcript::tools::types::ToolDefinition>,
     sources: BTreeMap<String, SourceEntry>,
 }
 
@@ -223,11 +235,11 @@ struct SourceEntry {
 impl Dependencies {
     fn new<'a>(
         snapshot: &RuntimeResourceSnapshot,
-        tools: impl IntoIterator<Item = &'a crate::tools::types::ToolDefinition>,
-        sources: impl IntoIterator<Item = crate::capabilities::ToolSourceId>,
+        tools: impl IntoIterator<Item = &'a rustx_transcript::tools::types::ToolDefinition>,
+        sources: impl IntoIterator<Item = rustx_declarations::capabilities::source::ToolSourceId>,
     ) -> Self {
-        use crate::capabilities::ToolSourceId;
-        use crate::tools::types::ToolOrigin;
+        use rustx_declarations::capabilities::source::ToolSourceId;
+        use rustx_transcript::tools::types::ToolOrigin;
         let mut selected = sources
             .into_iter()
             .collect::<std::collections::BTreeSet<_>>();
@@ -329,14 +341,16 @@ impl AgentEntry {
 
     fn delegated(
         snapshot: &RuntimeResourceSnapshot,
-        name: &crate::runtime::subagent::SubagentName,
+        name: &rustx_events::runtime::subagent::SubagentName,
     ) -> Option<Self> {
         let profile = snapshot.resolved_agent(name)?;
         let sources = profile
             .routes
             .sources
             .iter()
-            .filter(|(_, route)| route.demand != crate::capabilities::selection::SourceDemand::None)
+            .filter(|(_, route)| {
+                route.demand != rustx_declarations::capabilities::selection::SourceDemand::None
+            })
             .map(|(id, _)| id.clone());
         Some(Self::new(
             snapshot,
@@ -380,10 +394,10 @@ impl AgentEntry {
 
 #[derive(Debug, PartialEq, serde::Serialize)]
 struct SkillEntry {
-    entry: crate::skills::SkillCatalogEntry,
+    entry: rustx_transcript::context::code_mode::SkillCatalogEntry,
     version_id: Option<crate::runtime::identity::SkillVersionId>,
     definition: Option<serde_json::Value>,
-    source: Option<crate::skills::SkillSource>,
+    source: Option<rustx_packages::skills::source::SkillSource>,
 }
 
 fn skill_entry(snapshot: &RuntimeResourceSnapshot, name: &str) -> Option<SkillEntry> {
@@ -443,10 +457,12 @@ fn tool_entries(snapshot: &RuntimeResourceSnapshot) -> BTreeMap<String, ToolEntr
         .chain(direct)
         .map(|(definition, model_input_schema)| {
             let server = match &definition.origin {
-                crate::tools::types::ToolOrigin::Builtin
-                | crate::tools::ToolOrigin::Host { .. } => None,
-                crate::tools::types::ToolOrigin::Mcp { server_id, .. } => Some(server_id.clone()),
-                crate::tools::types::ToolOrigin::ManagedPython { package } => {
+                rustx_transcript::tools::types::ToolOrigin::Builtin
+                | rustx_transcript::tools::types::ToolOrigin::Host { .. } => None,
+                rustx_transcript::tools::types::ToolOrigin::Mcp { server_id, .. } => {
+                    Some(server_id.clone())
+                }
+                rustx_transcript::tools::types::ToolOrigin::ManagedPython { package } => {
                     Some(crate::tools::python::python_server_id(package))
                 }
             };
@@ -472,7 +488,7 @@ fn tool_entries(snapshot: &RuntimeResourceSnapshot) -> BTreeMap<String, ToolEntr
                         .collect(),
                 ),
                 None if definition.name == crate::tools::native::SUBAGENT_TOOL_NAME
-                    && definition.origin == crate::tools::types::ToolOrigin::Builtin =>
+                    && definition.origin == rustx_transcript::tools::types::ToolOrigin::Builtin =>
                 {
                     (
                         Dependencies::default(),
@@ -532,10 +548,11 @@ fn same_invocations(
             })
             .collect::<BTreeMap<_, _>>()
     };
-    let resolves = |catalog: &crate::model::catalog::ModelCatalog,
-                    selection: &crate::model::ModelSelection| {
-        catalog.same_invocation(selection, catalog, selection, SESSION_LAYER)
-    };
+    let resolves =
+        |catalog: &crate::model::catalog::ModelCatalog,
+         selection: &rustx_declarations::model::session::ModelSelection| {
+            catalog.same_invocation(selection, catalog, selection, SESSION_LAYER)
+        };
     let before_workflows = workflow_models(old);
     same(old_model.config(), new_model.config())
         && workflow_models(new).iter().all(|(node, after)| {
@@ -546,8 +563,8 @@ fn same_invocations(
         })
 }
 
-const SESSION_LAYER: crate::model::invocation::RequestParamsLayer =
-    crate::model::invocation::RequestParamsLayer::SessionOverrides;
+const SESSION_LAYER: rustx_declarations::model::request_params::RequestParamsLayer =
+    rustx_declarations::model::request_params::RequestParamsLayer::SessionOverrides;
 
 fn skill_entries(snapshot: &RuntimeResourceSnapshot) -> BTreeMap<String, SkillEntry> {
     snapshot
@@ -606,7 +623,8 @@ fn binding_digest(binding: &crate::tools::mcp::McpServerBinding) -> String {
 pub(crate) struct ConfigurationCut {
     pub(crate) binding_revision: u64,
     pub(crate) resources: Arc<RuntimeResourceSnapshot>,
-    pub(crate) approval_mode: crate::runtime::ApprovalMode,
+    pub(crate) approval_mode:
+        rustx_declarations::runtime::permission::mode::ExecutionPermissionMode,
     pub(crate) session_model: Option<crate::model::session::SessionModelConfig>,
     pub(crate) effective_model: crate::model::session::SessionModelView,
     pub(crate) admitted_attempt: Option<AdmittedConfiguration>,
@@ -620,11 +638,15 @@ mod tests {
     fn same_name_definition_change_is_changed_not_removed_and_added() {
         let before = BTreeMap::from([("read".to_owned(), 1), ("write".to_owned(), 1)]);
         let after = BTreeMap::from([("read".to_owned(), 2), ("grep".to_owned(), 1)]);
-        let changes = NamedChanges::between(&before, &after);
+        let changes =
+            rustx_transcript::runtime::configuration_commit::NamedChanges::between(&before, &after);
         assert_eq!(changes.added.names, ["grep"]);
         assert_eq!(changes.removed.names, ["write"]);
         assert_eq!(changes.changed.names, ["read"]);
-        assert!(NamedChanges::between(&after, &after).is_empty());
+        assert!(
+            rustx_transcript::runtime::configuration_commit::NamedChanges::between(&after, &after)
+                .is_empty()
+        );
     }
 
     #[test]
@@ -632,7 +654,10 @@ mod tests {
         let after = (0..100)
             .map(|index| (format!("tool_{index:03}"), 0_u8))
             .collect::<BTreeMap<_, _>>();
-        let changes = NamedChanges::between(&BTreeMap::new(), &after);
+        let changes = rustx_transcript::runtime::configuration_commit::NamedChanges::between(
+            &BTreeMap::new(),
+            &after,
+        );
         assert_eq!(changes.added.total, 100);
         assert_eq!(changes.added.names.len(), CONFIGURATION_CHANGE_NAME_LIMIT);
         assert_eq!(changes.added.names[0], "tool_000");
@@ -647,17 +672,28 @@ mod tests {
             (escaped.clone(), 0),
             ("a".to_owned(), 0),
         ]);
-        let changes = NamedChanges::between(&BTreeMap::new(), &after);
+        let changes = rustx_transcript::runtime::configuration_commit::NamedChanges::between(
+            &BTreeMap::new(),
+            &after,
+        );
         assert_eq!(changes.added.total, 3);
         assert_eq!(changes.added.names, ["a"]);
         let change = ConfigurationChange {
-            reason: ConfigurationChangeReason::Source,
+            reason:
+                rustx_transcript::runtime::configuration_commit::ConfigurationChangeReason::Source,
             previous_binding_revision: 1,
             binding_revision: 2,
-            domains: vec![ConfigurationDomain::Tools, ConfigurationDomain::Skills],
+            domains: vec![
+                rustx_transcript::runtime::configuration_commit::ConfigurationDomain::Tools,
+                rustx_transcript::runtime::configuration_commit::ConfigurationDomain::Skills,
+            ],
             tools: NamedChanges {
                 added: changes.added.clone(),
-                removed: NamedChanges::between(&after, &BTreeMap::new()).removed,
+                removed: rustx_transcript::runtime::configuration_commit::NamedChanges::between(
+                    &after,
+                    &BTreeMap::new(),
+                )
+                .removed,
                 changed: changes.added.clone(),
             },
             skills: NamedChanges {
@@ -671,7 +707,11 @@ mod tests {
         let worst = (0..CONFIGURATION_CHANGE_NAME_LIMIT)
             .map(|index| (format!("{index:02}{}", "\"".repeat(200)), 0_u8))
             .collect::<BTreeMap<_, _>>();
-        let worst = NamedChanges::between(&BTreeMap::new(), &worst).added;
+        let worst = rustx_transcript::runtime::configuration_commit::NamedChanges::between(
+            &BTreeMap::new(),
+            &worst,
+        )
+        .added;
         assert!(
             serde_json::to_string(&worst.names).unwrap().len()
                 <= CONFIGURATION_CHANGE_NAME_BYTES + 2

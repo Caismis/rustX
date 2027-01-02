@@ -36,13 +36,13 @@ import type {
   InteractionSource,
   ModelInvocationView,
   SessionModelConfig,
-  RuntimeClientJob,
-  RuntimeClientOutcome,
-  RuntimeClientSkill,
-  RuntimeClientAgent,
-  RuntimeClientTool,
+  ViewJob,
+  ViewOutcome,
+  ViewSkill,
+  ViewAgent,
+  ViewTool,
   MessageId,
-  RuntimeClientTranscriptCursor,
+  ViewTranscriptCursor,
   SessionSummaryView,
   SessionView,
   ToolOrigin,
@@ -81,7 +81,7 @@ export function originLabel(origin: ToolOrigin): string {
 }
 
 /** A short human label for an attempt settlement. */
-export function outcomeLabel(outcome: RuntimeClientOutcome): string {
+export function outcomeLabel(outcome: ViewOutcome): string {
   switch (outcome.type) {
     case "completed":
       return outcome.finish_reason.type === "other"
@@ -105,7 +105,7 @@ export function outcomeLabel(outcome: RuntimeClientOutcome): string {
 /** Background executions the runtime still considers active. */
 export function activeBackground(
   state: PresentationState,
-): RuntimeClientJob[] {
+): ViewJob[] {
   return state.jobs.filter(
     (execution) => !BACKGROUND_TERMINAL_STATES.has(execution.state),
   );
@@ -114,7 +114,7 @@ export function activeBackground(
 /** Subagent children the runtime still considers active. */
 export function activeSubagents(
   state: PresentationState,
-): RuntimeClientAgent[] {
+): ViewAgent[] {
   return state.agents.filter(
     (agent) => agent.state === "active",
   );
@@ -142,7 +142,7 @@ export type AgentStatusAnchor =
   | {
       /** A standalone update after the settled tool batch it followed. */
       kind: "transcript_position";
-      cursor: RuntimeClientTranscriptCursor;
+      cursor: ViewTranscriptCursor;
     }
   | {
       /** The runtime published no placement fact; nothing is drawn. */
@@ -176,7 +176,7 @@ export interface AgentStatusPlacement {
   /** Keyed by the referenced inbound message identity. */
   byMessageId: Map<MessageId, AgentStatusView[]>;
   /** Keyed by the durable transcript position the composition followed. */
-  byCursor: Map<RuntimeClientTranscriptCursor, AgentStatusView[]>;
+  byCursor: Map<ViewTranscriptCursor, AgentStatusView[]>;
 }
 
 /**
@@ -192,7 +192,7 @@ export function agentStatusPlacement(
   state: PresentationState,
 ): AgentStatusPlacement {
   const byMessageId = new Map<MessageId, AgentStatusView[]>();
-  const byCursor = new Map<RuntimeClientTranscriptCursor, AgentStatusView[]>();
+  const byCursor = new Map<ViewTranscriptCursor, AgentStatusView[]>();
   for (const status of state.statuses) {
     const anchor = agentStatusAnchor(status);
     if (anchor.kind === "inbound_message") {
@@ -238,8 +238,8 @@ export function isBackgroundTerminal(state: BackgroundLifecycle): boolean {
 /** The tool catalog, grouped by origin for display. */
 export function toolsByOrigin(
   state: PresentationState,
-): Array<{ origin: string; tools: RuntimeClientTool[] }> {
-  const groups = new Map<string, RuntimeClientTool[]>();
+): Array<{ origin: string; tools: ViewTool[] }> {
+  const groups = new Map<string, ViewTool[]>();
   for (const tool of state.capabilities.tools ?? []) {
     const label = originLabel(tool.origin);
     const bucket = groups.get(label);
@@ -257,9 +257,9 @@ export function toolsByOrigin(
 /** Available Tools that are not in the runtime-published active registry. */
 export function inactiveToolsByOrigin(
   state: PresentationState,
-): Array<{ origin: string; tools: RuntimeClientTool[] }> {
+): Array<{ origin: string; tools: ViewTool[] }> {
   const activeIds = new Set((state.capabilities.tools ?? []).map((tool) => tool.id));
-  const groups = new Map<string, RuntimeClientTool[]>();
+  const groups = new Map<string, ViewTool[]>();
   for (const tool of state.capabilities.available_tools ?? []) {
     if (activeIds.has(tool.id)) {
       continue;
@@ -278,7 +278,7 @@ export function inactiveToolsByOrigin(
 }
 
 /** The Skill catalog as the runtime published it. */
-export function skills(state: PresentationState): RuntimeClientSkill[] {
+export function skills(state: PresentationState): ViewSkill[] {
   return state.capabilities.skills ?? [];
 }
 

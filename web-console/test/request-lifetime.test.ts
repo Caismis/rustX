@@ -1,7 +1,7 @@
 import { nativeTool } from './native-tool-cases';
 import { jobReceipt, compactReceipt, readingWindow } from './fixture';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { MethodResult, Request1 } from '../../protocol/app-server/v108';
+import type { MethodResult, Request1 } from '../../protocol/app-server/v109';
 import { ConnectionClosedError, OutcomeUncertain, RequestAdmissionDeferred, RequestNotDispatched } from '../src/client/errors';
 import { Server, snapshot } from './fixture';
 import { firstSubmitPort } from '../src/app/new-conversation/port';
@@ -117,20 +117,21 @@ it.each([25_000, 61_000])('attachment remains pending for %i ms before first Sen
   const attachment = await s.waitFor('thread/resume', 1);
   await vi.advanceTimersByTimeAsync(beforeSubmission);
   expect(s.client.getSnapshot().connection).toBe('connected');
-  expect(s.requests.filter(row => ['session/submissionIntent', 'turn/start'].includes(row.request.method))).toEqual([]);
+  expect(s.requests.filter(row => ['turn/start'].includes(row.request.method))).toEqual([]);
   expect(s.client.getSnapshot().uncertain).toEqual([]);
   const port = firstSubmitPort(s.client, s.workspaceHost, () => true, () => () => {}, true);
   const submitted = port.readExisting!('A'); void submitted.catch(() => {});
-  const intent = await s.waitFor('session/submissionIntent', 1);
-  expect(intent.params).toEqual({ session_id: 'A', node_id: 'node-A' });
+  const sending = submitted.then(session=>port.send(session,{text:'one authorized first input',files:[],workspaceId:''},[],()=>{}));
+  const intent = await s.waitFor('turn/start', 1);
+  expect(intent.params).toMatchObject({target:{ session_id: 'A', node_id: 'node-A' }});
   await vi.advanceTimersByTimeAsync(10_000);
   expect(s.client.getSnapshot().connection).toBe('connected');
   expect(s.client.getSnapshot().views.A.attachment).toBe('attaching');
   expect(s.client.getSnapshot().uncertain).toEqual([]);
-  expect(s.requests.filter(row => row.request.method === 'turn/start')).toEqual([]);
+  expect(s.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(1);
   s.reply(attachment); await opening;
   await expect(submitted).resolves.toEqual({ id: 'A', node: 'node-A', conversation: 'conversation-A' });
-  await s.client.send('A', 'one authorized first input');
+  await sending;
   expect(s.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(1);
   expect(s.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(1);
 });
@@ -161,10 +162,11 @@ it.each(['thread/fork', 'session/branch'] as const)('%s stays connected during a
   await server.connect();
   server.held.add(method);
   vi.useFakeTimers();
-  const operation = server.client.request({
-    method, params: {session_id: 'A', node_id: 'node-A', surface_revision: '7',
-      boundary: {type: 'by_message_id', message_id: 'answer'}, side: 'after'},
-  }, 'session_transition');
+  const params = {session_id: 'A', node_id: 'node-A', surface_revision: '7',
+    boundary: {type: 'by_message_id', message_id: 'answer'}, side: 'after'} as const;
+  const operation = server.client.request(method === 'thread/fork'
+    ? {method, params: {...params, numbered_title: true, correlation: crypto.randomUUID()}}
+    : {method, params}, 'session_transition');
   const rejected = expect(operation).rejects.toBeInstanceOf(OutcomeUncertain);
   await server.waitFor(method, 1);
   await vi.advanceTimersByTimeAsync(120_000);
@@ -400,7 +402,7 @@ it('full wait and RPC lanes preserve controls and retired startup dispatch owner
   const waits = Array.from({ length: 3 }, () => s.client.request(operation(s, 'agent/wait'), 'agent_wait'));
   const reads = Array.from({ length: 3 }, () => s.client.request({ method: 'server/info', params: {} }, 'server_info'));
   let current = true;
-  const admission = s.client.send('A', 'retained', [], 'send', undefined, () => current);
+  const admission = s.client.send('A', 'retained', [], 'send', { dispatchCurrent: () => current });
   const rejected = expect(admission).rejects.toThrow('before dispatch');
   expect(s.requests.filter(row=>row.request.method==='agent/wait')).toHaveLength(3);
   for (const control of ['turn/interrupt'] as const) {
@@ -467,4 +469,35 @@ it('keeps the session usable during slow Office conversion and after its local t
   s.reply(late);
   s.socket.success(lateBytes, raw);
   await checkSession();
+});
+
+it('sends the measured input once and keeps its original identity through async validation and disconnect', async () => {
+  const s = await connected();
+  s.held.add('inbound/queue');
+  const { session_id, node_id, conversation_id } = s.client.target('A');
+  const target = { session_id, node_id, conversation_id };
+  const content = [{ type: 'text' as const, text: 'Original input' }];
+  const params = { target, content, inputId: 'measured-input' };
+  const stringify = vi.spyOn(JSON, 'stringify');
+  try {
+    const sending = s.client.request({method:'inbound/queue', params}, 'inbound_accepted', undefined, {
+      current: () => true, validate: async () => true,
+    });
+    const lost = expect(sending).rejects.toBeInstanceOf(OutcomeUncertain);
+    content[0].text = '界'.repeat(350_000);
+    params.inputId = 'changed-input';
+    target.node_id = 'changed-node';
+    const sent = await s.waitFor('inbound/queue', 1);
+    if (sent.method !== 'inbound/queue') throw new Error('wrong method');
+    const measured = stringify.mock.calls.filter(([value]) => value?.method === 'inbound/queue');
+    stringify.mockRestore();
+    expect.soft(measured).toHaveLength(1);
+    expect.soft(sent.params.inputId).toBe('measured-input');
+    expect.soft(sent.params.target.node_id).toBe(node_id);
+    expect.soft(sent.params.content[0].type === 'text' && sent.params.content[0].text === 'Original input').toBe(true);
+    expect.soft(s.client.getSnapshot().views.A.sendingSubmissions?.[0]?.sendingInputId).toBe('measured-input');
+    s.client.disconnect();
+    await lost;
+    expect(s.client.getSnapshot().uncertain).toMatchObject([{inputId:'measured-input', inputNodeId:node_id, conversationId:conversation_id}]);
+  } finally { stringify.mockRestore(); }
 });

@@ -7,12 +7,12 @@ use super::refresh::{PluginRefreshHistory, PluginRefreshState};
 use crate::local_runtime::session_runtime_manager::{
     LocalExecutionEndpoint, standing_plugin_authority,
 };
-use crate::runtime::CancellationSignal;
 use rustx_confined_fs::PackageDirectory;
-use rustx_execution_protocol::EntryKind;
-use rustx_types::plugins::{
+use rustx_declarations::plugins::{
     PluginBindingKey, PluginRef, PluginRelease, PluginSourceId, PluginSourceScope,
 };
+use rustx_execution_protocol::EntryKind;
+use rustx_transcript::runtime::cancellation::CancellationSignal;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{

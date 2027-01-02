@@ -1,20 +1,9 @@
 //! The child owns its durable hook claims. Only the parent resolves handlers,
 //! credentials and grants, through its live Session policy.
 use super::{Client, RelayDeadline, Service, descriptor, receive, send};
-use crate::durable::hooks::FrozenHook;
-use crate::runtime::{
-    cancellation::CancellationSignal,
-    hooks::{
-        HookResult, HookRule,
-        lifecycle::{LifecycleHooks, fingerprint, scoped_id},
-    },
-    identity::{ConversationId, ToolId},
-    subagent::{ResolvedSubagentTool, SubagentRegistry, ipc::SubagentChildSpec},
-};
-use rustx_types::{
-    Seconds,
-    hooks::{HookOutcome, HookPhase},
-};
+use rustx_execution_protocol::Seconds;
+use rustx_session::hooks::FrozenHook;
+use rustx_transcript::hooks::{HookOutcome, HookPhase};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -24,6 +13,14 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::net::UnixStream;
+use {
+    crate::runtime::hooks::lifecycle::{LifecycleHooks, fingerprint, scoped_id},
+    crate::runtime::hooks::{HookResult, HookRule},
+    crate::runtime::identity::{ConversationId, ToolId},
+    crate::runtime::subagent::ipc::SubagentChildSpec,
+    crate::runtime::subagent::{ResolvedSubagentTool, SubagentRegistry},
+    rustx_transcript::runtime::cancellation::CancellationSignal,
+};
 
 // Source ownership is deliberately absent from the authored HookRule format.
 #[derive(Clone, Serialize, Deserialize)]

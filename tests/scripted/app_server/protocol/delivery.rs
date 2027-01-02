@@ -67,8 +67,8 @@ async fn artifact_carrier_is_native_scoped_bounded_and_cold_reopen_safe() {
         assert_eq!(std::fs::read(stored).unwrap(), b"hi");
         let product_host = TrustedFileHost::new(&f).await;
         let host_read = |target| crate::app_server::product_host::FileRead {
-            read: crate::tools::session_files::preview::ReadOptions::Bytes {
-                max_bytes: crate::tools::session_files::preview::FILE_BYTES,
+            read: rustx_transcript::tools::session_files::preview::ReadOptions::Bytes {
+                max_bytes: rustx_transcript::tools::session_files::preview::FILE_BYTES,
                 range: None,
             },
             target,
@@ -138,8 +138,8 @@ async fn artifact_carrier_is_native_scoped_bounded_and_cold_reopen_safe() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn artifact_pages_and_single_use_download_deliver_the_same_large_original() {
     use crate::app_server::protocol::ArtifactContinuation;
-    use crate::tools::session_files::preview::{ByteRange, FILE_BYTES, ReadOptions};
     use base64::Engine as _;
+    use rustx_transcript::tools::session_files::preview::{ByteRange, FILE_BYTES, ReadOptions};
     use std::io::Write as _;
     bounded(async {
         let f = Fixture::new().await;
@@ -417,9 +417,9 @@ impl TrustedFileHost {
 
 // Shared native fixture scenario; the boundary-suite owner runs it on Linux and macOS.
 pub(crate) async fn committed_present_read_boundary_scenario() {
-    use crate::tools::session_files::SessionFileReadFailure as FileFailure;
     use base64::Engine;
     use futures_util::{SinkExt, StreamExt};
+    use rustx_transcript::tools::session_files::SessionFileReadFailure as FileFailure;
     bounded(async {
         let mut phases = FixturePhase::new("committed present boundary");
         phases.enter("fixture construction");
@@ -434,9 +434,9 @@ pub(crate) async fn committed_present_read_boundary_scenario() {
         initialize(&browser).await;
         let target = attach(&browser, &f, 0).await;
         let read = |message_id| crate::app_server::product_host::FileRead {
-            read: crate::tools::session_files::preview::ReadOptions::Bytes { max_bytes: crate::tools::session_files::preview::FILE_BYTES, range: None },
+            read: rustx_transcript::tools::session_files::preview::ReadOptions::Bytes { max_bytes: rustx_transcript::tools::session_files::preview::FILE_BYTES, range: None },
             target: target.clone(),
-            source: crate::app_server::product_host::ReadSource::SessionFile { agent_id: None, locator: crate::observation::content::CanonicalContentLocator::ByMessageId { message_id }, delivery_index: 0 },
+            source: crate::app_server::product_host::ReadSource::SessionFile { agent_id: None, locator: rustx_observation::content::CanonicalContentLocator::ByMessageId { message_id }, delivery_index: 0 },
             roots: vec![f.workspaces[0].clone()],
         };
         phases.enter("pre-turn file refusal");
@@ -456,7 +456,7 @@ pub(crate) async fn committed_present_read_boundary_scenario() {
             &browser,
             4100,
             Method::TurnStart { input_id: uuid::Uuid::new_v4().to_string(),
-                target: target.clone(),
+                target: target.input_target(),
                 content: wire_text("request-A"),
             },
         )
@@ -479,13 +479,13 @@ pub(crate) async fn committed_present_read_boundary_scenario() {
         let tool = checkpoint_delivery_metadata(&browser, &target, &snapshot).await;
         assert_eq!(
             tool.result.status,
-            crate::tools::ToolExecutionStatus::Success
+            rustx_transcript::tools::types::ToolExecutionStatus::Success
         );
         assert_eq!(tool.result.deliveries.len(), 1);
         let file = tool.result.deliveries[0].clone();
         assert_eq!(file.scope.conversation_id, target.conversation_id);
         assert_eq!(file.name, "报告 file.md");
-        assert_eq!(tool.result.artifacts, [] as [crate::message::content::FileReference; 0]);
+        assert_eq!(tool.result.artifacts, [] as [rustx_transcript::message::content::FileReference; 0]);
         phases.enter("original bytes and authority checks");
         let requests = f.provider.request_bodies().len();
         assert_eq!(requests, 2);
@@ -518,7 +518,7 @@ pub(crate) async fn committed_present_read_boundary_scenario() {
         assert_eq!(ready["result"]["file"], serde_json::to_value(&file).unwrap());
         assert_ne!(ready["result"]["version"].as_str().unwrap(), "");
         assert!(ready["result"].get("data").is_none(), "observation publishes metadata only");
-        assert_eq!(f.host.file_reads().available_permits(), crate::tools::session_files::SESSION_FILE_MAX_READS, "idle observation retains no read permit");
+        assert_eq!(f.host.file_reads().available_permits(), rustx_transcript::tools::session_files::SESSION_FILE_MAX_READS, "idle observation retains no read permit");
         let observers = f.host.file_observers();
         assert_eq!(observers.available_permits(), 31);
         f.host.bind_product_host(None);
@@ -534,12 +534,12 @@ pub(crate) async fn committed_present_read_boundary_scenario() {
         let gate = probe.before_bytes.clone(); tokio::task::spawn_blocking(move || gate.wait_entered()).await.unwrap();
         observation.close(None).await.unwrap();
         let authority = probe.authority.lock().unwrap().clone().unwrap(); authority.cancelled().await;
-        assert_eq!(f.host.file_reads().available_permits(), crate::tools::session_files::SESSION_FILE_MAX_READS - 1);
+        assert_eq!(f.host.file_reads().available_permits(), rustx_transcript::tools::session_files::SESSION_FILE_MAX_READS - 1);
         assert!(futures_util::poll!(observation.next()).is_pending(), "observer close cannot acknowledge an unsettled native read");
         drop(gate_release); completed.wait_for(Option::is_some).await.unwrap();
         assert_eq!(*completed.borrow(), Some(false));
         assert!(matches!(observation.next().await.unwrap().unwrap(), tokio_tungstenite::tungstenite::Message::Close(_)));
-        assert_eq!(f.host.file_reads().available_permits(), crate::tools::session_files::SESSION_FILE_MAX_READS);
+        assert_eq!(f.host.file_reads().available_permits(), rustx_transcript::tools::session_files::SESSION_FILE_MAX_READS);
         let retired = observers.acquire_many_owned(32).await.unwrap(); drop(retired);
         let forged = serde_json::json!({"jsonrpc":"2.0", "id":4190, "method":"session/fileRead", "params":{
             "target":target, "locator":{"type":"by_message_id","message_id":tool.id}, "delivery_index":0, "allowed_roots":[f.workspaces[0]], "file":file
@@ -548,16 +548,18 @@ pub(crate) async fn committed_present_read_boundary_scenario() {
         assert_eq!(denied.error.code, -32601);
         assert!(product_host.open(FILE_BROWSER_TOKEN).await.is_err(), "normal transport credential cannot authenticate private file seam");
         let MethodResult::SessionHistory { window, .. } = call(&browser, 4120, Method::SessionHistory {
-            session_id: target.session_id.clone(), node_id: None, at: crate::durable::reading::ConversationWindowAt::Latest, limit: 1,
+            statistics: false,
+            session_id: target.session_id.clone(), node_id: None, at: rustx_session::reading::ConversationWindowAt::Latest, limit: 1,
         }).await else { panic!() };
         let MethodResult::SessionHistory { window: older, .. } = call(&browser, 4121, Method::SessionHistory {
-            session_id: target.session_id.clone(), node_id: None, at: crate::durable::reading::ConversationWindowAt::Older { cut: None,
+            statistics: false,
+            session_id: target.session_id.clone(), node_id: None, at: rustx_session::reading::ConversationWindowAt::Older { cut: None,
                 before: window.page.entries[0].cursor.into(),
             }, limit: 32,
         }).await else { panic!() };
         let older_reference = older.page.content.iter().find(|binding| matches!(&binding.content_ref.source,
-            crate::observation::content::ContentSource::CanonicalMessageBlock {
-                component: crate::observation::content::CanonicalContentComponent::MessageMetadata,
+            rustx_observation::content::ContentSource::CanonicalMessageBlock {
+                component: rustx_observation::content::CanonicalContentComponent::MessageMetadata,
                 locator: CanonicalContentLocator::ByMessageId { message_id }, ..
             } if message_id == &tool.id)).expect("older exact canonical Tool metadata source");
         let older_tool = read_delivery_metadata(&browser, &target, &older_reference.content_ref).await;
@@ -566,6 +568,8 @@ pub(crate) async fn committed_present_read_boundary_scenario() {
         phases.enter("fork and inherited bytes");
         let response_boundary = delivery_response_boundary(&browser, &target).await;
         let MethodResult::SessionTransition { session: fork, .. } = call(&browser, 4122, Method::SessionFork {
+            numbered_title: false,
+            correlation: uuid::Uuid::new_v4().to_string(),
             session_id: target.session_id.clone(), node_id: Some(f.sessions[0].active_node.clone()),
             surface_revision: response_boundary.surface_revision,
             boundary: response_boundary.closing_locator.clone(),
@@ -581,16 +585,16 @@ pub(crate) async fn committed_present_read_boundary_scenario() {
         assert_eq!(inherited.result.deliveries.as_slice(), std::slice::from_ref(&file));
         assert_ne!(fork_target.conversation_id, file.scope.conversation_id);
         let MethodResult::SessionFileBytes { file: inherited_file, data } = product_host.success( crate::app_server::product_host::FileRead {
-            read: crate::tools::session_files::preview::ReadOptions::Bytes { max_bytes: crate::tools::session_files::preview::FILE_BYTES, range: None },
-            target: fork_target, source: crate::app_server::product_host::ReadSource::SessionFile { agent_id: None, locator: crate::observation::content::CanonicalContentLocator::ByMessageId { message_id: inherited.id.clone() }, delivery_index: 0 }, roots: vec![f.workspaces[0].clone()],
+            read: rustx_transcript::tools::session_files::preview::ReadOptions::Bytes { max_bytes: rustx_transcript::tools::session_files::preview::FILE_BYTES, range: None },
+            target: fork_target, source: crate::app_server::product_host::ReadSource::SessionFile { agent_id: None, locator: rustx_observation::content::CanonicalContentLocator::ByMessageId { message_id: inherited.id.clone() }, delivery_index: 0 }, roots: vec![f.workspaces[0].clone()],
         }).await else { panic!() };
         assert_eq!(inherited_file, file);
         assert_eq!(base64::engine::general_purpose::STANDARD.decode(data).unwrap(), original);
         std::fs::write(f.workspaces[1].join(&file.path), b"UNRELATED").unwrap();
         let unrelated = attach_session(&browser, &f.sessions[1]).await;
         assert_eq!(product_host.rejected( crate::app_server::product_host::FileRead {
-            read: crate::tools::session_files::preview::ReadOptions::Bytes { max_bytes: crate::tools::session_files::preview::FILE_BYTES, range: None },
-            target: unrelated, source: crate::app_server::product_host::ReadSource::SessionFile { agent_id: None, locator: crate::observation::content::CanonicalContentLocator::ByMessageId { message_id: tool.id.clone() }, delivery_index: 0 }, roots: vec![f.workspaces[1].clone()],
+            read: rustx_transcript::tools::session_files::preview::ReadOptions::Bytes { max_bytes: rustx_transcript::tools::session_files::preview::FILE_BYTES, range: None },
+            target: unrelated, source: crate::app_server::product_host::ReadSource::SessionFile { agent_id: None, locator: rustx_observation::content::CanonicalContentLocator::ByMessageId { message_id: tool.id.clone() }, delivery_index: 0 }, roots: vec![f.workspaces[1].clone()],
         }).await, ErrorData::SessionFileRead { reason: FileFailure::Unavailable });
         let mut denied = read(tool.id.clone());
         denied.roots = vec![f.workspaces[1].clone()];
@@ -638,7 +642,7 @@ pub(crate) async fn committed_present_read_boundary_scenario() {
         drop(two);
         assert_eq!(
             permits.available_permits(),
-            crate::tools::session_files::SESSION_FILE_MAX_READS
+            rustx_transcript::tools::session_files::SESSION_FILE_MAX_READS
         );
         std::fs::remove_file(&path).unwrap();
         let MethodResult::SessionFileBytes { data, .. } = product_host.success(read(tool.id.clone())).await else {panic!("sealed bytes")};
@@ -670,7 +674,7 @@ pub(crate) async fn committed_present_read_boundary_scenario() {
                 authority.cancelled().await;
                 retirement_waiting.wait_for(|waiting| *waiting).await.unwrap();
                 assert_eq!(*completed.borrow(), None);
-                assert_eq!(f.host.file_reads().available_permits(), crate::tools::session_files::SESSION_FILE_MAX_READS - 1);
+                assert_eq!(f.host.file_reads().available_permits(), rustx_transcript::tools::session_files::SESSION_FILE_MAX_READS - 1);
                 assert!(futures_util::poll!(pending.next()).is_pending(), "close acknowledgement waits for the native read permit");
             } else {
                 call(&browser, 4193, Method::SessionDetach { target: target.clone() }).await;
@@ -682,7 +686,7 @@ pub(crate) async fn committed_present_read_boundary_scenario() {
             if revoked == "socket" {
                 let frame = pending.next().await.unwrap().unwrap();
                 assert!(matches!(frame, tokio_tungstenite::tungstenite::Message::Close(Some(frame)) if frame.code == tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Normal));
-                assert_eq!(f.host.file_reads().available_permits(), crate::tools::session_files::SESSION_FILE_MAX_READS, "clean native close is a physical permit retirement witness");
+                assert_eq!(f.host.file_reads().available_permits(), rustx_transcript::tools::session_files::SESSION_FILE_MAX_READS, "clean native close is a physical permit retirement witness");
                 assert!(matches!(product_host.success(read(tool.id.clone())).await, MethodResult::SessionFileBytes { .. }), "a replacement read is admitted after the close acknowledgement");
             }
             phases.enter("socket retirement");
@@ -692,7 +696,7 @@ pub(crate) async fn committed_present_read_boundary_scenario() {
                     assert!(matches!(reply, Response::Failure(_)), "{revoked}: no successful bytes may cross socket");
                 }
             }
-            assert_eq!(f.host.file_reads().available_permits(), crate::tools::session_files::SESSION_FILE_MAX_READS);
+            assert_eq!(f.host.file_reads().available_permits(), rustx_transcript::tools::session_files::SESSION_FILE_MAX_READS);
             if revoked == "credential" { f.host.bind_product_host(Some(crate::app_server::transport::websocket::Credential::new(FILE_HOST_TOKEN.into()).unwrap())); }
         }
         assert_eq!(
@@ -717,8 +721,8 @@ pub(crate) async fn committed_present_read_boundary_scenario() {
 }
 
 pub(crate) async fn delivery_access_boundary_scenario() {
-    use crate::tools::session_files::SessionFileReadFailure as FileFailure;
     use base64::Engine;
+    use rustx_transcript::tools::session_files::SessionFileReadFailure as FileFailure;
     use std::os::unix::fs::MetadataExt;
     async fn initialize_as(connection: &AppServerConnection, name: &str) -> MethodResult {
         call(
@@ -768,7 +772,7 @@ pub(crate) async fn delivery_access_boundary_scenario() {
                 &ordinary,
                 Method::DeliveryRead {
                     target: target.clone(),
-                    locator: crate::observation::content::CanonicalContentLocator::ByMessageId {
+                    locator: rustx_observation::content::CanonicalContentLocator::ByMessageId {
                         message_id: crate::runtime::identity::MessageId::new("invented")
                     },
                     delivery_index: 0,
@@ -786,7 +790,7 @@ pub(crate) async fn delivery_access_boundary_scenario() {
             4300,
             Method::TurnStart {
                 input_id: uuid::Uuid::new_v4().to_string(),
-                target: target.clone(),
+                target: target.input_target(),
                 content: wire_text("request-A"),
             },
         )
@@ -815,7 +819,7 @@ pub(crate) async fn delivery_access_boundary_scenario() {
             4308,
             Method::DeliveryRead {
                 target: target.clone(),
-                locator: crate::observation::content::CanonicalContentLocator::ByMessageId {
+                locator: rustx_observation::content::CanonicalContentLocator::ByMessageId {
                     message_id: tool.id.clone(),
                 },
                 delivery_index: 0,
@@ -828,7 +832,7 @@ pub(crate) async fn delivery_access_boundary_scenario() {
                 &trusted,
                 Method::DeliveryRead {
                     target: target.clone(),
-                    locator: crate::observation::content::CanonicalContentLocator::ByMessageId {
+                    locator: rustx_observation::content::CanonicalContentLocator::ByMessageId {
                         message_id: tool.id.clone()
                     },
                     delivery_index: 0,
@@ -849,7 +853,7 @@ pub(crate) async fn delivery_access_boundary_scenario() {
         let read = |message_id: crate::runtime::identity::MessageId, delivery_index| {
             Method::DeliveryRead {
                 target: own.clone(),
-                locator: crate::observation::content::CanonicalContentLocator::ByMessageId {
+                locator: rustx_observation::content::CanonicalContentLocator::ByMessageId {
                     message_id,
                 },
                 delivery_index,
@@ -879,7 +883,7 @@ pub(crate) async fn delivery_access_boundary_scenario() {
             4304,
             Method::DeliveryLocate {
                 target: own.clone(),
-                locator: crate::observation::content::CanonicalContentLocator::ByMessageId {
+                locator: rustx_observation::content::CanonicalContentLocator::ByMessageId {
                     message_id: tool.id.clone(),
                 },
                 delivery_index: 0,
@@ -924,8 +928,7 @@ pub(crate) async fn delivery_access_boundary_scenario() {
         ] {
             assert_eq!(rejected(&trusted, read(message_id, index)).await, expected);
         }
-        if let Ok(index) =
-            usize::try_from(crate::observation::content::CONTENT_SAFE_INTEGER_MAX + 1)
+        if let Ok(index) = usize::try_from(rustx_observation::content::CONTENT_SAFE_INTEGER_MAX + 1)
         {
             assert_eq!(
                 rejected(&trusted, read(tool.id.clone(), index)).await,
@@ -938,6 +941,8 @@ pub(crate) async fn delivery_access_boundary_scenario() {
             &trusted,
             4305,
             Method::SessionFork {
+                numbered_title: false,
+                correlation: uuid::Uuid::new_v4().to_string(),
                 session_id: own.session_id.clone(),
                 node_id: Some(f.sessions[0].active_node.clone()),
                 surface_revision: response_boundary.surface_revision,
@@ -974,7 +979,7 @@ pub(crate) async fn delivery_access_boundary_scenario() {
             4306,
             Method::DeliveryRead {
                 target: fork_target.clone(),
-                locator: crate::observation::content::CanonicalContentLocator::ByMessageId {
+                locator: rustx_observation::content::CanonicalContentLocator::ByMessageId {
                     message_id: copied.id,
                 },
                 delivery_index: 0,
@@ -998,7 +1003,7 @@ pub(crate) async fn delivery_access_boundary_scenario() {
                 &trusted,
                 Method::DeliveryRead {
                     target: unrelated.clone(),
-                    locator: crate::observation::content::CanonicalContentLocator::ByMessageId {
+                    locator: rustx_observation::content::CanonicalContentLocator::ByMessageId {
                         message_id: tool.id.clone()
                     },
                     delivery_index: 0
@@ -1011,7 +1016,7 @@ pub(crate) async fn delivery_access_boundary_scenario() {
         );
         std::fs::write(
             &path,
-            vec![b'x'; crate::tools::session_files::SESSION_FILE_MAX_BYTES + 1],
+            vec![b'x'; rustx_transcript::tools::session_files::SESSION_FILE_MAX_BYTES + 1],
         )
         .unwrap();
         let MethodResult::SessionFileBytes { data, .. } =
@@ -1031,7 +1036,7 @@ pub(crate) async fn delivery_access_boundary_scenario() {
                 4307,
                 Method::DeliveryLocate {
                     target: own.clone(),
-                    locator: crate::observation::content::CanonicalContentLocator::ByMessageId {
+                    locator: rustx_observation::content::CanonicalContentLocator::ByMessageId {
                         message_id: tool.id.clone()
                     },
                     delivery_index: 0
@@ -1098,7 +1103,7 @@ pub(crate) async fn delivery_access_boundary_scenario() {
         );
         assert_eq!(
             permits.available_permits(),
-            crate::tools::session_files::SESSION_FILE_MAX_READS - 1,
+            rustx_transcript::tools::session_files::SESSION_FILE_MAX_READS - 1,
             "the blocked descriptor read still owns its permit"
         );
         drop(gate_release);
@@ -1111,7 +1116,7 @@ pub(crate) async fn delivery_access_boundary_scenario() {
         assert!(matches!(pending.await.unwrap(), Response::Failure(_)));
         assert_eq!(
             permits.available_permits(),
-            crate::tools::session_files::SESSION_FILE_MAX_READS
+            rustx_transcript::tools::session_files::SESSION_FILE_MAX_READS
         );
         assert_eq!(
             f.provider.request_bodies().len(),
@@ -1135,9 +1140,10 @@ async fn delivery_response_boundary(
         connection,
         45_001,
         Method::SessionHistory {
+            statistics: false,
             session_id: target.session_id.clone(),
             node_id: None,
-            at: crate::durable::reading::ConversationWindowAt::Latest,
+            at: rustx_session::reading::ConversationWindowAt::Latest,
             limit: 32,
         },
     )
@@ -1163,23 +1169,23 @@ struct DeliveryToolMetadata {
 
 #[derive(serde::Deserialize)]
 struct DeliveryResultMetadata {
-    status: crate::tools::ToolExecutionStatus,
+    status: rustx_transcript::tools::types::ToolExecutionStatus,
     #[serde(default)]
-    artifacts: Vec<crate::message::content::FileReference>,
+    artifacts: Vec<rustx_transcript::message::content::FileReference>,
     #[serde(default)]
-    deliveries: Vec<crate::tools::session_files::SessionFileReference>,
+    deliveries: Vec<rustx_transcript::tools::session_files::SessionFileReference>,
 }
 
 async fn read_delivery_metadata(
     connection: &AppServerConnection,
     target: &AttachmentTarget,
-    reference: &crate::observation::content::ContentRef,
+    reference: &rustx_observation::content::ContentRef,
 ) -> DeliveryToolMetadata {
     use base64::Engine as _;
     assert!(matches!(
         &reference.source,
-        crate::observation::content::ContentSource::CanonicalMessageBlock {
-            component: crate::observation::content::CanonicalContentComponent::MessageMetadata,
+        rustx_observation::content::ContentSource::CanonicalMessageBlock {
+            component: rustx_observation::content::CanonicalContentComponent::MessageMetadata,
             ..
         }
     ));
@@ -1230,8 +1236,8 @@ async fn read_delivery_metadata(
 }
 
 fn delivery_metadata_reference(
-    descriptor: &crate::observation::transcript::RuntimeClientMessageDescriptor,
-) -> &crate::observation::content::ContentRef {
+    descriptor: &crate::observation::transcript::ViewMessageDescriptor,
+) -> &rustx_observation::content::ContentRef {
     assert_eq!(descriptor.role, "tool");
     &descriptor
         .content
@@ -1239,9 +1245,9 @@ fn delivery_metadata_reference(
         .find(|binding| {
             matches!(
                 &binding.content_ref.source,
-                crate::observation::content::ContentSource::CanonicalMessageBlock {
+                rustx_observation::content::ContentSource::CanonicalMessageBlock {
                     component:
-                        crate::observation::content::CanonicalContentComponent::MessageMetadata,
+                        rustx_observation::content::CanonicalContentComponent::MessageMetadata,
                     ..
                 }
             )
@@ -1253,7 +1259,7 @@ fn delivery_metadata_reference(
 async fn checkpoint_delivery_metadata(
     connection: &AppServerConnection,
     target: &AttachmentTarget,
-    snapshot: &crate::runtime_client::RuntimeClientSnapshot,
+    snapshot: &crate::session_view::ViewSnapshot,
 ) -> DeliveryToolMetadata {
     let descriptors: Vec<_> = snapshot
         .message_descriptors
@@ -1277,8 +1283,8 @@ async fn checkpoint_delivery_metadata(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn large_delivery_download_uses_sealed_ranges_after_source_removal() {
-    use crate::tools::session_files::SessionFileReadFailure as FileFailure;
     use base64::Engine as _;
+    use rustx_transcript::tools::session_files::SessionFileReadFailure as FileFailure;
     bounded(async {
         let f = Fixture::with_session_count(Some("present"), 1).await;
         let message = committed_delivery_with(&f, &vec![b'x'; 524_289]).await;
@@ -1305,7 +1311,7 @@ async fn large_delivery_download_uses_sealed_ranges_after_source_removal() {
         let range = |offset, length| Method::DeliveryRange {
             target: own.clone(),
             agent_id: None,
-            locator: crate::observation::content::CanonicalContentLocator::ByMessageId {
+            locator: rustx_observation::content::CanonicalContentLocator::ByMessageId {
                 message_id: message.clone(),
             },
             delivery_index: 0,
@@ -1348,7 +1354,7 @@ async fn large_delivery_download_uses_sealed_ranges_after_source_removal() {
 }
 
 pub(in super::super) fn seal_delivery_fixture(
-    file: &mut crate::tools::session_files::SessionFileReference,
+    file: &mut rustx_transcript::tools::session_files::SessionFileReference,
     artifacts: &std::path::Path,
     call_id: &str,
     bytes: &[u8],
@@ -1358,12 +1364,14 @@ pub(in super::super) fn seal_delivery_fixture(
         crate::tools::ArtifactStore::delivery_root(artifacts),
     )
     .unwrap();
-    file.snapshot = Some(Box::new(crate::tools::session_files::DeliverySnapshot {
-        artifact_id: snapshots.put_bounded(bytes).unwrap(),
-        invocation: crate::tools::types::ToolInvocationId::Agent {
-            call_id: crate::runtime::identity::ToolCallId::new(call_id),
+    file.snapshot = Some(Box::new(
+        rustx_transcript::tools::session_files::DeliverySnapshot {
+            artifact_id: snapshots.put_bounded(bytes).unwrap(),
+            invocation: rustx_transcript::tools::types::ToolInvocationId::Agent {
+                call_id: crate::runtime::identity::ToolCallId::new(call_id),
+            },
         },
-    }));
+    ));
 }
 
 pub(in super::super) const DELIVERED: &[u8] = b"# Original\r\n\r\nNative bytes\r\n";
@@ -1386,7 +1394,7 @@ async fn committed_delivery_with(f: &Fixture, bytes: &[u8]) -> crate::runtime::i
         4300,
         Method::TurnStart {
             input_id: uuid::Uuid::new_v4().to_string(),
-            target: target.clone(),
+            target: target.input_target(),
             content: wire_text("request-A"),
         },
     )
@@ -1426,7 +1434,7 @@ pub(in super::super) fn delivery_request(
         call: if locate {
             Method::DeliveryLocate {
                 target,
-                locator: crate::observation::content::CanonicalContentLocator::ByMessageId {
+                locator: rustx_observation::content::CanonicalContentLocator::ByMessageId {
                     message_id,
                 },
                 delivery_index: 0,
@@ -1434,7 +1442,7 @@ pub(in super::super) fn delivery_request(
         } else {
             Method::DeliveryRead {
                 target,
-                locator: crate::observation::content::CanonicalContentLocator::ByMessageId {
+                locator: rustx_observation::content::CanonicalContentLocator::ByMessageId {
                     message_id,
                 },
                 delivery_index: 0,
@@ -1490,7 +1498,7 @@ pub(in super::super) fn failed_with(response: &Response, expected: &ErrorData) {
 }
 
 pub(crate) async fn delivery_cancellation_scenario() {
-    use crate::tools::session_files::SESSION_FILE_MAX_READS;
+    use rustx_transcript::tools::session_files::SESSION_FILE_MAX_READS;
     bounded(async {
         let mut phases = FixturePhase::new("request-scoped delivery cancellation");
         phases.enter("fixture construction");
@@ -1675,7 +1683,7 @@ fn delivery_capacity_answer(response: Response, parties: &[Request]) -> i64 {
 
 pub(crate) async fn delivery_cancellation_capacity_scenario() {
     use crate::app_server::transport::stdio;
-    use crate::tools::session_files::SESSION_FILE_MAX_READS;
+    use rustx_transcript::tools::session_files::SESSION_FILE_MAX_READS;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
     bounded(async {
         let mut phases = FixturePhase::new("reserved control cancellation with non-Attachment lanes full");
@@ -1740,7 +1748,7 @@ pub(crate) async fn delivery_cancellation_capacity_scenario() {
         let mut operations = f.host.request_operations();
         let before_metadata = *operations.borrow();
         for (id, call) in [
-            (80, Method::SessionRead { session_id: own.session_id.clone() }),
+            (80, Method::SessionRead { session_id: own.session_id.clone(), browse: false }),
             (81, Method::SettingsRead { session_id: own.session_id.clone() }),
         ] {
             input.write_all(line(&Request {
@@ -1842,7 +1850,7 @@ pub(crate) async fn delivery_cancellation_capacity_scenario() {
 }
 
 pub(crate) async fn delivery_publication_revocation_scenario() {
-    use crate::tools::session_files::SessionFileReadFailure;
+    use rustx_transcript::tools::session_files::SessionFileReadFailure;
     bounded(async {
         let f = Fixture::with_tool(Some("present")).await;
         let tool = committed_delivery(&f).await;

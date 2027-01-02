@@ -30,7 +30,7 @@ and tests, not Agent Loop, assembler, or adapter business logic.
 - `PreStepPolicy` precedes the established cancellation gate.
   `start_model_turn` acquires that gate and checks cancellation. If cancellation
   won, no request startup effect exists. If startup won, the gate covers
-  `ConversationStore::commit_model_turn_start`: one SQLite transaction commits
+  `Session::commit_model_turn_start`: one SQLite transaction commits
   canonical messages/Surface, RequestSnapshot, ModelRequestStarted, contribution
   receipts and their materialized heads. Failure rolls everything back.
   Post-commit installation is mechanical runtime work; there is no extension
@@ -83,8 +83,8 @@ is never parsed into state.
 - App Server v16 introduced the contribution vocabulary retained in v35:
   Trace additions carry producer identity; request detail carries
   typed accepted contribution metadata. Rust schema, generated TS, protocol
-  fixtures, Runtime Client, archive, Trace, TUI, Web, and dev dependencies are
-  adapted together. The existing Runtime Client endpoint version is independent.
+  fixtures, session view, archive, Trace, TUI, Web, and dev dependencies are
+  adapted together. The existing session view endpoint version is independent.
 - Removed native Goal/Status assembler inputs, generic Goal rendering, separate
   `frozen_agent_status`, special startup receipt path, central section behavior
   dispatch, and the alternate native deferred identity marker.

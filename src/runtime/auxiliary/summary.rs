@@ -6,17 +6,21 @@ use std::sync::{
 use futures_util::future::BoxFuture;
 
 use crate::context::compaction_budget::CompactionBudget;
-use crate::context::resources::ResourceReadCut;
 use crate::context::summarizer::{
     PreparedSummary, SummaryBackend, SummaryGeneration, SummaryOperation, SummaryRequest,
     accept_summary,
 };
-use crate::context::{ContextError, ContextErrorKind};
-use crate::model::{
-    AuxiliaryAttribution, AuxiliaryBusinessSource, AuxiliaryCallStart, AuxiliaryFingerprint,
-    AuxiliaryInputEvidence, ModelTimeoutPolicy, ResolvedModelInvocation,
+use rustx_model::context::error::{ContextError, ContextErrorKind};
+use rustx_model::context::resources::ResourceReadCut;
+use rustx_transcript::runtime::cancellation::CancellationSignal;
+use {
+    crate::model::ResolvedModelInvocation,
+    rustx_model::auxiliary::{
+        AuxiliaryAttribution, AuxiliaryBusinessSource, AuxiliaryCallStart, AuxiliaryFingerprint,
+        AuxiliaryInputEvidence,
+    },
+    rustx_model::deadline::ModelTimeoutPolicy,
 };
-use crate::runtime::cancellation::CancellationSignal;
 
 use super::executor::{
     AuxiliaryDispatchCheck, AuxiliaryExecutor, AuxiliaryReservation, AuxiliaryScope, FrozenCall,
@@ -46,7 +50,7 @@ struct Operation {
     timeout: ModelTimeoutPolicy,
     resource_revision: u64,
     prompt_fallback: Arc<AtomicBool>,
-    last_call: Arc<Mutex<Option<crate::model::auxiliary::AuxiliaryCallRef>>>,
+    last_call: Arc<Mutex<Option<rustx_model::auxiliary::AuxiliaryCallRef>>>,
 }
 
 struct Prepared {
@@ -58,7 +62,7 @@ struct Prepared {
     scope: Arc<AuxiliaryScope>,
     budget: CompactionBudget,
     prompt_fallback: Arc<AtomicBool>,
-    last_call: Arc<Mutex<Option<crate::model::auxiliary::AuxiliaryCallRef>>>,
+    last_call: Arc<Mutex<Option<rustx_model::auxiliary::AuxiliaryCallRef>>>,
 }
 
 struct PreAdmitted {
@@ -163,7 +167,7 @@ impl SummaryOperation for Operation {
     fn preview(
         &self,
         input: &SummaryRequest,
-    ) -> Result<Option<crate::model::ModelRequest>, ContextError> {
+    ) -> Result<Option<rustx_model::types::ModelRequest>, ContextError> {
         prepared_request(
             &self.invocation,
             input,
@@ -174,7 +178,7 @@ impl SummaryOperation for Operation {
     }
     fn authorize_commit(
         &self,
-    ) -> Result<crate::runtime::cancellation::CompactionCommitGrant, ContextError> {
+    ) -> Result<rustx_transcript::runtime::cancellation::CompactionCommitGrant, ContextError> {
         self.scope.authorize_commit(&self.budget)
     }
     fn prepare(&self) -> Result<Box<dyn PreparedSummary>, ContextError> {
@@ -214,7 +218,7 @@ fn prepared_request(
     input: &SummaryRequest,
     fallback: bool,
     operation_id: &crate::runtime::identity::CompactionOperationId,
-) -> Result<(ResolvedModelInvocation, crate::model::ModelRequest), ContextError> {
+) -> Result<(ResolvedModelInvocation, rustx_model::types::ModelRequest), ContextError> {
     let invocation = input
         .output_tokens
         .map_or_else(|| invocation.clone(), |cap| invocation.with_output_cap(cap));
@@ -266,7 +270,7 @@ impl PreparedSummary for Prepared {
                             .strategy
                             .clone(),
                         cut: cut.clone(),
-                        source_manifest: crate::model::auxiliary::AuxiliarySourceManifest::new(
+                        source_manifest: rustx_model::auxiliary::AuxiliarySourceManifest::new(
                             &ranges,
                         ),
                         previous_summary: input
@@ -319,7 +323,7 @@ impl PreparedSummary for Prepared {
                     )
                 })??;
             *self.last_call.lock().expect("Summary call chain") =
-                Some(crate::model::auxiliary::AuxiliaryCallRef {
+                Some(rustx_model::auxiliary::AuxiliaryCallRef {
                     conversation_id: completed.settlement.call_settled.conversation_id.clone(),
                     call_id: completed.settlement.call.call_id.clone(),
                     through_journal: completed.settlement.call_settled.sequence,
@@ -334,8 +338,8 @@ impl PreparedSummary for Prepared {
                 .is_some_and(|terminal| {
                     matches!(
                         terminal,
-                        crate::model::auxiliary::AuxiliaryObservedProviderTerminal::Completed {
-                            finish_reason: crate::model::auxiliary::AuxiliaryFinishReason::Length
+                        rustx_model::auxiliary::AuxiliaryObservedProviderTerminal::Completed {
+                            finish_reason: rustx_model::auxiliary::AuxiliaryFinishReason::Length
                         }
                     )
                 });
@@ -353,7 +357,7 @@ impl PreparedSummary for Prepared {
                         input.history_guidance,
                     )
                     .map_err(|error| ContextError::new(ContextErrorKind::SummaryFailed, error))?;
-                    let generation = crate::context::checkpoint::SummaryGenerationRef {
+                    let generation = rustx_model::context::checkpoint::SummaryGenerationRef {
                         conversation_id: completed.settlement.call_settled.conversation_id.clone(),
                         call_id: completed.settlement.call.call_id.clone(),
                         through_journal: completed.settlement.call_settled.sequence,

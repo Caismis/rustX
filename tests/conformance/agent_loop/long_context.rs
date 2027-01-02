@@ -1,7 +1,7 @@
 use super::*;
-use rustx::context::operation::CompactionOperationPhase as Phase;
-use rustx::durable::{RequestStore, sqlite::query_work};
-use rustx::model::projected::FrozenModelInput;
+use rustx_events::context::operation::CompactionOperationPhase as Phase;
+use rustx_model::projected::FrozenModelInput;
+use rustx_session::sqlite::query_work;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "manual comparison of automatic compaction and request recovery"]
@@ -42,7 +42,7 @@ async fn measure_million_token_window() {
         driver.submit(prompt);
         let (_, outcome) = driver.settle().await;
         assert!(
-            matches!(outcome, RuntimeClientOutcome::Completed { .. }),
+            matches!(outcome, ViewOutcome::Completed { .. }),
             "{outcome:?}"
         );
         if i == 1 {
@@ -111,7 +111,7 @@ async fn measure_million_token_window() {
     driver.shutdown().await.unwrap();
     driver.root.disable_cleanup(true);
     drop(driver);
-    let store = SqliteConversationStore::open_existing(id, &database).unwrap();
+    let store = Session::open_existing(id, &database).unwrap();
     let start = std::time::Instant::now();
     let saved = store.read_request_snapshots(None, 4).unwrap().snapshots;
     let read_us = start.elapsed().as_micros();

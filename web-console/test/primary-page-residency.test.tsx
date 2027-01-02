@@ -1,7 +1,7 @@
 import {threadFor} from '../../protocol/app-server/testing.ts';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import type { Request } from '../../protocol/app-server/v108';
+import type { Request } from '../../protocol/app-server/v109';
 import { App } from '../src/app/App';
 import { firstSubmissions } from '../src/app/new-conversation/first-submit';
 import { Server, boundedSettings, snapshot } from './fixture';
@@ -46,7 +46,7 @@ it('an uncertain Attach across Settings retains the selected local editor withou
   expect(editor.value).toBe('Keep this while Attach needs verification');
   expect(screen.getByText('uncertain.txt')).toBeTruthy();
   expect(document.querySelector('[data-editor-incarnation]')!.getAttribute('data-editor-incarnation')).toBe(incarnation);
-  expect(server.requests.slice(at).filter(({ request }) => /^(turn\/|thread\/(start|resume|fork)$|inbound\/(queue|edit|remove)$|session\/(detach|submissionIntent|uploadPrepare)$)/.test(request.method))).toEqual([]);
+  expect(server.requests.slice(at).filter(({ request }) => /^(turn\/|thread\/(start|resume|fork)$|inbound\/(queue|edit|remove)$|session\/(detach|uploadPrepare)$)/.test(request.method))).toEqual([]);
 });
 
 async function firstSend(hold?: 'thread/resume' | 'session/subscribe', file?: File) {

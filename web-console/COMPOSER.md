@@ -26,7 +26,7 @@ composer-stack geometry; see [PROVENANCE.md](PROVENANCE.md).
 
 ## Authority
 
-Every dock reads the replaceable authoritative `RuntimeClientSnapshot` through
+Every dock reads the replaceable authoritative `ViewSnapshot` through
 `src/bindings/composer-context.ts`. A `session/checkpoint` initializes the
 display. Each newer `session/view` for that subscription replaces it.
 Transcript pages, Trace entries and historical Todo and Goal Tool facts
@@ -94,7 +94,7 @@ Durable `GoalPhase` is the one Goal lifecycle authority (Issue #351):
 
 ```text
 Active   = rustX is authorized to continue pursuing the objective whenever
-           the owning ConversationRuntime reaches an eligible safe idle
+           the owning SessionDriver reaches an eligible safe idle
            admission boundary
 Paused   = continuation is not authorized
 Blocked  = continuation is not authorized

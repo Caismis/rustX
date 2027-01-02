@@ -1,15 +1,17 @@
 use super::*;
-use rustx::tools::background::BackgroundLifecycle;
+use rustx_transcript::tools::background::BackgroundLifecycle;
 use tokio::io::AsyncWriteExt as _;
 
 pub(super) async fn host_session(
     peer: &mut Peer,
     cwd: PathBuf,
 ) -> rustx::runtime::identity::ConversationId {
-    use rustx::{
-        local_runtime::session::SessionPersistentState,
-        runtime::permission::{ResourcePermissionSet, ResourcePermissionValue},
-        tools::host::HostToolDefinition,
+    use {
+        rustx::local_runtime::session::SessionPersistentState,
+        rustx::tools::host::HostToolDefinition,
+        rustx_declarations::runtime::permission::resource::{
+            ResourcePermissionSet, ResourcePermissionValue,
+        },
     };
     let dynamic_tools = ["lookup", "blocked"].map(|name| HostToolDefinition {
         output_schema: None,
@@ -31,7 +33,6 @@ pub(super) async fn host_session(
     } = peer
         .rpc(Method::SessionCreate {
             input_references: None,
-            submission: false,
             dynamic_tools: dynamic_tools.to_vec().into(),
             settings: SessionPersistentState {
                 cwd,
@@ -415,11 +416,9 @@ async fn finish_detached_job(run: &mut Run) {
 #[tokio::test]
 #[ignore = "requires extracted release archives and the process harness"]
 async fn cancelling_a_job_wait_preserves_prior_todo_children_in_one_canonical_result() {
-    use rustx::{
-        durable::{CanonicalStore, SqliteConversationStore},
-        local_runtime::session_controller::SessionController,
-        message::types::MessageBlock,
-    };
+    use rustx::local_runtime::session_controller::SessionController;
+    use rustx_session::Session;
+    use rustx_transcript::message::types::MessageBlock;
     bounded(async {
         let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Files).await;
         let code = r"
@@ -451,7 +450,7 @@ async fn cancelling_a_job_wait_preserves_prior_todo_children_in_one_canonical_re
             .acquire_session(&fixture.sessions[0], None)
             .await
             .unwrap();
-        let store = SqliteConversationStore::open_existing(
+        let store = Session::open_existing(
             access.node.conversation_id.clone(),
             &access.database_path,
         )
@@ -623,7 +622,7 @@ async fn parked_jobs_recover_twice_without_repeating_a_write() {
             wait_for_park(&run, generation).await;
             let elapsed = started.elapsed();
             let (rows, bytes): (i64, i64) = database(&run).query_row(
-                "SELECT count(*), sum(length(CAST(content AS BLOB))) FROM document_revisions WHERE kind='code_mode'",
+                "SELECT count(*), sum(length(CAST(content AS BLOB))) FROM documents WHERE kind='code_mode'",
                 [], |row| Ok((row.get(0)?, row.get(1)?))
             ).unwrap();
             eprintln!("generation {generation} parked in {elapsed:?}, {rows} revisions, {bytes} bytes");
@@ -750,7 +749,7 @@ async fn wait_for_park(run: &Run, generation: i64) {
     let db = database(run);
     loop {
         let count: i64 = db.query_row(
-            "SELECT count(*) FROM document_revisions WHERE kind='code_mode' AND json_type(content,'$.Park')='array'",
+            "SELECT count(*) FROM documents WHERE kind='code_mode' AND json_type(content,'$.Park')='array'",
             [], |row| row.get(0)
         ).unwrap();
         if count == generation {
@@ -805,7 +804,7 @@ async fn steering_a_parked_script_stops_before_its_next_dispatch() {
         gate.wait_entered().await;
         wait_for_park(&run, 1).await;
         run.peer.rpc(Method::TurnSteer {
-            target: run.target.clone(),
+            target: run.target.input_target(),
             input_id: uuid::Uuid::new_v4().to_string(),
             expected_turn_id: turn.id.clone(),
             content: vec![UserInputBlock::Text(TextBlock { text: "Stop waiting".into() })],
@@ -1112,17 +1111,109 @@ async fn restart_during_a_child_approval_does_not_repeat_a_completed_write() {
         let mut run = Run::start(ApprovalMode::Automatic, Scenario::Resource).await;
         let code = format!("await tools.write({{path:'before',content:'once'}}); {ECHO}");
         let turn = run.begin("recover child", [script("recover", &code)]).await;
-        run.approval().await;
+        let (_, shown) = run.approval().await;
+        let interaction = run.checkpoint().await.snapshot.pending_interactions[0]
+            .interaction
+            .clone();
         wait_for_park(&run, 1).await;
         let before = run.workspace.join("before");
         let calls = run.workspace.join("echo-calls");
         assert_eq!(fs::read_to_string(&before).unwrap(), "once");
         fs::rename(&before, run.workspace.join("saved")).unwrap();
-        restart(&mut run).await;
+        for generation in 2..=3 {
+            restart(&mut run).await;
+            let (request, restored) = run.approval().await;
+            assert_eq!(shown, restored);
+            let checkpoint = run.checkpoint().await;
+            let [pending] = checkpoint.snapshot.pending_interactions.as_slice() else {
+                panic!("expected one pending approval")
+            };
+            assert_eq!(pending.interaction, interaction);
+            wait_for_park(&run, generation).await;
+            assert!(!before.exists());
+            assert!(!calls.exists());
+            if generation == 3 {
+                run.answer(&request, json!({"type":"allow"})).await;
+            }
+        }
         let output = run.finish(turn, "recover", 2).await;
-        assert!(output.contains("lost its live approval"), "{output}");
+        assert!(output.contains("fixture echo"), "{output}");
         assert!(!before.exists());
-        assert!(!calls.exists());
+        assert_eq!(fs::read_to_string(calls).unwrap(), "echo\n");
+        run.shutdown().await;
+    }))
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
+async fn restarted_child_approval_reuses_the_original_automatic_review() {
+    bounded(Box::pin(async {
+        let mut run = Run::start(ApprovalMode::Automatic, Scenario::Files).await;
+        let path = run.workspace.join(".env.test");
+        let code = r"await tools.write({path:'.env.test', content:'confirmed'}); return 'written';";
+        let turn = run
+            .begin("write", [script("write", code), review(ASK)])
+            .await;
+        let (_, original) = run.approval().await;
+        wait_for_park(&run, 1).await;
+        restart(&mut run).await;
+        let (request, restored) = run.approval().await;
+        assert_eq!(restored, original);
+        assert_eq!(run.provider.request_bodies().len(), 2);
+        assert!(!path.exists());
+        run.answer(&request, json!({"type":"allow"})).await;
+        let result = run.finish(turn, "write", 3).await;
+        assert!(result.contains("written"), "{result}");
+        assert_eq!(fs::read_to_string(path).unwrap(), "confirmed");
+        run.shutdown().await;
+    }))
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
+async fn restarted_child_approval_rejects_a_changed_edit_target() {
+    bounded(Box::pin(async {
+        let mut run = Run::start(ApprovalMode::Automatic, Scenario::Files).await;
+        let path = run.workspace.join(".env.test");
+        fs::write(&path, "original").unwrap();
+        let code = r"
+            await tools.edit({path:'.env.test', edits:[{oldText:'original', newText:'updated'}]});
+            return 'edit applied';
+        ";
+        let turn = run.begin("edit", [script("edit", code), review(ASK)]).await;
+        run.approval().await;
+        wait_for_park(&run, 1).await;
+        fs::write(&path, "new owner: original").unwrap();
+        restart(&mut run).await;
+        let result = run.finish(turn, "edit", 3).await;
+        assert!(result.contains("Script failed"), "{result}");
+        assert_eq!(fs::read_to_string(path).unwrap(), "new owner: original");
+        run.shutdown().await;
+    }))
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
+async fn stopped_restarted_child_approval_ignores_a_late_allow() {
+    bounded(Box::pin(async {
+        let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Resource).await;
+        let turn = run.begin("cancel", [script("cancel", ECHO)]).await;
+        run.approval().await;
+        wait_for_park(&run, 1).await;
+        restart(&mut run).await;
+        let (request, _) = run.approval().await;
+        run.peer
+            .rpc(Method::TurnCancel {
+                target: run.target.clone(),
+                turn_id: turn.id.clone(),
+            })
+            .await;
+        assert_eq!(run.settle(turn, true).await.len(), 1);
+        run.answer(&request, json!({"type":"allow"})).await;
+        assert!(!run.workspace.join("echo-calls").exists());
         run.shutdown().await;
     }))
     .await;
@@ -1156,6 +1247,77 @@ async fn concurrent_children_wait_independently_and_only_the_approved_one_starts
             "{output}"
         );
         assert_eq!(fs::read_to_string(calls).unwrap(), "echo\n");
+        run.shutdown().await;
+    }))
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
+async fn restarted_script_keeps_its_running_fleet_membership() {
+    use rustx::local_runtime::fleet::{FleetAction, FleetCommand, FleetOutcome};
+
+    async fn command(peer: &mut Peer, action: FleetAction) -> FleetOutcome {
+        let command = FleetCommand {
+            command_id: uuid::Uuid::new_v4().to_string(),
+            action,
+        };
+        let MethodResult::FleetCommand { outcome } =
+            peer.rpc(Method::FleetCommand { command }).await
+        else {
+            panic!("expected Fleet command receipt")
+        };
+        outcome
+    }
+
+    bounded(Box::pin(async {
+        let mut run = Run::start(ApprovalMode::Automatic, Scenario::Files).await;
+        let fleet_id = command(
+            &mut run.peer,
+            FleetAction::Create {
+                name: "Flight".into(),
+                max_active_members: 2,
+            },
+        )
+        .await
+        .fleet_id;
+        let joined = command(
+            &mut run.peer,
+            FleetAction::Join {
+                fleet_id: fleet_id.clone(),
+                session_id: run.fixture.sessions[0].clone(),
+                conversation_id: run.target.conversation_id.clone(),
+            },
+        )
+        .await;
+        let MethodResult::Fleets { fleets, .. } =
+            run.peer.rpc(Method::FleetList { after: None }).await
+        else {
+            panic!("expected Fleet roster")
+        };
+        let started = command(
+            &mut run.peer,
+            FleetAction::Start {
+                fleet_id,
+                expected_revision: fleets[0].revision.clone(),
+            },
+        )
+        .await;
+        let code = r"await tools.write({path:'.env.test', content:'confirmed'});
+                      return await tools.fleet_info({});";
+        let turn = run
+            .begin("write", [script("member", code), review(ASK)])
+            .await;
+        let (_, original) = run.approval().await;
+        wait_for_park(&run, 1).await;
+        restart(&mut run).await;
+        let (request, restored) = run.approval().await;
+        assert_eq!(restored, original);
+        run.answer(&request, json!({"type":"allow"})).await;
+        let result = run.finish(turn, "member", 3).await;
+        for id in [joined.membership_id.unwrap(), started.run_id.unwrap()] {
+            assert!(result.contains(&id), "{result}");
+        }
         run.shutdown().await;
     }))
     .await;

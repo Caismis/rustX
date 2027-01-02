@@ -4,13 +4,13 @@ use super::SubagentLifecycle;
 use super::SubagentRegistry;
 use super::observation::publish_snapshot;
 use crate::runtime::identity::SubagentId;
-use crate::runtime::interaction::InteractionOutcome;
-use crate::runtime::interaction::InteractionRef;
 use crate::runtime::interaction::RoutedInteractionError;
+use rustx_events::runtime::interaction::InteractionOutcome;
+use rustx_events::runtime::interaction::InteractionRef;
 use std::sync::Arc;
 use std::sync::PoisonError;
 
-/// The observation seam of the subagent plane (TUI / Runtime Client).
+/// The observation seam of the subagent plane (TUI / session view).
 ///
 /// Two publication classes (Issue #178): [`on_snapshot`](Self::on_snapshot)
 /// is the **reliable** lifecycle/identity publication — every transition
@@ -20,7 +20,7 @@ use std::sync::PoisonError;
 #[derive(Clone)]
 pub struct ChildPendingHeadProof {
     pub cut: crate::runtime::identity::ObservationCollectionCut,
-    pub head: Vec<crate::observation::interaction::RuntimeClientInteractionHeader>,
+    pub head: Vec<crate::observation::interaction::ViewInteractionHeader>,
     pub next_sequence: Option<u64>,
 }
 
@@ -84,8 +84,8 @@ impl SubagentInteractionSink {
 
     pub(crate) async fn apply_requested(
         &self,
-        request: crate::observation::interaction::RuntimeClientInteractionHeader,
-    ) -> Result<(), crate::runtime::interaction::InteractionRouteError> {
+        request: crate::observation::interaction::ViewInteractionHeader,
+    ) -> Result<(), rustx_events::runtime::interaction::InteractionRouteError> {
         if let Some(header) = self
             .registry
             .apply_child_interaction_requested(&self.subagent_id, request)
@@ -102,7 +102,7 @@ impl SubagentInteractionSink {
         &self,
         interaction: &InteractionRef,
         outcome: &InteractionOutcome,
-    ) -> Result<(), crate::runtime::interaction::InteractionRouteError> {
+    ) -> Result<(), rustx_events::runtime::interaction::InteractionRouteError> {
         if self
             .registry
             .apply_child_interaction_settled(&self.subagent_id, interaction, outcome)
@@ -121,7 +121,7 @@ impl SubagentInteractionSink {
     pub(crate) async fn apply_removed(
         &self,
         interaction: &InteractionRef,
-    ) -> Result<(), crate::runtime::interaction::InteractionRouteError> {
+    ) -> Result<(), rustx_events::runtime::interaction::InteractionRouteError> {
         if self
             .registry
             .remove_child_interaction(&self.subagent_id, interaction)
@@ -173,7 +173,7 @@ impl SubagentRegistry {
     pub(crate) fn with_pending_interaction_header<T>(
         &self,
         interaction: &InteractionRef,
-        publish: impl FnOnce(&crate::observation::interaction::RuntimeClientInteractionHeader) -> T,
+        publish: impl FnOnce(&crate::observation::interaction::ViewInteractionHeader) -> T,
     ) -> Option<T> {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let record = &state.records[*state.index.get(state.routed_direct.get(interaction)?)?];
@@ -219,7 +219,7 @@ impl SubagentRegistry {
     async fn relay_child_interaction(
         &self,
         event: crate::runtime::interaction::InteractionRouteEvent,
-    ) -> Result<(), crate::runtime::interaction::InteractionRouteError> {
+    ) -> Result<(), rustx_events::runtime::interaction::InteractionRouteError> {
         let route = self
             .upstream_interactions
             .lock()
@@ -281,7 +281,7 @@ impl SubagentRegistry {
     pub(crate) fn callback_headers(
         &self,
         limit: usize,
-    ) -> Vec<crate::observation::interaction::RuntimeClientInteractionHeader> {
+    ) -> Vec<crate::observation::interaction::ViewInteractionHeader> {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         Self::pending_interaction_page_locked(&state, None, limit).head
     }
@@ -351,8 +351,8 @@ impl SubagentRegistry {
     pub(crate) fn apply_child_interaction_requested(
         &self,
         subagent_id: &SubagentId,
-        mut request: crate::observation::interaction::RuntimeClientInteractionHeader,
-    ) -> Option<crate::observation::interaction::RuntimeClientInteractionHeader> {
+        mut request: crate::observation::interaction::ViewInteractionHeader,
+    ) -> Option<crate::observation::interaction::ViewInteractionHeader> {
         if request.interaction
             != InteractionRef::new(request.conversation_id.clone(), request.request_id.clone())
             || request.body_complete != request.body.is_some()
@@ -381,16 +381,16 @@ impl SubagentRegistry {
         }
         let direct_cid = record.child_conversation_id.clone();
         match &request.source {
-            crate::runtime::interaction::InteractionSource::Primary
+            rustx_events::runtime::interaction::InteractionSource::Primary
                 if request.conversation_id == direct_cid =>
             {
-                request.source = crate::runtime::interaction::InteractionSource::Subagent {
+                request.source = rustx_events::runtime::interaction::InteractionSource::Subagent {
                     subagent_id: record.subagent_id.clone(),
                     child_conversation_id: direct_cid.clone(),
                     agent_name: record.agent.clone(),
                 };
             }
-            crate::runtime::interaction::InteractionSource::Subagent {
+            rustx_events::runtime::interaction::InteractionSource::Subagent {
                 child_conversation_id,
                 ..
             } if *child_conversation_id == request.conversation_id => {}
@@ -499,7 +499,7 @@ impl SubagentRegistry {
     pub(crate) async fn control_interaction(
         &self,
         interaction: &InteractionRef,
-        response: crate::runtime::interaction::InteractionControl,
+        response: rustx_events::runtime::interaction::InteractionControl,
     ) -> Result<(), RoutedInteractionError> {
         let (control, response_id, result, receiver) = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -581,19 +581,28 @@ impl SubagentRegistry {
         &self,
         read: impl FnOnce(bool, bool, bool, bool) -> T,
     ) -> Option<T> {
-        use crate::observation::interaction::RuntimeClientInteractionKind as Kind;
+        use crate::observation::interaction::ViewInteractionKind as Kind;
         let state = self.state.try_lock().ok()?;
         let recovered = *self.recovery_reconciliation.borrow();
         let active = !recovered
-            || !state.activity_records.is_empty()
+            || state
+                .unresolved()
+                .any(|record| !record.publication_abandoned)
             || !state.ownership_committing.is_empty()
             || self
                 .resume_activity
                 .load(std::sync::atomic::Ordering::Acquire)
                 != 0;
         let fault = recovered && !state.recovery_pending.is_empty()
-            || !state.activity_fault_records.is_empty()
-            || !state.failed_admissions.is_empty();
+            || state
+                .unresolved()
+                .any(|record| !record.publication_abandoned && record.lifecycle.is_terminal())
+            || state.reservations().any(|reservation| {
+                matches!(
+                    *reservation.completion.borrow(),
+                    super::agents::AdmissionSettlement::Failed
+                )
+            });
         let (approval, user) =
             state
                 .routed_interactions

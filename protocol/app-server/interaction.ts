@@ -1,4 +1,4 @@
-import type { AttachmentTarget, InteractionRef, InteractionRequest, MethodResult, RoutedInteraction, RuntimeClientInteractionHeader } from './v108.ts';
+import type { AttachmentTarget, InteractionRef, InteractionRequest, MethodResult, RoutedInteraction, ViewInteractionHeader } from './v109.ts';
 import { parseJson } from './json.ts';
 import { sameTarget } from './attachment-identity.ts';
 
@@ -31,7 +31,7 @@ function routed(header: Header, request: InteractionRequest): RoutedInteraction 
 }
 
 type Chunk = Extract<MethodResult, { type: 'interaction_value_chunk' }>;
-type Header = RuntimeClientInteractionHeader;
+type Header = ViewInteractionHeader;
 export interface InteractionRange { bytes: Uint8Array; next?: number; readableEnd: number }
 const byteLimit = 16 * 1024 * 1024;
 

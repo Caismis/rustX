@@ -4,8 +4,8 @@ use futures_util::future::BoxFuture;
 
 use super::compaction::{CapturedCompaction, CompactionExecutionError, GeneratedCompaction};
 use super::summarizer::SummaryOperation;
-use crate::runtime::cancellation::CancellationSignal;
 use crate::runtime::identity::{AttemptId, CompactionOperationId};
+use rustx_transcript::runtime::cancellation::CancellationSignal;
 
 #[derive(Clone)]
 pub(crate) struct CompactionAdmission {
@@ -22,7 +22,7 @@ pub(crate) struct ReadyCompaction {
 
 pub(crate) enum CompactionDelivery {
     Ready(ReadyCompaction),
-    Failed(super::ContextError),
+    Failed(rustx_model::context::error::ContextError),
 }
 
 pub(crate) enum CompactionDisposition {
@@ -49,14 +49,14 @@ pub(crate) trait CompactionCoordinator: Send + Sync {
         &self,
         admission: &CompactionAdmission,
         error: &CompactionExecutionError,
-    ) -> Result<(), super::ContextError>;
+    ) -> Result<(), rustx_model::context::error::ContextError>;
     fn take_ready(&self) -> Option<CompactionDelivery>;
     fn active(&self) -> Option<CompactionAdmission>;
     fn can_join(
         &self,
         admission: &CompactionAdmission,
         context: &super::ContextRuntime,
-        request: &crate::model::ModelRequest,
+        request: &rustx_model::types::ModelRequest,
         constraints: &super::engine::CompactionConstraints<'_>,
     ) -> Result<bool, CompactionExecutionError>;
     fn wait<'a>(
@@ -69,6 +69,6 @@ pub(crate) trait CompactionCoordinator: Send + Sync {
         &self,
         admission: &CompactionAdmission,
         outcome: CompactionDisposition,
-    ) -> Result<(), super::ContextError>;
+    ) -> Result<(), rustx_model::context::error::ContextError>;
     fn head_changed(&self);
 }

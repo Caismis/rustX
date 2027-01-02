@@ -130,7 +130,7 @@ impl Upload {
             return Err(invalid());
         }
         let mut value = serde_json::from_slice(&self.bytes).map_err(|_| invalid())?;
-        crate::observation::structural_json::codec::<SourceMutation>()
+        rustx_observation::structural_json::codec::<SourceMutation>()
             .root()
             .convert_wire(&mut value, false)
             .map_err(|_| invalid())?;

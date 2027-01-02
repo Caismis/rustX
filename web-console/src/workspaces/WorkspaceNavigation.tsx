@@ -14,7 +14,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '../presentation/primitives/Input';
 import { Modal } from '../presentation/primitives/Modal';
 import { MessageSearch } from './message-search';
-import type { MessageSearchHit } from '../../../protocol/app-server/v108';
+import type { MessageSearchHit } from '../../../protocol/app-server/v109';
 import { WorkspaceBrowser, type SearchFocus } from '../presentation/workspace/WorkspaceBrowser';
 import type { DraftConversation, SessionNode, GroupNode } from '../presentation/workspace/types';
 import { sameEndpoint } from '../../shared/workspaces/endpoint';

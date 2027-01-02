@@ -1169,14 +1169,17 @@ pub(crate) async fn foreground_bash_discards_unavailable_capture_after_journal_r
 ) {
     use crate::runtime::identity::ToolCallId;
     use crate::tools::artifacts::ArtifactStore;
-    use crate::tools::executor::{ProgressReporter, ToolExecutionContext, ToolRegistry};
     use crate::tools::managed_output::ManagedToolOutput;
-    use crate::tools::types::{
+    use crate::tools::workspace::Workspace;
+    use rustx_execution_protocol::process::{BashCaptureState, ProcessProgram};
+    use rustx_transcript::tools::types::{
         ManagedOutputContinuation, ToolInvocation, ToolInvocationId, ToolInvocationMode,
         ToolInvocationPolicy, ToolProgress,
     };
-    use crate::tools::workspace::Workspace;
-    use rustx_execution_protocol::process::{BashCaptureState, ProcessProgram};
+    use {
+        crate::tools::executor::{ToolExecutionContext, ToolRegistry},
+        rustx_host::tools::ProgressReporter,
+    };
 
     struct NoProgress;
     impl ProgressReporter for NoProgress {
@@ -1329,7 +1332,8 @@ pub(crate) async fn foreground_bash_discards_unavailable_capture_after_journal_r
             "command": "printf '%65536s' ''",
         }),
     };
-    let cancellation = detached_cancellation(crate::runtime::CancellationSignal::new());
+    let cancellation =
+        detached_cancellation(rustx_transcript::runtime::cancellation::CancellationSignal::new());
     let result = if private_stage {
         use crate::runtime::inbound::ConversationInboundMailbox;
         use crate::tools::background::{BackgroundResources, ConversationBackgroundRegistry};
@@ -1341,8 +1345,7 @@ pub(crate) async fn foreground_bash_discards_unavailable_capture_after_journal_r
                 workspace,
                 artifacts,
                 tool_output: managed,
-                clock: Arc::new(crate::runtime::SystemClock),
-                event_sink: None,
+                clock: Arc::new(rustx_transcript::runtime::types::SystemClock),
             },
         );
         registry
@@ -1407,7 +1410,7 @@ pub(crate) async fn foreground_bash_discards_unavailable_capture_after_journal_r
         crate::tools::native::register_subagent_child_tools(
             &mut registry,
             std::slice::from_ref(&bash),
-            rustx_types::tools::types::TerminalPolicy::Background,
+            rustx_transcript::tools::types::TerminalPolicy::Background,
         )
         .unwrap();
         let executor = registry.executor(&bash.id);
@@ -1546,11 +1549,11 @@ async fn wait_for_data_capacity(
 }
 
 fn detached_cancellation(
-    signal: crate::runtime::CancellationSignal,
-) -> crate::runtime::ExecutionCancellation {
-    crate::runtime::ExecutionCancellation::detached(
+    signal: rustx_transcript::runtime::cancellation::CancellationSignal,
+) -> rustx_transcript::runtime::cancellation::ExecutionCancellation {
+    rustx_transcript::runtime::cancellation::ExecutionCancellation::detached(
         signal,
-        crate::runtime::types::CancellationReason::UserRequested,
+        rustx_transcript::runtime::types::CancellationReason::UserRequested,
     )
 }
 
@@ -1605,6 +1608,7 @@ pub(crate) async fn client_sigkill_keeps_other_sessions_and_history_available() 
         2,
         Method::SessionRead {
             session_id: sibling.clone(),
+            browse: false,
         },
     )
     .await
@@ -1619,6 +1623,7 @@ pub(crate) async fn client_sigkill_keeps_other_sessions_and_history_available() 
         3,
         Method::SessionRead {
             session_id: cold_session.clone(),
+            browse: false,
         },
     )
     .await
@@ -2068,7 +2073,7 @@ pub(crate) async fn queued_workspace_release_hands_off_to_binding_revocation() {
         AttemptId::new("workspace-release-under-revoke"),
         &workspace,
         Arc::new(ChangesStore::default()),
-        crate::runtime::CancellationSignal::new(),
+        rustx_transcript::runtime::cancellation::CancellationSignal::new(),
     );
     let released = bounded(recording.observe_release_for_test()).await;
     let (held, occupying_connection) = oneshot::channel();
@@ -2139,7 +2144,7 @@ pub(crate) async fn cancelled_preparation_hands_off_to_binding_revocation() {
     let (revoke, release_revoke, control) = park_revoked_receipt(control);
     let session = &fixture.sessions[0].id;
     let scope = fixture.manager.execution_scope(session);
-    let signal = crate::runtime::CancellationSignal::new();
+    let signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
     let prepare = tokio::spawn({
         let cancellation = detached_cancellation(signal.clone());
         async move {
@@ -2229,7 +2234,7 @@ pub(crate) async fn unknown_mutation_cancel_hands_off_to_binding_revocation() {
     });
     let (revoke, deliver_revoke, control) = park_revoked_receipt(control);
     let scope = fixture.manager.execution_scope(&fixture.sessions[0].id);
-    let signal = crate::runtime::CancellationSignal::new();
+    let signal = rustx_transcript::runtime::cancellation::CancellationSignal::new();
     let cancellation = detached_cancellation(signal.clone());
     let relative = Path::new("already-published");
     let prepared = scope
@@ -2279,7 +2284,7 @@ async fn child_relay(
     tool: &str,
 ) -> (SessionExecutionScope, ChildExecutionSettlement) {
     use crate::runtime::subagent::ResolvedSubagentTool;
-    use crate::tools::types::ToolInvocationPolicy;
+    use rustx_transcript::tools::types::ToolInvocationPolicy;
 
     let session = &fixture.sessions[0];
     let conversation = &session.active_conversation_id;
@@ -2345,7 +2350,8 @@ pub(crate) async fn child_relay_joins_the_physical_binding_revocation() {
         let _ = tokio::io::copy_bidirectional(&mut control_peer, &mut control_server).await;
     });
     let (scope, reaped) = child_relay(&fixture, endpoint.workspace(), "write").await;
-    let cancellation = detached_cancellation(crate::runtime::CancellationSignal::new());
+    let cancellation =
+        detached_cancellation(rustx_transcript::runtime::cancellation::CancellationSignal::new());
     let _ticket = scope
         .prepare_write_reader(
             std::path::Path::new("child-unpublished"),
@@ -2622,7 +2628,8 @@ async fn withhold_delegated_reply(fault: WithheldDelegatedReply) {
         hold_control.await.unwrap();
     });
     let (scope, cleanup) = child_relay(&fixture, endpoint.workspace(), "write").await;
-    let cancellation = detached_cancellation(crate::runtime::CancellationSignal::new());
+    let cancellation =
+        detached_cancellation(rustx_transcript::runtime::cancellation::CancellationSignal::new());
     let workspace_file = endpoint.workspace().join("child-owned");
     let mut exchange = tokio::spawn({
         let scope = scope.clone();

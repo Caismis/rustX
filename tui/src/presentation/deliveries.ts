@@ -2,11 +2,11 @@ import { deliveryHead } from "../../../protocol/app-server/delivery-observation.
 import type {
   CanonicalContentLocator,
   ViewSources,
-  RuntimeClientDeliveryHead,
-  RuntimeClientDeliveryItem,
-  RuntimeClientTranscriptCursor,
-  RuntimeClientTranscriptItem,
-  RuntimeClientTranscriptPage,
+  ViewDeliveryHead,
+  ViewDeliveryItem,
+  ViewTranscriptCursor,
+  ViewTranscriptItem,
+  ViewTranscriptPage,
   SessionFileReference,
 } from "../protocol/app-server.ts";
 
@@ -19,7 +19,7 @@ export interface DeliveryRecord {
   /** Total deliveries of that result, for an `i/n` identity. */
   count: number | string;
   file?: SessionFileReference;
-  metadata?:{item:RuntimeClientDeliveryItem;cut:ViewSources};
+  metadata?:{item:ViewDeliveryItem;cut:ViewSources};
 }
 
 /**
@@ -38,9 +38,9 @@ export interface DeliveryLocation {
 export interface DeliveryPage {
   records: DeliveryRecord[];
   /** The exclusive cursor for the next older transcript page. */
-  next?: RuntimeClientTranscriptCursor;
+  next?: ViewTranscriptCursor;
   cut?:ViewSources;
-  collections?:{head:RuntimeClientDeliveryHead;cut:ViewSources}[];
+  collections?:{head:ViewDeliveryHead;cut:ViewSources}[];
 }
 
 /**
@@ -49,7 +49,7 @@ export interface DeliveryPage {
  * Newest committed result first, and within one result its canonical order.
  * Non-success results contribute nothing, even if a field is present.
  */
-export function pageDeliveries(page: RuntimeClientTranscriptPage,conversationId:string): DeliveryPage {
+export function pageDeliveries(page: ViewTranscriptPage,conversationId:string): DeliveryPage {
   const result: DeliveryPage = { records: [] };
   for (const entry of [...(page.entries ?? [])].reverse()) {
     appendTranscriptDeliveries(result, entry.item, conversationId);
@@ -58,7 +58,7 @@ export function pageDeliveries(page: RuntimeClientTranscriptPage,conversationId:
   return result;
 }
 
-export function appendTranscriptDeliveries(page: DeliveryPage, item: RuntimeClientTranscriptItem, conversationId: string): void {
+export function appendTranscriptDeliveries(page: DeliveryPage, item: ViewTranscriptItem, conversationId: string): void {
   if (item.type === "workflow_delivery") {
     if (item.head.domain !== `workflow.journal:${item.sequence}.deliveries`) throw new Error('Workflow delivery owner changed.');
     appendDeliveryHead(page, item.head, conversationId);
@@ -73,7 +73,7 @@ export function appendTranscriptDeliveries(page: DeliveryPage, item: RuntimeClie
   });
 }
 
-export function appendDeliveryHead(page: DeliveryPage, source: RuntimeClientDeliveryHead, conversationId: string): void {
+export function appendDeliveryHead(page: DeliveryPage, source: ViewDeliveryHead, conversationId: string): void {
   const cut = page.cut;
   const head = deliveryHead(source, cut);
   for (const item of head.items) {

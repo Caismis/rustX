@@ -1,22 +1,18 @@
-use crate::durable::model::snapshot::RequestSnapshot;
-use crate::durable::sqlite::request::snapshot::*;
-use crate::durable::sqlite::test_support::*;
-use crate::durable::sqlite::*;
-use crate::durable::{
-    CanonicalStore, JournalStore, ObservationStore, ProjectionStore, RequestStore,
-};
-use crate::durable::{ConversationStore, ConversationStoreError};
-use chrono::Utc;
-use rustx_conversation::SurfaceRevision;
-use rustx_types::message::types::{AssistantContentBlock, ContentBlockIndex, MessageBlock};
-use rustx_types::message::types::{AssistantMessageBlock, ToolMessageBlock};
-use rustx_types::model::types::ModelRequest;
-use rustx_types::runtime::identity::{MessageId, ToolCallId, ToolId};
+use crate::scripted_suites::durable::prepare_numbered_turn;
+use rustx_session::model::snapshot::RequestSnapshot;
+use rustx_session::sqlite::request::snapshot::*;
+use rustx_session::sqlite::test_support::*;
+use rustx_session::sqlite::*;
 
-pub(super) fn selected_snapshot(
-    store: &SqliteConversationStore,
-    turn: u32,
-) -> (RequestSnapshot, ModelRequest) {
+use chrono::Utc;
+use rustx_identity::{MessageId, ToolCallId, ToolId};
+use rustx_model::types::ModelRequest;
+use rustx_session::StoreError;
+use rustx_session::working_set::SurfaceRevision;
+use rustx_transcript::message::types::{AssistantContentBlock, ContentBlockIndex, MessageBlock};
+use rustx_transcript::message::types::{AssistantMessageBlock, ToolMessageBlock};
+
+pub(super) fn selected_snapshot(store: &Session, turn: u32) -> (RequestSnapshot, ModelRequest) {
     let history = store.projected_history().unwrap();
     let mut snapshot = progress_request_snapshot(
         "selected-manifest-owner",
@@ -27,18 +23,18 @@ pub(super) fn selected_snapshot(
     );
     snapshot.history_cut = history.cut.clone();
     let request = ModelRequest {
-        prompt_fallback_authorization: crate::model::types::PromptFallbackAuthorization::default(),
+        prompt_fallback_authorization: rustx_model::types::PromptFallbackAuthorization::default(),
         response_schema: None,
         response_byte_limit: None,
         continuation_source: None,
-        images: rustx_types::model::images::ResolvedImages::new(),
+        images: rustx_model::images::ResolvedImages::new(),
         invocation: snapshot.invocation.clone(),
         messages: history.messages.clone(),
         tools: snapshot.tool_definitions.clone(),
         effective_system_prompt: snapshot.effective_system_prompt.clone(),
         continuation: snapshot.continuation.clone(),
     };
-    snapshot.tool_associations = crate::durable::model::occurrence::freeze_associations(
+    snapshot.tool_associations = rustx_session::model::occurrence::freeze_associations(
         &history,
         &snapshot.request_id,
         &request,
@@ -51,7 +47,7 @@ pub(super) fn selected_snapshot(
     (snapshot, request)
 }
 pub(super) fn assert_selected_store_output(
-    store: &SqliteConversationStore,
+    store: &Session,
     snapshot: &RequestSnapshot,
     request: &ModelRequest,
     canonical: &[MessageBlock],
@@ -67,7 +63,7 @@ pub(super) fn assert_selected_store_output(
     assert_eq!(restored, *request);
     assert_eq!(
         restored.messages.to_vec(),
-        rustx_types::model::input::canonical_input(canonical)
+        rustx_model::input::canonical_input(canonical)
     );
     assert_eq!(
         restored.semantic_input_fingerprint(),
@@ -122,19 +118,20 @@ mod scale {
             store.append_canonical(&message).unwrap();
             canonical.push(message);
             compaction_resources::take_body_decodes();
-            rustx_types::model::selected_input::take_hash_work();
+            rustx_model::selected_input::take_hash_work();
             let (snapshot, request) = selected_snapshot(&store, index);
             assert_eq!(
                 compaction_resources::take_body_decodes(),
                 1,
                 "only the newly appended native C is read"
             );
-            let hashes = rustx_types::model::selected_input::take_hash_work();
+            let hashes = rustx_model::selected_input::take_hash_work();
             assert!(
                 hashes.0 > 0 && hashes.0 < 1024 && hashes.1 > 0 && hashes.1 < 1024,
                 "delta hash work: {hashes:?}"
             );
             take_request_input_reconstructions();
+            prepare_numbered_turn(&store, &snapshot);
             let committed = store
                 .commit_model_turn_start(&[], &snapshot, Utc::now())
                 .unwrap();
@@ -156,32 +153,41 @@ mod scale {
     }
 }
 #[test]
-fn request_start_rejects_canonical_trigger_mutation_and_retries_atomically() {
+fn request_start_rolls_back_partial_writes_and_retries_atomically() {
     let store = store();
     let original = user_message("selected-trigger-base", "original immutable body");
     store.initialize(std::slice::from_ref(&original)).unwrap();
     let (first, _) = selected_snapshot(&store, 1);
+    store.open_request_turn(&first).unwrap();
     store
         .commit_model_turn_start(&[], &first, Utc::now())
         .unwrap();
     let next = user_message("selected-trigger-delta", "new exact delta");
     store.append_canonical(&next).unwrap();
+    store
+        .advance_turn(
+            &first.identity.attempt_id,
+            2,
+            rustx_session::TurnStep::Start,
+        )
+        .unwrap();
     let (snapshot, expected) = selected_snapshot(&store, 2);
     let before = store.read_events(None, 100).unwrap().events;
     let rows: u64 = store
         .lock()
         .unwrap()
         .query_row(
-            "SELECT count(*) FROM document_revisions WHERE kind='request'",
+            "SELECT count(*) FROM documents WHERE kind='request'",
             [],
             |r| r.get(0),
         )
         .unwrap();
-    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER mutate_selected_original AFTER INSERT ON document_revisions WHEN NEW.kind='request' BEGIN UPDATE entries SET record=json_set(record,'$.message',json(json_set(message_json,'$.content[0].text','corrupt trigger'))) WHERE message_ordinal=1; END;").unwrap();
-    assert!(matches!(
-        store.commit_model_turn_start(&[], &snapshot, Utc::now()),
-        Err(ConversationStoreError::InvalidReference(_))
-    ));
+    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER mutate_selected_original AFTER INSERT ON documents WHEN NEW.kind='request' BEGIN UPDATE entries SET record=json_set(record,'$.message',json(json_set(message_json,'$.content[0].text','corrupt trigger'))) WHERE message_ordinal=1; SELECT RAISE(ABORT,'interrupted after native context change'); END;").unwrap();
+    assert!(
+        store
+            .commit_model_turn_start(&[], &snapshot, Utc::now())
+            .is_err()
+    );
     assert_eq!(store.load_canonical().unwrap(), vec![original, next]);
     assert_eq!(store.read_events(None, 100).unwrap().events, before);
     assert_eq!(
@@ -189,7 +195,7 @@ fn request_start_rejects_canonical_trigger_mutation_and_retries_atomically() {
             .lock()
             .unwrap()
             .query_row(
-                "SELECT count(*) FROM document_revisions WHERE kind='request'",
+                "SELECT count(*) FROM documents WHERE kind='request'",
                 [],
                 |r| r.get::<_, u64>(0)
             )
@@ -228,7 +234,7 @@ fn native_manifest_warm_request_after_compaction_does_not_decode_unchanged_check
         })
         .collect();
     store.initialize(&messages).unwrap();
-    let candidate = crate::durable::sqlite::test_support::checkpoint_fixture(
+    let candidate = rustx_session::sqlite::test_support::checkpoint_fixture(
         &store,
         "selected-native-checkpoint",
         1,
@@ -236,9 +242,7 @@ fn native_manifest_warm_request_after_compaction_does_not_decode_unchanged_check
     );
     store
         .commit_projection(
-            crate::durable::sqlite::test_support::checkpoint_commit_fixture(
-                &store, candidate, None,
-            ),
+            rustx_session::sqlite::test_support::checkpoint_commit_fixture(&store, candidate, None),
         )
         .unwrap();
     for turn in 1..=3 {
@@ -253,6 +257,7 @@ fn native_manifest_warm_request_after_compaction_does_not_decode_unchanged_check
         let (snapshot, expected) = selected_snapshot(&store, turn);
         projection::take_candidate_decodes();
         take_request_input_reconstructions();
+        prepare_numbered_turn(&store, &snapshot);
         store
             .commit_model_turn_start(&[], &snapshot, Utc::now())
             .unwrap();
@@ -272,7 +277,7 @@ fn native_manifest_warm_request_after_compaction_does_not_decode_unchanged_check
 }
 
 pub(super) fn selected_tool_batch(id: &str) -> [MessageBlock; 2] {
-    let call = rustx_types::tools::types::ToolCall {
+    let call = rustx_transcript::tools::types::ToolCall {
         id: ToolCallId::new("reused-wire"),
         tool_id: ToolId::new("native-tool"),
         name: "native-tool".into(),
@@ -286,14 +291,13 @@ pub(super) fn selected_tool_batch(id: &str) -> [MessageBlock; 2] {
     });
     let result = MessageBlock::Tool(ToolMessageBlock {
         id: MessageId::new(format!("selected-result-{id}")),
-        occurrence: rustx_types::message::types::ToolCallOccurrenceRef::new(
+        occurrence: rustx_transcript::message::types::ToolCallOccurrenceRef::new(
             assistant.id().clone(),
             ContentBlockIndex::new(0),
         ),
         tool_call_id: call.id,
         tool_id: call.tool_id,
-        result: crate::durable::sqlite::test_support::success_result("original exact result")
-            .into(),
+        result: rustx_session::sqlite::test_support::success_result("original exact result").into(),
     });
     [assistant, result]
 }
@@ -327,6 +331,7 @@ fn native_manifest_tool_history_text_append_reuses_validated_relationships_and_e
             "reused-wire"
         );
         take_request_input_reconstructions();
+        prepare_numbered_turn(&store, &snapshot);
         store
             .commit_model_turn_start(&[], &snapshot, Utc::now())
             .unwrap();
@@ -369,7 +374,7 @@ fn native_manifest_tool_relationship_mutation_revokes_warm_proof_and_rejects_wit
         assert!(!changed.tool_associations.certifies(origin, &changed));
     }
     let encoded = serde_json::to_vec(&snapshot.tool_associations).unwrap();
-    let decoded: crate::durable::model::occurrence::FrozenToolAssociations =
+    let decoded: rustx_session::model::occurrence::FrozenToolAssociations =
         serde_json::from_slice(&encoded).unwrap();
     assert_eq!(decoded, snapshot.tool_associations);
     assert!(
@@ -382,18 +387,17 @@ fn native_manifest_tool_relationship_mutation_revokes_warm_proof_and_rejects_wit
         match kind {
             0 => changed.tool_associations.clear(),
             1 => {
-                changed.tool_associations[0].wire_id = Some(
-                    crate::durable::model::occurrence::ProviderWireCorrelationId(
+                changed.tool_associations[0].wire_id =
+                    Some(rustx_session::model::occurrence::ProviderWireCorrelationId(
                         "invented-wire".into(),
-                    ),
-                );
+                    ));
             }
             _ => changed.tool_associations[0].source.block = ContentBlockIndex::new(99),
         }
         assert!(!changed.tool_associations.certifies(origin, &changed));
         assert!(matches!(
             store.commit_model_turn_start(&[], &changed, Utc::now()),
-            Err(ConversationStoreError::InvalidReference(_))
+            Err(StoreError::InvalidReference(_))
         ));
         assert_eq!(store.read_events(None, 100).unwrap().events, before);
     }
@@ -401,6 +405,7 @@ fn native_manifest_tool_relationship_mutation_revokes_warm_proof_and_rejects_wit
         snapshot.tool_associations.certifies(origin, &snapshot),
         "mutating a clone preserves the original immutable proof"
     );
+    store.open_request_turn(&snapshot).unwrap();
     store
         .commit_model_turn_start(&[], &snapshot, Utc::now())
         .unwrap();
@@ -413,30 +418,34 @@ fn native_manifest_tool_relationship_mutation_revokes_warm_proof_and_rejects_wit
 }
 
 #[test]
-fn committed_native_input_evidence_binds_exact_prepared_values_without_history_reconstruction() {
+fn fresh_admission_skips_reconstruction_and_duplicate_keeps_the_original_input() {
     let store = store();
     store
         .initialize(&[user_message("commit-proof-original", "exact original body")])
         .unwrap();
     let (snapshot, request) = selected_snapshot(&store, 1);
     take_request_input_reconstructions();
-    let receipt = store
+    store.open_request_turn(&snapshot).unwrap();
+    store
         .commit_model_turn_start(&[], &snapshot, Utc::now())
         .unwrap();
     assert_eq!(take_request_input_reconstructions(), (0, 0));
-    assert!(receipt.accepts_prepared(&snapshot, &request));
-    let mut changed = request.clone();
-    changed.messages[0] = user_message("commit-proof-original", "changed body").into();
-    assert!(!receipt.accepts_prepared(&snapshot, &changed));
+    assert!(
+        store
+            .commit_model_turn_start(&[], &snapshot, Utc::now())
+            .is_err()
+    );
+    assert_eq!(
+        store
+            .reconstruct_model_request(&snapshot.request_id)
+            .unwrap(),
+        request
+    );
     let mut changed = snapshot.clone();
     changed.effective_system_prompt.push_str(" changed");
-    assert!(!receipt.accepts_prepared(&changed, &request));
-    let mut absent = receipt.clone();
-    absent.verified_snapshot = None;
-    assert!(!absent.accepts_prepared(&snapshot, &request));
-    let replay = store
-        .commit_model_turn_start(&[], &snapshot, Utc::now())
-        .unwrap();
-    assert!(replay.accepts_prepared(&snapshot, &request));
-    assert_eq!(replay.started, receipt.started);
+    assert!(
+        store
+            .commit_model_turn_start(&[], &changed, Utc::now())
+            .is_err()
+    );
 }

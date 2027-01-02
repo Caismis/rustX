@@ -1,5 +1,5 @@
 /**
- * The exact `Number` wire representation of the Runtime Client protocol.
+ * The exact `Number` wire representation of the session view protocol.
  *
  * The property under test is the one the protocol depends on:
  *

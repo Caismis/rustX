@@ -1,11 +1,11 @@
 use super::*;
-use crate::capabilities::CapabilityPreparationError;
 use crate::tools::mcp::McpRuntimeGeneration;
 use crate::tools::mcp::fixture::fixture_spawn_args;
 use crate::tools::mcp::fixture::recovery::{
     RecoveryControl, RecoveryScript, serve_if_recovery_fixture_mode,
 };
 use crate::tools::mcp::test_sync::{CloseProbe, ConnectOwnershipPause};
+use rustx_transcript::capabilities::error::CapabilityPreparationError;
 
 struct ReleasePause(Arc<ConnectOwnershipPause>);
 impl Drop for ReleasePause {
@@ -43,7 +43,7 @@ async fn stdio_preparation(dir: &tempfile::TempDir, test: &str) -> StdioPreparat
             cwd: None,
             environment: control.environment(&RecoveryScript::default()),
         },
-        policy: crate::tools::types::ToolInvocationPolicy::default(),
+        policy: rustx_transcript::tools::types::ToolInvocationPolicy::default(),
         permissions: None,
         selection: None,
         resources: true,
@@ -394,6 +394,6 @@ async fn acquired_discovery_retains_unproven_stdio_settlement_before_releasing_i
     );
     assert_eq!(
         coordinator.current_snapshot().tool_registry().definitions(),
-        [] as [crate::tools::types::ToolDefinition; 0]
+        [] as [rustx_transcript::tools::types::ToolDefinition; 0]
     );
 }
