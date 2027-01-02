@@ -1036,6 +1036,21 @@ impl SessionCatalog {
     pub(crate) fn read_under_guard(
         guard: &crate::runtime::local_storage::ProductRoot,
     ) -> Result<Option<Self>, SessionError> {
+        Ok(Self::open_directory(guard, rustx_session::SessionReader::read_tree)?.map(|(c, _)| c))
+    }
+
+    pub(crate) fn read_under_guard_with_directories(
+        guard: &crate::runtime::local_storage::ProductRoot,
+    ) -> Result<
+        Option<(
+            Self,
+            std::collections::BTreeMap<
+                SessionId,
+                Vec<rustx_session::sqlite::archive::SessionConversation>,
+            >,
+        )>,
+        SessionError,
+    > {
         Self::open_directory(guard, rustx_session::SessionReader::read_tree)
     }
 
@@ -1047,7 +1062,7 @@ impl SessionCatalog {
             .map_err(|e| SessionError::Catalog {
                 detail: e.to_string(),
             })?;
-        Self::open_directory(controller, Session::recover_tree)
+        Ok(Self::open_directory(controller, Session::recover_tree)?.map(|(c, _)| c))
     }
 
     fn open_directory(
@@ -1059,7 +1074,16 @@ impl SessionCatalog {
             rustx_session::sqlite::tree::StoredTree<SessionNode>,
             rustx_session::StoreError,
         >,
-    ) -> Result<Option<Self>, SessionError> {
+    ) -> Result<
+        Option<(
+            Self,
+            std::collections::BTreeMap<
+                SessionId,
+                Vec<rustx_session::sqlite::archive::SessionConversation>,
+            >,
+        )>,
+        SessionError,
+    > {
         let root = guard.root().join("sessions");
         let path = guard
             .confined(&root.join("catalog.json"))
@@ -1082,29 +1106,32 @@ impl SessionCatalog {
                     path.display()
                 ),
             })?;
-        document.load_trees(&root, guard, load)?;
+        let directories = document.load_trees(&root, guard, load)?;
         validate_document(&document)?;
         let live_index = Arc::new(std::sync::RwLock::new(Arc::new(
             CatalogLiveIndex::from_document(&root, &document),
         )));
-        Ok(Some(Self {
-            identities: Arc::new(crate::runtime::identity::SystemUuidV7Generator),
-            product: guard.clone(),
-            root,
-            path,
-            node_observation_index: Arc::new(observation::node_index(&document)),
-            live_index,
-            publication: Arc::new(std::sync::Mutex::new(document.generation)),
-            document,
-            lifecycle: None,
-            #[cfg(test)]
-            write_fault: Arc::new(Mutex::new(None)),
-            #[cfg(test)]
-            write_gate: None,
-            #[cfg(test)]
-            classification_gate: None,
-            summary_invalidations: Arc::default(),
-        }))
+        Ok(Some((
+            Self {
+                identities: Arc::new(crate::runtime::identity::SystemUuidV7Generator),
+                product: guard.clone(),
+                root,
+                path,
+                node_observation_index: Arc::new(observation::node_index(&document)),
+                live_index,
+                publication: Arc::new(std::sync::Mutex::new(document.generation)),
+                document,
+                lifecycle: None,
+                #[cfg(test)]
+                write_fault: Arc::new(Mutex::new(None)),
+                #[cfg(test)]
+                write_gate: None,
+                #[cfg(test)]
+                classification_gate: None,
+                summary_invalidations: Arc::default(),
+            },
+            directories,
+        )))
     }
 }
 

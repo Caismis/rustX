@@ -104,6 +104,7 @@ pub struct StoredTree<T> {
     pub head: TreeHead,
     pub nodes: Vec<T>,
     pub activity: Option<DateTime<Utc>>,
+    pub conversations: Vec<super::archive::SessionConversation>,
 }
 
 impl SessionReader {
@@ -172,10 +173,12 @@ fn read_tree<T: DeserializeOwned>(
             activity = activity.max(Some(time));
         }
     }
+    let conversations = super::archive::read_session_conversations(&tx)?;
     Ok(StoredTree {
         head,
         nodes,
         activity,
+        conversations,
     })
 }
 

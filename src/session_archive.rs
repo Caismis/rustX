@@ -106,17 +106,19 @@ impl SessionArchiveProducer {
         check_cancel(cancel)?;
         let root = ProductRoot::existing(root)?;
         let ownership = root.freeze_ownership()?;
-        let catalog =
-            SessionCatalog::read_under_guard(&root)?.ok_or(SessionArchivePrepareError::Storage)?;
+        let (catalog, directories) = SessionCatalog::read_under_guard_with_directories(&root)?
+            .ok_or(SessionArchivePrepareError::Storage)?;
         let snapshot = catalog.snapshot(session)?;
         let cwd = catalog.lineage(session, None)?.1.cwd;
-        let selected = crate::local_runtime::session_ownership::SessionOwnership::inspect(
-            &root,
-            &ownership,
-            &catalog,
-            || check_cancel(cancel),
-        )?
-        .select(session)?;
+        let selected =
+            crate::local_runtime::session_ownership::SessionOwnership::inspect_with_directories(
+                &root,
+                &ownership,
+                &catalog,
+                Some(&directories),
+                || check_cancel(cancel),
+            )?
+            .select(session)?;
         let nodes = selected.nodes;
         let artifact_root = root.confined(&ArtifactStore::session_root(
             &catalog.database_path(session),

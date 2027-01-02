@@ -66,7 +66,11 @@ impl CatalogDocument {
             rustx_session::sqlite::tree::StoredTree<SessionNode>,
             rustx_session::StoreError,
         >,
-    ) -> Result<(), SessionError> {
+    ) -> Result<
+        std::collections::BTreeMap<SessionId, Vec<rustx_session::sqlite::archive::SessionConversation>>,
+        SessionError,
+    > {
+        let mut directories = std::collections::BTreeMap::new();
         for id in self.sessions.keys().cloned().collect::<Vec<_>>() {
             let path = creation::session_database_path(root, &id);
             let path = guard.confined(&path).map_err(|e| SessionError::Io {
@@ -110,8 +114,9 @@ impl CatalogDocument {
             session.ownership_generation = stored.head.ownership_generation;
             session.updated_at = session.updated_at.max(stored.head.selected_at);
             session.last_prompt_at = stored.activity;
+            directories.insert(id, stored.conversations);
         }
-        Ok(())
+        Ok(directories)
     }
 }
 

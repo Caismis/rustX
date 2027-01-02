@@ -5,6 +5,7 @@ use rustx_identity::{AgentId, ConversationId};
 use serde::Serialize;
 use std::io;
 
+#[derive(Debug, Clone)]
 pub struct SessionConversation {
     pub id: ConversationId,
     pub parent: Option<ConversationId>,
@@ -28,42 +29,56 @@ pub fn error(e: impl std::fmt::Display) -> io::Error {
     io::Error::other(e.to_string())
 }
 
+pub(super) fn read_session_conversations(
+    connection: &rusqlite::Connection,
+) -> Result<Vec<SessionConversation>, super::StoreError> {
+    let sql = "SELECT child.key,parent.key,child.record->>'$.owner_agent' FROM conversations child
+        LEFT JOIN conversations parent ON parent.id=child.owner_conversation_id
+        WHERE child.retired_at IS NULL AND json_type(child.record,'$.event_seq')='integer'";
+    let mut statement = connection
+        .prepare(sql)
+        .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
+    let sql_error = |error: rusqlite::Error| super::sqlite_error(&error, error.to_string());
+    statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })
+        .map_err(sql_error)?
+        .map(|row| {
+            let (id, parent, agent) = row.map_err(sql_error)?;
+            let invalid =
+                |detail| super::storage(format!("invalid Session directory identity: {detail}"));
+            Ok(SessionConversation {
+                id: ConversationId::parse(id).map_err(invalid)?,
+                parent: parent
+                    .map(ConversationId::parse)
+                    .transpose()
+                    .map_err(invalid)?,
+                agent: agent.map(AgentId::new),
+            })
+        })
+        .collect()
+}
+
+impl super::SessionReader {
+    /// Read the Session directory on a read-only WAL connection without opening a writer.
+    pub fn read_session_conversations(
+        path: &std::path::Path,
+    ) -> Result<Vec<SessionConversation>, super::StoreError> {
+        let connection = super::schema::open_readonly_wal_connection(path, None)?;
+        read_session_conversations(&connection)
+    }
+}
+
 impl Session {
     /// Read the Session directory with one SQLite snapshot.
     pub fn session_conversations(&self) -> Result<Vec<SessionConversation>, super::StoreError> {
         let connection = self.lock()?;
-        let sql =
-            "SELECT child.key,parent.key,child.record->>'$.owner_agent' FROM conversations child
-            LEFT JOIN conversations parent ON parent.id=child.owner_conversation_id
-            WHERE child.retired_at IS NULL AND json_type(child.record,'$.event_seq')='integer'";
-        let mut statement = connection
-            .prepare(sql)
-            .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
-        let sql_error = |error: rusqlite::Error| super::sqlite_error(&error, error.to_string());
-        statement
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                ))
-            })
-            .map_err(sql_error)?
-            .map(|row| {
-                let (id, parent, agent) = row.map_err(sql_error)?;
-                let invalid = |detail| {
-                    super::storage(format!("invalid Session directory identity: {detail}"))
-                };
-                Ok(SessionConversation {
-                    id: ConversationId::parse(id).map_err(invalid)?,
-                    parent: parent
-                        .map(ConversationId::parse)
-                        .transpose()
-                        .map_err(invalid)?,
-                    agent: agent.map(AgentId::new),
-                })
-            })
-            .collect()
+        read_session_conversations(&connection)
     }
 
     /// Existing, bound WAL access solely for short archive writer exclusion.

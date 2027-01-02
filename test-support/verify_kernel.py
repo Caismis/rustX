@@ -95,10 +95,52 @@ def verify_mixed(tmp):
     check_lean(tmp, "Mixed", source.replace(".drop n", ".drop (n+1)"), "restart")
 
 
+def verify_wire_delta(tmp):
+    spec = (FORMAL / "WireDelta.tla").read_text()
+    config = (FORMAL / "WireDelta.cfg").read_text()
+    check_tlc(tmp, "WireDelta", spec, config)
+    for rule, old, new in [
+        ("ExactInstalled", "v.items \\o ops.append", "ops.append \\o v.items"),
+        ("ExactInstalled", "IF ops.hasMeta THEN ops.meta ELSE v.meta", "v.meta"),
+        ("MonotonicCursor", "f.cut < applied \\/ (f.cut = applied /\\ phase = \"Following\")",
+         "FALSE"),
+        ("WrongRegOrTargetIgnored", "IF f.target # Target \\/ f.reg # reg",
+         "IF f.target # Target"),
+        ("WrongRegOrTargetIgnored", "IF f.target # Target \\/ f.reg # reg",
+         "IF FALSE"),
+        ("AtomicFailure", "ELSE IF f.base # applied \\/ f.ops.corrupt",
+         "ELSE IF f.ops.corrupt"),
+        ("AtomicFailure", "THEN /\\ phase' = \"Resyncing\"\n                        /\\ UNCHANGED <<installed, applied>>",
+         "THEN /\\ phase' = \"Resyncing\"\n                        /\\ applied' = f.cut\n                        /\\ UNCHANGED installed"),
+        ("RingBounded", "IF Len(base_ring) < K", "IF Len(base_ring) <= K"),
+        ("ZeroDbOnDelta", "cut - consumed <= MaxDeltaSpan\n         /\\ consumed' = cut\n    /\\ db_reads' = 0",
+         "cut - consumed <= MaxDeltaSpan\n         /\\ consumed' = cut\n    /\\ db_reads' = 1"),
+    ]:
+        check_tlc(tmp, "WireDelta", spec.replace(old, new, 1), config, rule)
+    code = (FORMAL / "WireDelta.lean").read_text()
+    check_lean(tmp, "WireDelta", code)
+    for theorem, old, new in [
+        ("delta_exact", "v.items ++ op.appended", "op.appended ++ v.items"),
+        ("stale_ignored", "if cut ≤ c.applied then c", "if cut < c.applied then c"),
+        ("wrong_identity_ignored", "else if t ≠ c.target ∨ r ≠ c.reg then c",
+         "else if t ≠ c.target ∨ r ≠ r then c"),
+        ("gap_preserves_state", "else if base ≠ c.applied then { c with resyncing := true }",
+         "else if base ≠ c.applied then { c with applied := cut, resyncing := true }"),
+        ("failed_apply_preserves_state", "| none => { c with resyncing := true }",
+         "| none => { c with applied := cut, resyncing := true }"),
+        ("resync_restores_exact", "installed := view, resyncing := false",
+         "installed := view, resyncing := true"),
+        ("ring_bounded", "next.drop (next.length - r.capacity)",
+         "next.drop (next.length - (r.capacity + 1))"),
+    ]:
+        check_lean(tmp, "WireDelta", code.replace(old, new, 1), theorem)
+
+
 def verify(tmp):
     check_versions()
     verify_prefix(tmp, FORMAL)
     verify_follow(tmp)
+    verify_wire_delta(tmp)
     verify_checkpoint(tmp, FORMAL)
     verify_rebuild(tmp, FORMAL)
     verify_released(tmp)

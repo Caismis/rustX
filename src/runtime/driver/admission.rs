@@ -523,8 +523,8 @@ impl RuntimeInner {
             .lifecycle
             .try_enter_running()
             .expect("the coordinator lock owns the attempt admission boundary");
-        let activity = self.activity.lease();
         drop(state);
+        let activity = self.activity.lease();
         let inner = Arc::clone(self);
         self.executor.spawn(async move {
             #[cfg(test)]

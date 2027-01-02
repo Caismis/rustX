@@ -6,7 +6,8 @@ use std::path::PathBuf;
 use super::session::{SessionCatalog, SessionId, SessionNode};
 use crate::runtime::identity::{AgentId, ConversationId};
 use crate::runtime::local_storage::{OwnershipSnapshot, ProductRoot};
-use rustx_session::Session;
+use rustx_session::SessionReader;
+use rustx_session::sqlite::archive::SessionConversation;
 
 /// A lineage and its exclusive private allocation, never a workspace allocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,12 +63,12 @@ struct SessionDirectory {
 }
 
 impl SessionDirectory {
-    fn read(store: &Session) -> Result<Self, Error> {
+    fn from_rows(rows: Vec<SessionConversation>) -> Result<Self, Error> {
         let mut directory = Self {
             parents: BTreeMap::new(),
             children: BTreeMap::new(),
         };
-        for row in store.session_conversations().map_err(|_| Error::Invalid)? {
+        for row in rows {
             match (&row.parent, row.agent) {
                 (Some(parent), Some(agent)) => directory
                     .children
@@ -86,8 +87,18 @@ impl SessionDirectory {
 impl SessionOwnership {
     pub(crate) fn inspect(
         root: &ProductRoot,
+        freeze: &OwnershipSnapshot,
+        catalog: &SessionCatalog,
+        check: impl Fn() -> std::io::Result<()>,
+    ) -> Result<Self, Error> {
+        Self::inspect_with_directories(root, freeze, catalog, None, check)
+    }
+
+    pub(crate) fn inspect_with_directories(
+        root: &ProductRoot,
         _freeze: &OwnershipSnapshot,
         catalog: &SessionCatalog,
+        preloaded: Option<&BTreeMap<SessionId, Vec<SessionConversation>>>,
         check: impl Fn() -> std::io::Result<()>,
     ) -> Result<Self, Error> {
         let nodes = catalog.ownership_nodes().map_err(|_| Error::Invalid)?;
@@ -97,15 +108,19 @@ impl SessionOwnership {
             for node in roots {
                 pending.push_back((session.clone(), node.conversation_id.clone(), None));
             }
-            let Some(root_node) = roots.first() else {
+            if roots.is_empty() {
                 continue;
-            };
+            }
             check().map_err(|_| Error::Cancelled)?;
+            if let Some(rows) = preloaded.and_then(|map| map.get(session)) {
+                directories.insert(session.clone(), SessionDirectory::from_rows(rows.clone())?);
+                continue;
+            }
             let path = root
                 .confined(&catalog.database_path(session))
                 .map_err(|_| Error::Invalid)?;
-            if let Ok(store) = Session::open_existing(root_node.conversation_id.clone(), &path) {
-                directories.insert(session.clone(), SessionDirectory::read(&store)?);
+            if let Ok(rows) = SessionReader::read_session_conversations(&path) {
+                directories.insert(session.clone(), SessionDirectory::from_rows(rows)?);
             }
         }
         let mut conversations = BTreeMap::new();
