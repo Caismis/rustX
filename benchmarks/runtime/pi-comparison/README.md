@@ -75,10 +75,12 @@ kernels or predict UI paint, concurrent throughput or deep-history edits.
 Linux monotonic clocks align Python and Node. Admission ends when submission
 returns an ID or handle. Arrival runs from submission start until the
 provider reads the full first request. Admission can overlap arrival.
-Service covers body hashing, parsing and validation through the response
-drain, including the injected delay. Tail runs from final response drain
-to observed settlement. The tool and retry gaps run between successive
-drains and next request arrivals, including transport and preparation.
+Service covers body hashing, parsing, validation, the injected delay and
+response construction. The provider records readiness just before writing.
+A peer can finish processing the reply before the sender resumes after
+`drain()`. Tail runs from final response readiness to observed settlement.
+Tool and retry gaps run from response readiness to the next request arrival.
+These intervals include transport and scheduling.
 Request and response sizes count HTTP bodies. Warm statistics exclude the
 first three turns. Excluding service subtracts only that turn's provider
 service, retaining transport, scheduling and client overhead. Serial rate

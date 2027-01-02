@@ -95,10 +95,10 @@ async def sample(binary, root, pi, name, turns, fault, ledger):
                 await asyncio.sleep(0.05)
                 waits.append(1000 * (perf_counter() - start))
             headers, body = reply(request, turn, action)
-            entry.update(response=len(body), status=503 if action == 'reject' else 200)
+            entry.update(response=len(body), status=503 if action == 'reject' else 200,
+                         ready=perf_counter() * 1000)
             writer.write(headers + body)
             await writer.drain()
-            entry['drain'] = perf_counter() * 1000
         except Exception as error:
             errors.append(repr(error))
             writer.write(b'HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n')
@@ -136,14 +136,14 @@ async def sample(binary, root, pi, name, turns, fault, ledger):
     first = [ledger[0], ledger[1], *ledger[3 + fault:]]
     last = [ledger[0], *ledger[2 + fault:]]
     to_provider = [row['arrival'] - start for row, start in zip(first, starts, strict=True)]
-    tail = [start + elapsed - row['drain'] for start, elapsed, row in zip(starts, data['turn_ms'], last, strict=True)]
+    tail = [start + elapsed - row['ready'] for start, elapsed, row in zip(starts, data['turn_ms'], last, strict=True)]
     result = dict(**data, format=2, fault=fault, wait_ms=waits[0], errors=len(errors),
                   request_bytes=[r['size'] for r in ledger], response_bytes=[r['response'] for r in ledger],
                   statuses=[r['status'] for r in ledger], message_markers=[r['markers'] for r in ledger],
                   request_sha256=[r['sha256'] for r in ledger],
-                  provider_ms=[r['drain'] - r['arrival'] for r in ledger],
-                  tool_gap_ms=ledger[2]['arrival'] - ledger[1]['drain'],
-                  retry_gap_ms=ledger[3]['arrival'] - ledger[2]['drain'] if fault else None,
+                  provider_ms=[r['ready'] - r['arrival'] for r in ledger],
+                  tool_gap_ms=ledger[2]['arrival'] - ledger[1]['ready'],
+                  retry_gap_ms=ledger[3]['arrival'] - ledger[2]['ready'] if fault else None,
                   to_provider_ms=to_provider, settlement_tail_ms=tail,
                   requests=len(ledger), turns=len(starts), tool_reads=events.count("access"), file_events=events, session_reopens=1,
                   history_entries=32, forks=1, sqlite_bytes=sum(data['sqlite_files'].values()))
