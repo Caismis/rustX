@@ -18,54 +18,158 @@ const MEMBER_HEADER:&str="a.message_ordinal,
                       AND a.header_json->>'$.identity' IS CASE WHEN octet_length(a.message_id)<=256 THEN a.message_id END
                      THEN a.header_json->>'$.tool_call_count' END,
                 CASE WHEN a.transcript_kind='message' THEN a.id END";
-static RESPONSES: LazyLock<String> = LazyLock::new(|| {
-    response_rows(concat!(
-        "WHERE a.id IN (
-            SELECT e.id
-            FROM json_each(?1) owners CROSS JOIN entries e INDEXED BY entries_attempt_seq
-            WHERE e.conversation_id=rustx_conversation_row() AND e.attempt_num=rustx_attempt_num(owners.value)
-              AND e.wire_sequence<=?2
-              AND e.kind_code BETWEEN ", journal_key!(model_retry_scheduled), " AND ", journal_key!(attempt_limit_exceeded),
-        " UNION ALL
-            SELECT e.id
-            FROM json_each(?1) owners CROSS JOIN event_refs r
-              ON r.conversation_id=rustx_conversation_row() AND r.scope_kind=16 AND r.ref_key=owners.value
-            CROSS JOIN entries e INDEXED BY entries_wire
-              ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence
-            WHERE r.kind_code BETWEEN ", journal_key!(model_retry_scheduled), " AND ", journal_key!(attempt_limit_exceeded),
-        " AND r.wire_sequence<=?2)
-         ORDER BY a.id"
-    ))
-});
+
+const RESPONSE_COLUMNS: &str = concat!(
+    "CASE WHEN a.kind_code<>", journal_key!(inbound_turn_adopted), " THEN a.event_json END,
+     a.wire_sequence,
+     CASE WHEN a.kind_code=", journal_key!(assistant_message_committed), " THEN a.message_ordinal END,
+     CASE WHEN a.kind_code=", journal_key!(assistant_message_committed), " THEN a.message_id END,
+     CASE WHEN a.kind_code=", journal_key!(assistant_message_committed), " AND a.message_object THEN a.header_json END,
+     CASE WHEN a.kind_code=", journal_key!(assistant_message_committed), " AND a.transcript_kind='message' THEN a.id END,
+     a.wire_conversation_id, a.attempt_num, a.attempt_id,
+     a.event_id, a.turn_num, a.turn_id, a.event_timestamp,
+     CASE WHEN a.kind_code IN (", journal_key!(inbound_turn_adopted), ",", journal_key!(attempt_started), ") THEN
+         (SELECT tp.prompt_ordinal FROM turn_prompts tp
+          WHERE tp.conversation_id=a.conversation_id
+            AND tp.attempt_key=(CASE WHEN a.attempt_num IS NOT NULL THEN 'n:' || a.attempt_num WHEN a.attempt_id IS NOT NULL THEN 't:' || a.attempt_id ELSE '' END)
+            AND tp.wire_sequence=a.wire_sequence LIMIT 1)
+     END"
+);
+
 static RECENT: LazyLock<String> = LazyLock::new(|| {
-    response_rows(concat!(
-        "INDEXED BY entries_wire WHERE a.conversation_id=rustx_conversation_row()
-         AND a.wire_sequence>?1 AND a.wire_sequence<=?2 AND (a.attempt_num IS NOT NULL OR a.attempt_id IS NOT NULL) AND ",
-        super::observation_statistics::statistic_kinds!(model_retry_scheduled),
-        " ORDER BY a.wire_sequence"
-    ))
+    format!(
+        "SELECT {RESPONSE_COLUMNS} FROM entries a INDEXED BY entries_wire
+         WHERE a.conversation_id=rustx_conversation_row()
+           AND a.wire_sequence>?1 AND a.wire_sequence<=?2
+           AND (a.attempt_num IS NOT NULL OR a.attempt_id IS NOT NULL)
+           AND {}
+         ORDER BY a.wire_sequence",
+        super::observation_statistics::statistic_kinds!(model_retry_scheduled)
+    )
 });
 
 const DEFERRED_IDENTITY: &[u8] = &[];
 
-fn response_rows(scope: &str) -> String {
-    let adoption = journal_key!(inbound_turn_adopted);
-    format!(
-        "SELECT CASE WHEN a.kind_code<>{adoption} THEN a.event_json END, a.wire_sequence,
-                {MEMBER_HEADER},
-                CASE WHEN a.attempt_id IS NOT NULL THEN a.attempt_id WHEN a.attempt_num IS NOT NULL THEN coalesce(a.wire_conversation_id,rustx_conversation()) || '-attempt-' || a.attempt_num END,
-                (SELECT tp.prompt_ordinal FROM turn_prompts tp
-                 WHERE tp.conversation_id=a.conversation_id
-                   AND tp.attempt_key=(CASE WHEN a.attempt_num IS NOT NULL THEN 'n:' || a.attempt_num WHEN a.attempt_id IS NOT NULL THEN 't:' || a.attempt_id ELSE '' END)
-                   AND tp.wire_sequence=a.wire_sequence LIMIT 1),
-                (SELECT coalesce(p.header_json->>'$.identity',x'') FROM turn_prompts tp
-                 CROSS JOIN entries p ON p.conversation_id=tp.conversation_id AND p.message_ordinal=tp.prompt_ordinal AND p.header_json IS NOT NULL
-                 WHERE tp.conversation_id=a.conversation_id
-                   AND tp.attempt_key=(CASE WHEN a.attempt_num IS NOT NULL THEN 'n:' || a.attempt_num WHEN a.attempt_id IS NOT NULL THEN 't:' || a.attempt_id ELSE '' END)
-                   AND tp.wire_sequence=a.wire_sequence LIMIT 1),
-                a.wire_conversation_id, a.event_id, a.turn_num, a.turn_id, a.event_timestamp
-         FROM entries a {scope}"
-    )
+#[derive(serde::Deserialize)]
+struct MemberHeaderCheck<'a> {
+    role: &'a str,
+    ledger_position: u64,
+    #[serde(default)]
+    identity: Option<&'a str>,
+    tool_call_count: u64,
+}
+
+struct ResponseRow {
+    payload: Option<String>,
+    sequence: u64,
+    message_ordinal: Option<u64>,
+    message_id: Option<String>,
+    header_json: Option<Vec<u8>>,
+    transcript_id: Option<u64>,
+    wire_conv: Option<String>,
+    attempt_num: Option<i64>,
+    attempt_raw: Option<String>,
+    event_id: Option<String>,
+    turn_num: Option<i64>,
+    turn_raw: Option<String>,
+    timestamp: String,
+    prompt_ordinal: Option<u64>,
+}
+
+impl ResponseRow {
+    fn from_sqlite(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            payload: row.get(0)?,
+            sequence: row.get(1)?,
+            message_ordinal: row.get(2)?,
+            message_id: row.get(3)?,
+            header_json: row.get(4)?,
+            transcript_id: row.get(5)?,
+            wire_conv: row.get(6)?,
+            attempt_num: row.get(7)?,
+            attempt_raw: row.get(8)?,
+            event_id: row.get(9)?,
+            turn_num: row.get(10)?,
+            turn_raw: row.get(11)?,
+            timestamp: row.get(12)?,
+            prompt_ordinal: row.get(13)?,
+        })
+    }
+
+    fn member_header(&self, expected_message_id: &rustx_identity::MessageId) -> Option<(u64, u64, Option<u64>)> {
+        let ordinal = self.message_ordinal?;
+        if self.message_id.as_deref() != Some(expected_message_id.as_str()) {
+            return None;
+        }
+        let bytes = self.header_json.as_deref()?;
+        let parsed: MemberHeaderCheck<'_> = serde_json::from_slice(bytes).ok()?;
+        let expected_identity = (expected_message_id.as_str().len() <= 256)
+            .then_some(expected_message_id.as_str());
+        if parsed.role != "assistant"
+            || parsed.ledger_position != ordinal
+            || parsed.identity != expected_identity
+        {
+            return None;
+        }
+        Some((ordinal, parsed.tool_call_count, self.transcript_id))
+    }
+}
+
+fn placeholders(start: usize, count: usize) -> String {
+    let mut out = String::with_capacity(count * 4);
+    for i in 0..count {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('?');
+        out.push_str(&(start + i).to_string());
+    }
+    out
+}
+
+fn prompt_identities(
+    connection: &Connection,
+    ordinals: &[u64],
+) -> Result<std::collections::BTreeMap<u64, Option<rustx_identity::MessageId>>, StoreError> {
+    let mut resolved = std::collections::BTreeMap::new();
+    if ordinals.is_empty() {
+        return Ok(resolved);
+    }
+    let list = placeholders(1, ordinals.len());
+    let sql = format!(
+        "SELECT p.message_ordinal, coalesce(p.header_json->>'$.identity', x'')
+         FROM entries p INDEXED BY entries_message_ordinal
+         WHERE p.conversation_id=rustx_conversation_row()
+           AND p.message_ordinal IN ({list})
+           AND p.header_json IS NOT NULL"
+    );
+    let mut stmt = connection
+        .prepare_cached(&sql)
+        .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
+    let mut rows = stmt
+        .query(rusqlite::params_from_iter(ordinals.iter().copied()))
+        .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
+    while let Some(row) = rows
+        .next()
+        .map_err(|error| super::sqlite_error(&error, error.to_string()))?
+    {
+        let ordinal: u64 = row
+            .get(0)
+            .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
+        let value: rusqlite::types::Value = row
+            .get(1)
+            .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
+        let id = match value {
+            rusqlite::types::Value::Blob(bytes) if bytes == DEFERRED_IDENTITY => None,
+            rusqlite::types::Value::Text(id) => Some(rustx_identity::MessageId::new(id)),
+            _ => return Err(storage("native retry message header unavailable")),
+        };
+        resolved.insert(ordinal, id);
+    }
+    if resolved.len() != ordinals.len() {
+        return Err(storage("native retry message header unavailable"));
+    }
+    Ok(resolved)
 }
 
 fn with_headers(query: &str) -> String {
@@ -109,104 +213,185 @@ pub(super) fn page(
         through
     };
     let error = |e: rusqlite::Error| super::sqlite_error(&e, e.to_string());
-    let mut conv_key: Option<String> = None;
-    let mut visit = |mut rows: rusqlite::Rows<'_>| -> Result<(), StoreError> {
-        while let Some(row) = rows.next().map_err(error)? {
-            let attempt = row
-                .get_ref(5)
-                .map_err(error)?
-                .as_str()
-                .map_err(|e| storage(e.to_string()))?;
-            let sequence = row.get::<_, u64>(1).map_err(error)?;
-            let selected = keys.contains(attempt);
-            let json = row
-                .get_ref(0)
-                .map_err(error)?
-                .as_str_or_null()
-                .map_err(|e| storage(e.to_string()))?;
-            let event = json
-                .map(|payload| {
-                    let key = match conv_key.as_deref() {
-                        Some(key) => key,
-                        None => conv_key.insert(
-                            connection
-                                .query_row_cached("SELECT rustx_conversation()", [], |r| r.get(0))
-                                .map_err(error)?,
-                        ),
-                    };
-                    super::event_envelope::decode_envelope(
-                        key,
-                        sequence,
-                        row.get::<_, Option<String>>(8).map_err(error)?,
-                        row.get::<_, Option<String>>(9).map_err(error)?,
-                        None,
-                        Some(attempt.to_owned()),
-                        row.get::<_, Option<i64>>(10).map_err(error)?,
-                        row.get::<_, Option<String>>(11).map_err(error)?,
-                        &row.get::<_, String>(12).map_err(error)?,
-                        payload,
-                    )
-                })
-                .transpose()?;
-            if let Some(event) = &event {
-                if event.sequence != sequence
-                    || event
-                        .attempt_id
-                        .as_ref()
-                        .map(rustx_identity::AttemptId::as_str)
-                        != Some(attempt)
-                {
-                    return Err(storage(
-                        "execution fact disagrees with native Journal owner",
-                    ));
-                }
-                if sequence > split
-                    && let Some(stats) = statistics.as_deref_mut()
-                {
-                    stats.replay(connection, event)?;
-                }
-            }
-            if !selected {
-                continue;
-            }
-            let (anchor, state) = states
-                .entry(attempt.to_owned())
-                .or_insert_with(|| (0, MountedAttempt::default()));
-            if state.retry.is_none()
-                && let Some(position) = row.get::<_, Option<u64>>(6).map_err(error)?
+    let need_responses = split != 0 && !keys.is_empty();
+    let need_recent = split < through;
+    if !need_responses && !need_recent {
+        return Ok(states);
+    }
+    let conv_key: String = connection
+        .query_row_cached("SELECT rustx_conversation()", [], |r| r.get(0))
+        .map_err(error)?;
+    let mut process_row = |item: ResponseRow| -> Result<(), StoreError> {
+        let wire_conv = item.wire_conv.as_deref().unwrap_or(conv_key.as_str());
+        let attempt = match (&item.attempt_raw, item.attempt_num) {
+            (Some(raw), _) => std::borrow::Cow::Borrowed(raw.as_str()),
+            (None, Some(num)) => std::borrow::Cow::Owned(format!("{wire_conv}-attempt-{num}")),
+            (None, None) => return Err(storage("execution fact disagrees with native Journal owner")),
+        };
+        let sequence = item.sequence;
+        let selected = keys.contains(attempt.as_ref());
+        let event = item
+            .payload
+            .as_deref()
+            .map(|payload| {
+                super::event_envelope::decode_envelope(
+                    &conv_key,
+                    sequence,
+                    item.wire_conv.clone(),
+                    item.event_id.clone(),
+                    None,
+                    Some(attempt.as_ref().to_owned()),
+                    item.turn_num,
+                    item.turn_raw.clone(),
+                    &item.timestamp,
+                    payload,
+                )
+            })
+            .transpose()?;
+        if let Some(event) = &event {
+            if event.sequence != sequence
+                || event
+                    .attempt_id
+                    .as_ref()
+                    .map(rustx_identity::AttemptId::as_str)
+                    != Some(attempt.as_ref())
             {
-                let id = match row.get_ref(7).map_err(error)? {
-                    rusqlite::types::ValueRef::Blob(DEFERRED_IDENTITY) => None,
-                    value => {
-                        Some(rustx_identity::MessageId::new(value.as_str().map_err(
-                            |_| storage("native retry message header unavailable"),
-                        )?))
-                    }
-                };
-                state.retry = Some((position, id));
+                return Err(storage(
+                    "execution fact disagrees with native Journal owner",
+                ));
             }
-            let Some(event) = event else { continue };
-            observe(&event)?;
-            execution::fold(&event, &mut state.execution)?;
-            if matches!(event.event, RuntimeEvent::AttemptStarted { .. }) {
-                state.start = Some((sequence, event.timestamp));
-            } else if owner(&event).is_some() {
-                *anchor = sequence;
-                fold(connection, &mut state.counts, &event, row, 2, state.start)?;
+            if sequence > split
+                && let Some(stats) = statistics.as_deref_mut()
+            {
+                stats.replay(connection, event)?;
             }
+        }
+        if !selected {
+            return Ok(());
+        }
+        let (anchor, state) = states
+            .entry(attempt.as_ref().to_owned())
+            .or_insert_with(|| (0, MountedAttempt::default()));
+        if state.retry.is_none()
+            && let Some(position) = item.prompt_ordinal
+        {
+            state.retry = Some((position, None));
+        }
+        let Some(event) = event else { return Ok(()) };
+        observe(&event)?;
+        execution::fold(&event, &mut state.execution)?;
+        if matches!(event.event, RuntimeEvent::AttemptStarted { .. }) {
+            state.start = Some((sequence, event.timestamp));
+        } else if owner(&event).is_some() {
+            *anchor = sequence;
+            let header = if let RuntimeEvent::AssistantMessageCommitted { message_id, .. } = &event.event {
+                Some(
+                    item.member_header(message_id)
+                        .ok_or_else(|| storage("native member header unavailable"))?,
+                )
+            } else {
+                None
+            };
+            fold_member(&mut state.counts, &event, state.start, header, |locator| {
+                deferred_identity(connection, &event.conversation_id, locator)
+            })?;
         }
         Ok(())
     };
-    if split != 0 && !keys.is_empty() {
-        let encoded = super::encode(keys, "response attempts")?;
-        let mut query = connection.prepare_cached(&RESPONSES).map_err(error)?;
-        visit(query.query(params![encoded, split]).map_err(error)?)?;
+    if need_responses {
+        let mut canonical_nums = Vec::new();
+        let mut non_canonical = Vec::new();
+        for &key in keys {
+            match super::event_envelope::parse_attempt_key(
+                &conv_key,
+                Some(&rustx_identity::AttemptId::new(key)),
+            ) {
+                (Some(num), None) => canonical_nums.push(num),
+                _ => non_canonical.push(key),
+            }
+        }
+        let mut collected = Vec::new();
+        if !canonical_nums.is_empty() {
+            let list = placeholders(2, canonical_nums.len());
+            let sql = format!(
+                "SELECT {RESPONSE_COLUMNS} FROM entries a INDEXED BY entries_attempt_seq
+                 WHERE a.conversation_id=rustx_conversation_row()
+                   AND a.attempt_num IN ({list})
+                   AND a.wire_sequence<=?1
+                   AND a.kind_code BETWEEN {} AND {}",
+                journal_key!(model_retry_scheduled),
+                journal_key!(attempt_limit_exceeded),
+            );
+            let mut query = connection.prepare_cached(&sql).map_err(error)?;
+            let mut bound: Vec<rusqlite::types::Value> = Vec::with_capacity(1 + canonical_nums.len());
+            bound.push(rusqlite::types::Value::Integer(super::seq_to_i64(split)?));
+            for num in canonical_nums {
+                bound.push(rusqlite::types::Value::Integer(num));
+            }
+            let mut rows = query
+                .query(rusqlite::params_from_iter(bound))
+                .map_err(error)?;
+            while let Some(row) = rows.next().map_err(error)? {
+                collected.push(ResponseRow::from_sqlite(row).map_err(error)?);
+            }
+        }
+        if !non_canonical.is_empty() {
+            let list = placeholders(2, non_canonical.len());
+            let sql = format!(
+                "SELECT {RESPONSE_COLUMNS} FROM event_refs r
+                 CROSS JOIN entries a INDEXED BY entries_wire
+                   ON a.conversation_id=r.conversation_id AND a.wire_sequence=r.wire_sequence
+                 WHERE r.conversation_id=rustx_conversation_row()
+                   AND r.scope_kind=16 AND r.ref_key IN ({list})
+                   AND r.kind_code BETWEEN {} AND {}
+                   AND r.wire_sequence<=?1",
+                journal_key!(model_retry_scheduled),
+                journal_key!(attempt_limit_exceeded),
+            );
+            let mut query = connection.prepare_cached(&sql).map_err(error)?;
+            let mut bound: Vec<rusqlite::types::Value> = Vec::with_capacity(1 + non_canonical.len());
+            bound.push(rusqlite::types::Value::Integer(super::seq_to_i64(split)?));
+            for key in non_canonical {
+                bound.push(rusqlite::types::Value::Text(key.to_owned()));
+            }
+            let mut rows = query
+                .query(rusqlite::params_from_iter(bound))
+                .map_err(error)?;
+            while let Some(row) = rows.next().map_err(error)? {
+                collected.push(ResponseRow::from_sqlite(row).map_err(error)?);
+            }
+        }
+        if collected.len() > 1 {
+            collected.sort_unstable_by_key(|row| row.sequence);
+        }
+        for item in collected {
+            process_row(item)?;
+        }
     }
-    if split < through {
+    if need_recent {
         let mut query = connection.prepare_cached(&RECENT).map_err(error)?;
-        visit(query.query([split, through]).map_err(error)?)?;
+        let mut rows = query.query([split, through]).map_err(error)?;
+        while let Some(row) = rows.next().map_err(error)? {
+            process_row(ResponseRow::from_sqlite(row).map_err(error)?)?;
+        }
     }
+    let ordinals: Vec<u64> = states
+        .values()
+        .filter_map(|(_, state)| match state.retry {
+            Some((position, None)) => Some(position),
+            _ => None,
+        })
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let prompt_ids = prompt_identities(connection, &ordinals)?;
     for (_, state) in states.values_mut() {
+        if let Some((position, id @ None)) = &mut state.retry {
+            *id = prompt_ids
+                .get(position)
+                .cloned()
+                .ok_or_else(|| storage("native retry message header unavailable"))?;
+        }
         state.finish_if_ended();
     }
     Ok(states)
@@ -222,10 +407,13 @@ fn fold(
 ) -> Result<(), StoreError> {
     let row_error = |error: rusqlite::Error| super::sqlite_error(&error, error.to_string());
     let header = if matches!(event.event, RuntimeEvent::AssistantMessageCommitted { .. }) {
+        let ordinal: Option<u64> = row.get(header_offset).map_err(row_error)?;
+        let tools: Option<u64> = row.get(header_offset + 1).map_err(row_error)?;
+        let cursor: Option<u64> = row.get(header_offset + 2).map_err(row_error)?;
         Some((
-            row.get(header_offset).map_err(row_error)?,
-            row.get(header_offset + 1).map_err(row_error)?,
-            row.get(header_offset + 2).map_err(row_error)?,
+            ordinal.ok_or_else(|| storage("native member header unavailable"))?,
+            tools.ok_or_else(|| storage("native member header unavailable"))?,
+            cursor,
         ))
     } else {
         None

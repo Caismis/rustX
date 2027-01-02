@@ -30,7 +30,7 @@ fn t08_t15_native_schema_initializes_all_bounded_read_indexes_before_reopen() {
             .unwrap();
         assert_eq!(table, "entries");
     }
-    for name in ["trace_anchors", "tool_events", "event_refs"] {
+    for name in ["tool_events", "event_refs"] {
         let kind: String = connection
             .query_row(
                 "SELECT type FROM sqlite_schema WHERE name=?1",

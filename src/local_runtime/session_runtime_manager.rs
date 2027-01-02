@@ -989,6 +989,30 @@ impl SessionRuntimeManager {
             Some(Entry::Unloading { .. }) => ResidencyState::Unloading,
         }
     }
+}
+
+pub(crate) struct ResidentReader {
+    _lease: client::OperationLease,
+    pub(crate) reader: rustx_session::SessionReader,
+}
+
+impl SessionRuntimeManager {
+    pub(crate) fn resident_reader(&self, conversation: &ConversationId) -> Option<ResidentReader> {
+        let resident = {
+            let state = self.registry.0.lock().expect("registry mutex");
+            match state.entries.get(conversation) {
+                Some(Entry::Loaded(resident)) if !state.fenced(conversation) => resident.clone(),
+                _ => return None,
+            }
+        };
+        let lease = resident.identity.client().admit_operation().ok()?;
+        let reader = lease.read_store().ok()?;
+        Some(ResidentReader {
+            _lease: lease,
+            reader,
+        })
+    }
+
     pub(crate) fn provider_lifecycle(
         &self,
         id: &ConversationId,

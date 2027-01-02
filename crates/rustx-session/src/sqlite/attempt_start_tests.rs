@@ -21,7 +21,7 @@ fn candidates(store: &Session) -> [RuntimeEventEnvelope; 2] {
 
 fn admission_state(store: &Session) -> (u64, u64, u64) {
     store.lock().unwrap().query_row(
-        "SELECT (SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL),(SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL AND kind_code IN (2,12)),(record->>'$.event_seq') FROM conversations WHERE rowid=1",
+        "SELECT (SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL),(SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL AND kind_code IN (2,12)),event_seq FROM conversations WHERE rowid=1",
         [], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
     ).unwrap()
 }

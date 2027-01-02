@@ -52,8 +52,12 @@ fn insert_raw_event(
             .with_timezone(&chrono::Utc),
         event: serde_json::from_value(payload.clone()).unwrap(),
     };
+    let conv_row: i64 = connection
+        .query_row("SELECT rustx_conversation_row()", [], |r| r.get(0))
+        .unwrap();
     event_envelope::index_event_side_tables(
         connection,
+        conv_row,
         &env,
         kind_code,
         seq as i64,
@@ -85,7 +89,7 @@ fn entries_has_zero_generated_columns_and_only_plain_hot_indexes() {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
-    assert_eq!(indexes.len(), 9, "expected 9 plain hot indexes: {indexes:?}");
+    assert_eq!(indexes.len(), 10, "expected 10 plain hot indexes: {indexes:?}");
     for (name, sql) in &indexes {
         assert!(!sql.contains("json_extract"), "{name}: {sql}");
         assert!(!sql.contains("->>"), "{name}: {sql}");

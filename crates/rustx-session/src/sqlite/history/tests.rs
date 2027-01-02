@@ -564,8 +564,8 @@ fn cold_fork_readers_validate_even_an_intermediate_branch_without_local_entries(
         let db = rusqlite::Connection::open(&cold).unwrap();
         assert_eq!(
             db.execute(
-                "UPDATE conversations SET record=json_remove(record,?2) WHERE key=?1",
-                rusqlite::params![mid.as_str(), format!("$.{field}")]
+                &format!("UPDATE conversations SET {field}=-1 WHERE key=?1"),
+                rusqlite::params![mid.as_str()]
             )
             .unwrap(),
             1

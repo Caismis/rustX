@@ -81,7 +81,7 @@ impl Session {
     pub fn has_accepted_submission(&self) -> Result<bool, StoreError> {
         self.lock()?
             .query_row_cached(
-                "SELECT record->>'$.pending_count'>0 OR task IS NOT NULL OR EXISTS(
+                "SELECT pending_count>0 OR task IS NOT NULL OR EXISTS(
                 SELECT 1 FROM tasks INDEXED BY tasks_open
                 WHERE conversation_id=rustx_conversation_row() AND kind='scheduled_start'
                   AND status<>'terminal' AND status='pending')
@@ -115,8 +115,8 @@ impl Session {
         let (admission, received, scheduled, task,next_attempt) = self.lock()?.query_row_cached(
             concat!(
                 "SELECT record->>'$.admission_pause' IS NOT NULL,
-                 CASE WHEN record->>'$.pending_count'>0 THEN ", runnable!(), " ELSE 0 END,
-                 record->>'$.inbound_seq',
+                 CASE WHEN pending_count>0 THEN ", runnable!(), " ELSE 0 END,
+                 inbound_seq,
                  CASE WHEN ?1 IS NOT NULL THEN (
                    SELECT record FROM tasks INDEXED BY tasks_open
                     WHERE conversation_id=rustx_conversation_row() AND kind='scheduled_start' AND status<>'terminal'
@@ -280,9 +280,9 @@ impl Session {
                 |row| {
                     Ok((
                         super::journal::JournalTail::from_row(row)?,
-                        row.get(22)?,
-                        row.get::<_, bool>(23)?,
-                        row.get::<_, bool>(24)?,
+                        row.get(24)?,
+                        row.get::<_, bool>(25)?,
+                        row.get::<_, bool>(26)?,
                     ))
                 },
             )
@@ -1029,7 +1029,7 @@ impl Session {
         let connection = self.lock()?;
         let watermark: i64 = connection
             .query_row_cached(
-                "SELECT (record->>'$.inbound_seq') FROM conversations WHERE rowid=rustx_conversation_row()",
+                "SELECT inbound_seq FROM conversations WHERE rowid=rustx_conversation_row()",
                 [],
                 |row| row.get(0),
             )
@@ -1525,12 +1525,12 @@ fn insert_new_inbound(
     let resume = draft.source == UserSource::Human && draft.kind == InboundKind::Message;
     let (next, busy, nonempty): (i64, bool, bool) = transaction
         .query_row_cached(
-            "UPDATE conversations SET record=json_set(
-                CASE WHEN ?1 OR record->>'$.admission_pause'='preparation' THEN json_remove(record,'$.admission_pause') ELSE record END,
-                '$.inbound_seq',(record->>'$.inbound_seq')+1,
-                '$.pending_count',(record->>'$.pending_count')+1)
-             WHERE rowid=rustx_conversation_row() AND record->>'$.inbound_seq'<9223372036854775807
-             RETURNING record->>'$.inbound_seq',active_attempt IS NOT NULL,(record->>'$.surface_revision')>0",
+            "UPDATE conversations SET
+                record=CASE WHEN ?1 OR record->>'$.admission_pause'='preparation' THEN json_remove(record,'$.admission_pause') ELSE record END,
+                inbound_seq=inbound_seq+1,
+                pending_count=pending_count+1
+             WHERE rowid=rustx_conversation_row() AND inbound_seq<9223372036854775807
+             RETURNING inbound_seq,active_attempt IS NOT NULL,surface_revision>0",
             [resume],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
@@ -1630,8 +1630,8 @@ pub(super) fn mark_producer_delivery_done(
         return Ok(false);
     }
     tx.execute_cached(
-        "UPDATE conversations SET record=json_set(record,'$.pending_count',(record->>'$.pending_count')-1,
-             '$.mutation',(record->>'$.mutation')+1) WHERE rowid=rustx_conversation_row()", [],
+        "UPDATE conversations SET pending_count=pending_count-1,
+             mutation=mutation+1 WHERE rowid=rustx_conversation_row()", [],
     ).map_err(|error| crate::sqlite::sqlite_error(&error, "update collected result count"))?;
     Ok(true)
 }
@@ -1895,14 +1895,14 @@ impl Session {
                     .map_err(|error| crate::sqlite::sqlite_error(&error, "remove pending inbound"))?;
                 transaction
                     .execute(
-                        "UPDATE conversations SET record=json_set(record,'$.pending_count',(record->>'$.pending_count')-1) WHERE rowid=rustx_conversation_row()",
+                        "UPDATE conversations SET pending_count=pending_count-1 WHERE rowid=rustx_conversation_row()",
                         [],
                     )
                     .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
             }
-            transaction.execute("UPDATE conversations SET record=json_set(
-                            CASE WHEN record->>'$.admission_pause'='preparation' THEN json_remove(record,'$.admission_pause') ELSE record END,
-                            '$.mutation',(record->>'$.mutation')+1)
+            transaction.execute("UPDATE conversations SET
+                            record=CASE WHEN record->>'$.admission_pause'='preparation' THEN json_remove(record,'$.admission_pause') ELSE record END,
+                            mutation=mutation+1
                          WHERE rowid=rustx_conversation_row()", [])
                 .map_err(|error| crate::sqlite::sqlite_error(&error,format!("reading mutation: {error}")))?;
             let read_cut=reading::cut(transaction, &store.conversation_id)?;
@@ -1954,9 +1954,9 @@ impl Session {
                 }
                 transaction
                     .execute(
-                        "UPDATE conversations SET record=json_set(
-                            CASE WHEN record->>'$.admission_pause'='preparation' THEN json_remove(record,'$.admission_pause') ELSE record END,
-                            '$.mutation',(record->>'$.mutation')+1)
+                        "UPDATE conversations SET
+                            record=CASE WHEN record->>'$.admission_pause'='preparation' THEN json_remove(record,'$.admission_pause') ELSE record END,
+                            mutation=mutation+1
                          WHERE rowid=rustx_conversation_row()",
                         [],
                     )
@@ -2001,8 +2001,8 @@ fn reclassify_queued_row(
             concat!(
                 "UPDATE submissions SET record=(
                      SELECT json_set(submissions.record, '$.kind', 'message', '$.revision', ?1,
-                                      '$.promoted_after', record->>'$.inbound_seq',
-                                      '$.promotion_revision', record->>'$.mutation')
+                                      '$.promoted_after', inbound_seq,
+                                      '$.promotion_revision', mutation)
                      FROM conversations WHERE rowid=rustx_conversation_row())
                  WHERE ",
                 queued!(),
@@ -2071,8 +2071,8 @@ pub(super) fn append_unconsumed_results_to_queue(
         .execute_cached(
             concat!(
                 "UPDATE submissions SET record=(SELECT json_set(submissions.record,
-                '$.kind','queued_message','$.promoted_after',record->>'$.inbound_seq',
-                '$.promotion_revision',record->>'$.mutation')
+                '$.kind','queued_message','$.promoted_after',inbound_seq,
+                '$.promotion_revision',mutation)
                 FROM conversations WHERE rowid=rustx_conversation_row())
              WHERE ",
                 queued!(),
@@ -2083,9 +2083,9 @@ pub(super) fn append_unconsumed_results_to_queue(
         .map_err(|error| crate::sqlite::sqlite_error(&error, "queue unconsumed results"))?;
     if converted > 0 {
         transaction.execute_cached(
-            "UPDATE conversations SET record=json_set(
-                            CASE WHEN record->>'$.admission_pause'='preparation' THEN json_remove(record,'$.admission_pause') ELSE record END,
-                            '$.mutation',(record->>'$.mutation')+1)
+            "UPDATE conversations SET
+                            record=CASE WHEN record->>'$.admission_pause'='preparation' THEN json_remove(record,'$.admission_pause') ELSE record END,
+                            mutation=mutation+1
                          WHERE rowid=rustx_conversation_row()",
             [],
         ).map_err(|error| crate::sqlite::sqlite_error(&error, "advance converted result revision"))?;

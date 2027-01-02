@@ -242,7 +242,7 @@ fn unrelated_writes_neither_checkpoint_nor_consume_live_frames() {
         .hold_publication_frames(&fixture.start, fixture.frames.clone())
         .unwrap();
     let conn = fixture.store.lock().unwrap();
-    conn.execute("UPDATE conversations SET record=json_set(record,'$.mutation',1) WHERE id=rustx_conversation_row()",[]).unwrap();
+    conn.execute("UPDATE conversations SET mutation=1 WHERE id=rustx_conversation_row()",[]).unwrap();
     drop(conn);
     assert_eq!(
         fixture.store.load_unsettled_publication_streams().unwrap(),

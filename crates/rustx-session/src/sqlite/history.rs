@@ -951,7 +951,7 @@ impl Session {
                         ), 0)
                  FROM main.conversations c
                  LEFT JOIN main.conversations p ON p.id = c.parent_id
-                 WHERE json_type(c.record, '$.event_seq') = 'integer'
+                 WHERE 1=1
                  ORDER BY c.id ASC",
             )
             .map_err(|error| {

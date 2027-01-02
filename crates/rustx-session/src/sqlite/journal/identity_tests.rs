@@ -329,7 +329,7 @@ fn identity_parent_foreign_key_keeps_high_watermark_updates_bounded() {
         let transaction = connection.transaction().unwrap();
         {
             let mut statement = transaction
-                .prepare("UPDATE conversations SET record=json_set(record,'$.event_seq',?1) WHERE rowid=1")
+                .prepare("UPDATE conversations SET event_seq=?1 WHERE rowid=1")
                 .unwrap();
             statement.execute([history + 1]).unwrap();
             assert_eq!(statement.get_status(StatementStatus::FullscanStep), 0);

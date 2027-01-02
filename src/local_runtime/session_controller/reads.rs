@@ -88,6 +88,7 @@ impl SessionController {
     }
     pub(crate) async fn read_history<T: Send + 'static>(
         &self,
+        manager: Option<&crate::local_runtime::session_runtime_manager::SessionRuntimeManager>,
         reader: rustx_session::sqlite::HistoryReader,
         id: &SessionId,
         node: &SessionNodeId,
@@ -96,14 +97,20 @@ impl SessionController {
         + 'static,
     ) -> Result<(crate::runtime::identity::ConversationId, T), SessionError> {
         let access = self.acquire_read(id, Some(node)).await?;
+        let resident = manager.and_then(|m| m.resident_reader(&access.conversation_id));
         tokio::task::spawn_blocking(move || {
             let _allocation = access.allocation;
-            let store = reader
-                .open(&access.conversation_id, &access.database_path)
-                .map_err(SessionError::Store)?;
+            let result = if let Some(resident) = resident {
+                read(&resident.reader)
+            } else {
+                let store = reader
+                    .open(&access.conversation_id, &access.database_path)
+                    .map_err(SessionError::Store)?;
+                read(&store)
+            };
             Ok((
                 access.conversation_id,
-                read(&store).map_err(SessionError::Store)?,
+                result.map_err(SessionError::Store)?,
             ))
         })
         .await

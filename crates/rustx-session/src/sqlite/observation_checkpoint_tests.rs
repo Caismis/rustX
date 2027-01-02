@@ -370,7 +370,7 @@ fn checkpoint_head_preserves_cut_bound_and_source_error_order() {
         "UPDATE entries SET header_json=x'7b'",
         "UPDATE entries SET event_timestamp='not-a-time' WHERE observation_assistant_ledger IS NOT NULL",
         "UPDATE conversations SET record=json_set(record,'$.seed.occupancy_json','{') WHERE rowid=1",
-        "UPDATE entries SET event_timestamp='not-a-time' WHERE wire_sequence IN (SELECT wire_sequence FROM trace_anchors)",
+        "UPDATE entries SET event_timestamp='not-a-time' WHERE trace_anchor_total IS NOT NULL",
     ] {
         let damaged = super::store();
         damaged.initialize(&[]).unwrap();
@@ -460,8 +460,8 @@ fn checkpoint_read_reuses_one_actual_native_head_for_response_and_statistics() {
     // cached statements. It is not an instrumentation counter beside the code.
     let queries = [
         super::super::reading::CUT_SQL,
-        "SELECT (record->>'$.event_seq'),(SELECT COALESCE(MAX(message_ordinal),0) FROM entries WHERE message_ordinal IS NOT NULL),COALESCE((SELECT max(position) FROM visible_transcript),0) FROM conversations WHERE rowid=1",
-        "SELECT (record->>'$.event_seq') FROM conversations WHERE rowid=1",
+        "SELECT event_seq,(SELECT COALESCE(MAX(message_ordinal),0) FROM entries WHERE message_ordinal IS NOT NULL),COALESCE((SELECT max(position) FROM visible_transcript),0) FROM conversations WHERE rowid=1",
+        "SELECT event_seq FROM conversations WHERE rowid=1",
     ];
     {
         let connection = store.lock().unwrap();
@@ -548,7 +548,7 @@ fn checkpoint_shared_cut_preserves_order_when_multiple_native_domains_are_corrup
     for damage in [
         "UPDATE entries SET header_json=x'7b'; UPDATE entries SET event_timestamp='not-a-time' WHERE observation_assistant_ledger IS NOT NULL",
         "UPDATE entries SET event_timestamp='not-a-time' WHERE observation_assistant_ledger IS NOT NULL; UPDATE conversations SET record=json_set(record,'$.seed.occupancy_json','{') WHERE rowid=1",
-        "UPDATE conversations SET record=json_set(record,'$.seed.occupancy_json','{') WHERE rowid=1; UPDATE entries SET event_timestamp='not-a-time' WHERE wire_sequence IN (SELECT wire_sequence FROM trace_anchors)",
+        "UPDATE conversations SET record=json_set(record,'$.seed.occupancy_json','{') WHERE rowid=1; UPDATE entries SET event_timestamp='not-a-time' WHERE trace_anchor_total IS NOT NULL",
     ] {
         let store = store();
         store.initialize(&[]).unwrap();

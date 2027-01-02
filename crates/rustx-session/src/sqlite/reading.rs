@@ -16,14 +16,14 @@ use rustx_identity::{AttemptId, ConversationId, MessageId};
 
 pub(super) mod attempt_facts;
 
-pub const CUT_SQL: &str = "SELECT record,
+pub const CUT_SQL: &str = "SELECT event_seq,trace_total,transcript,mutation,surface_revision,
+    transcript_count,inbound_seq,pending_count,
+    record->>'$.parent_position',record->'$.seed',
     (SELECT id FROM entries WHERE conversation_id=rustx_conversation_row() ORDER BY id DESC)
     FROM conversations WHERE rowid=rustx_conversation_row()";
 
-#[derive(serde::Deserialize)]
 pub(super) struct ConversationCoordinates {
     pub event_seq: u64,
-    #[serde(default)]
     pub trace_total: u64,
     pub transcript: u64,
     pub mutation: u64,
@@ -32,7 +32,6 @@ pub(super) struct ConversationCoordinates {
     pub parent_position: Option<u64>,
     pub inbound_seq: u64,
     pub pending_count: u64,
-    #[serde(default, deserialize_with = "copied_seed")]
     pub seed: Option<InheritedCoordinates>,
 }
 
@@ -41,15 +40,10 @@ pub(super) struct InheritedCoordinates {
     pub transcript: u64,
 }
 
-fn copied_seed<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> Result<Option<InheritedCoordinates>, D::Error> {
-    use serde::Deserialize;
-    match Option::<&serde_json::value::RawValue>::deserialize(d)? {
-        Some(seed) if seed.get() != super::canonical::EMPTY_SEED => {
-            serde_json::from_str(seed.get())
-                .map(Some)
-                .map_err(serde::de::Error::custom)
+fn decode_seed(raw: Option<&str>) -> Result<Option<InheritedCoordinates>, StoreError> {
+    match raw {
+        Some(seed) if seed != super::canonical::EMPTY_SEED => {
+            super::decode(seed, "conversation seed").map(Some)
         }
         _ => Ok(None),
     }
@@ -78,10 +72,29 @@ pub(super) fn read_head(
     connection: &Connection,
     conversation: &ConversationId,
 ) -> Result<((ConversationReadCut, u64), HeadFacts), StoreError> {
-    let (coordinates, through): (String, Option<i64>) = connection
-        .query_row_cached(CUT_SQL, [], |row| Ok((row.get(0)?, row.get(1)?)))
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    let coords: ConversationCoordinates = super::decode(&coordinates, "conversation coordinates")?;
+    let (coords, seed_raw, through): (ConversationCoordinates, Option<String>, Option<i64>) =
+        connection
+            .query_row_cached(CUT_SQL, [], |row| {
+                Ok((
+                    ConversationCoordinates {
+                        event_seq: row.get(0)?,
+                        trace_total: row.get(1)?,
+                        transcript: row.get(2)?,
+                        mutation: row.get(3)?,
+                        surface_revision: row.get(4)?,
+                        transcript_count: row.get(5)?,
+                        inbound_seq: row.get(6)?,
+                        pending_count: row.get(7)?,
+                        parent_position: row.get(8)?,
+                        seed: None,
+                    },
+                    row.get(9)?,
+                    row.get(10)?,
+                ))
+            })
+            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+    let mut coords = coords;
+    coords.seed = decode_seed(seed_raw.as_deref())?;
     let facts = HeadFacts {
         lineage: coords.parent_position.is_some() || coords.seed.is_some(),
         trace_total: coords.trace_total,

@@ -240,7 +240,7 @@ fn configure_settings(connection: &Connection) -> Result<(), StoreError> {
     register_integrity_function(connection)?;
     connection
         .execute_batch(
-            "PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL; PRAGMA page_size = 4096; PRAGMA cache_size = -2000; PRAGMA wal_autocheckpoint = 1000;",
+            "PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL; PRAGMA page_size = 1024; PRAGMA cache_size = -2000; PRAGMA wal_autocheckpoint = 1000;",
         )
         .map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("configure SQLite: {error}"))
@@ -269,7 +269,7 @@ pub(super) fn conversation_row(
 ) -> Result<(i64, bool), StoreError> {
     connection
         .query_row_cached(
-            "SELECT id,parent_id IS NOT NULL FROM conversations WHERE key=?1 AND (retired_at IS NULL OR ?2) AND json_type(record,'$.event_seq')='integer'",
+            "SELECT id,parent_id IS NOT NULL FROM conversations WHERE key=?1 AND (retired_at IS NULL OR ?2)",
             params![conversation_id.as_str(), include_retired],
             |row| Ok((row.get(0)?,row.get(1)?)),
         )
@@ -680,9 +680,7 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), StoreError> {
 
 macro_rules! initial_record {
     () => {
-        "json_object('inbound_seq',0,'event_seq',0,'transcript',0,
-        'transcript_count',0,'pending_count',0,'mutation',0,'step_seq',0,
-        'surface_revision',0,'initialized',0)"
+        "json_object('step_seq',0,'initialized',0)"
     };
 }
 
@@ -691,7 +689,7 @@ macro_rules! fork_record {
         concat!(
             "json_set(",
             initial_record!(),
-            ",'$.initialized',1,'$.seed',json(:seed),'$.surface_revision',:ledger,
+            ",'$.initialized',1,'$.seed',json(:seed),
               '$.parent_position',:position,'$.parent_ledger',:ledger,
               '$.parent_observed_through',",
             $observed,
@@ -711,7 +709,10 @@ pub(super) fn unchanged_fork(
     connection.query_row_cached(
         concat!(
             "SELECT EXISTS(SELECT 1 FROM conversations c
-             WHERE c.id=rustx_conversation_row() AND c.parent_through=:position AND c.record=",
+             WHERE c.id=rustx_conversation_row() AND c.parent_through=:position
+               AND c.inbound_seq=0 AND c.event_seq=0 AND c.transcript=0
+               AND c.transcript_count=0 AND c.pending_count=0 AND c.mutation=0
+               AND c.surface_revision=:ledger AND c.record=",
             fork_record!("c.record->>'$.parent_observed_through'", "c.record->>'$.parent_journal'"),
             " AND NOT EXISTS(SELECT 1 FROM entries e WHERE e.conversation_id=c.id)
               AND NOT EXISTS(SELECT 1 FROM documents d WHERE d.scope=c.id))"
@@ -960,8 +961,8 @@ impl Session {
             let inserted = tx
                 .execute(
                     concat!(
-                    "INSERT INTO conversations(key,parent_id,parent_through,record)
-                     SELECT :conversation,id,:position,",
+                    "INSERT INTO conversations(key,parent_id,parent_through,surface_revision,record)
+                     SELECT :conversation,id,:position,:ledger,",
                     fork_record!(":observed", ":journal"),
                     " FROM conversations WHERE id=rustx_conversation_row() AND retired_at IS NULL"
                 ),

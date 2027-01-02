@@ -35,7 +35,7 @@ fn surface_and_ledger(
 ) -> Result<(i64, Ledger), StoreError> {
     let (revision, local): (i64, Option<i64>) = connection
         .query_row_cached(
-            "SELECT c.record->>'$.surface_revision',
+            "SELECT c.surface_revision,
                     CASE WHEN c.parent_id IS NULL THEN coalesce(e.message_ordinal,0) END
              FROM main.conversations c LEFT JOIN main.entries e INDEXED BY entries_message_ordinal
                ON e.conversation_id=c.id AND e.message_ordinal IS NOT NULL

@@ -99,7 +99,7 @@ impl super::Session {
     /// Journal head and physical event/Call/Request/owner/audit row counts.
     pub fn auxiliary_integrity_counts_for_test(&self) -> (u64, [u64; 5]) {
         self.lock().unwrap().query_row(
-            "SELECT (record->>'$.event_seq'),(SELECT count(*) FROM conversation_entries WHERE wire_sequence IS NOT NULL),(SELECT count(*) FROM conversation_entries WHERE kind_code=24),(SELECT count(*) FROM conversation_entries WHERE kind_code=3 AND event_json->>'$.owner.type'='auxiliary'),(SELECT count(*) FROM conversation_entries WHERE kind_code=3),(SELECT count(*) FROM event_refs WHERE conversation_id=rustx_conversation_row() AND scope_kind=15 AND ref_key='' AND kind_code=0) FROM conversations WHERE rowid=rustx_conversation_row()",
+            "SELECT event_seq,(SELECT count(*) FROM conversation_entries WHERE wire_sequence IS NOT NULL),(SELECT count(*) FROM conversation_entries WHERE kind_code=24),(SELECT count(*) FROM conversation_entries WHERE kind_code=3 AND event_json->>'$.owner.type'='auxiliary'),(SELECT count(*) FROM conversation_entries WHERE kind_code=3),(SELECT count(*) FROM event_refs WHERE conversation_id=rustx_conversation_row() AND scope_kind=15 AND ref_key='' AND kind_code=0) FROM conversations WHERE rowid=rustx_conversation_row()",
             [], |row| Ok((row.get(0)?, [row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?])),
         ).unwrap()
     }

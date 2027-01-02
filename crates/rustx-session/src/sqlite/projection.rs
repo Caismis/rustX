@@ -1252,8 +1252,8 @@ fn history_boundary(
 ) -> Result<(LedgerFrontier, Option<Publication>), StoreError> {
     let (ledger, journal, initialized, seed, latest) = connection
         .query_row_cached(
-            "SELECT record->>'$.surface_revision',
-                    record->>'$.event_seq',record->>'$.initialized',record->'$.seed',
+            "SELECT surface_revision,
+                    event_seq,record->>'$.initialized',record->'$.seed',
                     (SELECT activation FROM checkpoint_heads ORDER BY activation DESC LIMIT 1)
              FROM conversations WHERE rowid=rustx_conversation_row()",
             [],
@@ -1479,7 +1479,7 @@ fn native_history(
         let ledger = match end {
             HistoryEnd::Request(revision) => LedgerFrontier(revision.get()),
             _ => LedgerFrontier(connection.query_row_cached(
-                "SELECT record->>'$.surface_revision' FROM conversations WHERE rowid=rustx_conversation_row()",
+                "SELECT surface_revision FROM conversations WHERE rowid=rustx_conversation_row()",
                 [], |row| row.get(0),
             ).map_err(|error| sqlite_error(&error, "read ledger frontier"))?),
         };

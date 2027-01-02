@@ -34,7 +34,7 @@ pub(super) fn read_session_conversations(
 ) -> Result<Vec<SessionConversation>, super::StoreError> {
     let sql = "SELECT child.key,parent.key,child.record->>'$.owner_agent' FROM conversations child
         LEFT JOIN conversations parent ON parent.id=child.owner_conversation_id
-        WHERE child.retired_at IS NULL AND json_type(child.record,'$.event_seq')='integer'";
+        WHERE child.retired_at IS NULL";
     let mut statement = connection
         .prepare(sql)
         .map_err(|error| super::sqlite_error(&error, error.to_string()))?;

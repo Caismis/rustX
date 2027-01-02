@@ -101,7 +101,7 @@ impl crate::SessionReader {
         self.lock()?.query_row_cached(
             "SELECT (SELECT coalesce(max(child_ordinal),0) FROM tasks
              WHERE conversation_id=rustx_conversation_row() AND kind='active_child' AND child_ordinal IS NOT NULL),
-             subagent_ordinal,record->>'$.event_seq' FROM conversations WHERE id=rustx_conversation_row()",
+             subagent_ordinal,event_seq FROM conversations WHERE id=rustx_conversation_row()",
             [],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(sql)
     }
 

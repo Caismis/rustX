@@ -24,8 +24,12 @@ fn append(connection: &Connection, sequence: &mut u64, instance: &WorkflowNodeIn
         "INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,event_json,id,context,kind,kind_code,at) VALUES(?1,?2,?3,?4,?5,(SELECT coalesce(max(id),0) FROM conversation_entries)+?1,0,?6,?7,0)",
         params![seq,event.event_id.as_str(),event.conversation_id.as_str(),event.timestamp.to_rfc3339(),payload,kind,kind_code],
     ).unwrap();
+    let conv_row: i64 = connection
+        .query_row("SELECT rustx_conversation_row()", [], |r| r.get(0))
+        .unwrap();
     crate::sqlite::event_envelope::index_event_side_tables(
         connection,
+        conv_row,
         &event,
         kind_code,
         seq,

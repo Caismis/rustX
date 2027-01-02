@@ -437,7 +437,7 @@ pub fn index_message_capture(
         None,
     )?;
     connection.execute_cached(
-        "UPDATE entries SET header_json=?2,tool_result_json=?3,header_journal=CASE WHEN header_json IS NULL THEN coalesce(wire_sequence,(SELECT (record->>'$.event_seq')+?4 FROM conversations WHERE rowid=rustx_conversation_row())) ELSE header_journal END WHERE conversation_id=rustx_conversation_row() AND message_id=?1",
+        "UPDATE entries SET header_json=?2,tool_result_json=?3,header_journal=CASE WHEN header_json IS NULL THEN coalesce(wire_sequence,(SELECT event_seq+?4 FROM conversations WHERE rowid=rustx_conversation_row())) ELSE header_journal END WHERE conversation_id=rustx_conversation_row() AND message_id=?1",
         params![message.id().as_str(), bytes, result, matches!(adopting, Some(Adoption::Live(_)))],
     ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     Ok(())

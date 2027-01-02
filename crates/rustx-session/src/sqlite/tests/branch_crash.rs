@@ -90,7 +90,7 @@ fn verify(
         "SELECT count(*) FROM submissions WHERE correlation='edit'",
         "SELECT count(*) FROM submissions s JOIN conversations c ON s.conversation_id=c.id
          WHERE s.status='queued' AND s.channel='inbound' AND s.inbound_sequence=1
-         AND s.record LIKE '%edited%' AND c.record->>'$.pending_count'=1",
+         AND s.record LIKE '%edited%' AND c.pending_count=1",
     ] {
         assert_eq!(
             db.query_row(query, [], |r| r.get::<_, i64>(0)).unwrap(),

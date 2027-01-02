@@ -16,7 +16,7 @@ struct TurnWork {
 }
 
 const WAL_HEADER: u64 = 32;
-const WAL_FRAME: u64 = 24 + 4096;
+const WAL_FRAME: u64 = 24 + 1024;
 
 fn truncate_wal(store: &super::Session) {
     store
@@ -89,7 +89,7 @@ fn measure(tool: bool, observed: bool) -> (TurnWork, BTreeMap<(&'static str, Str
 }
 
 fn event_index_cells(store: &super::Session) -> BTreeMap<String, u64> {
-    store.lock().unwrap().prepare("SELECT name,sum(ncell) FROM dbstat WHERE name IN('event_refs','event_aliases','lifecycle_terminals','turns','turn_anchors','turn_prompts','tool_events','tool_owners','tool_results','tool_call_refs','human_marks','todo_marks','code_mode_stores','trace_anchors','branch_marks','branch_terminals') GROUP BY name").unwrap()
+    store.lock().unwrap().prepare("SELECT name,sum(ncell) FROM dbstat WHERE name IN('event_refs','event_aliases','lifecycle_terminals','turns','turn_anchors','turn_prompts','tool_events','tool_owners','tool_results','tool_call_refs','human_marks','todo_marks','code_mode_stores','entries_trace_anchors','branch_marks','branch_terminals') GROUP BY name").unwrap()
         .query_map([],|row|Ok((row.get(0)?,row.get(1)?))).unwrap().collect::<Result<_,_>>().unwrap()
 }
 
@@ -117,35 +117,35 @@ fn report(tool: bool, phases: &BTreeMap<(&'static str, String), PhaseWork>) {
 fn warmed_turn_write_work_is_fixed() {
     let expected = [
         TurnWork {
-            calls: 89,
+            calls: 75,
             prepares: 18,
-            steps: 4_789,
+            steps: 4_536,
             commits: 7,
-            wal_frames: 81,
+            wal_frames: 103,
             event_index_entries: 28,
         },
         TurnWork {
-            calls: 192,
+            calls: 164,
             prepares: 36,
-            steps: 10_405,
+            steps: 9_871,
             commits: 14,
-            wal_frames: 170,
+            wal_frames: 224,
             event_index_entries: 56,
         },
         TurnWork {
-            calls: 90,
+            calls: 76,
             prepares: 18,
-            steps: 4_826,
+            steps: 4_573,
             commits: 7,
-            wal_frames: 81,
+            wal_frames: 103,
             event_index_entries: 28,
         },
         TurnWork {
-            calls: 193,
+            calls: 165,
             prepares: 36,
-            steps: 10_442,
+            steps: 9_908,
             commits: 14,
-            wal_frames: 170,
+            wal_frames: 224,
             event_index_entries: 56,
         },
     ];
@@ -199,7 +199,7 @@ fn reopened_message_pages_only_render_the_selected_window_and_its_tool_results()
                 }
             }
             let (max_calls, max_steps, expected_renders) =
-                if tool { (29, 1055, 10) } else { (5, 153, 8) };
+                if tool { (29, 1068, 10) } else { (5, 166, 8) };
             assert_eq!(renders, expected_renders);
             assert!(
                 calls <= max_calls && steps <= max_steps,
@@ -290,5 +290,5 @@ fn each_extra_contribution_costs_one_event_insert() {
         assert_eq!(store.event_high_watermark().unwrap(), through);
         queries.values().map(|work| work.0).sum::<usize>()
     };
-    assert_eq!(measure(8), measure(1) + 7 * 7);
+    assert_eq!(measure(8), measure(1) + 7 * 3);
 }

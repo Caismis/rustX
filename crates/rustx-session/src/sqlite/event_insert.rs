@@ -170,23 +170,23 @@ fn prepare(
 }
 
 const INSERT_ENTRY: &str = "INSERT INTO entries(
-    id, context, kind, head, at, wire_sequence, kind_code, attempt_num, turn_num,
+    id, conversation_id, context, kind, head, at, wire_sequence, kind_code, attempt_num, turn_num,
     message_ordinal, message_object, message_role, tool_result_position,
     header_journal, transcript_rank, ordinary_human, complete_input, todo_publication,
-    oversized_attempt_bytes, observation_assistant_ledger,
+    oversized_attempt_bytes, observation_assistant_ledger, trace_anchor_total,
     wire_conversation_id, event_id, attempt_id, turn_id, event_timestamp,
     message_id, producing_request_id, transcript_kind, input_text,
     observation_identity_digest, header_json, tool_result_json, observation_witness,
     record, event_json
 ) VALUES (
-    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
-    ?10, ?11, ?12, ?13,
-    ?14, ?15, ?16, ?17, ?18,
-    ?19, ?20,
-    ?21, ?22, ?23, ?24, ?25,
-    ?26, ?27, ?28, ?29,
-    ?30, ?31, ?32, ?33,
-    ?34, ?35
+    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
+    ?11, ?12, ?13, ?14,
+    ?15, ?16, ?17, ?18, ?19,
+    ?20, ?21, ?22,
+    ?23, ?24, ?25, ?26, ?27,
+    ?28, ?29, ?30, ?31,
+    ?32, ?33, ?34, ?35,
+    ?36, ?37
 ) ON CONFLICT(conversation_id, message_id) WHERE message_id IS NOT NULL DO NOTHING";
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -315,6 +315,7 @@ fn insert(
             INSERT_ENTRY,
             params![
                 entry.position,
+                tail.conversation_row,
                 message.map_or(if head.is_some() { 3 } else { 0 }, |m| m.context),
                 kind,
                 head,
@@ -334,6 +335,7 @@ fn insert(
                 todo_pub,
                 large_owner,
                 response,
+                row.trace_anchor_total,
                 wire_conv,
                 event_id_override,
                 attempt_raw,
@@ -368,12 +370,13 @@ fn insert(
         });
     }
 
+    let conv_row = tail.conversation_row;
     if let Some(alias) = event_id_override {
         connection
             .execute_cached(
                 "INSERT INTO event_aliases(conversation_id,event_id,wire_sequence)
-                 VALUES(rustx_conversation_row(),?1,?2)",
-                params![alias, seq],
+                 VALUES(?1,?2,?3)",
+                params![conv_row, alias, seq],
             )
             .map_err(|error| super::sqlite_error(&error, format!("insert event alias: {error}")))?;
     }
@@ -381,8 +384,8 @@ fn insert(
         connection
             .execute_cached(
                 "INSERT INTO lifecycle_terminals(conversation_id,terminal_key,related_key,wire_sequence)
-                 VALUES(rustx_conversation_row(),?1,?2,?3)",
-                params![key, related_terminal_key, seq],
+                 VALUES(?1,?2,?3,?4)",
+                params![conv_row, key, related_terminal_key, seq],
             )
             .map_err(|error| match error.sqlite_error_code() {
                 Some(rusqlite::ErrorCode::ConstraintViolation) => {
@@ -395,9 +398,9 @@ fn insert(
         let pending_prompt: Option<u64> = connection
             .query_row_cached(
                 "SELECT prompt_ordinal FROM turn_prompts
-                 WHERE conversation_id=rustx_conversation_row() AND attempt_key='' AND wire_sequence>?1
+                 WHERE conversation_id=?1 AND attempt_key='' AND wire_sequence>?2
                  ORDER BY wire_sequence LIMIT 1",
-                [tail.last_closed_start],
+                params![conv_row, tail.last_closed_start],
                 |r| r.get(0),
             )
             .optional()
@@ -406,8 +409,8 @@ fn insert(
         connection
             .execute_cached(
                 "INSERT INTO turns(conversation_id,turn_ordinal,attempt_num,attempt_id,start_seq,entry_id)
-                 VALUES(rustx_conversation_row(),?1,?2,?3,?4,?5)",
-                params![tail.turn_ordinal, attempt_num, attempt_raw, seq, entry.position],
+                 VALUES(?1,?2,?3,?4,?5,?6)",
+                params![conv_row, tail.turn_ordinal, attempt_num, attempt_raw, seq, entry.position],
             )
             .map_err(|error| super::sqlite_error(&error, format!("insert turn: {error}")))?;
         pending_prompt
@@ -416,6 +419,7 @@ fn insert(
     };
     event_envelope::index_event_side_tables(
         connection,
+        conv_row,
         event,
         kind_code,
         seq,
@@ -429,23 +433,17 @@ fn insert(
         connection
             .execute_cached(
                 "INSERT INTO tool_events(conversation_id,ledger,block_index,phase,wire_sequence,ordinal)
-                 VALUES(rustx_conversation_row(),?1,?2,?3,?4,?5)",
-                params![occ.ledger_position, occ.block_index.get(), tool_phase, seq, occ.tool_ordinal],
+                 VALUES(?1,?2,?3,?4,?5,?6)",
+                params![conv_row, occ.ledger_position, occ.block_index.get(), tool_phase, seq, occ.tool_ordinal],
             )
             .map_err(|error| super::sqlite_error(&error, format!("insert tool_events: {error}")))?;
     }
     if let Some(start_seq) = anchor {
         let branch_rank = if transcript_kind.is_some() {
-            let exists: bool = connection
-                .query_row_cached(
-                    "SELECT EXISTS(SELECT 1 FROM turn_anchors WHERE conversation_id=rustx_conversation_row() AND start_seq=?1 AND branch_turn_rank IS NOT NULL)",
-                    [start_seq],
-                    |r| r.get(0),
-                )
-                .map_err(|error| super::sqlite_error(&error, format!("check branch turn rank: {error}")))?;
-            if exists {
+            if tail.branch_rank_start == Some(start_seq) {
                 None
             } else {
+                tail.branch_rank_start = Some(start_seq);
                 tail.branch_turn_rank += 1;
                 Some(tail.branch_turn_rank)
             }
@@ -455,8 +453,8 @@ fn insert(
         connection
             .execute_cached(
                 "INSERT INTO turn_anchors(conversation_id,start_seq,wire_sequence,entry_id,kind_code,assistant_ledger,branch_turn_rank)
-                 VALUES(rustx_conversation_row(),?1,?2,?3,?4,?5,?6)",
-                params![start_seq, seq, entry.position, kind_code, response, branch_rank],
+                 VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                params![conv_row, start_seq, seq, entry.position, kind_code, response, branch_rank],
             )
             .map_err(|error| super::sqlite_error(&error, format!("insert turn_anchors: {error}")))?;
     }
@@ -529,19 +527,10 @@ fn insert(
         connection
             .execute_cached(
                 "INSERT INTO unavailable_observations(conversation_id,wire_sequence)
-                 VALUES(rustx_conversation_row(),?1)",
-                [seq],
+                 VALUES(?1,?2)",
+                params![conv_row, seq],
             )
             .map_err(|error| super::sqlite_error(&error, format!("insert unavailable_observations: {error}")))?;
-    }
-    if let Some(total) = row.trace_anchor_total {
-        connection
-            .execute_cached(
-                "INSERT INTO trace_anchors(conversation_id,wire_sequence,total)
-                 VALUES(rustx_conversation_row(),?1,?2)",
-                params![seq, total],
-            )
-            .map_err(|error| super::sqlite_error(&error, format!("insert trace_anchors: {error}")))?;
     }
     if let Some(message) = message {
         insert_message_side_tables(

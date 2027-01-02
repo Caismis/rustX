@@ -125,7 +125,7 @@ pub(super) fn checkpoint_record(
 }
 fn at_cut(connection: &Connection, through: u64) -> Result<StatisticsLayout, StoreError> {
     let actual: u64 = connection
-        .prepare_cached("SELECT (record->>'$.event_seq') FROM conversations WHERE rowid=rustx_conversation_row()")
+        .prepare_cached("SELECT event_seq FROM conversations WHERE rowid=rustx_conversation_row()")
         .and_then(|mut statement| statement.query_row([], |row| row.get(0)))
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     if through > actual {
@@ -320,8 +320,9 @@ fn tool_settlement(
 pub fn trace_total(connection: &Connection, through: u64) -> Result<u64, StoreError> {
     connection
         .query_row_cached(
-            "SELECT total FROM trace_anchors
-             WHERE conversation_id=rustx_conversation_row() AND wire_sequence<=?1 ORDER BY wire_sequence DESC LIMIT 1",
+            "SELECT trace_anchor_total FROM entries INDEXED BY entries_trace_anchors
+             WHERE conversation_id=rustx_conversation_row() AND trace_anchor_total IS NOT NULL AND wire_sequence<=?1
+             ORDER BY wire_sequence DESC LIMIT 1",
             [through],
             |row| row.get(0),
         )

@@ -14,7 +14,7 @@ fn append_frontier_matches_materialized_head_with_sparse_positions() {
     connection.execute_batch("PRAGMA foreign_keys=OFF; UPDATE entries SET message_ordinal=7,record=json_set(record,'$.message_ordinal',7) WHERE message_ordinal=2; PRAGMA foreign_keys=ON").unwrap();
     connection
         .execute(
-            "UPDATE conversations SET record=json_set(record,'$.surface_revision',7) WHERE rowid=1",
+            "UPDATE conversations SET surface_revision=7 WHERE rowid=1",
             [],
         )
         .unwrap();
@@ -44,7 +44,7 @@ fn append_frontier_crosses_8192_without_losing_identities() {
     store.initialize(&[]).unwrap();
     {
         let connection = store.conn.lock().unwrap();
-        connection.execute_batch("WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<8192) INSERT INTO entries(wire_conversation_id,id,context,kind,at,message_ordinal,message_id,record) SELECT s.key,n,1,'message',0,n,printf('id-%d',n),json_object('id',printf('id-%d',n),'message_ordinal',n,'message',json('{}')) FROM ids CROSS JOIN conversations s WHERE s.rowid=1; UPDATE conversations SET record=json_set(record,'$.surface_revision',8192) WHERE rowid=1").unwrap();
+        connection.execute_batch("WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<8192) INSERT INTO entries(wire_conversation_id,id,context,kind,at,message_ordinal,message_id,record) SELECT s.key,n,1,'message',0,n,printf('id-%d',n),json_object('id',printf('id-%d',n),'message_ordinal',n,'message',json('{}')) FROM ids CROSS JOIN conversations s WHERE s.rowid=1; UPDATE conversations SET surface_revision=8192 WHERE rowid=1").unwrap();
         assert_eq!(
             load_head(&connection).unwrap().active_message_ids.len(),
             8192
@@ -71,7 +71,7 @@ fn append_frontier_crosses_8192_without_losing_identities() {
     assert_eq!(
         connection
             .query_row(
-                "SELECT (record->>'$.surface_revision') FROM conversations",
+                "SELECT surface_revision FROM conversations",
                 [],
                 |r| r.get::<_, i64>(0)
             )
@@ -85,7 +85,7 @@ fn missing_surface_head_is_rejected_without_repair() {
     let store = store();
     store.initialize(&[user_message("existing", "X")]).unwrap();
     store.conn.lock().unwrap().execute_batch(
-            "PRAGMA ignore_check_constraints=ON; UPDATE conversations SET record=json_remove(record,'$.surface_revision') WHERE rowid=1; PRAGMA ignore_check_constraints=OFF"
+            "PRAGMA ignore_check_constraints=ON; UPDATE conversations SET surface_revision=-1 WHERE rowid=1; PRAGMA ignore_check_constraints=OFF"
         ).unwrap();
     assert!(store.load_head().is_err());
     assert!(store.append_canonical(&user_message("a", "A")).is_err());
@@ -103,7 +103,7 @@ fn missing_surface_head_is_rejected_without_repair() {
     );
     let incomplete: bool = connection
         .query_row(
-            "SELECT (record->>'$.surface_revision') IS NULL FROM conversations WHERE rowid=1",
+            "SELECT surface_revision<0 FROM conversations WHERE rowid=1",
             [],
             |row| row.get(0),
         )

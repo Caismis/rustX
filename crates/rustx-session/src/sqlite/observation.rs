@@ -382,12 +382,11 @@ fn transcript_at(
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
-                row.get::<_, Option<String>>(2)?,
-                row.get::<_, Option<Vec<u8>>>(3)?,
+                row.get::<_, Option<Vec<u8>>>(2)?,
+                row.get::<_, Option<u64>>(3)?,
                 row.get::<_, Option<u64>>(4)?,
-                row.get::<_, Option<u64>>(5)?,
+                row.get::<_, Option<String>>(5)?,
                 row.get::<_, Option<String>>(6)?,
-                row.get::<_, Option<String>>(7)?,
             ))
         },
     )?;
@@ -397,14 +396,13 @@ fn transcript_at(
     let mut starts = std::collections::BTreeMap::new();
     let mut proposals = std::collections::BTreeMap::new();
     let mut more = false;
-    for (position, kind, id, bytes, ledger, journal, record, attempt) in rows {
+    for (position, kind, bytes, ledger, journal, record, attempt) in rows {
         if headers.len() == limit {
             more = true;
             break;
         }
         let bytes =
             bytes.ok_or_else(|| storage("native transcript descriptor index incomplete"))?;
-        let id = id.ok_or_else(|| storage("native transcript descriptor identity unavailable"))?;
         let journal =
             journal.ok_or_else(|| storage("native transcript descriptor proof unavailable"))?;
         if ledger.is_some_and(|position| position > at.ledger_through) || journal > at.read.journal
@@ -434,6 +432,12 @@ fn transcript_at(
                     "native transcript descriptor ledger proof mismatch",
                 ));
             }
+            let id = message
+                .identity
+                .as_ref()
+                .map(|id| id.as_str().to_owned())
+                .or_else(|| ledger.map(|pos| format!("ledger:{pos}")))
+                .ok_or_else(|| storage("native transcript descriptor identity unavailable"))?;
             if message.role == "assistant" && message.tool_call_count > 0 {
                 proposals_on_row =
                     Some(page_associations(connection, at, &bytes, &message, source)?);
@@ -1508,7 +1512,7 @@ pub fn surface_boundaries(
     let limit = limit(requested)?;
     let actual: u64 = connection
         .query_row(
-            "SELECT record->>'$.surface_revision' FROM conversations WHERE rowid=rustx_conversation_row()",
+            "SELECT surface_revision FROM conversations WHERE rowid=rustx_conversation_row()",
             [],
             |row| row.get(0),
         )

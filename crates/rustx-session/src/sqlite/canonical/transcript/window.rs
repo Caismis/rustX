@@ -1,9 +1,6 @@
 use crate::sqlite::{Connection, StoreError, params, sqlite_error};
 
 pub(in crate::sqlite) const HEADERS: &str = "t.position,t.native_reference_kind,
-    CASE WHEN t.native_reference_kind='message'
-         THEN COALESCE(json_extract(t.header_json,'$.identity'),'ledger:'||t.ledger_position)
-         ELSE COALESCE(json_extract(t.header_json,'$.reference_id'),'transcript:'||t.position) END,
     t.header_json,t.ledger_position,t.journal_position,
     CASE WHEN t.native_reference_kind='message' AND octet_length(t.record)<=16384 THEN t.record END, t.attempt_id";
 

@@ -276,14 +276,13 @@ fn anchors(
 ) -> Result<Vec<TraceFactHeader>, StoreError> {
     let order = if query.ascending { "ASC" } else { "DESC" };
     let sql = format!(
-        "SELECT t.wire_sequence FROM trace_anchors t
-         CROSS JOIN entries e INDEXED BY entries_wire
-           ON e.conversation_id=t.conversation_id AND e.wire_sequence=t.wire_sequence
-         WHERE t.conversation_id=rustx_conversation_row()
-           AND t.wire_sequence>?1 AND t.wire_sequence<=?2
+        "SELECT e.wire_sequence FROM entries e INDEXED BY entries_trace_anchors
+         WHERE e.conversation_id=rustx_conversation_row()
+           AND e.trace_anchor_total IS NOT NULL
+           AND e.wire_sequence>?1 AND e.wire_sequence<=?2
            AND (e.kind_code NOT IN (18,20)
                 OR coalesce(e.event_json->>'$.run.ledger_position',0)<=?3)
-         ORDER BY t.wire_sequence {order}"
+         ORDER BY e.wire_sequence {order}"
     );
     let through = query.before.map_or(cut.read.journal, |before| {
         cut.read.journal.min(before.saturating_sub(1))

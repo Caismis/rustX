@@ -71,15 +71,30 @@ pub(super) fn stop_boundary(
 }
 
 macro_rules! advance {
-    ($db:expr,$tail:expr,$through:expr,guard $guard:literal, $(record $fields:literal,)? $extra:literal $(, $value:expr)* $(,)?) => {{
+    ($db:expr,$tail:expr,$through:expr,guard $guard:literal, record $fields:literal, $extra:literal $(, $value:expr)* $(,)?) => {{
         let tail=$tail;
         let written=$db.execute_cached(
-            concat!("UPDATE conversations SET record=json_set(record,", $($fields,)? "
-            '$.event_seq',?1,'$.transcript',?2,'$.trace_total',?3,
-            '$.surface_revision',?4,'$.transcript_count',?5),
-            turn_ordinal=?6,branch_turn_rank=?7,branch_excluded=?8",$extra," WHERE id=rustx_conversation_row()",$guard),
+            concat!("UPDATE conversations SET event_seq=?1,transcript=?2,trace_total=?3,
+            surface_revision=?4,transcript_count=?5,
+            turn_ordinal=?6,branch_turn_rank=?7,branch_excluded=?8,branch_rank_start=?9,
+            record=json_set(record,", $fields, ") ",$extra," WHERE id=?10",$guard),
             params![$through,tail.transcript,tail.trace_total,tail.surface_revision,tail.transcript_count,
-                    tail.turn_ordinal,tail.branch_turn_rank,tail.branch_excluded $(, $value)*],
+                    tail.turn_ordinal,tail.branch_turn_rank,tail.branch_excluded,tail.branch_rank_start,tail.conversation_row $(, $value)*],
+        ).map_err(sql)?;
+        if written!=1 {
+            Err(Error::TerminalViolation(format!("conflicting or closed execution owner at sequence {}",tail.through)))
+        } else {
+            Ok(())
+        }
+    }};
+    ($db:expr,$tail:expr,$through:expr,guard $guard:literal, $extra:literal $(, $value:expr)* $(,)?) => {{
+        let tail=$tail;
+        let written=$db.execute_cached(
+            concat!("UPDATE conversations SET event_seq=?1,transcript=?2,trace_total=?3,
+            surface_revision=?4,transcript_count=?5,
+            turn_ordinal=?6,branch_turn_rank=?7,branch_excluded=?8,branch_rank_start=?9",$extra," WHERE id=?10",$guard),
+            params![$through,tail.transcript,tail.trace_total,tail.surface_revision,tail.transcript_count,
+                    tail.turn_ordinal,tail.branch_turn_rank,tail.branch_excluded,tail.branch_rank_start,tail.conversation_row $(, $value)*],
         ).map_err(sql)?;
         if written!=1 {
             Err(Error::TerminalViolation(format!("conflicting or closed execution owner at sequence {}",tail.through)))
@@ -104,10 +119,9 @@ pub(super) fn adopt(
         return Ok(());
     };
     advance!(db,tail,tail.through,guard "",
-        record "CASE WHEN active_attempt IS NULL AND ?9 IS NOT NULL THEN '$.round_goal' END,json(?9),
-                '$.pending_count',?10,'$.mutation',?11,",
-        ",task=json_set(CASE WHEN task->>'$.phase' IN ('begin','prepare','after_tools') THEN task ELSE json_object('phase','begin') END,
-                    '$.adoptions',json_insert(coalesce(task->'$.adoptions','[]'),'$[#]',?12))",
+        record "CASE WHEN active_attempt IS NULL AND ?11 IS NOT NULL THEN '$.round_goal' END,json(?11)",
+        ",pending_count=?12,mutation=?13,task=json_set(CASE WHEN task->>'$.phase' IN ('begin','prepare','after_tools') THEN task ELSE json_object('phase','begin') END,
+                    '$.adoptions',json_insert(coalesce(task->'$.adoptions','[]'),'$[#]',?14))",
         goal(batch)?,tail.pending_count,tail.mutation,adoption.sequence
     )
 }
@@ -125,15 +139,14 @@ pub(super) fn start(
     let ordinal = attempt_id.conversation_ordinal(&step.conversation_id);
     let adoption = batch.and_then(|batch| batch.adoption.as_ref());
     advance!(db,tail,tail.through,
-        guard " AND active_attempt IS NULL AND (?10 IS NULL OR ?10>coalesce(attempt_ordinal,-1))",
+        guard " AND active_attempt IS NULL AND (?12 IS NULL OR ?12>coalesce(attempt_ordinal,-1))",
         record "CASE WHEN record->>'$.malformed' > 0 THEN '$.malformed' END,0,
-                CASE WHEN ?14 IS NOT NULL THEN '$.round_goal' END,json(?14),
-                CASE WHEN ?15>record->>'$.inbound_seq' AND record->>'$.admission_pause' IS NOT NULL THEN '$.admission_pause' END,NULL,
-                '$.inbound_seq',?15,'$.pending_count',?16,'$.mutation',?17,",
-        ",active_attempt=?9,active_since=?11,closed_turn=0,interrupted_runs=0,
-          task=json_set(coalesce(task,'{}'),'$.phase',?12,
-              CASE WHEN ?13 IS NOT NULL THEN '$.adoptions' END,json_insert(coalesce(task->'$.adoptions','[]'),'$[#]',?13)),
-          attempt_ordinal=max(coalesce(attempt_ordinal,-1),coalesce(?10,-1))",
+                CASE WHEN ?16 IS NOT NULL THEN '$.round_goal' END,json(?16),
+                CASE WHEN ?17>inbound_seq AND record->>'$.admission_pause' IS NOT NULL THEN '$.admission_pause' END,NULL",
+        ",inbound_seq=?17,pending_count=?18,mutation=?19,active_attempt=?11,active_since=?13,closed_turn=0,interrupted_runs=0,
+          task=json_set(coalesce(task,'{}'),'$.phase',?14,
+              CASE WHEN ?15 IS NOT NULL THEN '$.adoptions' END,json_insert(coalesce(task->'$.adoptions','[]'),'$[#]',?15)),
+          attempt_ordinal=max(coalesce(attempt_ordinal,-1),coalesce(?12,-1))",
         attempt_id.as_str(), ordinal, step.sequence,phase,
         adoption.map(|fact|fact.sequence),batch.map(goal).transpose()?.flatten(),
         tail.received,tail.pending_count,tail.mutation
@@ -147,13 +160,13 @@ pub(super) fn model_text(
     next: Option<&crate::work::Step>,
 ) -> Result<(), Error> {
     advance!(db,tail,tail.through,
-        guard " AND primary_request=?9 AND task->>'$.phase'='request' AND active_attempt=?10",
+        guard " AND primary_request=?11 AND task->>'$.phase'='request' AND active_attempt=?12",
         record "CASE WHEN record->>'$.malformed'>0 THEN '$.malformed' END,0,
-                CASE WHEN ?12 IS NULL AND record->>'$.round_goal' IS NOT NULL THEN '$.round_goal' END,NULL,",
-        ",closed_turn=?11,interrupted_runs=0,task=?12,
-          active_attempt=CASE WHEN ?12 IS NOT NULL THEN active_attempt END,
-          last_closed_start=CASE WHEN ?12 IS NULL THEN active_since ELSE last_closed_start END,
-          active_since=CASE WHEN ?12 IS NOT NULL THEN active_since END",
+                CASE WHEN ?14 IS NULL AND record->>'$.round_goal' IS NOT NULL THEN '$.round_goal' END,NULL",
+        ",closed_turn=?13,interrupted_runs=0,task=?14,
+          active_attempt=CASE WHEN ?14 IS NOT NULL THEN active_attempt END,
+          last_closed_start=CASE WHEN ?14 IS NULL THEN active_since ELSE last_closed_start END,
+          active_since=CASE WHEN ?14 IS NOT NULL THEN active_since END",
         start.request_id.as_str(),start.attempt_id.as_str(),tail.closed_turn,
         next.map(|step|encode(step,"next step")).transpose()?
     )
@@ -166,9 +179,9 @@ pub(super) fn model_tools(
     batch: crate::work::BatchPolicy<'_>,
 ) -> Result<(), Error> {
     advance!(db,tail,tail.through,
-        guard " AND primary_request=?9 AND task->>'$.phase'='request' AND active_attempt=?10",
-        record "CASE WHEN ?13>0 OR record->>'$.malformed'>0 THEN '$.malformed' END,?13,",
-        ",task=json_object('phase','tools','assistant',?11,'pre',?12,'post',json(?14))",
+        guard " AND primary_request=?11 AND task->>'$.phase'='request' AND active_attempt=?12",
+        record "CASE WHEN ?15>0 OR record->>'$.malformed'>0 THEN '$.malformed' END,?15",
+        ",task=json_object('phase','tools','assistant',?13,'pre',?14,'post',json(?16))",
         start.request_id.as_str(),start.attempt_id.as_str(),start.message_id.as_str(),
         batch.pre.map(|p|p.key.as_str()),batch.malformed_batches,
         batch.post.map(|plan|encode(plan,"post-tool plan")).transpose()?
@@ -245,11 +258,11 @@ pub(super) fn finish_tools(
     script: Option<&crate::script::Handover>,
 ) -> Result<(), Error> {
     advance!(db,tail,tail.through,
-        guard " AND active_attempt=?9 AND task->>'$.phase'='tools' AND task->>'$.assistant'=?10",
-        ",closed_turn=?11,interrupted_runs=0,
-           task=CASE WHEN ?12 THEN json_set(json_object('phase','after_tools','anchor',?2,'assistant',?10),
+        guard " AND active_attempt=?11 AND task->>'$.phase'='tools' AND task->>'$.assistant'=?12",
+        ",closed_turn=?13,interrupted_runs=0,
+           task=CASE WHEN ?14 THEN json_set(json_object('phase','after_tools','anchor',?2,'assistant',?12),
                    CASE WHEN task->>'$.post.key' IS NOT NULL THEN '$.post' END,task->>'$.post.key',
-                   CASE WHEN ?13 IS NOT NULL THEN '$.script' END,json(?13))
+                   CASE WHEN ?15 IS NOT NULL THEN '$.script' END,json(?15))
                 ELSE json_object('phase','complete') END",
         turn.attempt_id.as_ref().map(AttemptId::as_str),assistant.as_str(),tail.closed_turn,advance,
         script.map(|value|encode(value,"script binding")).transpose()?
@@ -287,7 +300,7 @@ pub(super) fn commit(
         }
         Event::TurnStarted => {
             update!(
-                ",task=CASE WHEN active_attempt=?9 THEN json_set(coalesce(task,'{}'),'$.phase','prepare') ELSE task END",
+                ",task=CASE WHEN active_attempt=?11 THEN json_set(coalesce(task,'{}'),'$.phase','prepare') ELSE task END",
                 actor
             );
         }
@@ -295,15 +308,15 @@ pub(super) fn commit(
             if let Some(turn) = step.turn_id.as_ref().and_then(super::journal::turn_number) {
                 if matches!(append, Append::WorkflowCorrection) {
                     update!(
-                        guard " AND active_attempt=?9",
-                        record "'$.workflow_correction',?10,",
-                        ",closed_turn=?10,interrupted_runs=0,task=json_object('phase','begin')",
+                        guard " AND active_attempt=?11",
+                        record "'$.workflow_correction',?12",
+                        ",closed_turn=?12,interrupted_runs=0,task=json_object('phase','begin')",
                         actor,turn
                     );
                 }
                 update!(
-                    ",closed_turn=CASE WHEN active_attempt=?9 THEN ?10 ELSE closed_turn END,
-                     interrupted_runs=CASE WHEN active_attempt=?9 THEN 0 ELSE interrupted_runs END",
+                    ",closed_turn=CASE WHEN active_attempt=?11 THEN ?12 ELSE closed_turn END,
+                     interrupted_runs=CASE WHEN active_attempt=?11 THEN 0 ELSE interrupted_runs END",
                     actor,
                     turn
                 );
@@ -320,13 +333,13 @@ pub(super) fn commit(
             };
             update!(
                 guard "",
-                record "CASE WHEN active_attempt=?9 AND record->>'$.round_goal' IS NOT NULL THEN '$.round_goal' END,NULL,
-                        CASE WHEN ?10=record->>'$.inbound_seq' AND record->>'$.pending_count'>0
-                          AND record->>'$.admission_pause' IS NULL THEN '$.admission_pause' END,'preparation',",
-                ",last_closed_start=CASE WHEN active_attempt=?9 THEN active_since ELSE last_closed_start END,
-                  active_attempt=CASE WHEN active_attempt<>?9 THEN active_attempt END,
-                  active_since=CASE WHEN active_attempt<>?9 THEN active_since END,
-                  task=CASE WHEN active_attempt IS NOT ?9 THEN task END",
+                record "CASE WHEN active_attempt=?11 AND record->>'$.round_goal' IS NOT NULL THEN '$.round_goal' END,NULL,
+                        CASE WHEN ?12=inbound_seq AND pending_count>0
+                          AND record->>'$.admission_pause' IS NULL THEN '$.admission_pause' END,'preparation'",
+                ",last_closed_start=CASE WHEN active_attempt=?11 THEN active_since ELSE last_closed_start END,
+                  active_attempt=CASE WHEN active_attempt<>?11 THEN active_attempt END,
+                  active_since=CASE WHEN active_attempt<>?11 THEN active_since END,
+                  task=CASE WHEN active_attempt IS NOT ?11 THEN task END",
                 attempt_id.as_str(), failed_through
             );
         }
@@ -337,14 +350,14 @@ pub(super) fn commit(
             ..
         } => {
             update!(
-                guard " AND active_attempt=?10 AND
-                    ((?11 AND task->>'$.phase' IN ('prepare','after_tools')) OR
-                     (NOT ?11 AND (task->>'$.phase'='retry' OR
+                guard " AND active_attempt=?12 AND
+                    ((?13 AND task->>'$.phase' IN ('prepare','after_tools')) OR
+                     (NOT ?13 AND (task->>'$.phase'='retry' OR
                        (task->>'$.phase'='rebuild' AND task->>'$.stage' IN ('corrective','prepared')))))",
-                record "CASE WHEN ?11 THEN '$.step_seq' END,(record->>'$.step_seq')+1,
-                        CASE WHEN ?11 THEN '$.tools' END,?12,'$.pending_count',?13,'$.mutation',?14,",
-                ",primary_request=?9,interrupted_runs=0,
-                  task=CASE WHEN ?11 THEN json_object('phase','request')
+                record "CASE WHEN ?13 THEN '$.step_seq' END,(record->>'$.step_seq')+1,
+                        CASE WHEN ?13 THEN '$.tools' END,?14",
+                ",pending_count=?15,mutation=?16,primary_request=?11,interrupted_runs=0,
+                  task=CASE WHEN ?13 THEN json_object('phase','request')
                        ELSE json_object('phase','request','correction',task->>'$.correction',
                           'poll',CASE WHEN task->>'$.phase'='retry' THEN task->'$.poll' END) END",
                 request_id.as_str(), actor, identity.retry_number == 0, step.sequence, tail.pending_count, tail.mutation
@@ -361,9 +374,9 @@ pub(super) fn commit(
             ..
         } => {
             update!(
-                guard " AND primary_request=?9 AND task->>'$.phase'='request'",
-                ",task=CASE WHEN ?10 THEN json_object('phase','complete')
-                       WHEN ?11 THEN json_set(task,'$.phase','rebuild','$.stage',json_object('compact',?1))
+                guard " AND primary_request=?11 AND task->>'$.phase'='request'",
+                ",task=CASE WHEN ?12 THEN json_object('phase','complete')
+                       WHEN ?13 THEN json_set(task,'$.phase','rebuild','$.stage',json_object('compact',?1))
                        ELSE json_set(task,'$.phase','failed') END",
                 request_id.as_str(), matches!(step.event, Event::ModelRequestCompleted { .. }), matches!(append,Append::Compact)
             );
@@ -409,10 +422,10 @@ pub(super) fn commit(
                 _ => None,
             };
             update!(
-                guard " AND primary_request=?9 AND (task->>'$.phase'='failed' OR (?13 AND task->>'$.stage'='activate')) AND active_attempt=?10",
-                ",task=CASE WHEN ?11 IS NOT NULL THEN json_set(task,'$.phase','retry','$.wait',json(?11))
-                     WHEN ?12 IS NOT NULL THEN json_set(task,'$.phase','rebuild','$.stage','corrective','$.correction',?12)
-                     WHEN ?13 THEN json_set(task,'$.phase','rebuild','$.stage','prepared')
+                guard " AND primary_request=?11 AND (task->>'$.phase'='failed' OR (?15 AND task->>'$.stage'='activate')) AND active_attempt=?12",
+                ",task=CASE WHEN ?13 IS NOT NULL THEN json_set(task,'$.phase','retry','$.wait',json(?13))
+                     WHEN ?14 IS NOT NULL THEN json_set(task,'$.phase','rebuild','$.stage','corrective','$.correction',?14)
+                     WHEN ?15 THEN json_set(task,'$.phase','rebuild','$.stage','prepared')
                      ELSE task END",
                 failed_request_id.as_str(), actor, wait, correction,
                 matches!(recovery, rustx_events::types::ModelRetryRecovery::ContextOverflowCompact)
@@ -429,10 +442,10 @@ pub(super) fn commit(
                 let batch = crate::work::BatchPolicy::default();
                 update!(
                     guard "",
-                    record "CASE WHEN ?12>0 OR record->>'$.malformed'>0 THEN '$.malformed' END,?12,",
-                    ",task=CASE WHEN active_attempt IS NOT ?9 OR ?9 IS NULL OR task->>'$.phase'='request' THEN task
+                    record "CASE WHEN ?14>0 OR record->>'$.malformed'>0 THEN '$.malformed' END,?14",
+                    ",task=CASE WHEN active_attempt IS NOT ?11 OR ?11 IS NULL OR task->>'$.phase'='request' THEN task
                                WHEN task->>'$.phase'='complete' AND primary_request IS NOT NULL
-                                    THEN json_object('phase','tools','assistant',?10,'pre',?11,'post',json(?13))
+                                    THEN json_object('phase','tools','assistant',?12,'pre',?13,'post',json(?15))
                                ELSE json_object('phase','complete') END",
                     actor, message_id.as_str(), batch.pre.map(|plan|plan.key.as_str()), batch.malformed_batches,
                     batch.post.map(|plan| encode(plan,"post-tool plan")).transpose()?
@@ -440,14 +453,14 @@ pub(super) fn commit(
             }
             update!(
                 guard "",
-                record "CASE WHEN active_attempt=?9 AND record->>'$.malformed'>0 THEN '$.malformed' END,0,",
+                record "CASE WHEN active_attempt=?11 AND record->>'$.malformed'>0 THEN '$.malformed' END,0",
                 "", actor
             );
         }
         Event::HookStopBoundary { boundary } => {
             update!(
-                ",stop_boundary=?9,
-                 task=CASE WHEN ?10 THEN json_object('phase','stop')
+                ",stop_boundary=?11,
+                 task=CASE WHEN ?12 THEN json_object('phase','stop')
                       WHEN task->>'$.phase'='stop' THEN json_object('phase','begin') ELSE task END",
                 boundary
                     .as_ref()
@@ -466,7 +479,7 @@ pub(super) fn commit(
             };
             register_call(db, step, resume)?;
             if let Append::Resumable(assistant, _) = append {
-                update!(guard " AND active_attempt=?9 AND task->>'$.phase'='tools' AND task->>'$.assistant'=?10", "", actor, assistant.as_str());
+                update!(guard " AND active_attempt=?11 AND task->>'$.phase'='tools' AND task->>'$.assistant'=?12", "", actor, assistant.as_str());
             }
         }
         Event::ToolExecutionCompleted { tool_call_id, .. }
@@ -482,7 +495,7 @@ pub(super) fn commit(
                 )?;
             }
             if let Append::Finishing(_, Some(assistant)) = append {
-                update!(guard " AND active_attempt=?9 AND task->>'$.phase'='tools' AND task->>'$.assistant'=?10", "", actor, assistant.as_str());
+                update!(guard " AND active_attempt=?11 AND task->>'$.phase'='tools' AND task->>'$.assistant'=?12", "", actor, assistant.as_str());
             }
         }
         Event::ToolMessageCommitted { .. } => {
@@ -522,7 +535,7 @@ pub(super) fn commit(
                 } => {}
             }
             update!(
-                ",subagent_ordinal=max(subagent_ordinal,?9)",
+                ",subagent_ordinal=max(subagent_ordinal,?11)",
                 activation_id
                     .conversation_ordinal(&step.conversation_id)
                     .unwrap_or(0)
@@ -550,7 +563,7 @@ pub(super) fn commit(
                 origin.once(),
             )?;
             update!(
-                ",subagent_ordinal=max(subagent_ordinal,?9)",
+                ",subagent_ordinal=max(subagent_ordinal,?11)",
                 subagent_id
                     .conversation_ordinal(&step.conversation_id)
                     .unwrap_or(0)
@@ -590,7 +603,7 @@ pub(super) fn commit(
             )
             .map_err(sql)?;
             update!(
-                ",subagent_ordinal=max(subagent_ordinal,?9)",
+                ",subagent_ordinal=max(subagent_ordinal,?11)",
                 subagent_id
                     .conversation_ordinal(&step.conversation_id)
                     .unwrap_or(0)
@@ -603,7 +616,7 @@ pub(super) fn commit(
 
 pub(super) fn is_working(db: &Connection) -> Result<bool, Error> {
     db.query_row_cached(
-        "SELECT record->>'$.pending_count'<>0 OR active_attempt IS NOT NULL OR
+        "SELECT pending_count<>0 OR active_attempt IS NOT NULL OR
             task IS NOT NULL OR
             EXISTS(SELECT 1 FROM tasks INDEXED BY tasks_open WHERE conversation_id=rustx_conversation_row()
               AND status<>'terminal' AND kind IN ('foreground_call','active_child','active_job') AND (kind<>'active_child' OR status='running'))
@@ -615,10 +628,10 @@ impl super::SessionReader {
     pub fn has_idle_history(&self) -> Result<bool, Error> {
         self.read_transaction(|db| {
             let seq:Option<u64> = db.query_row_cached(
-                "SELECT record->>'$.event_seq' FROM conversations WHERE id=rustx_conversation_row()
+                "SELECT event_seq FROM conversations WHERE id=rustx_conversation_row()
                     AND record->>'$.initialized'=1
-                    AND (record->>'$.transcript'>0 OR coalesce(parent_through,0)>0)
-                    AND record->>'$.pending_count'=0
+                    AND (transcript>0 OR coalesce(parent_through,0)>0)
+                    AND pending_count=0
                     AND active_attempt IS NULL AND task IS NULL
                     AND NOT EXISTS(SELECT 1 FROM todo_marks
                         WHERE conversation_id=rustx_conversation_row())

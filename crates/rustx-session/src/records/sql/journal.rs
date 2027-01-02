@@ -156,13 +156,6 @@ CREATE TABLE IF NOT EXISTS auxiliary_submissions (
     PRIMARY KEY (conversation_id, correlation)
 ) STRICT, WITHOUT ROWID;
 
-CREATE TABLE IF NOT EXISTS trace_anchors (
-    conversation_id INTEGER NOT NULL REFERENCES conversations(id),
-    wire_sequence   INTEGER NOT NULL,
-    total           INTEGER NOT NULL CHECK(total > 0),
-    PRIMARY KEY (conversation_id, wire_sequence)
-) STRICT, WITHOUT ROWID;
-
 CREATE TABLE IF NOT EXISTS unavailable_observations (
     conversation_id INTEGER NOT NULL REFERENCES conversations(id),
     wire_sequence   INTEGER NOT NULL,

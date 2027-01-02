@@ -44,6 +44,21 @@ impl OperationLease {
             .clone())
     }
 
+    pub(super) fn read_store(&self) -> Result<rustx_session::SessionReader, RuntimeManagerError> {
+        let store = self
+            .0
+            .as_ref()
+            .expect("operation resident")
+            .composition
+            .lock()
+            .expect("composition mutex")
+            .as_ref()
+            .ok_or(RuntimeManagerError::StaleIncarnation)?
+            .runtime()
+            .store();
+        Ok(rustx_session::SessionReader::clone(store.as_ref()))
+    }
+
     pub(super) fn schedule_operation(
         &self,
         binding: &crate::scheduler::ScheduleBinding,

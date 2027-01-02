@@ -235,10 +235,9 @@ pub fn validate_start(
 ) -> Result<(), StoreError> {
     let agent: bool = connection
         .query_row_cached(
-            "SELECT EXISTS(SELECT 1 FROM trace_anchors t
-             CROSS JOIN entries e INDEXED BY entries_wire
-               ON e.conversation_id=t.conversation_id AND e.wire_sequence=t.wire_sequence
-             WHERE t.conversation_id=rustx_conversation_row() AND t.wire_sequence=?1 AND t.wire_sequence>0 AND t.wire_sequence<=?2
+            "SELECT EXISTS(SELECT 1 FROM entries e INDEXED BY entries_trace_anchors
+             WHERE e.conversation_id=rustx_conversation_row() AND e.trace_anchor_total IS NOT NULL
+               AND e.wire_sequence=?1 AND e.wire_sequence>0 AND e.wire_sequence<=?2
                AND e.kind_code=3 AND e.event_json->>'$.owner.type'='agent')",
             params![sequence, through],
             |row| row.get(0),

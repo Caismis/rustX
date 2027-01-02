@@ -581,6 +581,7 @@ impl AppServerConnection {
                         HistoryAccess::InspectStore => self
                             .sessions
                             .read_history(
+                                Some(self.host.manager()),
                                 self.history_reader.clone(),
                                 &session_id,
                                 &session.active_node,

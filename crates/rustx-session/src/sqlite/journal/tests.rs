@@ -1370,7 +1370,7 @@ fn subagent_terminal_provenance_revalidates_the_embedded_subagent_identity() {
             .expect("raw ownership row");
         transaction
             .execute(
-                "UPDATE conversations SET record=json_set(record,'$.event_seq',?1) WHERE rowid=1",
+                "UPDATE conversations SET event_seq=?1 WHERE rowid=1",
                 [1i64],
             )
             .expect("bump event sequence");
@@ -1622,7 +1622,7 @@ fn journal_cut_observer_reports_commits_but_never_reads_or_rollbacks() {
         let transaction = connection.transaction().unwrap();
         transaction
             .execute(
-                "UPDATE conversations SET record=json_set(record,'$.event_seq',(record->>'$.event_seq') + 1) WHERE rowid=1",
+                "UPDATE conversations SET event_seq=event_seq+1 WHERE rowid=1",
                 [],
             )
             .unwrap();

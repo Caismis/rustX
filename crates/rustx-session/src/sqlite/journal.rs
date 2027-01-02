@@ -72,6 +72,8 @@ pub(super) struct JournalTail {
     pub(super) turn_ordinal: u64,
     pub(super) branch_turn_rank: u64,
     pub(super) branch_excluded: u64,
+    pub(super) branch_rank_start: Option<u64>,
+    pub(super) conversation_row: i64,
     pub(super) conversation_key: String,
 }
 
@@ -289,16 +291,16 @@ impl JournalTail {
 
 macro_rules! tail_columns {
     () => {
-        "c.record->>'$.event_seq', COALESCE((SELECT id FROM entries ORDER BY id DESC LIMIT 1),0)+1,
-         COALESCE(c.record->>'$.trace_total',0),c.active_attempt,c.closed_turn,
-         c.record->>'$.surface_revision',c.active_since,c.record->>'$.pending_count',
-         coalesce(c.record->>'$.parent_ledger',0)>0,c.record->>'$.inbound_seq',
+        "c.event_seq, COALESCE((SELECT id FROM entries ORDER BY id DESC LIMIT 1),0)+1,
+         c.trace_total,c.active_attempt,c.closed_turn,
+         c.surface_revision,c.active_since,c.pending_count,
+         coalesce(c.record->>'$.parent_ledger',0)>0,c.inbound_seq,
          c.stop_boundary IS NOT NULL,c.record->>'$.admission_pause' IS 'user',
-         c.record->>'$.transcript',c.record->>'$.transcript_count',
-         c.record->>'$.mutation',c.record->>'$.parent_position',c.record->>'$.seed.transcript',
+         c.transcript,c.transcript_count,
+         c.mutation,c.record->>'$.parent_position',c.record->>'$.seed.transcript',
          c.last_closed_start,
          CASE WHEN c.turn_ordinal>0 THEN c.turn_ordinal ELSE coalesce(c.record->>'$.seed.turns',0) END,
-         c.branch_turn_rank,c.branch_excluded,c.key"
+         c.branch_turn_rank,c.branch_excluded,c.branch_rank_start,c.id,c.key"
     };
 }
 pub(super) use tail_columns;
@@ -327,7 +329,9 @@ impl JournalTail {
             turn_ordinal: row.get(18)?,
             branch_turn_rank: row.get(19)?,
             branch_excluded: row.get(20)?,
-            conversation_key: row.get(21)?,
+            branch_rank_start: row.get(21)?,
+            conversation_row: row.get(22)?,
+            conversation_key: row.get(23)?,
         })
     }
 }

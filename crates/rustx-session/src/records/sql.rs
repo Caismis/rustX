@@ -46,6 +46,15 @@ CREATE TABLE IF NOT EXISTS conversations (
     turn_ordinal          INTEGER NOT NULL DEFAULT 0,
     branch_turn_rank      INTEGER NOT NULL DEFAULT 0,
     branch_excluded       INTEGER NOT NULL DEFAULT 0,
+    branch_rank_start     INTEGER,
+    inbound_seq           INTEGER NOT NULL DEFAULT 0,
+    event_seq             INTEGER NOT NULL DEFAULT 0,
+    trace_total           INTEGER NOT NULL DEFAULT 0,
+    transcript            INTEGER NOT NULL DEFAULT 0,
+    transcript_count      INTEGER NOT NULL DEFAULT 0,
+    pending_count         INTEGER NOT NULL DEFAULT 0,
+    mutation              INTEGER NOT NULL DEFAULT 0,
+    surface_revision      INTEGER NOT NULL DEFAULT 0,
     primary_request       TEXT,
     task                  TEXT,
     interrupted_runs      INTEGER NOT NULL DEFAULT 0,
@@ -79,6 +88,7 @@ CREATE TABLE IF NOT EXISTS entries (
     todo_publication               INTEGER NOT NULL DEFAULT 0 CHECK(todo_publication BETWEEN 0 AND 1),
     oversized_attempt_bytes        INTEGER CHECK(oversized_attempt_bytes>512),
     observation_assistant_ledger   INTEGER,
+    trace_anchor_total             INTEGER CHECK(trace_anchor_total IS NULL OR trace_anchor_total > 0),
     wire_conversation_id           TEXT,
     event_id                       TEXT,
     attempt_id                     TEXT,
@@ -120,6 +130,8 @@ CREATE INDEX IF NOT EXISTS entries_visible_transcript ON entries(conversation_id
     WHERE transcript_kind IS NOT NULL;
 CREATE INDEX IF NOT EXISTS entries_transcript_position_idx ON entries(conversation_id, message_ordinal)
     WHERE transcript_kind='message';
+CREATE INDEX IF NOT EXISTS entries_trace_anchors ON entries(conversation_id, wire_sequence, trace_anchor_total)
+    WHERE trace_anchor_total IS NOT NULL;
 
 CREATE VIEW IF NOT EXISTS conversation_entries AS
     SELECT e.id AS position,

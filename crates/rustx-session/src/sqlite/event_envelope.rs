@@ -318,19 +318,44 @@ fn workflow_origin_parts(origin: &WorkflowRunOrigin) -> (&'static str, &str) {
     }
 }
 
-fn put_ref(
+fn flush_refs(
     connection: &Connection,
-    scope: i64,
-    ref_key: &str,
-    kind_code: i64,
-    wire_sequence: i64,
+    conv_row: i64,
+    seq: i64,
+    refs: &[(i64, String, i64)],
 ) -> Result<(), StoreError> {
+    use rusqlite::types::Value;
+    if refs.is_empty() {
+        return Ok(());
+    }
+    let sql = match refs.len() {
+        1 => "INSERT INTO event_refs(conversation_id,scope_kind,ref_key,kind_code,wire_sequence) VALUES(?1,?3,?4,?5,?2)",
+        2 => "INSERT INTO event_refs(conversation_id,scope_kind,ref_key,kind_code,wire_sequence) VALUES(?1,?3,?4,?5,?2),(?1,?6,?7,?8,?2)",
+        3 => "INSERT INTO event_refs(conversation_id,scope_kind,ref_key,kind_code,wire_sequence) VALUES(?1,?3,?4,?5,?2),(?1,?6,?7,?8,?2),(?1,?9,?10,?11,?2)",
+        4 => "INSERT INTO event_refs(conversation_id,scope_kind,ref_key,kind_code,wire_sequence) VALUES(?1,?3,?4,?5,?2),(?1,?6,?7,?8,?2),(?1,?9,?10,?11,?2),(?1,?12,?13,?14,?2)",
+        _ => {
+            for (scope, key, code) in refs {
+                connection
+                    .execute_cached(
+                        "INSERT INTO event_refs(conversation_id,scope_kind,ref_key,kind_code,wire_sequence) VALUES(?1,?2,?3,?4,?5)",
+                        params![conv_row, scope, key, code, seq],
+                    )
+                    .map_err(|error| sqlite_error(&error, format!("insert event_refs: {error}")))?;
+            }
+            return Ok(());
+        }
+    };
+    let mut values = Vec::with_capacity(2 + refs.len() * 3);
+    values.push(Value::Integer(conv_row));
+    values.push(Value::Integer(seq));
+    for (scope, key, code) in refs {
+        values.push(Value::Integer(*scope));
+        values.push(Value::Text(key.clone()));
+        values.push(Value::Integer(*code));
+    }
     connection
-        .execute_cached(
-            "INSERT INTO event_refs(conversation_id,scope_kind,ref_key,kind_code,wire_sequence)
-             VALUES(rustx_conversation_row(),?1,?2,?3,?4)",
-            params![scope, ref_key, kind_code, wire_sequence],
-        )
+        .prepare_cached(sql)
+        .and_then(|mut stmt| stmt.execute(rusqlite::params_from_iter(values)))
         .map_err(|error| sqlite_error(&error, format!("insert event_refs: {error}")))?;
     Ok(())
 }
@@ -342,6 +367,7 @@ fn json_key<T: serde::Serialize>(value: &T) -> Result<String, StoreError> {
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(crate) fn index_event_side_tables(
     connection: &Connection,
+    conv_row: i64,
     event: &RuntimeEventEnvelope,
     kind_code: i64,
     seq: i64,
@@ -355,19 +381,23 @@ pub(crate) fn index_event_side_tables(
     let has_turn = turn_num.is_some() || turn_raw.is_some();
     let attempt_key = key_text(attempt_num, attempt_raw);
     let turn_key = key_text(turn_num, turn_raw);
+    let mut refs: Vec<(i64, String, i64)> = Vec::with_capacity(4);
+    let mut put_ref = |scope: i64, ref_key: &str, code: i64| {
+        refs.push((scope, ref_key.to_owned(), code));
+    };
     if let Some(raw) = attempt_raw {
-        put_ref(connection, ref_scope::NON_CANONICAL_ATTEMPT, raw, kind_code, seq)?;
+        put_ref(ref_scope::NON_CANONICAL_ATTEMPT, raw, kind_code);
     }
     if has_attempt && has_turn {
         let step_key = step_ref_key(&attempt_key, &turn_key);
-        put_ref(connection, ref_scope::STEP, &step_key, kind_code, seq)?;
+        put_ref(ref_scope::STEP, &step_key, kind_code);
     }
     if let Some(prompt_ordinal) = prompt {
         connection
             .execute_cached(
                 "INSERT INTO turn_prompts(conversation_id,attempt_key,wire_sequence,prompt_ordinal)
-                 VALUES(rustx_conversation_row(),?1,?2,?3)",
-                params![attempt_key, seq, prompt_ordinal],
+                 VALUES(?1,?2,?3,?4)",
+                params![conv_row, attempt_key, seq, prompt_ordinal],
             )
             .map_err(|error| sqlite_error(&error, format!("insert turn_prompts: {error}")))?;
     }
@@ -376,26 +406,25 @@ pub(crate) fn index_event_side_tables(
         connection
             .execute_cached(
                 "INSERT INTO tool_call_refs(conversation_id,call_id,attempt_key,turn_key,kind_code,wire_sequence)
-                 VALUES(rustx_conversation_row(),?1,?2,?3,?4,?5)",
-                params![call_id, attempt_key, turn_key, kind_code, seq],
+                 VALUES(?1,?2,?3,?4,?5,?6)",
+                params![conv_row, call_id, attempt_key, turn_key, kind_code, seq],
             )
             .map_err(|error| sqlite_error(&error, format!("insert tool_call_refs: {error}")))?;
         Ok(())
     };
-    let put_aux_audit = || put_ref(connection, ref_scope::AUXILIARY_AUDIT, "", 0, seq);
 
     match &event.event {
         RuntimeEvent::ModelRequestStarted {
             owner, request_id, ..
         } => {
-            put_ref(connection, ref_scope::REQUEST_ID, request_id.as_str(), kind_code, seq)?;
+            put_ref(ref_scope::REQUEST_ID, request_id.as_str(), kind_code);
             match owner {
                 ModelRequestOwner::Agent { .. } => {
-                    put_ref(connection, ref_scope::PRIMARY_AGENT_REQUEST, "", kind_code, seq)?;
+                    put_ref(ref_scope::PRIMARY_AGENT_REQUEST, "", kind_code);
                 }
                 ModelRequestOwner::Auxiliary { call_id, .. } => {
-                    put_ref(connection, ref_scope::AUXILIARY_CALL_ID, call_id.as_str(), kind_code, seq)?;
-                    put_aux_audit()?;
+                    put_ref(ref_scope::AUXILIARY_CALL_ID, call_id.as_str(), kind_code);
+                    put_ref(ref_scope::AUXILIARY_AUDIT, "", 0);
                 }
             }
         }
@@ -411,17 +440,17 @@ pub(crate) fn index_event_side_tables(
             usage,
             ..
         } => {
-            put_ref(connection, ref_scope::REQUEST_ID, request_id.as_str(), kind_code, seq)?;
+            put_ref(ref_scope::REQUEST_ID, request_id.as_str(), kind_code);
             match owner {
                 ModelRequestOwner::Agent { .. } => {
-                    put_ref(connection, ref_scope::PRIMARY_AGENT_REQUEST, "", kind_code, seq)?;
+                    put_ref(ref_scope::PRIMARY_AGENT_REQUEST, "", kind_code);
                     if usage.as_ref().and_then(|u| u.input_tokens).is_some() {
-                        put_ref(connection, ref_scope::CONTEXT_READING, "", kind_code, seq)?;
+                        put_ref(ref_scope::CONTEXT_READING, "", kind_code);
                     }
                 }
                 ModelRequestOwner::Auxiliary { call_id, .. } => {
-                    put_ref(connection, ref_scope::AUXILIARY_CALL_ID, call_id.as_str(), kind_code, seq)?;
-                    put_aux_audit()?;
+                    put_ref(ref_scope::AUXILIARY_CALL_ID, call_id.as_str(), kind_code);
+                    put_ref(ref_scope::AUXILIARY_AUDIT, "", 0);
                 }
             }
         }
@@ -430,18 +459,18 @@ pub(crate) fn index_event_side_tables(
             message_id,
             ..
         } => {
-            put_ref(connection, ref_scope::REQUEST_ID, request_id.as_str(), kind_code, seq)?;
-            put_ref(connection, ref_scope::MESSAGE_ID, message_id.as_str(), kind_code, seq)?;
+            put_ref(ref_scope::REQUEST_ID, request_id.as_str(), kind_code);
+            put_ref(ref_scope::MESSAGE_ID, message_id.as_str(), kind_code);
         }
         RuntimeEvent::AssistantMessageCommitted { message_id, .. } => {
-            put_ref(connection, ref_scope::MESSAGE_ID, message_id.as_str(), kind_code, seq)?;
+            put_ref(ref_scope::MESSAGE_ID, message_id.as_str(), kind_code);
         }
         RuntimeEvent::ToolMessageCommitted {
             message_id,
             tool_call_id,
             ..
         } => {
-            put_ref(connection, ref_scope::MESSAGE_ID, message_id.as_str(), kind_code, seq)?;
+            put_ref(ref_scope::MESSAGE_ID, message_id.as_str(), kind_code);
             put_tool_call_ref(tool_call_id.as_str())?;
         }
         RuntimeEvent::ToolCallRequested { tool_call_id, .. }
@@ -459,8 +488,8 @@ pub(crate) fn index_event_side_tables(
                 connection
                     .execute_cached(
                         "INSERT INTO programmatic_controls(conversation_id,ledger,block_index,wire_sequence)
-                         VALUES(rustx_conversation_row(),?1,?2,?3)",
-                        params![occurrence.ledger_position, occurrence.block_index.get(), seq],
+                         VALUES(?1,?2,?3,?4)",
+                        params![conv_row, occurrence.ledger_position, occurrence.block_index.get(), seq],
                     )
                     .map_err(|error| sqlite_error(&error, format!("insert programmatic_controls: {error}")))?;
             }
@@ -472,7 +501,7 @@ pub(crate) fn index_event_side_tables(
         } => {
             put_tool_call_ref(tool_call_id.as_str())?;
             if let Some(exec_id) = execution_id {
-                put_ref(connection, ref_scope::EXECUTION_ID, exec_id.as_str(), kind_code, seq)?;
+                put_ref(ref_scope::EXECUTION_ID, exec_id.as_str(), kind_code);
             }
         }
         RuntimeEvent::NativeToolInvocation {
@@ -497,8 +526,9 @@ pub(crate) fn index_event_side_tables(
             connection
                 .execute_cached(
                     "INSERT INTO programmatic_events(conversation_id,parent_message_id,parent_block_index,wire_sequence,child_seq,fact_kind)
-                     VALUES(rustx_conversation_row(),?1,?2,?3,?4,?5)",
+                     VALUES(?1,?2,?3,?4,?5,?6)",
                     params![
+                        conv_row,
                         parent.assistant_message_id.as_str(),
                         parent.block_index.get(),
                         seq,
@@ -513,15 +543,15 @@ pub(crate) fn index_event_side_tables(
             business_source,
             ..
         } => {
-            put_ref(connection, ref_scope::AUXILIARY_CALL_ID, call_id.as_str(), kind_code, seq)?;
-            put_aux_audit()?;
+            put_ref(ref_scope::AUXILIARY_CALL_ID, call_id.as_str(), kind_code);
+            put_ref(ref_scope::AUXILIARY_AUDIT, "", 0);
             match business_source {
                 AuxiliaryBusinessSource::Submission { identity } => {
                     connection
                         .execute_cached(
                             "INSERT INTO auxiliary_submissions(conversation_id,correlation,wire_sequence)
-                             VALUES(rustx_conversation_row(),?1,?2)",
-                            params![identity.correlation.as_str(), seq],
+                             VALUES(?1,?2,?3)",
+                            params![conv_row, identity.correlation.as_str(), seq],
                         )
                         .map_err(|error| {
                             sqlite_error(&error, format!("insert auxiliary_submissions: {error}"))
@@ -529,51 +559,45 @@ pub(crate) fn index_event_side_tables(
                 }
                 AuxiliaryBusinessSource::Compaction { operation_id, .. } => {
                     put_ref(
-                        connection,
                         ref_scope::AUXILIARY_COMPACTION_OP,
                         operation_id.as_str(),
                         kind_code,
-                        seq,
-                    )?;
+                    );
                 }
                 _ => {}
             }
         }
         RuntimeEvent::AuxiliaryCallSettled { call_id, .. } => {
-            put_ref(connection, ref_scope::AUXILIARY_CALL_ID, call_id.as_str(), kind_code, seq)?;
-            put_aux_audit()?;
+            put_ref(ref_scope::AUXILIARY_CALL_ID, call_id.as_str(), kind_code);
+            put_ref(ref_scope::AUXILIARY_AUDIT, "", 0);
         }
         RuntimeEvent::AuxiliaryRetryScheduled {
             call_id,
             request_id,
             ..
         } => {
-            put_ref(connection, ref_scope::AUXILIARY_CALL_ID, call_id.as_str(), kind_code, seq)?;
-            put_ref(connection, ref_scope::REQUEST_ID, request_id.as_str(), kind_code, seq)?;
-            put_aux_audit()?;
+            put_ref(ref_scope::AUXILIARY_CALL_ID, call_id.as_str(), kind_code);
+            put_ref(ref_scope::REQUEST_ID, request_id.as_str(), kind_code);
+            put_ref(ref_scope::AUXILIARY_AUDIT, "", 0);
         }
         RuntimeEvent::CompactionStarted { operation_id, .. }
         | RuntimeEvent::CompactionChunkAccepted { operation_id, .. }
         | RuntimeEvent::CompactionSkipped { operation_id }
         | RuntimeEvent::CompactionCancelled { operation_id }
         | RuntimeEvent::CompactionFailed { operation_id, .. } => {
-            put_ref(connection, ref_scope::COMPACTION_OPERATION, operation_id.as_str(), kind_code, seq)?;
+            put_ref(ref_scope::COMPACTION_OPERATION, operation_id.as_str(), kind_code);
         }
         RuntimeEvent::CompactionOperationUpdated { status } => {
             put_ref(
-                connection,
                 ref_scope::COMPACTION_OPERATION,
                 status.operation_id.as_str(),
                 kind_code,
-                seq,
-            )?;
+            );
             put_ref(
-                connection,
                 ref_scope::COMPACTION_GENERATION,
                 &status.admission_generation.to_string(),
                 kind_code,
-                seq,
-            )?;
+            );
         }
         RuntimeEvent::CompactionCompleted {
             operation_id,
@@ -582,13 +606,14 @@ pub(crate) fn index_event_side_tables(
             generation,
             ..
         } => {
-            put_ref(connection, ref_scope::COMPACTION_OPERATION, operation_id.as_str(), kind_code, seq)?;
-            put_ref(connection, ref_scope::CONTEXT_READING, "", kind_code, seq)?;
+            put_ref(ref_scope::COMPACTION_OPERATION, operation_id.as_str(), kind_code);
+            put_ref(ref_scope::CONTEXT_READING, "", kind_code);
             connection
                 .execute_cached(
                     "INSERT INTO compaction_completions(conversation_id,wire_sequence,completion_conv_id,activation_id,checkpoint_id,generation)
-                     VALUES(rustx_conversation_row(),?1,?2,?3,?4,?5)",
+                     VALUES(?1,?2,?3,?4,?5,?6)",
                     params![
+                        conv_row,
                         seq,
                         event.conversation_id.as_str(),
                         activation_id.0,
@@ -605,12 +630,12 @@ pub(crate) fn index_event_side_tables(
             job_id,
             ..
         } => {
-            put_ref(connection, ref_scope::EXECUTION_ID, execution_id.as_str(), kind_code, seq)?;
+            put_ref(ref_scope::EXECUTION_ID, execution_id.as_str(), kind_code);
             connection
                 .execute_cached(
                     "INSERT INTO background_jobs(job_id,conversation_id,wire_sequence)
-                     VALUES(?1,rustx_conversation_row(),?2)",
-                    params![job_id.get(), seq],
+                     VALUES(?1,?2,?3)",
+                    params![job_id.get(), conv_row, seq],
                 )
                 .map_err(|error| sqlite_error(&error, format!("insert background_jobs: {error}")))?;
         }
@@ -619,34 +644,30 @@ pub(crate) fn index_event_side_tables(
             message_id,
             ..
         } => {
-            put_ref(connection, ref_scope::EXECUTION_ID, execution_id.as_str(), kind_code, seq)?;
-            put_ref(connection, ref_scope::MESSAGE_ID, message_id.as_str(), kind_code, seq)?;
+            put_ref(ref_scope::EXECUTION_ID, execution_id.as_str(), kind_code);
+            put_ref(ref_scope::MESSAGE_ID, message_id.as_str(), kind_code);
         }
         RuntimeEvent::SubagentOwnershipCommitted {
             subagent_id,
             origin,
             ..
         } => {
-            put_ref(connection, ref_scope::SUBAGENT_ID, subagent_id.as_str(), kind_code, seq)?;
+            put_ref(ref_scope::SUBAGENT_ID, subagent_id.as_str(), kind_code);
             if let AgentActivationOrigin::Workflow { node_id } = origin {
                 put_ref(
-                    connection,
                     ref_scope::WORKFLOW_AGENT_NODE,
                     &json_key(node_id)?,
                     kind_code,
-                    seq,
-                )?;
+                );
             }
         }
         RuntimeEvent::AgentActivationAdmission { origin, .. } => {
             if let AgentActivationOrigin::Workflow { node_id } = origin {
                 put_ref(
-                    connection,
                     ref_scope::WORKFLOW_AGENT_NODE,
                     &json_key(node_id)?,
                     kind_code,
-                    seq,
-                )?;
+                );
             }
         }
         RuntimeEvent::SubagentTerminalPublished {
@@ -654,19 +675,19 @@ pub(crate) fn index_event_side_tables(
             message_id,
             ..
         } => {
-            put_ref(connection, ref_scope::SUBAGENT_ID, subagent_id.as_str(), kind_code, seq)?;
-            put_ref(connection, ref_scope::MESSAGE_ID, message_id.as_str(), kind_code, seq)?;
+            put_ref(ref_scope::SUBAGENT_ID, subagent_id.as_str(), kind_code);
+            put_ref(ref_scope::MESSAGE_ID, message_id.as_str(), kind_code);
         }
         RuntimeEvent::SubagentPhysicalSettlementProven { subagent_id, .. }
         | RuntimeEvent::SubagentTerminalSettled { subagent_id, .. } => {
-            put_ref(connection, ref_scope::SUBAGENT_ID, subagent_id.as_str(), kind_code, seq)?;
+            put_ref(ref_scope::SUBAGENT_ID, subagent_id.as_str(), kind_code);
         }
         RuntimeEvent::WorkflowStarted {
             run_id,
             tool_call_id,
             ..
         } => {
-            put_ref(connection, ref_scope::WORKFLOW_RUN_ID, &json_key(run_id)?, kind_code, seq)?;
+            put_ref(ref_scope::WORKFLOW_RUN_ID, &json_key(run_id)?, kind_code);
             let (origin_type, origin_id) = workflow_origin_parts(&run_id.origin);
             let coords = workflow_coordinates_key(
                 run_id.conversation_id.as_str(),
@@ -674,7 +695,7 @@ pub(crate) fn index_event_side_tables(
                 origin_id,
                 run_id.invocation,
             );
-            put_ref(connection, ref_scope::WORKFLOW_COORDINATES, &coords, kind_code, seq)?;
+            put_ref(ref_scope::WORKFLOW_COORDINATES, &coords, kind_code);
             if let Some(call_id) = tool_call_id {
                 put_tool_call_ref(call_id.as_str())?;
             }
@@ -682,36 +703,30 @@ pub(crate) fn index_event_side_tables(
         RuntimeEvent::WorkflowCompleted { run_id, .. }
         | RuntimeEvent::WorkflowFailed { run_id, .. }
         | RuntimeEvent::WorkflowCancelled { run_id, .. } => {
-            put_ref(connection, ref_scope::WORKFLOW_RUN_ID, &json_key(run_id)?, kind_code, seq)?;
+            put_ref(ref_scope::WORKFLOW_RUN_ID, &json_key(run_id)?, kind_code);
         }
         RuntimeEvent::WorkflowBlockStarted { instance }
         | RuntimeEvent::WorkflowBlockSettled { instance, .. } => {
             put_ref(
-                connection,
                 ref_scope::WORKFLOW_NODE_INSTANCE,
                 &json_key(instance)?,
                 kind_code,
-                seq,
-            )?;
+            );
         }
         RuntimeEvent::WorkflowNodeStarted { instance }
         | RuntimeEvent::WorkflowNodeInputRecorded { instance, .. }
         | RuntimeEvent::WorkflowNodeOutputRecorded { instance, .. }
         | RuntimeEvent::WorkflowNodeSettled { instance, .. } => {
             put_ref(
-                connection,
                 ref_scope::WORKFLOW_NODE_RUN,
                 &json_key(&instance.block.run)?,
                 kind_code,
-                seq,
-            )?;
+            );
             put_ref(
-                connection,
                 ref_scope::WORKFLOW_NODE_INSTANCE,
                 &json_key(instance)?,
                 kind_code,
-                seq,
-            )?;
+            );
         }
         RuntimeEvent::WorkflowNodeWaiting {
             instance,
@@ -719,21 +734,17 @@ pub(crate) fn index_event_side_tables(
             ..
         } => {
             put_ref(
-                connection,
                 ref_scope::WORKFLOW_NODE_RUN,
                 &json_key(&instance.block.run)?,
                 kind_code,
-                seq,
-            )?;
+            );
             put_ref(
-                connection,
                 ref_scope::WORKFLOW_NODE_INSTANCE,
                 &json_key(instance)?,
                 kind_code,
-                seq,
-            )?;
+            );
             if let Some(call_id) = auxiliary_call_id {
-                put_ref(connection, ref_scope::AUXILIARY_CALL_ID, call_id.as_str(), kind_code, seq)?;
+                put_ref(ref_scope::AUXILIARY_CALL_ID, call_id.as_str(), kind_code);
             }
         }
         RuntimeEvent::WorkflowAgentAdmitted {
@@ -748,31 +759,27 @@ pub(crate) fn index_event_side_tables(
             subagent_id,
             ..
         } => {
-            put_ref(connection, ref_scope::WORKFLOW_RUN_ID, &json_key(run_id)?, kind_code, seq)?;
-            put_ref(connection, ref_scope::SUBAGENT_ID, subagent_id.as_str(), kind_code, seq)?;
+            put_ref(ref_scope::WORKFLOW_RUN_ID, &json_key(run_id)?, kind_code);
+            put_ref(ref_scope::SUBAGENT_ID, subagent_id.as_str(), kind_code);
             put_ref(
-                connection,
                 ref_scope::WORKFLOW_AGENT_NODE,
                 &json_key(node_id)?,
                 kind_code,
-                seq,
-            )?;
+            );
         }
         RuntimeEvent::WorkflowBranchSelected {
             run_id, node_id, ..
         } => {
-            put_ref(connection, ref_scope::WORKFLOW_RUN_ID, &json_key(run_id)?, kind_code, seq)?;
+            put_ref(ref_scope::WORKFLOW_RUN_ID, &json_key(run_id)?, kind_code);
             put_ref(
-                connection,
                 ref_scope::WORKFLOW_AGENT_NODE,
                 &json_key(node_id)?,
                 kind_code,
-                seq,
-            )?;
+            );
         }
         RuntimeEvent::InteractionRequested { interaction_id, .. }
         | RuntimeEvent::InteractionSettled { interaction_id, .. } => {
-            put_ref(connection, ref_scope::INTERACTION_ID, interaction_id.as_str(), kind_code, seq)?;
+            put_ref(ref_scope::INTERACTION_ID, interaction_id.as_str(), kind_code);
         }
         RuntimeEvent::HookRunStarted { .. }
         | RuntimeEvent::HookStopBoundary { .. }
@@ -795,5 +802,5 @@ pub(crate) fn index_event_side_tables(
         | RuntimeEvent::WorkflowDeliveryCommitted { .. }
         | RuntimeEvent::ConfigurationApplied { .. } => {}
     }
-    Ok(())
+    flush_refs(connection, conv_row, seq, &refs)
 }

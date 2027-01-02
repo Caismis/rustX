@@ -577,7 +577,7 @@ impl Session {
                 let (existing, revision, seed_start): (bool, u64, u64) = transaction
                     .query_row(
                         "SELECT EXISTS(SELECT 1 FROM conversation_entries WHERE message_ordinal IS NOT NULL),
-                                record->>'$.surface_revision', (SELECT coalesce(max(position),0) FROM conversation_entries)
+                                surface_revision, (SELECT coalesce(max(position),0) FROM conversation_entries)
                          FROM conversations WHERE rowid=rustx_conversation_row()",
                         [],
                         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
@@ -603,7 +603,7 @@ impl Session {
                 ledger::seed_copy::copy(transaction, &store.conversation_id, seed, &members)?;
                 transaction
                     .execute(
-                        "UPDATE conversations SET record=json_set(record,'$.surface_revision',?1,'$.seed',json_object(
+                        "UPDATE conversations SET surface_revision=?1,record=json_set(record,'$.seed',json_object(
                             'messages',?1,'history_digest',?2,'turns',?3,'responses',?4,
                             'occupancy_json',json(?5),'occupancy_digest',?6,'provenance_digest',?7,
                             'transcript',coalesce((SELECT max(position) FROM visible_transcript),0),
@@ -639,9 +639,10 @@ impl Session {
                     && seed.projections().is_empty();
                 transaction
                     .execute(
-                        "UPDATE conversations SET record=json_set(record,'$.initialized',1,'$.seed',json(CASE WHEN ?1 THEN ?2 ELSE json_set(record->'$.seed',
-                            '$.entry_start',?3,'$.entry_end',(SELECT coalesce(max(position),0) FROM conversation_entries),'$.wire',record->>'$.event_seq') END),
-                            '$.transcript',coalesce((SELECT max(position) FROM visible_transcript),0),'$.transcript_count',coalesce((SELECT transcript_rank FROM visible_transcript ORDER BY position DESC LIMIT 1),0)) WHERE rowid=rustx_conversation_row()",
+                        "UPDATE conversations SET transcript=coalesce((SELECT max(position) FROM visible_transcript),0),
+                            transcript_count=coalesce((SELECT transcript_rank FROM visible_transcript ORDER BY position DESC LIMIT 1),0),
+                            record=json_set(record,'$.initialized',1,'$.seed',json(CASE WHEN ?1 THEN ?2 ELSE json_set(record->'$.seed',
+                            '$.entry_start',?3,'$.entry_end',(SELECT coalesce(max(position),0) FROM conversation_entries),'$.wire',event_seq) END)) WHERE rowid=rustx_conversation_row()",
                         params![empty_seed, EMPTY_SEED, seed_start],
                     )
                     .map_err(|error| {
@@ -753,7 +754,7 @@ impl crate::SessionReader {
             if let Some(probe) = self.head_read_probe.lock().unwrap().take() {
                 transaction
                     .query_row(
-                        "SELECT (record->>'$.event_seq') FROM conversations WHERE rowid=rustx_conversation_row()",
+                        "SELECT event_seq FROM conversations WHERE rowid=rustx_conversation_row()",
                         [],
                         |row| row.get::<_, i64>(0),
                     )
@@ -1483,7 +1484,7 @@ pub fn append_canonical_messages(
             )?);
         }
         transaction.execute_cached(
-            "UPDATE conversations SET record=json_set(record,'$.surface_revision',?1,'$.transcript',?2,'$.transcript_count',?3) WHERE id=rustx_conversation_row()",
+            "UPDATE conversations SET surface_revision=?1,transcript=?2,transcript_count=?3 WHERE id=rustx_conversation_row()",
             params![tail.surface_revision,tail.transcript,tail.transcript_count],
         ).map_err(|error| super::sqlite_error(&error,"append history"))?;
         let receipts = canonical_observation_batch(transaction,&owner,&tail,receipts)?;

@@ -88,10 +88,10 @@ fn admit_start(
             |row| {
                 Ok((
                     JournalTail::from_row(row)?,
-                    row.get::<_, bool>(22)?,
-                    row.get::<_, u64>(23)?,
-                    row.get::<_, Option<i64>>(24)?,
-                    row.get(25)?,
+                    row.get::<_, bool>(24)?,
+                    row.get::<_, u64>(25)?,
+                    row.get::<_, Option<i64>>(26)?,
+                    row.get(27)?,
                 ))
             },
         )

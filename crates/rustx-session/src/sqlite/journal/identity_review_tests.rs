@@ -120,9 +120,12 @@ fn identity_review_parent_nonkey_writes_do_not_scan_history() {
         let mut connection = store.lock().unwrap();
         let transaction = connection.transaction().unwrap();
         for (field, expected) in fields.iter().zip(&mut expected_steps) {
-            let mut statement = transaction
-                .prepare(&format!("UPDATE conversations SET record=json_set(record,'$.{field}',(record->>'$.{field}')+1) WHERE rowid=1"))
-                .unwrap();
+            let sql = if matches!(*field, "step_seq" | "initialized") {
+                format!("UPDATE conversations SET record=json_set(record,'$.{field}',(record->>'$.{field}')+1) WHERE rowid=1")
+            } else {
+                format!("UPDATE conversations SET {field}={field}+1 WHERE rowid=1")
+            };
+            let mut statement = transaction.prepare(&sql).unwrap();
             assert_eq!(statement.execute([]).unwrap(), 1);
             let steps = statement.get_status(StatementStatus::VmStep);
             assert_eq!(

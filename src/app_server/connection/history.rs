@@ -62,6 +62,7 @@ impl AppServerConnection {
                 let (_, page) = self
                     .sessions
                     .read_history(
+                        Some(self.host.manager()),
                         self.history_reader.clone(),
                         &session_id,
                         &node,
@@ -114,6 +115,7 @@ impl AppServerConnection {
                 let (conversation_id, window) = self
                     .sessions
                     .read_history(
+                        Some(self.host.manager()),
                         self.history_reader.clone(),
                         &session_id,
                         &node_id,
@@ -545,6 +547,7 @@ impl AppServerConnection {
                 let (conversation_id, window) = self
                     .sessions
                     .read_history(
+                        Some(self.host.manager()),
                         self.history_reader.clone(),
                         &origin.source_session,
                         &origin.source_node,

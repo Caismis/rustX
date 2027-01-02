@@ -117,7 +117,7 @@ impl Session {
                 concat!("SELECT ",super::journal::tail_columns!(),
                    ", c.record->>'$.workflow_correction' IS NOT NULL FROM conversations c WHERE c.id=rustx_conversation_row() AND c.key=?1"),
                 [store.conversation_id.as_str()],
-                |row| Ok((super::journal::JournalTail::from_row(row)?, row.get::<_,bool>(22)?)),
+                |row| Ok((super::journal::JournalTail::from_row(row)?, row.get::<_,bool>(24)?)),
             ).map_err(|error|super::sqlite_error(&error,"reserve workflow correction"))?;
             process_death::reach_event("before:event", &provider.event);
             let provider = tail.batched(&store, tx, provider, Append::Single)?.event;

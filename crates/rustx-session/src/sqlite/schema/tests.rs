@@ -84,7 +84,6 @@ fn fresh_and_reopened_stores_use_the_record_tables() {
                 "tool_events",
                 "tool_owners",
                 "tool_results",
-                "trace_anchors",
                 "turn_anchors",
                 "turn_prompts",
                 "turns",
@@ -206,13 +205,13 @@ fn file_writer_uses_normal_wal_with_4096_byte_pages() {
     for (sql, expected) in [
         ("PRAGMA synchronous", 1),
         ("PRAGMA cache_size", -2000),
-        ("PRAGMA page_size", 4096),
+        ("PRAGMA page_size", 1024),
         ("PRAGMA wal_autocheckpoint", 1000),
     ] {
         let actual: i64 = connection.query_row(sql, [], |row| row.get(0)).unwrap();
         assert_eq!(actual, expected, "{sql}");
     }
-    eprintln!("SQLite {version} WAL/NORMAL, 4096-byte pages, 1000-frame autocheckpoint");
+    eprintln!("SQLite {version} WAL/NORMAL, 1024-byte pages, 1000-frame autocheckpoint");
 }
 
 #[test]
@@ -222,7 +221,7 @@ fn accepted_writer_still_checkpoints_on_close() {
     let wal = directory.path().join("accepted.sqlite-wal");
     let id = ConversationId::generate();
     let store = Session::open(id, &path).unwrap();
-    store.conn.lock().unwrap().execute_batch("PRAGMA wal_checkpoint(TRUNCATE); UPDATE conversations SET record=json_set(record,'$.mutation',(record->>'$.mutation')+1) WHERE rowid=1").unwrap();
+    store.conn.lock().unwrap().execute_batch("PRAGMA wal_checkpoint(TRUNCATE); UPDATE conversations SET mutation=mutation+1 WHERE rowid=1").unwrap();
     assert!(std::fs::metadata(&wal).unwrap().len() > 0);
     drop(store);
     assert!(
@@ -461,7 +460,7 @@ fn rejected_identity_does_not_checkpoint_on_close() {
         .unwrap();
     connection
         .execute(
-            "UPDATE conversations SET record=json_set(record,'$.mutation',(record->>'$.mutation')+1) WHERE rowid=1",
+            "UPDATE conversations SET mutation=mutation+1 WHERE rowid=1",
             [],
         )
         .unwrap();

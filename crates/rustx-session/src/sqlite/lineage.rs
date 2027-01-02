@@ -711,7 +711,7 @@ fn branch_anchor(
     use rusqlite::{OptionalExtension, params};
     let (through,journal,head,inherited_projection): (u64,u64,u64,u64) = tx.query_row_cached(
         "SELECT max(coalesce(parent_through,0),coalesce((SELECT id FROM entries WHERE conversation_id=c.id ORDER BY id DESC LIMIT 1),0)),
-            record->>'$.event_seq',record->>'$.surface_revision',coalesce(record->>'$.parent_projection',0)
+            event_seq,surface_revision,coalesce(record->>'$.parent_projection',0)
          FROM conversations c WHERE id=rustx_conversation_row()", [],
         |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))
         .map_err(|e|super::sqlite_error(&e,"read branch head"))?;

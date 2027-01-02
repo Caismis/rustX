@@ -145,11 +145,11 @@ fn root_page_and_journal_wal_work() {
         let turn = std::fs::metadata(&wal_path).unwrap().len();
         println!(
             "tool={tool} append frames={} turn frames={}",
-            (after_append - 32) / 4120,
-            (turn - 32) / 4120
+            (after_append - 32) / 1048,
+            (turn - 32) / 1048
         );
-        assert_eq!((after_append - 32) % 4120, 0);
-        assert_eq!((turn - 32) % 4120, 0);
+        assert_eq!((after_append - 32) % 1048, 0);
+        assert_eq!((turn - 32) % 1048, 0);
         assert!(store.open_work().unwrap().task.is_none());
     }
 }
