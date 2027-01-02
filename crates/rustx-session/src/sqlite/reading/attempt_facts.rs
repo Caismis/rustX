@@ -36,22 +36,33 @@ pub(in crate::sqlite) fn kind_sql(kind: &str) -> String {
 }
 
 pub(in crate::sqlite) fn ordered(kinds: &[&str]) -> String {
+    let codes = kinds
+        .iter()
+        .map(|kind| kind_sql(kind))
+        .collect::<Vec<_>>()
+        .join(",");
     let branches = kinds
         .iter()
         .map(|kind| {
             format!(
-                concat!(
-                    "SELECT event_json,wire_sequence FROM entries INDEXED BY entries_journal_attempt_kind_idx \
-             WHERE conversation_id=rustx_conversation_row() AND attempt_key = ",
-                    crate::sqlite::event_owner_key::attempt_parameter!("?1"),
-                    " AND wire_sequence<=?2 \
-             AND event_kind_key={kind}"
-                ),
-                kind = kind_sql(kind),
+                "SELECT r.wire_sequence,e.wire_conversation_id,e.event_id,e.attempt_num,e.attempt_id,e.turn_num,e.turn_id,e.event_timestamp,e.event_json \
+                 FROM event_refs r CROSS JOIN entries e INDEXED BY entries_wire \
+                   ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence \
+                 WHERE r.conversation_id=rustx_conversation_row() AND r.scope_kind=16 AND r.ref_key=?1 \
+                   AND r.wire_sequence<=?2 AND r.kind_code={code}",
+                code = kind_sql(kind),
             )
         })
-        .collect::<Vec<_>>();
-    format!("{} ORDER BY wire_sequence", branches.join(" UNION ALL "))
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ");
+    format!(
+        "SELECT wire_sequence,wire_conversation_id,event_id,attempt_num,attempt_id,turn_num,turn_id,event_timestamp,event_json \
+         FROM entries INDEXED BY entries_attempt_seq \
+         WHERE conversation_id=rustx_conversation_row() AND attempt_num=rustx_attempt_num(?1) \
+           AND wire_sequence<=?2 AND kind_code IN ({codes}) \
+         UNION ALL {branches} \
+         ORDER BY wire_sequence"
+    )
 }
 
 #[cfg(test)]
@@ -68,9 +79,14 @@ mod tests {
         through: i64,
     ) -> Vec<(String, i64)> {
         let mut statement = connection.prepare(sql).unwrap();
+        let is_oracle = statement.column_count() == 2;
         statement
             .query_map(params![owner, through], |row| {
-                Ok((row.get(0)?, row.get(1)?))
+                if is_oracle {
+                    Ok((row.get(0)?, row.get(1)?))
+                } else {
+                    Ok((row.get(8)?, row.get(0)?))
+                }
             })
             .unwrap()
             .collect::<Result<_, _>>()
@@ -88,13 +104,16 @@ mod tests {
                 1 => Some("other"),
                 _ => Some("selected"),
             };
-            let json =
-                serde_json::json!({"event":{"type":kind},"attempt_id":"different"}).to_string();
-            connection.execute("INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,attempt_id,event_json,id,context,kind,at) VALUES(?1,?2,rustx_conversation(),'time',?3,?4,(SELECT coalesce(max(position),0) FROM conversation_entries)+?1,0,'test_journal',0)", params![sequence, format!("event-{sequence}"), owner, json]).unwrap();
+            let code = crate::sqlite::event_kind_key::parameter(kind);
+            let json = serde_json::json!({"type":kind,"attempt_id":"different"}).to_string();
+            connection.execute("INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,attempt_id,event_json,id,context,kind,kind_code,at) VALUES(?1,?2,rustx_conversation(),'time',?3,?4,(SELECT coalesce(max(id),0) FROM conversation_entries)+?1,0,?5,?6,0)", params![sequence, format!("event-{sequence}"), owner, json, kind, code]).unwrap();
+            if let Some(raw) = owner {
+                connection.execute("INSERT INTO event_refs(conversation_id,scope_kind,ref_key,kind_code,wire_sequence) VALUES(rustx_conversation_row(),16,?1,?2,?3)", params![raw, code, sequence]).unwrap();
+            }
         }
         for (sql, kinds) in [(&**EXECUTION, EXECUTION_KINDS), (&**LINEAGE, LINEAGE_KINDS)] {
             let oracle = format!(
-                "SELECT event_json,wire_sequence FROM conversation_entries NOT INDEXED WHERE attempt_id=?1 AND wire_sequence<=?2 AND event_kind IN ('{}') ORDER BY wire_sequence",
+                "SELECT event_json,wire_sequence FROM conversation_entries NOT INDEXED WHERE attempt_id=?1 AND wire_sequence<=?2 AND kind IN ('{}') ORDER BY wire_sequence",
                 kinds.join("','")
             );
             for through in 0..=37 {
@@ -105,7 +124,8 @@ mod tests {
                     );
                 }
             }
-            connection.execute("UPDATE entries SET event_json=json_set(event_json,'$.event.type','attempt_failed') WHERE conversation_id=rustx_conversation_row() AND wire_sequence=7", []).unwrap();
+            connection.execute("UPDATE entries SET event_json=json_set(event_json,'$.type','attempt_failed'),kind='attempt_failed',kind_code=9 WHERE conversation_id=rustx_conversation_row() AND wire_sequence=7", []).unwrap();
+            connection.execute("UPDATE event_refs SET kind_code=9 WHERE conversation_id=rustx_conversation_row() AND wire_sequence=7", []).unwrap();
             assert_eq!(
                 rows(&connection, sql, Some("selected"), 36),
                 rows(&connection, &oracle, Some("selected"), 36)
@@ -128,13 +148,16 @@ mod tests {
                     )
                     .unwrap()
             );
-            connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<?1) INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,attempt_id,event_json,id,context,kind,at) SELECT x,'event-'||x,rustx_conversation(),'time','selected','{\"event\":{\"type\":\"unrelated\"}}',(SELECT coalesce(max(position),0) FROM conversation_entries)+x,0,'test_journal',0 FROM n", [history]).unwrap();
+            connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<?1) INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,attempt_id,event_json,id,context,kind,kind_code,at) SELECT x,'event-'||x,rustx_conversation(),'time','selected','{\"type\":\"unrelated\"}',(SELECT coalesce(max(id),0) FROM conversation_entries)+x,0,'unrelated',-1,0 FROM n", [history]).unwrap();
+            connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<?1) INSERT INTO event_refs(conversation_id,scope_kind,ref_key,kind_code,wire_sequence) SELECT rustx_conversation_row(),16,'selected',-1,x FROM n", [history]).unwrap();
             for (sequence, kind) in [
                 (history + 1, "assistant_message_committed"),
                 (history + 2, "attempt_completed"),
                 (history + 3, "assistant_message_committed"),
             ] {
-                connection.execute("INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,attempt_id,event_json,id,context,kind,at) VALUES(?1,?2,rustx_conversation(),'time','selected',?3,(SELECT coalesce(max(position),0) FROM conversation_entries)+?1,0,'test_journal',0)", params![sequence, format!("event-{sequence}"), serde_json::json!({"event":{"type":kind}}).to_string()]).unwrap();
+                let code = crate::sqlite::event_kind_key::parameter(kind);
+                connection.execute("INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,attempt_id,event_json,id,context,kind,kind_code,at) VALUES(?1,?2,rustx_conversation(),'time','selected',?3,(SELECT coalesce(max(id),0) FROM conversation_entries)+?1,0,?4,?5,0)", params![sequence, format!("event-{sequence}"), serde_json::json!({"type":kind}).to_string(), kind, code]).unwrap();
+                connection.execute("INSERT INTO event_refs(conversation_id,scope_kind,ref_key,kind_code,wire_sequence) VALUES(rustx_conversation_row(),16,'selected',?1,?2)", params![code, sequence]).unwrap();
             }
             let mut current_steps = Vec::new();
             for (sql, kinds) in [(&**EXECUTION, EXECUTION_KINDS), (&**LINEAGE, LINEAGE_KINDS)] {
@@ -149,9 +172,8 @@ mod tests {
                     .unwrap();
                 assert_eq!(
                     plan.iter()
-                        .filter(|line| line.contains(
-                            "SEARCH entries USING INDEX entries_journal_attempt_kind_idx"
-                        ) && line.contains("attempt_key=?")
+                        .filter(|line| line.contains("SEARCH r USING PRIMARY KEY")
+                            && line.contains("kind_code=?")
                             && line.contains("wire_sequence<?"))
                         .count(),
                     kinds.len(),
@@ -170,7 +192,7 @@ mod tests {
                 let mut statement = connection.prepare(sql).unwrap();
                 assert_eq!(
                     statement
-                        .query_map(params!["selected", history + 3], |row| row.get::<_, i64>(1))
+                        .query_map(params!["selected", history + 3], |row| row.get::<_, i64>(0))
                         .unwrap()
                         .collect::<Result<Vec<_>, _>>()
                         .unwrap(),

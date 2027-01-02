@@ -368,9 +368,9 @@ fn checkpoint_head_preserves_cut_bound_and_source_error_order() {
     }
     for damage in [
         "UPDATE entries SET header_json=x'7b'",
-        "UPDATE entries SET event_json=json_set(event_json,'$.sequence',999999) WHERE observation_assistant_ledger IS NOT NULL",
+        "UPDATE entries SET event_timestamp='not-a-time' WHERE observation_assistant_ledger IS NOT NULL",
         "UPDATE conversations SET record=json_set(record,'$.seed.occupancy_json','{') WHERE rowid=1",
-        "UPDATE entries SET event_json=json_set(event_json,'$.timestamp','not-a-time') WHERE trace_anchor_total IS NOT NULL",
+        "UPDATE entries SET event_timestamp='not-a-time' WHERE wire_sequence IN (SELECT wire_sequence FROM trace_anchors)",
     ] {
         let damaged = super::store();
         damaged.initialize(&[]).unwrap();
@@ -546,9 +546,9 @@ fn transaction_cut_proof_rejects_writes_and_savepoint_rollback_without_reusing_f
 #[test]
 fn checkpoint_shared_cut_preserves_order_when_multiple_native_domains_are_corrupt() {
     for damage in [
-        "UPDATE entries SET header_json=x'7b'; UPDATE entries SET event_json=json_set(event_json,'$.sequence',999999) WHERE observation_assistant_ledger IS NOT NULL",
-        "UPDATE entries SET event_json=json_set(event_json,'$.sequence',999999) WHERE observation_assistant_ledger IS NOT NULL; UPDATE conversations SET record=json_set(record,'$.seed.occupancy_json','{') WHERE rowid=1",
-        "UPDATE conversations SET record=json_set(record,'$.seed.occupancy_json','{') WHERE rowid=1; UPDATE entries SET event_json=json_set(event_json,'$.timestamp','not-a-time') WHERE trace_anchor_total IS NOT NULL",
+        "UPDATE entries SET header_json=x'7b'; UPDATE entries SET event_timestamp='not-a-time' WHERE observation_assistant_ledger IS NOT NULL",
+        "UPDATE entries SET event_timestamp='not-a-time' WHERE observation_assistant_ledger IS NOT NULL; UPDATE conversations SET record=json_set(record,'$.seed.occupancy_json','{') WHERE rowid=1",
+        "UPDATE conversations SET record=json_set(record,'$.seed.occupancy_json','{') WHERE rowid=1; UPDATE entries SET event_timestamp='not-a-time' WHERE wire_sequence IN (SELECT wire_sequence FROM trace_anchors)",
     ] {
         let store = store();
         store.initialize(&[]).unwrap();
@@ -719,7 +719,7 @@ fn checkpoint_tool_rows_share_cut_proof_but_keep_each_native_tool_validation() {
         .unwrap();
     assert_eq!(actual.transcript_rows, repeated.transcript_rows);
     assert_eq!(super::super::observation_tools::page_work(), 2);
-    assert_eq!(store.lock().unwrap().execute("UPDATE entries SET record=json_set(record,'$.message',json(json_set(message_json,'$.content[0].type','invalid'))) WHERE message_ordinal=1", []).unwrap(), 1);
+    assert_eq!(store.lock().unwrap().execute("UPDATE entries SET record=json_set(record,'$.message',json(json_set(record->>'$.message','$.content[0].type','invalid'))) WHERE message_ordinal=1", []).unwrap(), 1);
     let expected = checkpoint_head_oracle(&store, &cut, cut.read.journal, 32).unwrap_err();
     store
         .lock()

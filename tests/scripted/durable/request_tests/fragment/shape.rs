@@ -243,7 +243,7 @@ fn t12_t14_t19_request_shapes_keep_old_requests_exact_after_header_and_raw_json_
         .unwrap();
     let before: String = connection
         .query_row(
-            "SELECT message_json FROM entries WHERE message_ordinal=1",
+            "SELECT record->>'$.message' FROM entries WHERE message_ordinal=1",
             [],
             |row| row.get(0),
         )

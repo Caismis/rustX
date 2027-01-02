@@ -64,7 +64,7 @@ fn page_checks_its_own_message_and_only_the_referenced_prompt() {
         )
     };
     let (sequence, position): (u64, u64) = connection.query_row(
-        "SELECT wire_sequence,observation_turn_prompt FROM entries WHERE attempt_id='response-frontier-0' AND observation_turn_prompt IS NOT NULL",
+        "SELECT wire_sequence,prompt_ordinal FROM turn_prompts WHERE attempt_key='t:response-frontier-0'",
         [], |row| Ok((row.get(0)?, row.get(1)?)),
     ).unwrap();
     let retry = || {

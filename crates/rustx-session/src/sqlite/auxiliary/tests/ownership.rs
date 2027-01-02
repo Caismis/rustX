@@ -512,7 +512,7 @@ fn auxiliary_bounds_are_checked_before_any_durable_allocation() {
     let request_rows: i64 = store
         .lock()
         .unwrap()
-        .query_row("SELECT count(*) FROM entries WHERE event_kind='model_request_started' AND event_owner_kind='auxiliary'", [], |row| {
+        .query_row("SELECT count(*) FROM entries WHERE kind='model_request_started' AND event_json->>'$.owner.type'='auxiliary'", [], |row| {
             row.get(0)
         })
         .unwrap();
@@ -554,7 +554,7 @@ fn auxiliary_bounds_are_checked_before_any_durable_allocation() {
         store
             .lock()
             .unwrap()
-            .query_row("SELECT count(*) FROM entries WHERE event_kind='model_request_started' AND event_owner_kind='auxiliary'", [], |row| {
+            .query_row("SELECT count(*) FROM entries WHERE kind='model_request_started' AND event_json->>'$.owner.type'='auxiliary'", [], |row| {
                 row.get::<_, i64>(0)
             })
             .unwrap(),
@@ -715,14 +715,14 @@ fn locally_completed_request_requires_observed_completion_without_partial_write(
                 .unwrap(),
             connection
                 .query_row(
-                    "SELECT count(*) FROM entries WHERE event_call_id IS NOT NULL",
+                    "SELECT count(*) FROM entries WHERE coalesce(event_json->>'$.call_id',event_json->>'$.owner.call_id') IS NOT NULL",
                     [],
                     |row| row.get(0),
                 )
                 .unwrap(),
             connection
                 .query_row(
-                    "SELECT count(*) FROM entries WHERE event_kind='model_request_started'",
+                    "SELECT count(*) FROM entries WHERE kind='model_request_started'",
                     [],
                     |row| row.get(0),
                 )
@@ -763,14 +763,14 @@ fn locally_completed_request_requires_observed_completion_without_partial_write(
                 .unwrap(),
             connection
                 .query_row(
-                    "SELECT count(*) FROM entries WHERE event_call_id IS NOT NULL",
+                    "SELECT count(*) FROM entries WHERE coalesce(event_json->>'$.call_id',event_json->>'$.owner.call_id') IS NOT NULL",
                     [],
                     |row| row.get(0),
                 )
                 .unwrap(),
             connection
                 .query_row(
-                    "SELECT count(*) FROM entries WHERE event_kind='model_request_started'",
+                    "SELECT count(*) FROM entries WHERE kind='model_request_started'",
                     [],
                     |row| row.get(0),
                 )
@@ -1623,7 +1623,7 @@ fn auxiliary_audit_requires_no_witness_updates() {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT observation_unavailable FROM entries WHERE wire_sequence=?1",
+            "SELECT EXISTS(SELECT 1 FROM unavailable_observations WHERE wire_sequence=?1)",
             [i64::try_from(call.event.sequence).unwrap()],
             |row| row.get(0),
         )
@@ -1652,7 +1652,7 @@ fn auxiliary_completion_never_establishes_primary_p_marker() {
             .lock()
             .unwrap()
             .query_row(
-                "SELECT min(wire_sequence) FROM entries WHERE event_request_id=?1 AND event_kind='model_request_completed' AND event_owner_kind='agent'",
+                "SELECT min(wire_sequence) FROM entries WHERE event_json->>'$.request_id'=?1 AND kind='model_request_completed' AND event_json->>'$.owner.type'='agent'",
                 [snapshot.request_id.as_str()],
                 |row| row.get(0),
             )
@@ -2262,7 +2262,7 @@ mod call_request_lookup {
         let bounded = selected_steps(crate::sqlite::auxiliary::read::AUXILIARY_CALL_REQUESTS_SQL);
         let unbounded = selected_steps(
             "SELECT wire_sequence FROM entries INDEXED BY entries_wire
-             WHERE conversation_id=rustx_conversation_row() AND event_call_id=?1 AND wire_sequence>?2 AND wire_sequence<=?3 AND event_kind='model_request_started'
+             WHERE conversation_id=rustx_conversation_row() AND coalesce(event_json->>'$.call_id',event_json->>'$.owner.call_id')=?1 AND wire_sequence>?2 AND wire_sequence<=?3 AND kind='model_request_started'
              ORDER BY wire_sequence LIMIT ?4",
         );
         assert!(

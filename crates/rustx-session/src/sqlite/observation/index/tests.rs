@@ -20,7 +20,7 @@ fn captured(message: &MessageBlock) -> (Session, MessageHeader) {
         let connection = store.lock().unwrap();
         connection
             .execute(
-                "INSERT INTO entries(wire_conversation_id,id,context,kind,at,record) SELECT key,1,1,'message',0,json_object('id',?1,'message_ordinal',1,'message',json(?2)) FROM conversations WHERE rowid=1",
+                "INSERT INTO entries(wire_conversation_id,id,context,kind,at,message_ordinal,message_id,record) SELECT key,1,1,'message',0,1,?1,json_object('id',?1,'message_ordinal',1,'message',json(?2)) FROM conversations WHERE rowid=1",
                 params![
                     message.id().as_str(),
                     serde_json::to_string(message).unwrap()

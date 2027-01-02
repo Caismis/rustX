@@ -109,20 +109,23 @@ pub(super) fn answers(
             SELECT message_ordinal,message_id,conversation_id FROM canonical_messages
             ORDER BY message_ordinal DESC LIMIT ?1
         )
-        SELECT m.message_json,t.at,
-            (SELECT u.message_json->'$.source' FROM canonical_messages u
-             WHERE u.message_ordinal<r.message_ordinal AND u.message_json->>'$.role'='user'
-             AND u.message_json->>'$.kind'='message'
+        SELECT m.record->>'$.message',t.at,
+            (SELECT u.record->'$.message.source' FROM canonical_messages u
+             WHERE u.message_ordinal<r.message_ordinal AND u.message_role=1
+             AND u.record->>'$.message.kind'='message'
              ORDER BY u.message_ordinal DESC LIMIT 1)
         FROM recent r
         JOIN entries m ON m.conversation_id=r.conversation_id AND m.message_id=r.message_id
-        JOIN entries a ON a.conversation_id=r.conversation_id AND a.event_message_id=r.message_id
-          AND a.event_kind='assistant_message_committed'
-        JOIN entries t ON t.conversation_id=r.conversation_id AND t.terminal_key='attempt:'||a.attempt_id
-          AND t.event_kind='attempt_completed' AND t.event_json->>'$.event.finish_reason.type' IN ('stop','refusal')
+        JOIN entries a ON a.conversation_id=r.conversation_id AND a.message_id=r.message_id
+          AND a.kind_code=6
+        JOIN lifecycle_terminals lt ON lt.conversation_id=r.conversation_id
+          AND lt.terminal_key='attempt:'||(CASE WHEN a.attempt_id IS NOT NULL THEN a.attempt_id WHEN a.attempt_num IS NOT NULL THEN coalesce(a.wire_conversation_id,rustx_conversation()) || '-attempt-' || a.attempt_num END)
+        JOIN entries t ON t.conversation_id=r.conversation_id AND t.wire_sequence=lt.wire_sequence
+          AND t.kind_code=7 AND t.event_json->>'$.finish_reason.type' IN ('stop','refusal')
         WHERE a.wire_sequence<t.wire_sequence
           AND NOT EXISTS (SELECT 1 FROM entries later WHERE later.conversation_id=r.conversation_id
-            AND later.attempt_key=a.attempt_key AND later.event_kind='assistant_message_committed'
+            AND later.attempt_num IS a.attempt_num AND later.attempt_id IS a.attempt_id
+            AND later.kind_code=6
             AND later.wire_sequence>a.wire_sequence)
         ORDER BY r.message_ordinal DESC"
     ).map_err(|e| crate::sqlite::sqlite_error(&e, "prepare peer answers"))?;

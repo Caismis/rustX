@@ -711,8 +711,8 @@ fn a_cached_request_only_exposes_the_outcome_inside_its_read_cut() {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT min(wire_sequence) FILTER (WHERE event_kind='model_request_started'),
-                    min(wire_sequence) FILTER (WHERE event_kind='model_request_completed')
+            "SELECT min(wire_sequence) FILTER (WHERE kind='model_request_started'),
+                    min(wire_sequence) FILTER (WHERE kind='model_request_completed')
              FROM conversation_entries",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
@@ -740,7 +740,7 @@ fn a_cached_request_only_exposes_the_outcome_inside_its_read_cut() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE entries SET event_json=json_set(event_json,'$.timestamp','not-a-time') WHERE wire_sequence=?1",
+            "UPDATE entries SET event_timestamp='not-a-time' WHERE wire_sequence=?1",
             [terminal],
         )
         .unwrap();
@@ -756,7 +756,7 @@ fn complete_trace_chunks_share_the_predecessor_until_its_source_changes() {
     let store = store();
     crate::sqlite::test_support::append_completed_turns(&store, 0, 2, false);
     let (previous, start): (u64, u64) = store.lock().unwrap().query_row(
-        "SELECT min(wire_sequence),max(wire_sequence) FROM conversation_entries WHERE event_kind='model_request_started'",
+        "SELECT min(wire_sequence),max(wire_sequence) FROM conversation_entries WHERE kind='model_request_started'",
         [],
         |row| Ok((row.get(0)?, row.get(1)?)),
     ).unwrap();
@@ -799,7 +799,7 @@ fn complete_trace_chunks_share_the_predecessor_until_its_source_changes() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE entries SET event_json=json_set(event_json,'$.timestamp','not-a-time') WHERE wire_sequence=?1",
+            "UPDATE entries SET event_timestamp='not-a-time' WHERE wire_sequence=?1",
             [previous],
         )
         .unwrap();
@@ -813,8 +813,8 @@ fn complete_trace_chunks_share_the_predecessor_until_its_source_changes() {
 #[test]
 fn complete_request_chunks_require_a_readable_start() {
     for change in [
-        "UPDATE entries SET event_json=json_remove(event_json,'$.timestamp') WHERE wire_sequence=?1",
-        "UPDATE entries SET event_json=json_set(event_json,'$.timestamp','not-a-time') WHERE wire_sequence=?1",
+        "UPDATE entries SET event_timestamp='' WHERE wire_sequence=?1",
+        "UPDATE entries SET event_timestamp='not-a-time' WHERE wire_sequence=?1",
     ] {
         let store = store();
         store.initialize(&[user_message("a", "原文")]).unwrap();
@@ -838,8 +838,8 @@ fn complete_request_chunks_require_a_readable_start() {
 #[test]
 fn native_and_observed_requests_reject_a_start_with_conflicting_identity() {
     for change in [
-        "UPDATE entries SET event_id=event_id||'-other' WHERE wire_sequence=?1",
-        "UPDATE entries SET event_json=json_set(event_json,'$.event_id','other') WHERE wire_sequence=?1",
+        "UPDATE entries SET attempt_id='other' WHERE wire_sequence=?1",
+        "UPDATE entries SET event_json=json_set(event_json,'$.request_id','other') WHERE wire_sequence=?1",
     ] {
         let store = store();
         store.initialize(&[]).unwrap();

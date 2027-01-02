@@ -113,7 +113,7 @@ fn t14_t19_t20_provider_outcomes_validate_their_own_request_identity_without_sna
 #[test]
 fn t14_t19_lost_request_source_refuses_owner_and_snapshot_reads() {
     for missing in [
-        "DELETE FROM entries WHERE event_kind='model_request_started'",
+        "DELETE FROM entries WHERE kind_code=3; DELETE FROM event_refs WHERE kind_code=3",
         "DELETE FROM documents WHERE kind='request'",
     ] {
         let (store, snapshot, _) = snapshot_fixture();

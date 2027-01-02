@@ -1273,7 +1273,7 @@ fn final_model_missing_pending_receipt_marks_the_entire_adoption_family_unavaila
         .accept_inbound(followup("retained pending"))
         .unwrap();
     fixture.store.lock().unwrap().execute_batch(
-        "CREATE TRIGGER damage_final_pending AFTER INSERT ON entries WHEN json_extract(NEW.event_json,'$.event.type')='inbound_turn_adopted' BEGIN UPDATE submissions SET record=json_object('id','damaged') WHERE channel='inbound' AND status='queued'; END;"
+        "CREATE TRIGGER damage_final_pending AFTER INSERT ON entries WHEN NEW.kind_code=1 BEGIN UPDATE submissions SET record=json_object('id','damaged') WHERE channel='inbound' AND status='queued'; END;"
     ).unwrap();
     let result = fixture.settle().unwrap();
     let shared = result.provider.observation.native_arc().unwrap();
@@ -1410,7 +1410,7 @@ fn prepared_final_raw_constraint_failure_preserves_native_error_priority_and_rol
 fn prepared_final_derived_constraint_retry_retains_original_raw_exactly_once() {
     let mut fixture = FinalFixture::new();
     fixture.frames = final_tool_frames(&mut fixture);
-    fixture.store.lock().unwrap().execute_batch("ALTER TABLE entries ADD COLUMN reject_assistant_coordinate INTEGER CHECK(observation_turn_anchor IS NULL);").unwrap();
+    fixture.store.lock().unwrap().execute_batch("ALTER TABLE entries ADD COLUMN reject_assistant_coordinate INTEGER CHECK(kind!='assistant_message_committed');").unwrap();
     event_insert::take_work();
     let candidate = fixture.candidate();
     let before = fixture.store.presentation_frontier().unwrap();
@@ -1453,7 +1453,7 @@ fn prepared_final_derived_constraint_retry_retains_original_raw_exactly_once() {
 
 fn publication_display_rows(store: &Session) -> Vec<Vec<rusqlite::types::Value>> {
     let connection = store.lock().unwrap();
-    let mut statement = connection.prepare("SELECT header_json,message_ordinal,CASE WHEN transcript_kind='message' THEN position END,header_journal FROM entries WHERE message_ordinal IS NOT NULL ORDER BY message_ordinal").unwrap();
+    let mut statement = connection.prepare("SELECT header_json,message_ordinal,CASE WHEN transcript_kind='message' THEN id END,header_journal FROM entries WHERE message_ordinal IS NOT NULL ORDER BY message_ordinal").unwrap();
     statement
         .query_map([], |row| (0..4).map(|column| row.get(column)).collect())
         .unwrap()
@@ -1651,7 +1651,7 @@ fn model_completion_never_updates_the_immutable_request_payload() {
     let fixture = FinalFixture::new();
     fixture.store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER forbid_completed_payload_update BEFORE UPDATE ON documents WHEN OLD.kind='request' BEGIN SELECT RAISE(ABORT,'immutable request payload updated'); END;").unwrap();
     fixture.settle().unwrap();
-    let completed:Option<u64>=fixture.store.lock().unwrap().query_row("SELECT min(wire_sequence) FROM entries WHERE event_request_id=?1 AND event_kind='model_request_completed' AND event_owner_kind='agent'",[fixture.start.request_id.as_str()],|row|row.get(0)).unwrap();
+    let completed:Option<u64>=fixture.store.lock().unwrap().query_row("SELECT min(wire_sequence) FROM entries WHERE event_json->>'$.request_id'=?1 AND kind='model_request_completed' AND event_json->>'$.owner.type'='agent'",[fixture.start.request_id.as_str()],|row|row.get(0)).unwrap();
     assert!(completed.is_some());
 }
 

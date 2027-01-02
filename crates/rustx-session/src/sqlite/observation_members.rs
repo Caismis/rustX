@@ -13,28 +13,34 @@ pub(super) type Start = (u64, chrono::DateTime<chrono::Utc>);
 static MEMBERS: LazyLock<String> =
     LazyLock::new(|| with_headers(&super::reading::attempt_facts::LINEAGE));
 const MEMBER_HEADER:&str="a.message_ordinal,
-                CASE WHEN a.message_object AND a.message_id=a.event_message_id AND a.header_json->>'$.role'='assistant'
+                CASE WHEN a.message_object AND a.message_id=a.event_json->>'$.message_id' AND a.header_json->>'$.role'='assistant'
                       AND a.header_json->>'$.ledger_position'=a.message_ordinal
                       AND a.header_json->>'$.identity' IS CASE WHEN octet_length(a.message_id)<=256 THEN a.message_id END
                      THEN a.header_json->>'$.tool_call_count' END,
                 CASE WHEN a.transcript_kind='message' THEN a.id END";
 static RESPONSES: LazyLock<String> = LazyLock::new(|| {
-    // Journal entries receive increasing primary keys in the same append.
-    // The attempt index already contains the rowid. Read each selected row once.
     response_rows(concat!(
         "WHERE a.id IN (
             SELECT e.id
-            FROM json_each(?1) owners CROSS JOIN entries e INDEXED BY entries_journal_attempt_kind_idx
-            WHERE e.conversation_id=rustx_conversation_row() AND e.attempt_key=rustx_attempt_key(owners.value)
-              AND e.event_kind_key BETWEEN ", journal_key!(model_retry_scheduled), " AND ", journal_key!(attempt_limit_exceeded),
-        " AND e.wire_sequence<=?2)
+            FROM json_each(?1) owners CROSS JOIN entries e INDEXED BY entries_attempt_seq
+            WHERE e.conversation_id=rustx_conversation_row() AND e.attempt_num=rustx_attempt_num(owners.value)
+              AND e.wire_sequence<=?2
+              AND e.kind_code BETWEEN ", journal_key!(model_retry_scheduled), " AND ", journal_key!(attempt_limit_exceeded),
+        " UNION ALL
+            SELECT e.id
+            FROM json_each(?1) owners CROSS JOIN event_refs r
+              ON r.conversation_id=rustx_conversation_row() AND r.scope_kind=16 AND r.ref_key=owners.value
+            CROSS JOIN entries e INDEXED BY entries_wire
+              ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence
+            WHERE r.kind_code BETWEEN ", journal_key!(model_retry_scheduled), " AND ", journal_key!(attempt_limit_exceeded),
+        " AND r.wire_sequence<=?2)
          ORDER BY a.id"
     ))
 });
 static RECENT: LazyLock<String> = LazyLock::new(|| {
     response_rows(concat!(
         "INDEXED BY entries_wire WHERE a.conversation_id=rustx_conversation_row()
-         AND a.wire_sequence>?1 AND a.wire_sequence<=?2 AND a.attempt_id IS NOT NULL AND ",
+         AND a.wire_sequence>?1 AND a.wire_sequence<=?2 AND (a.attempt_num IS NOT NULL OR a.attempt_id IS NOT NULL) AND ",
         super::observation_statistics::statistic_kinds!(model_retry_scheduled),
         " ORDER BY a.wire_sequence"
     ))
@@ -45,19 +51,27 @@ const DEFERRED_IDENTITY: &[u8] = &[];
 fn response_rows(scope: &str) -> String {
     let adoption = journal_key!(inbound_turn_adopted);
     format!(
-        "SELECT CASE WHEN a.event_kind_key<>{adoption} THEN a.event_json END, a.wire_sequence,
-                {MEMBER_HEADER}, a.attempt_id, a.observation_turn_prompt,
-                CASE WHEN a.observation_turn_prompt IS NOT NULL THEN
-                   (SELECT coalesce(p.header_json->>'$.identity',x'') FROM entries p
-                    WHERE p.conversation_id=a.conversation_id AND p.message_ordinal=a.observation_turn_prompt
-                      AND p.header_json IS NOT NULL) END
+        "SELECT CASE WHEN a.kind_code<>{adoption} THEN a.event_json END, a.wire_sequence,
+                {MEMBER_HEADER},
+                CASE WHEN a.attempt_id IS NOT NULL THEN a.attempt_id WHEN a.attempt_num IS NOT NULL THEN coalesce(a.wire_conversation_id,rustx_conversation()) || '-attempt-' || a.attempt_num END,
+                (SELECT tp.prompt_ordinal FROM turn_prompts tp
+                 WHERE tp.conversation_id=a.conversation_id
+                   AND tp.attempt_key=(CASE WHEN a.attempt_num IS NOT NULL THEN 'n:' || a.attempt_num WHEN a.attempt_id IS NOT NULL THEN 't:' || a.attempt_id ELSE '' END)
+                   AND tp.wire_sequence=a.wire_sequence LIMIT 1),
+                (SELECT coalesce(p.header_json->>'$.identity',x'') FROM turn_prompts tp
+                 CROSS JOIN entries p ON p.conversation_id=tp.conversation_id AND p.message_ordinal=tp.prompt_ordinal AND p.header_json IS NOT NULL
+                 WHERE tp.conversation_id=a.conversation_id
+                   AND tp.attempt_key=(CASE WHEN a.attempt_num IS NOT NULL THEN 'n:' || a.attempt_num WHEN a.attempt_id IS NOT NULL THEN 't:' || a.attempt_id ELSE '' END)
+                   AND tp.wire_sequence=a.wire_sequence LIMIT 1),
+                a.wire_conversation_id, a.event_id, a.turn_num, a.turn_id, a.event_timestamp
          FROM entries a {scope}"
     )
 }
 
 fn with_headers(query: &str) -> String {
+    let env_cols = super::event_envelope::prefixed_envelope_columns("a");
     format!(
-        "SELECT a.event_json,a.wire_sequence,{MEMBER_HEADER}
+        "SELECT {env_cols},{MEMBER_HEADER},rustx_conversation()
          FROM entries a INDEXED BY entries_wire
          WHERE a.conversation_id=rustx_conversation_row()
            AND a.wire_sequence IN (SELECT wire_sequence FROM ({query}))
@@ -73,13 +87,14 @@ pub fn members(
     let mut counts = Captured::default();
     let start = attempt_start(connection, attempt, through)?;
     execution::scan(connection, &MEMBERS, attempt, through, |event, row| {
-        fold(connection, &mut counts, event, row, start)
+        fold(connection, &mut counts, event, row, 9, start)
     })?;
     Ok(counts)
 }
 
 pub(super) type Attempts = std::collections::BTreeMap<String, (u64, MountedAttempt)>;
 
+#[allow(clippy::too_many_lines)]
 pub(super) fn page(
     connection: &Connection,
     keys: &std::collections::BTreeSet<&str>,
@@ -94,6 +109,7 @@ pub(super) fn page(
         through
     };
     let error = |e: rusqlite::Error| super::sqlite_error(&e, e.to_string());
+    let mut conv_key: Option<String> = None;
     let mut visit = |mut rows: rusqlite::Rows<'_>| -> Result<(), StoreError> {
         while let Some(row) = rows.next().map_err(error)? {
             let attempt = row
@@ -109,7 +125,28 @@ pub(super) fn page(
                 .as_str_or_null()
                 .map_err(|e| storage(e.to_string()))?;
             let event = json
-                .map(|json| super::decode::<RuntimeEventEnvelope>(json, "event sequence"))
+                .map(|payload| {
+                    let key = match conv_key.as_deref() {
+                        Some(key) => key,
+                        None => conv_key.insert(
+                            connection
+                                .query_row_cached("SELECT rustx_conversation()", [], |r| r.get(0))
+                                .map_err(error)?,
+                        ),
+                    };
+                    super::event_envelope::decode_envelope(
+                        key,
+                        sequence,
+                        row.get::<_, Option<String>>(8).map_err(error)?,
+                        row.get::<_, Option<String>>(9).map_err(error)?,
+                        None,
+                        Some(attempt.to_owned()),
+                        row.get::<_, Option<i64>>(10).map_err(error)?,
+                        row.get::<_, Option<String>>(11).map_err(error)?,
+                        &row.get::<_, String>(12).map_err(error)?,
+                        payload,
+                    )
+                })
                 .transpose()?;
             if let Some(event) = &event {
                 if event.sequence != sequence
@@ -155,7 +192,7 @@ pub(super) fn page(
                 state.start = Some((sequence, event.timestamp));
             } else if owner(&event).is_some() {
                 *anchor = sequence;
-                fold(connection, &mut state.counts, &event, row, state.start)?;
+                fold(connection, &mut state.counts, &event, row, 2, state.start)?;
             }
         }
         Ok(())
@@ -180,14 +217,15 @@ fn fold(
     counts: &mut Captured,
     event: &RuntimeEventEnvelope,
     row: &rusqlite::Row<'_>,
+    header_offset: usize,
     start: Option<Start>,
 ) -> Result<(), StoreError> {
     let row_error = |error: rusqlite::Error| super::sqlite_error(&error, error.to_string());
     let header = if matches!(event.event, RuntimeEvent::AssistantMessageCommitted { .. }) {
         Some((
-            row.get(2).map_err(row_error)?,
-            row.get(3).map_err(row_error)?,
-            row.get(4).map_err(row_error)?,
+            row.get(header_offset).map_err(row_error)?,
+            row.get(header_offset + 1).map_err(row_error)?,
+            row.get(header_offset + 2).map_err(row_error)?,
         ))
     } else {
         None
@@ -251,9 +289,21 @@ fn attempt_start(
     through: u64,
 ) -> Result<Option<Start>, StoreError> {
     let started: Option<(u64, String)> = connection.query_row_cached(
-            concat!("SELECT wire_sequence,event_timestamp FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE conversation_id=rustx_conversation_row() AND attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND event_kind_key=", journal_key!(attempt_started), " AND wire_sequence<=?2 ORDER BY wire_sequence DESC LIMIT 1"),
-            params![attempt.as_str(), through], |row| Ok((row.get(0)?, row.get(1)?)),
-        ).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        concat!(
+            "SELECT wire_sequence,event_timestamp FROM (
+                SELECT wire_sequence,event_timestamp FROM entries INDEXED BY entries_attempt_seq
+                WHERE conversation_id=rustx_conversation_row() AND attempt_num=rustx_attempt_num(?1)
+                  AND wire_sequence<=?2 AND kind_code=", journal_key!(attempt_started), "
+                UNION ALL
+                SELECT r.wire_sequence,e.event_timestamp FROM event_refs r
+                CROSS JOIN entries e INDEXED BY entries_wire
+                  ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence
+                WHERE r.conversation_id=rustx_conversation_row() AND r.scope_kind=16 AND r.ref_key=?1
+                  AND r.wire_sequence<=?2 AND r.kind_code=", journal_key!(attempt_started), "
+             ) ORDER BY wire_sequence DESC LIMIT 1"
+        ),
+        params![attempt.as_str(), through], |row| Ok((row.get(0)?, row.get(1)?)),
+    ).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     started
         .map(|(sequence, timestamp)| {
             let time = chrono::DateTime::parse_from_rfc3339(&timestamp)
@@ -367,23 +417,50 @@ fn terminal_counts(
     attempt: &rustx_identity::AttemptId,
     sequence: u64,
 ) -> Result<Captured, StoreError> {
-    connection.query_row_cached(
-        concat!("SELECT count(*), coalesce(sum(m.header_json->>'$.tool_call_count'),0),
-                min(CASE WHEN m.transcript_kind='message' THEN m.id END)
-         FROM entries a INDEXED BY entries_journal_attempt_kind_idx
-         LEFT JOIN entries m ON m.conversation_id=a.conversation_id AND m.message_id=a.event_message_id
-         WHERE a.conversation_id=rustx_conversation_row() AND a.attempt_key=rustx_attempt_key(?1)
-           AND a.event_kind_key=", journal_key!(assistant_message_committed), " AND a.wire_sequence<?2
-         HAVING count(*)=count(CASE WHEN m.header_json->>'$.role'='assistant'
-                                   THEN m.header_json->>'$.tool_call_count' END)"),
-        params![attempt.as_str(), sequence],
-        |row| Ok(Captured {
-            message_count: row.get(0)?,
-            tool_call_count: row.get(1)?,
-            first_cursor: row.get::<_, Option<u64>>(2)?.map(super::TranscriptCursor::new),
-            ..Default::default()
-        }),
-    ).map_err(|error| super::sqlite_error(&error, "terminal member totals unavailable"))
+    let conv_key: String = connection
+        .query_row_cached("SELECT rustx_conversation()", [], |r| r.get(0))
+        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+    if let (Some(attempt_num), None) =
+        super::event_envelope::parse_attempt_key(conv_key.as_str(), Some(attempt))
+    {
+        connection.query_row_cached(
+            concat!("SELECT count(*), coalesce(sum(m.header_json->>'$.tool_call_count'),0),
+                    min(CASE WHEN m.transcript_kind='message' THEN m.id END)
+             FROM entries a INDEXED BY entries_attempt_seq
+             LEFT JOIN entries m ON m.conversation_id=a.conversation_id AND m.message_id=a.event_json->>'$.message_id'
+             WHERE a.conversation_id=rustx_conversation_row() AND a.attempt_num=?1
+               AND a.kind_code=", journal_key!(assistant_message_committed), " AND a.wire_sequence<?2
+             HAVING count(*)=count(CASE WHEN m.header_json->>'$.role'='assistant'
+                                       THEN m.header_json->>'$.tool_call_count' END)"),
+            params![attempt_num, sequence],
+            |row| Ok(Captured {
+                message_count: row.get(0)?,
+                tool_call_count: row.get(1)?,
+                first_cursor: row.get::<_, Option<u64>>(2)?.map(super::TranscriptCursor::new),
+                ..Default::default()
+            }),
+        ).map_err(|error| super::sqlite_error(&error, "terminal member totals unavailable"))
+    } else {
+        connection.query_row_cached(
+            concat!("SELECT count(*), coalesce(sum(m.header_json->>'$.tool_call_count'),0),
+                    min(CASE WHEN m.transcript_kind='message' THEN m.id END)
+             FROM event_refs r
+             CROSS JOIN entries a INDEXED BY entries_wire
+               ON a.conversation_id=r.conversation_id AND a.wire_sequence=r.wire_sequence
+             LEFT JOIN entries m ON m.conversation_id=a.conversation_id AND m.message_id=a.event_json->>'$.message_id'
+             WHERE r.conversation_id=rustx_conversation_row() AND r.scope_kind=16 AND r.ref_key=?1
+               AND r.kind_code=", journal_key!(assistant_message_committed), " AND r.wire_sequence<?2
+             HAVING count(*)=count(CASE WHEN m.header_json->>'$.role'='assistant'
+                                       THEN m.header_json->>'$.tool_call_count' END)"),
+            params![attempt.as_str(), sequence],
+            |row| Ok(Captured {
+                message_count: row.get(0)?,
+                tool_call_count: row.get(1)?,
+                first_cursor: row.get::<_, Option<u64>>(2)?.map(super::TranscriptCursor::new),
+                ..Default::default()
+            }),
+        ).map_err(|error| super::sqlite_error(&error, "terminal member totals unavailable"))
+    }
 }
 
 fn add_message(counts: &mut Captured, tools: u64, cursor: Option<u64>) -> Result<(), StoreError> {
@@ -491,21 +568,35 @@ pub(super) fn attempt_for_message(
     through: u64,
 ) -> Result<Option<String>, StoreError> {
     connection.query_row_cached(
-        "SELECT attempt_id FROM entries INDEXED BY entries_journal_message_id_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_message_id=?1 AND event_kind='assistant_message_committed' AND wire_sequence<=?2 ORDER BY wire_sequence DESC LIMIT 1",
+        "SELECT CASE WHEN e.attempt_id IS NOT NULL THEN e.attempt_id WHEN e.attempt_num IS NOT NULL THEN coalesce(e.wire_conversation_id,rustx_conversation()) || '-attempt-' || e.attempt_num END FROM event_refs r CROSS JOIN entries e INDEXED BY entries_wire ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence WHERE r.conversation_id=rustx_conversation_row() AND r.scope_kind=2 AND r.ref_key=?1 AND r.kind_code=6 AND r.wire_sequence<=?2 ORDER BY r.wire_sequence DESC LIMIT 1",
         params![message, through], |row| row.get(0),
     ).optional().map(Option::flatten).map_err(|error| super::sqlite_error(&error, error.to_string()))
 }
 
 macro_rules! latest_sequence {
     () => {
-        concat!("(SELECT max(wire_sequence)
-                 FROM entries INDEXED BY entries_journal_attempt_kind_idx
-                 WHERE conversation_id=rustx_conversation_row() AND wire_sequence<=?2
-                   AND event_kind_key BETWEEN ", journal_key!(assistant_message_committed), " AND ", journal_key!(attempt_limit_exceeded), "
-                   AND attempt_key=(SELECT attempt_key FROM entries INDEXED BY entries_journal_message_id_kind_idx
-                                    WHERE conversation_id=rustx_conversation_row() AND event_message_id=m.message_id
-                                      AND event_kind='assistant_message_committed' AND wire_sequence<=?2
-                                    ORDER BY wire_sequence DESC LIMIT 1))")
+        concat!("coalesce(
+                 (SELECT max(a.wire_sequence)
+                  FROM entries a INDEXED BY entries_attempt_seq
+                  WHERE a.conversation_id=rustx_conversation_row() AND a.wire_sequence<=?2
+                    AND a.kind_code BETWEEN ", journal_key!(assistant_message_committed), " AND ", journal_key!(attempt_limit_exceeded), "
+                    AND a.attempt_num=(SELECT e.attempt_num FROM event_refs r
+                                       CROSS JOIN entries e INDEXED BY entries_wire
+                                         ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence
+                                       WHERE r.conversation_id=rustx_conversation_row() AND r.scope_kind=2 AND r.ref_key=m.message_id
+                                         AND r.kind_code=6 AND r.wire_sequence<=?2
+                                       ORDER BY r.wire_sequence DESC LIMIT 1)),
+                 (SELECT max(ar.wire_sequence)
+                  FROM event_refs ar
+                  WHERE ar.conversation_id=rustx_conversation_row() AND ar.scope_kind=16
+                    AND ar.wire_sequence<=?2
+                    AND ar.kind_code BETWEEN ", journal_key!(assistant_message_committed), " AND ", journal_key!(attempt_limit_exceeded), "
+                    AND ar.ref_key=(SELECT e.attempt_id FROM event_refs r
+                                    CROSS JOIN entries e INDEXED BY entries_wire
+                                      ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence
+                                    WHERE r.conversation_id=rustx_conversation_row() AND r.scope_kind=2 AND r.ref_key=m.message_id
+                                      AND r.kind_code=6 AND r.wire_sequence<=?2
+                                    ORDER BY r.wire_sequence DESC LIMIT 1)))")
     };
 }
 
@@ -534,7 +625,9 @@ pub fn message_members(
 ) -> Result<Option<Captured>, StoreError> {
     let ordinal: Option<u64> = connection
         .query_row_cached(
-            "SELECT turn_ordinal FROM conversation_entries WHERE message_id=?1 AND turn_ordinal IS NOT NULL",
+            "SELECT it.turn_ordinal FROM entries e INDEXED BY entries_message_id
+             CROSS JOIN inherited_turns it ON it.conversation_id=e.conversation_id AND it.entry_id=e.id
+             WHERE e.conversation_id=rustx_conversation_row() AND e.message_id=?1 AND it.turn_ordinal IS NOT NULL",
             [message_id.as_str()],
             |row| row.get(0),
         )
@@ -615,7 +708,7 @@ pub fn transcript_process(
         if let Some(process) = inherited_terminal_at(connection, cut, transcript)? {
             return Ok(Some(process));
         }
-        let sequence:Option<u64>=connection.query_row("SELECT wire_sequence FROM conversation_entries WHERE position=?1 AND transcript_kind='attempt_terminal' AND wire_sequence<=?2 AND kind IN ('attempt_failed','attempt_cancelled','attempt_timed_out','attempt_limit_exceeded')",params![transcript,cut.read.journal],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let sequence:Option<u64>=connection.query_row("SELECT wire_sequence FROM conversation_entries WHERE position=?1 AND transcript_kind='attempt_terminal' AND wire_sequence<=?2 AND kind_code IN (8,9,10,11)",params![transcript,cut.read.journal],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         return sequence
             .map(|sequence| {
                 process_view(
@@ -646,7 +739,9 @@ pub fn transcript_process(
         return Ok(None);
     }
     let inherited: Option<Option<u64>> = connection.query_row(
-        "SELECT turn_ordinal FROM entries WHERE conversation_id=rustx_conversation_row() AND message_ordinal=?1 AND membership_digest IS NOT NULL",
+        "SELECT it.turn_ordinal FROM entries e INDEXED BY entries_message_ordinal
+         CROSS JOIN inherited_turns it ON it.conversation_id=e.conversation_id AND it.entry_id=e.id
+         WHERE e.conversation_id=rustx_conversation_row() AND e.message_ordinal=?1 AND it.membership_digest IS NOT NULL",
         [position], |row|row.get(0),
     ).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     if transcript <= cut.inherited_through.get() && inherited.is_none() {

@@ -55,16 +55,40 @@ fn fresh_and_reopened_stores_use_the_record_tables() {
         assert_eq!(
             tables,
             [
+                "auxiliary_submissions",
+                "background_jobs",
+                "branch_marks",
+                "branch_terminals",
                 "checkpoint_pages",
+                "checkpoints",
+                "code_mode_stores",
+                "compaction_completions",
                 "content_pages",
                 "conversations",
                 "documents",
                 "entries",
+                "event_aliases",
+                "event_refs",
+                "human_marks",
+                "inherited_turns",
+                "lifecycle_terminals",
                 "output_chunks",
+                "programmatic_controls",
+                "programmatic_events",
                 "request_images",
                 "session_records",
                 "submissions",
-                "tasks"
+                "tasks",
+                "todo_marks",
+                "tool_call_refs",
+                "tool_events",
+                "tool_owners",
+                "tool_results",
+                "trace_anchors",
+                "turn_anchors",
+                "turn_prompts",
+                "turns",
+                "unavailable_observations",
             ]
         );
     };
@@ -164,7 +188,7 @@ fn session_file_keeps_conversation_records_and_wire_sequences_isolated() {
 }
 
 #[test]
-fn file_writer_uses_normal_wal_with_512_byte_pages() {
+fn file_writer_uses_normal_wal_with_4096_byte_pages() {
     let directory = tempfile::tempdir().unwrap();
     let store = Session::open(
         ConversationId::generate(),
@@ -182,13 +206,13 @@ fn file_writer_uses_normal_wal_with_512_byte_pages() {
     for (sql, expected) in [
         ("PRAGMA synchronous", 1),
         ("PRAGMA cache_size", -2000),
-        ("PRAGMA page_size", 512),
-        ("PRAGMA wal_autocheckpoint", 7825),
+        ("PRAGMA page_size", 4096),
+        ("PRAGMA wal_autocheckpoint", 1000),
     ] {
         let actual: i64 = connection.query_row(sql, [], |row| row.get(0)).unwrap();
         assert_eq!(actual, expected, "{sql}");
     }
-    eprintln!("SQLite {version} WAL/NORMAL, 512-byte pages, 7825-frame autocheckpoint");
+    eprintln!("SQLite {version} WAL/NORMAL, 4096-byte pages, 1000-frame autocheckpoint");
 }
 
 #[test]
@@ -220,17 +244,17 @@ fn physical_pages_preserve_blob_limits_and_overflow_payloads() {
     assert!(length_limit > 64 * 1024 * 1024 + 4096);
     let header = vec![b'h'; 16 * 1024];
     let body = serde_json::json!({"text":"水".repeat(64 * 1024)}).to_string();
-    connection.execute("INSERT INTO entries(wire_conversation_id,id,context,kind,at,record,header_json) SELECT key,1,1,'message',0,json_object('id','large-message','message_ordinal',1,'message',json(?1)),?2 FROM conversations WHERE rowid=1", rusqlite::params![body,header]).unwrap();
+    connection.execute("INSERT INTO entries(wire_conversation_id,id,context,kind,at,message_ordinal,record,header_json) SELECT key,1,1,'message',0,1,json_object('id','large-message','message_ordinal',1,'message',json(?1)),?2 FROM conversations WHERE rowid=1", rusqlite::params![body,header]).unwrap();
     let restored_header: Vec<u8> = connection
         .query_row(
-            "SELECT header_json FROM entries WHERE position=1",
+            "SELECT header_json FROM entries WHERE id=1",
             [],
             |r| r.get(0),
         )
         .unwrap();
     let restored_body: String = connection
         .query_row(
-            "SELECT message_json FROM entries WHERE message_ordinal=1",
+            "SELECT record->>'$.message' FROM entries WHERE message_ordinal=1",
             [],
             |r| r.get(0),
         )
@@ -240,7 +264,7 @@ fn physical_pages_preserve_blob_limits_and_overflow_payloads() {
     assert!(
         connection
             .execute(
-                "UPDATE entries SET header_json=?1 WHERE position=1",
+                "UPDATE entries SET header_json=?1 WHERE id=1",
                 [vec![0u8; 16 * 1024 + 1]]
             )
             .is_err()
@@ -262,7 +286,7 @@ fn physical_pages_preserve_blob_limits_and_overflow_payloads() {
     let reopened = Connection::open(path).unwrap();
     let restored: (Vec<u8>, String) = reopened
         .query_row(
-            "SELECT header_json,message_json FROM entries WHERE position=1 AND message_ordinal=1",
+            "SELECT header_json,record->>'$.message' FROM entries WHERE id=1 AND message_ordinal=1",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -304,7 +328,7 @@ fn checkpoint_window_preserves_a_slow_reader_and_closes_cleanly() {
             })
             .unwrap();
         assert!(
-            frames > 7825,
+            frames > 1000,
             "a reader can retain WAL beyond the threshold"
         );
         assert!(checkpointed < frames);
@@ -334,34 +358,34 @@ fn trace_schema_indexes_are_required_and_queries_use_them() {
     let store = Session::in_memory(id).unwrap();
     let connection = store.conn.lock().unwrap();
     let scopes = [
-        (FactScope::All, "entries_journal_kind_idx"),
+        (FactScope::All, "SEARCH e USING INDEX entries_kind"),
         (
             FactScope::AgentRequest,
-            "entries_journal_primary_request_kind_idx",
+            "SEARCH r USING PRIMARY KEY (conversation_id=? AND scope_kind=? AND ref_key=? AND kind_code=?",
         ),
         (
             FactScope::Attempt(AttemptId::new("a")),
-            "entries_journal_attempt_kind_idx",
+            "SEARCH e USING INDEX entries_attempt_seq",
         ),
         (
             FactScope::Step(AttemptId::new("a"), TurnId::new("1")),
-            "entries_journal_step_kind_idx",
+            "SEARCH r USING PRIMARY KEY (conversation_id=? AND scope_kind=? AND ref_key=? AND kind_code=?",
         ),
         (
             FactScope::Request("r".into()),
-            "entries_journal_request_id_kind_idx",
+            "SEARCH r USING PRIMARY KEY (conversation_id=? AND scope_kind=? AND ref_key=? AND kind_code=?",
         ),
         (
             FactScope::Compaction(rustx_identity::CompactionOperationId::new("o")),
-            "entries_journal_compaction_operation_kind_idx",
+            "SEARCH r USING PRIMARY KEY (conversation_id=? AND scope_kind=? AND ref_key=? AND kind_code=?",
         ),
         (
             FactScope::Message("m".into()),
-            "entries_journal_message_id_kind_idx",
+            "SEARCH r USING PRIMARY KEY (conversation_id=? AND scope_kind=? AND ref_key=? AND kind_code=?",
         ),
         (
             FactScope::ContextReading,
-            "entries_journal_context_reading_idx",
+            "SEARCH r USING PRIMARY KEY (conversation_id=? AND scope_kind=? AND ref_key=? AND kind_code=?",
         ),
         (
             FactScope::ToolCall {
@@ -369,26 +393,26 @@ fn trace_schema_indexes_are_required_and_queries_use_them() {
                 attempt: Some(AttemptId::new("a")),
                 turn: Some(TurnId::new("1")),
             },
-            "entries_journal_tool_call_scope_kind_idx",
+            "SEARCH r USING PRIMARY KEY (conversation_id=? AND call_id=? AND attempt_key=? AND turn_key=? AND kind_code=?",
         ),
         (
             FactScope::Execution("e".into()),
-            "entries_journal_execution_id_kind_idx",
+            "SEARCH r USING PRIMARY KEY (conversation_id=? AND scope_kind=? AND ref_key=? AND kind_code=?",
         ),
         (
             FactScope::Subagent("s".into()),
-            "entries_journal_subagent_id_kind_idx",
+            "SEARCH r USING PRIMARY KEY (conversation_id=? AND scope_kind=? AND ref_key=? AND kind_code=?",
         ),
         (
             FactScope::Workflow("w".into()),
-            "entries_journal_run_id_kind_idx",
+            "SEARCH r USING PRIMARY KEY (conversation_id=? AND scope_kind=? AND ref_key=? AND kind_code=?",
         ),
         (
             FactScope::Interaction("i".into()),
-            "entries_journal_interaction_id_kind_idx",
+            "SEARCH r USING PRIMARY KEY (conversation_id=? AND scope_kind=? AND ref_key=? AND kind_code=?",
         ),
     ];
-    for (scope, index) in scopes {
+    for (scope, needle) in scopes {
         for ascending in [false, true] {
             let query = FactQuery {
                 scope: scope.clone(),
@@ -410,10 +434,7 @@ fn trace_schema_indexes_are_required_and_queries_use_them() {
                     .collect::<Result<Vec<_>, _>>()
                     .unwrap()
                     .join("\n");
-                assert!(
-                    plan.contains(&format!("SEARCH entries USING INDEX {index}")),
-                    "{plan}"
-                );
+                assert!(plan.contains(needle), "{plan}");
                 assert!(
                     !plan.contains("SCAN ") && !plan.contains("TEMP B-TREE"),
                     "{plan}"
@@ -479,7 +500,7 @@ fn incompatible_session_open_never_touches_directory_or_sidecars() {
             files,
         )
     };
-    for version in [0, 1, 2, 3, 4, 6] {
+    for version in [0, 1, 2, 3, 4, 5, 99] {
         let db = Connection::open(&path).unwrap();
         db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE legacy(value);")
             .unwrap();
@@ -561,7 +582,7 @@ fn reopen_rejects_format_2_with_committed_time_before_history_paging() {
         db.execute(
             r#"UPDATE entries SET record=json_replace(record, '$.message.kind.context.agent_status',
                 json('{"generated_at":"2026-08-27T06:00:00Z","modules":["time"]}'))
-               WHERE message_json->>'$.kind.context.agent_status.modules[0]'='time'"#,
+               WHERE record->>'$.message.kind.context.agent_status.modules[0]'='time'"#,
             [],
         )
         .unwrap(),

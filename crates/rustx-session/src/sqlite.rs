@@ -10,6 +10,7 @@
 
 #[macro_use]
 pub mod event_kind_key;
+pub(crate) mod event_envelope;
 
 #[cfg(any(test, feature = "test-hooks"))]
 thread_local! { static OPTIONAL_LAYOUT_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
@@ -1502,7 +1503,6 @@ mod attempt_start;
 pub mod event_insert;
 #[cfg(not(any(test, feature = "test-hooks")))]
 mod event_insert;
-pub(crate) mod event_owner_key;
 
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod auxiliary_lineage;

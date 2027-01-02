@@ -1,9 +1,9 @@
 use super::{Connection, StoreError, storage};
+use crate::sqlite::statements::FixedStatements as _;
 use crate::observation::{
     ObservationValueChunk, RequestObservationField, RequestObservationKey, RequestObservationPage,
 };
 use crate::read_layout::{FieldPreview, FieldPreviewPolicy, SeekableObservationSource};
-use crate::sqlite::statements::FixedStatements;
 
 const MAX_BYTES: usize = 16_384;
 pub struct Source(pub SeekableObservationSource);
@@ -35,16 +35,57 @@ impl Source {
         use rusqlite::OptionalExtension as _;
         use rustx_events::types::RuntimeEventEnvelope;
         use rustx_observation::structural_json::codec;
-        let json: String = connection
+        let conv_key: String = connection
+            .query_row_cached("SELECT rustx_conversation()", [], |r| r.get(0))
+            .map_err(|e| storage(e.to_string()))?;
+        let row = connection
             .query_row_cached(
-                "SELECT event_json FROM conversation_entries WHERE wire_sequence=?1",
+                "SELECT wire_sequence,wire_conversation_id,event_id,attempt_num,attempt_id,turn_num,turn_id,event_timestamp,event_json
+                 FROM entries INDEXED BY entries_wire
+                 WHERE conversation_id=rustx_conversation_row() AND wire_sequence=?1",
                 [sequence],
-                |row| row.get(0),
+                |row| {
+                    Ok((
+                        row.get::<_, u64>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<i64>>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                        row.get::<_, Option<i64>>(5)?,
+                        row.get::<_, Option<String>>(6)?,
+                        row.get::<_, String>(7)?,
+                        row.get::<_, String>(8)?,
+                    ))
+                },
             )
             .optional()
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
+            .map_err(|e| storage(e.to_string()))?
             .ok_or_else(|| storage("event source unavailable"))?;
-        let mut value: serde_json::Value = super::super::decode(&json, "observation event")?;
+        let (seq, wire_conv, event_id, attempt_num, attempt_raw, turn_num, turn_raw, timestamp, payload_json) = row;
+        let wire_conv = wire_conv.unwrap_or(conv_key);
+        let event_id = event_id.unwrap_or_else(|| format!("{wire_conv}-event-{seq}"));
+        let attempt_id =
+            super::super::event_envelope::reconstruct_attempt_id(&wire_conv, attempt_num, attempt_raw);
+        let turn_id = super::super::event_envelope::reconstruct_turn_id(turn_num, turn_raw);
+        let event_val: serde_json::Value =
+            serde_json::from_str(&payload_json).map_err(|e| storage(e.to_string()))?;
+        let mut map = serde_json::Map::with_capacity(7);
+        map.insert("event_id".into(), serde_json::Value::String(event_id));
+        map.insert("sequence".into(), serde_json::Value::from(seq));
+        map.insert("conversation_id".into(), serde_json::Value::String(wire_conv));
+        if let Some(id) = attempt_id {
+            map.insert("attempt_id".into(), serde_json::Value::String(id.to_string()));
+        }
+        if let Some(id) = turn_id {
+            map.insert("turn_id".into(), serde_json::Value::String(id.to_string()));
+        }
+        let timestamp = chrono::DateTime::parse_from_rfc3339(&timestamp)
+            .map_err(|e| storage(format!("invalid event timestamp: {e}")))?
+            .with_timezone(&chrono::Utc)
+            .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true);
+        map.insert("timestamp".into(), serde_json::Value::String(timestamp));
+        map.insert("event".into(), event_val);
+        let mut value = serde_json::Value::Object(map);
         codec::<RuntimeEventEnvelope>()
             .root()
             .convert_wire(&mut value, true)

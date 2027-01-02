@@ -88,7 +88,7 @@ fn fact(
     seq: u64,
 ) -> Result<RuntimeEventEnvelope, Error> {
     db.query_row_cached(
-        "SELECT wire_sequence,event_id,wire_conversation_id,attempt_id,turn_id,event_json
+        "SELECT wire_sequence,wire_conversation_id,event_id,attempt_num,attempt_id,turn_num,turn_id,event_timestamp,event_json
         FROM conversation_entries WHERE wire_sequence=?1",
         [seq],
         |row| Ok(journal::decode_journal_row(row, conversation)),

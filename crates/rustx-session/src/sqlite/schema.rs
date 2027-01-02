@@ -7,14 +7,13 @@ use std::sync::atomic::AtomicU64;
 #[cfg(test)]
 mod tests;
 
-use crate::sqlite::auxiliary;
 use rustx_events::types::RuntimeEvent;
 use rustx_events::types::RuntimeEventEnvelope;
 use rustx_identity::RequestId;
 use rustx_model::snapshot::ModelRequestOwner;
 
 use super::{
-    ConnectionOwner, Session, count_conversation_store_open, projection, seq_to_i64, storage,
+    ConnectionOwner, Session, count_conversation_store_open, seq_to_i64, storage,
     writer_busy_policy,
 };
 use crate::StoreError;
@@ -168,6 +167,7 @@ impl ConversationScope {
         let by_id = scope.clone();
         let by_row = scope.clone();
         let by_attempt = scope.clone();
+        let by_attempt_key = scope.clone();
         let flags = FunctionFlags::SQLITE_UTF8
             | FunctionFlags::SQLITE_DETERMINISTIC
             | FunctionFlags::SQLITE_INNOCUOUS;
@@ -182,22 +182,32 @@ impl ConversationScope {
             })
             .and_then(|()| {
                 use rusqlite::types::{Value, ValueRef};
-                connection.create_scalar_function("rustx_attempt_key", 1, flags, move |context| {
+                connection.create_scalar_function("rustx_attempt_num", 1, flags, move |context| {
                     let value = context.get_raw(0);
                     if value == ValueRef::Null {
                         return Ok(Value::Null);
                     }
                     let id = value.as_str()?;
                     let scope = by_attempt.0.read().expect("conversation scope");
-                    let number = id
-                        .strip_prefix(scope.0.as_str())
-                        .and_then(|tail| tail.strip_prefix("-attempt-"))
-                        .and_then(|tail| {
-                            tail.parse::<i64>()
-                                .ok()
-                                .filter(|number| number.to_string() == tail)
-                        });
-                    Ok(number.map_or_else(|| Value::Text(id.to_owned()), Value::Integer))
+                    let (num, _) =
+                        super::event_envelope::parse_attempt_key(scope.0.as_str(), Some(&rustx_identity::AttemptId::new(id)));
+                    Ok(num.map_or(Value::Null, Value::Integer))
+                })
+            })
+            .and_then(|()| {
+                use rusqlite::types::{Value, ValueRef};
+                connection.create_scalar_function("rustx_attempt_key_text", 1, flags, move |context| {
+                    let value = context.get_raw(0);
+                    if value == ValueRef::Null {
+                        return Ok(Value::Text(String::new()));
+                    }
+                    let id = value.as_str()?;
+                    let scope = by_attempt_key.0.read().expect("conversation scope");
+                    let text = super::event_envelope::attempt_key_text(
+                        scope.0.as_str(),
+                        Some(&rustx_identity::AttemptId::new(id)),
+                    );
+                    Ok(Value::Text(text))
                 })
             })
             .map_err(|error| storage(format!("register conversation scope: {error}")))?;
@@ -230,7 +240,7 @@ fn configure_settings(connection: &Connection) -> Result<(), StoreError> {
     register_integrity_function(connection)?;
     connection
         .execute_batch(
-            "PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL; PRAGMA page_size = 512; PRAGMA cache_size = -2000; PRAGMA wal_autocheckpoint = 7825;",
+            "PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL; PRAGMA page_size = 4096; PRAGMA cache_size = -2000; PRAGMA wal_autocheckpoint = 1000;",
         )
         .map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("configure SQLite: {error}"))
@@ -380,222 +390,135 @@ pub fn presentation_statements(
     if query.limit == 0 || query.limit > 129 || query.kinds.is_empty() || query.kinds.len() > 32 {
         return Err(storage("invalid presentation fact query bound"));
     }
-    let mut values = vec![
-        Value::Integer(seq_to_i64(query.through)?),
-        Value::Integer(seq_to_i64(
-            query.before.unwrap_or(query.through.saturating_add(1)),
-        )?),
-    ];
-    let scope = match &query.scope {
-        FactScope::All => String::new(),
-        FactScope::AgentRequest => " AND event_owner_kind = 'agent'".to_owned(),
-        FactScope::ContextReading => format!(" AND {}", super::observation_occupancy::PREDICATE),
-        FactScope::Compaction(operation) => {
-            values.push(Value::Text(operation.to_string()));
-            format!(" AND event_operation_id = ?{}", values.len())
-        }
-        FactScope::Step(attempt, turn) => {
-            values.push(Value::Text(attempt.to_string()));
-            values.push(Value::Text(turn.to_string()));
-            concat!(
-                " AND attempt_key = ",
-                crate::sqlite::event_owner_key::attempt_parameter!("?3"),
-                " AND turn_key = (",
-                crate::sqlite::event_owner_key::turn!("?4"),
-                ")"
-            )
-            .to_owned()
-        }
-        FactScope::Attempt(attempt) => {
-            values.push(Value::Text(attempt.to_string()));
-            concat!(
-                " AND attempt_key = ",
-                crate::sqlite::event_owner_key::attempt_parameter!("?3")
-            )
-            .to_owned()
-        }
-        FactScope::ToolCall {
-            call_id,
-            attempt,
-            turn,
-        } => {
-            values.push(Value::Text(call_id.clone()));
-            values.push(
-                attempt
-                    .as_ref()
-                    .map_or(Value::Null, |id| Value::Text(id.to_string())),
-            );
-            values.push(
-                turn.as_ref()
-                    .map_or(Value::Null, |id| Value::Text(id.to_string())),
-            );
-            concat!(
-                " AND event_tool_call_id = ?3 AND attempt_key IS ",
-                crate::sqlite::event_owner_key::attempt_parameter!("?4"),
-                " AND turn_key IS (",
-                crate::sqlite::event_owner_key::turn!("?5"),
-                ")"
-            )
-            .to_owned()
-        }
-        other => {
-            let (field, value) = match other {
-                FactScope::Request(value) => ("event_request_id", value),
-                FactScope::Compaction(_) => unreachable!("compaction scope is handled separately"),
-                FactScope::Execution(value) => ("event_execution_id", value),
-                FactScope::Subagent(value) => ("event_subagent_id", value),
-                FactScope::Workflow(value) => ("event_run_id", value),
-                FactScope::Interaction(value) => ("event_interaction_id", value),
-                FactScope::Message(value) => ("event_message_id", value),
-                FactScope::All
-                | FactScope::AgentRequest
-                | FactScope::ContextReading
-                | FactScope::Step(..)
-                | FactScope::Attempt(..)
-                | FactScope::ToolCall { .. } => unreachable!(),
-            };
-            values.push(Value::Text(value.clone()));
-            format!(" AND {field} = ?3")
-        }
-    };
-    let index = match query.scope {
-        FactScope::All => "entries_journal_kind_idx",
-        FactScope::AgentRequest => "entries_journal_primary_request_kind_idx",
-        FactScope::ContextReading => "entries_journal_context_reading_idx",
-        FactScope::Message(..) => "entries_journal_message_id_kind_idx",
-        FactScope::Attempt(..) => "entries_journal_attempt_kind_idx",
-        FactScope::Step(..) => "entries_journal_step_kind_idx",
-        FactScope::Request(..) => "entries_journal_request_id_kind_idx",
-        FactScope::Compaction(..) => "entries_journal_compaction_operation_kind_idx",
-        FactScope::ToolCall { .. } => "entries_journal_tool_call_scope_kind_idx",
-        FactScope::Execution(..) => "entries_journal_execution_id_kind_idx",
-        FactScope::Subagent(..) => "entries_journal_subagent_id_kind_idx",
-        FactScope::Workflow(..) => "entries_journal_run_id_kind_idx",
-        FactScope::Interaction(..) => "entries_journal_interaction_id_kind_idx",
-    };
-    // Index selection is part of the bounded read contract, independent of
-    // SQLite statistics and unrelated kind cardinalities.
-    let encoded = matches!(
-        query.scope,
-        FactScope::All | FactScope::Attempt(..) | FactScope::Step(..) | FactScope::ToolCall { .. }
-    );
-    let kind_column = if encoded {
-        "event_kind_key"
-    } else {
-        "event_kind"
-    };
+    let direction = if query.ascending { "ASC" } else { "DESC" };
+    let env_cols = super::event_envelope::prefixed_envelope_columns("e");
     let mut statements = Vec::new();
     for kind in &query.kinds {
-        let mut params = values.clone();
-        params.push(if encoded {
-            super::event_kind_key::parameter(kind)
-        } else {
-            Value::Text((*kind).to_owned())
-        });
-        let kind_param = params.len();
-        params.push(Value::Integer(seq_to_i64(query.after)?));
-        let after_param = params.len();
-        params.push(Value::Integer(
-            i64::try_from(query.limit).map_err(|_| storage("fact limit"))?,
-        ));
-        let direction = if query.ascending { "ASC" } else { "DESC" };
-        let columns = if matches!(query.scope, FactScope::All) {
-            "wire_sequence,event_id,wire_conversation_id,attempt_id,turn_id,event_json"
-        } else {
-            "event_json"
+        let kind_code = super::event_kind_key::code_for_name(kind).unwrap_or(-1);
+        let mut params = vec![
+            Value::Integer(seq_to_i64(query.through)?),
+            Value::Integer(seq_to_i64(
+                query.before.unwrap_or(query.through.saturating_add(1)),
+            )?),
+        ];
+        let sql = match &query.scope {
+            FactScope::All => {
+                params.push(Value::Integer(kind_code));
+                params.push(Value::Integer(seq_to_i64(query.after)?));
+                params.push(Value::Integer(
+                    i64::try_from(query.limit).map_err(|_| storage("fact limit"))?,
+                ));
+                format!(
+                    "SELECT {env_cols} FROM entries e INDEXED BY entries_kind \
+                     WHERE e.conversation_id=rustx_conversation_row() \
+                     AND e.kind_code=?3 AND e.wire_sequence>?4 AND e.wire_sequence<=?1 AND e.wire_sequence<?2 \
+                     ORDER BY e.wire_sequence {direction} LIMIT ?5"
+                )
+            }
+            FactScope::Attempt(attempt) => {
+                params.push(Value::Text(attempt.to_string()));
+                params.push(Value::Integer(kind_code));
+                params.push(Value::Integer(seq_to_i64(query.after)?));
+                params.push(Value::Integer(
+                    i64::try_from(query.limit).map_err(|_| storage("fact limit"))?,
+                ));
+                format!(
+                    "SELECT {env_cols} FROM entries e INDEXED BY entries_attempt_seq \
+                     WHERE e.conversation_id=rustx_conversation_row() \
+                     AND e.attempt_num=rustx_attempt_num(?3) \
+                     AND e.wire_sequence>?5 AND e.wire_sequence<=?1 AND e.wire_sequence<?2 \
+                     AND e.kind_code=?4 \
+                     ORDER BY e.wire_sequence {direction} LIMIT ?6"
+                )
+            }
+            FactScope::ToolCall {
+                call_id,
+                attempt,
+                turn,
+            } => {
+                params.push(Value::Text(call_id.clone()));
+                params.push(
+                    attempt
+                        .as_ref()
+                        .map_or(Value::Null, |id| Value::Text(id.to_string())),
+                );
+                params.push(Value::Text(super::event_envelope::turn_key_text(
+                    turn.as_ref(),
+                )));
+                params.push(Value::Integer(kind_code));
+                params.push(Value::Integer(seq_to_i64(query.after)?));
+                params.push(Value::Integer(
+                    i64::try_from(query.limit).map_err(|_| storage("fact limit"))?,
+                ));
+                format!(
+                    "SELECT {env_cols} FROM tool_call_refs r \
+                     CROSS JOIN entries e INDEXED BY entries_wire \
+                       ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence \
+                     WHERE r.conversation_id=rustx_conversation_row() \
+                     AND r.call_id=?3 AND r.attempt_key=rustx_attempt_key_text(?4) AND r.turn_key=?5 \
+                     AND r.kind_code=?6 AND r.wire_sequence>?7 AND r.wire_sequence<=?1 AND r.wire_sequence<?2 \
+                     ORDER BY r.wire_sequence {direction} LIMIT ?8"
+                )
+            }
+            FactScope::Step(attempt, turn) => {
+                params.push(Value::Text(attempt.to_string()));
+                params.push(Value::Text(super::event_envelope::turn_key_text(Some(turn))));
+                params.push(Value::Integer(kind_code));
+                params.push(Value::Integer(seq_to_i64(query.after)?));
+                params.push(Value::Integer(
+                    i64::try_from(query.limit).map_err(|_| storage("fact limit"))?,
+                ));
+                format!(
+                    "SELECT {env_cols} FROM event_refs r \
+                     CROSS JOIN entries e INDEXED BY entries_wire \
+                       ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence \
+                     WHERE r.conversation_id=rustx_conversation_row() \
+                     AND r.scope_kind={} AND r.ref_key=(length(rustx_attempt_key_text(?3)) || ':' || rustx_attempt_key_text(?3) || ?4) \
+                     AND r.kind_code=?5 AND r.wire_sequence>?6 AND r.wire_sequence<=?1 AND r.wire_sequence<?2 \
+                     ORDER BY r.wire_sequence {direction} LIMIT ?7",
+                    super::event_envelope::ref_scope::STEP
+                )
+            }
+            other => {
+                use super::event_envelope::ref_scope;
+                let (scope_kind, ref_key) = match other {
+                    FactScope::AgentRequest => (ref_scope::PRIMARY_AGENT_REQUEST, String::new()),
+                    FactScope::ContextReading => (ref_scope::CONTEXT_READING, String::new()),
+                    FactScope::Request(v) => (ref_scope::REQUEST_ID, v.clone()),
+                    FactScope::Compaction(op) => (ref_scope::COMPACTION_OPERATION, op.to_string()),
+                    FactScope::Execution(v) => (ref_scope::EXECUTION_ID, v.clone()),
+                    FactScope::Subagent(v) => (ref_scope::SUBAGENT_ID, v.clone()),
+                    FactScope::Workflow(v) => (ref_scope::WORKFLOW_RUN_ID, v.clone()),
+                    FactScope::Interaction(v) => (ref_scope::INTERACTION_ID, v.clone()),
+                    FactScope::Message(v) => (ref_scope::MESSAGE_ID, v.clone()),
+                    FactScope::All
+                    | FactScope::Attempt(..)
+                    | FactScope::Step(..)
+                    | FactScope::ToolCall { .. } => unreachable!(),
+                };
+                params.push(Value::Text(ref_key));
+                params.push(Value::Integer(kind_code));
+                params.push(Value::Integer(seq_to_i64(query.after)?));
+                params.push(Value::Integer(
+                    i64::try_from(query.limit).map_err(|_| storage("fact limit"))?,
+                ));
+                format!(
+                    "SELECT {env_cols} FROM event_refs r \
+                     CROSS JOIN entries e INDEXED BY entries_wire \
+                       ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence \
+                     WHERE r.conversation_id=rustx_conversation_row() \
+                     AND r.scope_kind={scope_kind} AND r.ref_key=?3 \
+                     AND r.kind_code=?4 AND r.wire_sequence>?5 AND r.wire_sequence<=?1 AND r.wire_sequence<?2 \
+                     ORDER BY r.wire_sequence {direction} LIMIT ?6"
+                )
+            }
         };
-        let sql = format!("SELECT {columns} FROM entries INDEXED BY {index} WHERE conversation_id=rustx_conversation_row() AND wire_sequence <= ?1 AND wire_sequence < ?2{scope}
-                AND {kind_column} = ?{kind_param} AND wire_sequence > ?{after_param}
-                ORDER BY wire_sequence {direction} LIMIT ?{}", params.len());
         statements.push((sql, params));
     }
     Ok(statements)
 }
 
-pub const PRESENTATION_INDEXES: &[(&str, &str)] = &[
-    (
-        "entries_journal_primary_request_kind_idx",
-        "(event_kind) WHERE event_owner_kind = 'agent'",
-    ),
-    (
-        "entries_journal_message_id_kind_idx",
-        "(event_message_id, event_kind) WHERE event_message_id IS NOT NULL",
-    ),
-    (
-        "entries_journal_kind_idx",
-        "(event_kind_key) WHERE wire_sequence IS NOT NULL",
-    ),
-    (
-        "entries_journal_attempt_kind_idx",
-        "(attempt_key, event_kind_key) WHERE wire_sequence IS NOT NULL",
-    ),
-    (
-        "entries_journal_step_kind_idx",
-        "(attempt_key, turn_key, event_kind_key) WHERE attempt_key IS NOT NULL AND turn_key IS NOT NULL",
-    ),
-    (
-        "entries_journal_compaction_operation_kind_idx",
-        "(event_operation_id, event_kind) WHERE event_operation_id IS NOT NULL",
-    ),
-    (
-        "entries_journal_compaction_generation_idx",
-        "(json_extract(event_json,'$.event.status.admission_generation')) WHERE event_kind='compaction_operation_updated'",
-    ),
-    (
-        "entries_journal_auxiliary_compaction_kind_idx",
-        "(json_extract(event_json, '$.event.business_source.operation_id'), event_kind) WHERE json_extract(event_json, '$.event.business_source.operation_id') IS NOT NULL",
-    ),
-    (
-        "entries_journal_request_id_kind_idx",
-        "(event_request_id, event_kind) WHERE event_request_id IS NOT NULL",
-    ),
-    (
-        "entries_journal_programmatic_control_idx",
-        "(observation_tool_ledger,observation_tool_block) WHERE event_kind='tool_execution_settlement_control_failed' AND observation_tool_ledger IS NOT NULL",
-    ),
-    (
-        "entries_journal_programmatic_parent_idx",
-        "(json_extract(event_json,'$.event.invocation_id.parent.assistant_message_id'),json_extract(event_json,'$.event.invocation_id.parent.block_index')) WHERE event_kind='native_tool_invocation' AND json_extract(event_json,'$.event.invocation_id.caller')='programmatic'",
-    ),
-    (
-        "entries_journal_tool_call_scope_kind_idx",
-        "(event_tool_call_id, attempt_key, turn_key, event_kind_key) WHERE event_tool_call_id IS NOT NULL",
-    ),
-    (
-        "entries_journal_execution_id_kind_idx",
-        "(event_execution_id, event_kind) WHERE event_execution_id IS NOT NULL",
-    ),
-    (
-        "entries_journal_subagent_id_kind_idx",
-        "(event_subagent_id, event_kind) WHERE event_subagent_id IS NOT NULL",
-    ),
-    (
-        "entries_journal_run_id_kind_idx",
-        "(event_run_id, event_kind) WHERE event_run_id IS NOT NULL",
-    ),
-    (
-        "entries_journal_workflow_coordinates_idx",
-        "(json_extract(event_json,'$.event.run_id.conversation_id'),json_extract(event_json,'$.event.run_id.origin.type'),coalesce(json_extract(event_json,'$.event.run_id.origin.attempt_id'),json_extract(event_json,'$.event.run_id.origin.start_id')),json_extract(event_json,'$.event.run_id.invocation')) WHERE event_kind='workflow_started'",
-    ),
-    (
-        "entries_journal_workflow_node_run_kind_idx",
-        "(event_instance_run, event_kind) WHERE event_instance_run IS NOT NULL",
-    ),
-    (
-        "entries_journal_workflow_node_instance_kind_idx",
-        "(event_instance, event_kind) WHERE event_instance IS NOT NULL",
-    ),
-    (
-        "entries_journal_workflow_agent_node_idx",
-        "(event_workflow_agent_node, event_kind) WHERE event_workflow_agent_node IS NOT NULL",
-    ),
-    (
-        "entries_journal_interaction_id_kind_idx",
-        "(event_interaction_id, event_kind) WHERE event_interaction_id IS NOT NULL",
-    ),
-];
-
-const SESSION_FORMAT: i32 = 5;
+const SESSION_FORMAT: i32 = 6;
 
 fn require_current_format(connection: &Connection) -> Result<(), StoreError> {
     let version: i32 = connection
@@ -746,34 +669,10 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), StoreError> {
             crate::sqlite::sqlite_error(&error, format!("create generic records: {error}"))
         })?;
     connection
-        .execute_batch(crate::records::sql::journal::INDEXES)
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    connection
-        .execute_batch(super::observation_occupancy::INDEX)
-        .map_err(|error| crate::sqlite::sqlite_error(&error, "create context reading index"))?;
-    auxiliary::create_schema(connection)?;
-    connection
-        .execute_batch(&projection::completion_index_sql())
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    for (name, definition) in PRESENTATION_INDEXES {
-        let (keys, predicate) = definition.split_once(" WHERE ").unwrap_or((definition, ""));
-        let keys = keys
-            .strip_prefix('(')
-            .and_then(|keys| keys.strip_suffix(')'))
-            .expect("index key list");
-        let predicate = if predicate.is_empty() {
-            String::new()
-        } else {
-            format!(" WHERE {predicate}")
-        };
-        connection
-            .execute_batch(&format!(
-                "CREATE INDEX IF NOT EXISTS {name} ON entries(conversation_id, {keys}, wire_sequence){predicate};"
-            ))
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(&error, format!("create presentation index: {error}"))
-            })?;
-    }
+        .execute_batch(crate::records::sql::journal::SIDE_TABLES)
+        .map_err(|error| {
+            crate::sqlite::sqlite_error(&error, format!("create record side tables: {error}"))
+        })?;
     transaction.commit().map_err(|error| {
         crate::sqlite::sqlite_error(&error, format!("create schema commit: {error}"))
     })

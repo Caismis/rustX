@@ -58,16 +58,29 @@ pub fn programmatic_page(
 pub const TOOL_WITNESS_SQL: &str = concat!(
     "SELECT ",
     super::observation_event::witness_columns!(),
-    " FROM entries INDEXED BY entries_journal_observation_tool_lifecycle_idx WHERE conversation_id=rustx_conversation_row() AND observation_tool_phase IS NOT NULL AND observation_tool_ledger=?1 AND observation_tool_block=?2 AND observation_tool_phase=?3 AND (?3!=1 OR kind='tool_execution_started') AND wire_sequence<=?4 ORDER BY wire_sequence DESC LIMIT 1"
+    " FROM tool_events te CROSS JOIN entries e INDEXED BY entries_wire ON e.conversation_id=te.conversation_id AND e.wire_sequence=te.wire_sequence WHERE te.conversation_id=rustx_conversation_row() AND te.ledger=?1 AND te.block_index=?2 AND te.phase=?3 AND (?3!=1 OR e.kind_code=13) AND te.wire_sequence<=?4 ORDER BY te.wire_sequence DESC LIMIT 1"
 );
-pub const TOOL_RESULT_SQL: &str = concat!(
-    "SELECT header_json, tool_result_json,
-       CASE WHEN header_json->>'$.inline_bytes' IS NOT NULL THEN resolved_message_json END
-     FROM canonical_messages WHERE ",
-    crate::sqlite::canonical::tools::result_filter!(),
-    " AND message_ordinal<=?3 AND position<=?4
-      AND (header_journal<=?5 OR conversation_id<>rustx_conversation_row()) AND header_json IS NOT NULL"
-);
+pub const TOOL_RESULT_SQL: &str = "SELECT m.header_json, m.tool_result_json,
+       CASE WHEN m.header_json->>'$.inline_bytes' IS NOT NULL THEN m.resolved_message_json END
+     FROM tool_results tr
+     CROSS JOIN main.canonical_messages m ON m.position=tr.entry_id
+     WHERE tr.conversation_id=rustx_conversation_row()
+       AND tr.assistant_message_id=?1 AND tr.block_index=?2
+       AND m.message_role=3 AND m.message_ordinal<=?3 AND m.position<=?4
+       AND m.header_journal<=?5 AND m.header_json IS NOT NULL";
+pub const TOOL_RESULT_FORK_SQL: &str = "SELECT m.header_json, m.tool_result_json,
+       CASE WHEN m.header_json->>'$.inline_bytes' IS NOT NULL THEN m.resolved_message_json END
+     FROM (
+       SELECT tr.entry_id FROM tool_results tr
+       WHERE tr.conversation_id=rustx_conversation_row() AND tr.assistant_message_id=?1 AND tr.block_index=?2
+       UNION ALL
+       SELECT tr.entry_id FROM fork_chain c
+       CROSS JOIN tool_results tr ON tr.conversation_id=c.id AND tr.assistant_message_id=?1 AND tr.block_index=?2
+       WHERE tr.entry_id<=c.through
+     ) r
+     CROSS JOIN canonical_messages m ON m.position=r.entry_id
+     WHERE m.message_role=3 AND m.message_ordinal<=?3 AND m.position<=?4
+       AND (m.header_journal<=?5 OR m.conversation_id<>rustx_conversation_row()) AND m.header_json IS NOT NULL";
 
 pub fn page(
     connection: &Connection,

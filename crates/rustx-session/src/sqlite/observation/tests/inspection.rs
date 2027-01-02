@@ -229,7 +229,7 @@ fn t10_t12_t19_trace_definition_missing_and_ambiguous_catalogs_never_become_abse
         if ambiguous {
             store.fail_request_for_retry(&request).unwrap();
             let (other, _) = inspection_request(&store, 1, "other");
-            store.lock().unwrap().execute("UPDATE documents SET content=json_set(content,'$.snapshot.provisional_message_id',?1) WHERE kind='request' AND key=?2",params![request.provisional_message_id.as_str(),other.request_id.as_str()]).unwrap();
+            store.lock().unwrap().execute("UPDATE documents SET request_provisional_id=?1,content=json_set(content,'$.snapshot.provisional_message_id',?1) WHERE kind='request' AND key=?2",params![request.provisional_message_id.as_str(),other.request_id.as_str()]).unwrap();
         } else {
             store
                 .lock()
@@ -352,7 +352,7 @@ fn t08_t12_t15_t19_trace_adoption_advances_and_validates_only_selected_native_me
         let connection = store.lock().unwrap();
         connection.execute_batch("SAVEPOINT member_damage").unwrap();
         connection.execute(
-            "UPDATE entries SET event_json=json_set(event_json,'$.event.message_ids[8]','absent-member') WHERE wire_sequence=?1",
+            "UPDATE entries SET event_json=json_set(event_json,'$.message_ids[8]','absent-member') WHERE wire_sequence=?1",
             [sequence],
         ).unwrap();
         assert!(matches!(

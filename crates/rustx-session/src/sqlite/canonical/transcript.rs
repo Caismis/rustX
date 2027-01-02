@@ -7,7 +7,7 @@ use crate::sqlite::{decode, nonnegative, provenance, seq_to_i64, storage};
 use crate::working_set::SurfaceRevision;
 use rusqlite::Connection;
 use rusqlite::OptionalExtension;
-use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
+use rustx_events::types::RuntimeEvent;
 use rustx_transcript::message::types::{InboundKind, MessageBlock};
 use {
     crate::{
@@ -312,17 +312,15 @@ pub fn load_transcript_event(
     reference_kind: &str,
     reference_id: &str,
 ) -> Result<TranscriptItem, StoreError> {
-    let json = crate::sqlite::journal::find_event_json_by_id(
+    let event = crate::sqlite::journal::find_event_by_id(
         connection,
-        reference_id,
-        "transcript event lookup",
+        &rustx_identity::EventId::new(reference_id),
     )?
     .ok_or_else(|| {
         StoreError::InvalidReference(format!(
             "transcript event reference {reference_id} has no durable event"
         ))
     })?;
-    let event: RuntimeEventEnvelope = decode(&json, "transcript event")?;
     if event.event_id.as_str() != reference_id {
         return Err(StoreError::InvalidReference(format!(
             "transcript event reference {reference_id} contains a different event"
@@ -422,4 +420,10 @@ pub fn load_user_message_boundaries_page(
     load_user_message_boundaries_page_internal(connection, through, Some((offset, limit)))
 }
 
-pub const TRANSCRIPT_ATTEMPTS_SQL: &str = "SELECT attempt_id FROM entries INDEXED BY entries_journal_message_id_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_message_id=?1 AND event_kind='assistant_message_committed' AND wire_sequence<=?2";
+pub const TRANSCRIPT_ATTEMPTS_SQL: &str = concat!(
+    "SELECT CASE WHEN e.attempt_id IS NOT NULL THEN e.attempt_id WHEN e.attempt_num IS NOT NULL THEN coalesce(e.wire_conversation_id,rustx_conversation()) || '-attempt-' || e.attempt_num END ",
+    "FROM event_refs r CROSS JOIN entries e INDEXED BY entries_wire ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence ",
+    "WHERE r.conversation_id=rustx_conversation_row() AND r.scope_kind=2 AND r.ref_key=?1 AND r.kind_code=",
+    journal_key!(assistant_message_committed),
+    " AND r.wire_sequence<=?2"
+);

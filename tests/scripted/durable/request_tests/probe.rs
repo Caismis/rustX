@@ -55,8 +55,8 @@ pub(super) fn probe_sql_work(
         .unwrap()
         .join("\n");
     assert!(
-        plan.replace("USING COVERING INDEX", "USING INDEX")
-            .contains("SEARCH entries USING INDEX entries_journal_request_id_kind_idx"),
+        plan.contains("SEARCH event_refs USING PRIMARY KEY")
+            || plan.contains("SEARCH r USING PRIMARY KEY"),
         "{plan}"
     );
     assert!(!plan.contains("SCAN entries"), "{plan}");

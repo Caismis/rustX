@@ -22,10 +22,9 @@ pub fn has_call_journal_fact_through_tx(
     transaction
         .query_row(
             "SELECT EXISTS(
-               SELECT 1 FROM entries INDEXED BY entries_journal_auxiliary_call_id_kind_idx
-               WHERE conversation_id=rustx_conversation_row() AND event_call_id=?1
-                 AND event_kind IN
-                     ('auxiliary_call_started','auxiliary_call_settled','auxiliary_retry_scheduled')
+               SELECT 1 FROM event_refs
+               WHERE conversation_id=rustx_conversation_row() AND scope_kind=14 AND ref_key=?1
+                 AND kind_code IN (24,25,26)
                  AND wire_sequence<=?2
              )",
             params![call_id.as_str(), seq_to_i64(through)?],
@@ -49,8 +48,8 @@ pub fn has_request_journal_fact_through_tx(
     transaction
         .query_row(
             "SELECT EXISTS(
-               SELECT 1 FROM entries INDEXED BY entries_journal_request_id_kind_idx
-               WHERE conversation_id=rustx_conversation_row() AND event_request_id=?1
+               SELECT 1 FROM event_refs
+               WHERE conversation_id=rustx_conversation_row() AND scope_kind=1 AND ref_key=?1
                  AND wire_sequence<=?2
              )",
             params![request_id.as_str(), seq_to_i64(through)?],
@@ -66,10 +65,9 @@ pub fn has_request_terminal_journal_tx(
     transaction
         .query_row(
             "SELECT EXISTS(
-               SELECT 1 FROM entries INDEXED BY entries_journal_request_id_kind_idx
-               WHERE conversation_id=rustx_conversation_row() AND event_request_id=?1
-                 AND event_kind IN
-                     ('model_request_completed','model_request_failed')
+               SELECT 1 FROM event_refs
+               WHERE conversation_id=rustx_conversation_row() AND scope_kind=1 AND ref_key=?1
+                 AND kind_code IN (4,5)
              )",
             [request_id.as_str()],
             |row| row.get(0),
@@ -84,9 +82,9 @@ pub fn has_call_settlement_journal_tx(
     transaction
         .query_row(
             "SELECT EXISTS(
-               SELECT 1 FROM entries INDEXED BY entries_journal_auxiliary_call_id_kind_idx
-               WHERE conversation_id=rustx_conversation_row() AND event_call_id=?1
-                 AND event_kind='auxiliary_call_settled'
+               SELECT 1 FROM event_refs
+               WHERE conversation_id=rustx_conversation_row() AND scope_kind=14 AND ref_key=?1
+                 AND kind_code=26
              )",
             [call_id.as_str()],
             |row| row.get(0),
@@ -175,9 +173,9 @@ pub fn call_audit_at_tx(
         .filter(|sequence| *sequence <= cut.journal);
     let settlement_facts = connection
         .prepare_cached(
-            "SELECT wire_sequence FROM entries INDEXED BY entries_journal_auxiliary_call_id_kind_idx
-         WHERE conversation_id=rustx_conversation_row() AND event_call_id=?1
-           AND event_kind='auxiliary_call_settled'
+            "SELECT wire_sequence FROM event_refs
+         WHERE conversation_id=rustx_conversation_row() AND scope_kind=14 AND ref_key=?1
+           AND kind_code=26
            AND wire_sequence<=?2 ORDER BY wire_sequence LIMIT 2",
         )
         .map_err(|error| sqlite_error(&error, error.to_string()))?
@@ -604,20 +602,13 @@ pub fn request_audit_at_tx(
     }))
 }
 
-macro_rules! audit_events {
-    () => {
-        "((event_kind IN ('model_request_started','model_request_completed','model_request_failed')
-            AND event_owner_kind='auxiliary')
-          OR event_kind IN ('auxiliary_call_started','auxiliary_call_settled','auxiliary_retry_scheduled'))"
-    };
-}
-
 pub const AUXILIARY_CALL_REQUESTS_SQL: &str =
-    "SELECT wire_sequence,event_request_id,event_json->>'$.event.owner.ordinal' FROM entries
-     INDEXED BY entries_journal_auxiliary_call_id_kind_idx
-     WHERE conversation_id=rustx_conversation_row() AND event_call_id=?1 AND wire_sequence>?2 AND wire_sequence<=?3
-       AND event_kind='model_request_started' AND event_owner_kind='auxiliary'
-     ORDER BY wire_sequence LIMIT ?4";
+    "SELECT r.wire_sequence,e.event_json->>'$.request_id',e.event_json->>'$.owner.ordinal' FROM event_refs r
+     CROSS JOIN entries e INDEXED BY entries_wire
+       ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence
+     WHERE r.conversation_id=rustx_conversation_row() AND r.scope_kind=14 AND r.ref_key=?1
+       AND r.kind_code=3 AND r.wire_sequence>?2 AND r.wire_sequence<=?3
+     ORDER BY r.wire_sequence LIMIT ?4";
 
 pub fn audit_total_at_connection(
     connection: &Connection,
@@ -630,11 +621,9 @@ pub fn audit_total_at_connection(
     }
     connection
         .query_row(
-            concat!(
-                "SELECT count(*) FROM entries INDEXED BY entries_journal_auxiliary_audit_idx
-                 WHERE conversation_id=rustx_conversation_row() AND wire_sequence<=?1 AND ",
-                audit_events!()
-            ),
+            "SELECT count(*) FROM event_refs
+             WHERE conversation_id=rustx_conversation_row() AND scope_kind=15 AND ref_key='' AND kind_code=0
+               AND wire_sequence<=?1",
             [seq_to_i64(cut.journal)?],
             |row| row.get(0),
         )
@@ -695,12 +684,11 @@ impl crate::SessionReader {
             ));
         }
         let mut statement = transaction
-            .prepare_cached(concat!(
-                "SELECT wire_sequence FROM entries INDEXED BY entries_journal_auxiliary_audit_idx
-             WHERE conversation_id=rustx_conversation_row() AND wire_sequence<=?1 AND ",
-                audit_events!(),
-                " ORDER BY wire_sequence LIMIT ?2 OFFSET ?3",
-            ))
+            .prepare_cached(
+                "SELECT wire_sequence FROM event_refs
+             WHERE conversation_id=rustx_conversation_row() AND scope_kind=15 AND ref_key='' AND kind_code=0
+               AND wire_sequence<=?1 ORDER BY wire_sequence LIMIT ?2 OFFSET ?3",
+            )
             .map_err(|error| storage(format!("auxiliary audit page query: {error}")))?;
         let sequences = statement
             .query_map(
@@ -808,7 +796,10 @@ impl crate::SessionReader {
             .transaction()
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
         let call: Option<String> = transaction.query_row(
-            "SELECT event_call_id FROM entries INDEXED BY entries_journal_auxiliary_submission_idx WHERE conversation_id=rustx_conversation_row() AND event_kind='auxiliary_call_started' AND json_extract(event_json,'$.event.business_source.kind')='submission' AND json_extract(event_json,'$.event.business_source.identity.correlation')=?1",
+            "SELECT e.event_json->>'$.call_id' FROM auxiliary_submissions s
+             CROSS JOIN entries e INDEXED BY entries_wire
+               ON e.conversation_id=s.conversation_id AND e.wire_sequence=s.wire_sequence
+             WHERE s.conversation_id=rustx_conversation_row() AND s.correlation=?1",
             [correlation], |row| row.get(0),
         ).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
         let Some(call) = call else {
@@ -999,9 +990,12 @@ impl crate::SessionReader {
         {
             let indexed_start: Option<i64> = transaction
                 .query_row(
-                    "SELECT wire_sequence FROM conversation_entries WHERE event_call_id=?1 AND event_kind='model_request_started'
-                       AND event_owner_kind='auxiliary' AND event_json->>'$.event.owner.ordinal'=?2
-                     ORDER BY 1 LIMIT 1",
+                    "SELECT r.wire_sequence FROM event_refs r
+                     CROSS JOIN entries e INDEXED BY entries_wire
+                       ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence
+                     WHERE r.conversation_id=rustx_conversation_row() AND r.scope_kind=14 AND r.ref_key=?1
+                       AND r.kind_code=3 AND e.event_json->>'$.owner.ordinal'=?2
+                     ORDER BY r.wire_sequence LIMIT 1",
                     params![call_id.as_str(), ordinal],
                     |row| row.get(0),
                 )

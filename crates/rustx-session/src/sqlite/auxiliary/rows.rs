@@ -281,20 +281,33 @@ pub fn event_at_connection(
     connection: &Connection,
     sequence: u64,
 ) -> Result<Option<RuntimeEventEnvelope>, StoreError> {
-    type EventHeaderTupleRow = (i64, String, String, Option<String>, Option<String>);
-    let row: Option<EventHeaderTupleRow> = connection
+    let conv_key: String = connection
+        .query_row("SELECT rustx_conversation()", [], |r| r.get(0))
+        .map_err(|error| sqlite_error(&error, format!("auxiliary conversation key: {error}")))?;
+    let row = connection
         .query_row(
             "SELECT length(CAST(event_json AS BLOB)),
-                    event_id,wire_conversation_id,attempt_id,turn_id
-             FROM conversation_entries WHERE wire_sequence=?1",
-            [seq_to_i64(sequence)?],
+                    wire_sequence,wire_conversation_id,event_id,attempt_num,attempt_id,turn_num,turn_id,event_timestamp,
+                    CASE WHEN length(CAST(event_json AS BLOB))<=?2 THEN event_json END
+             FROM entries INDEXED BY entries_wire
+             WHERE conversation_id=rustx_conversation_row() AND wire_sequence=?1",
+            rusqlite::params![
+                seq_to_i64(sequence)?,
+                i64::try_from(AUXILIARY_TERMINAL_ENVELOPE_ENCODED_MAX)
+                    .map_err(|_| storage("auxiliary terminal limit"))?
+            ],
             |row| {
                 Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, u64>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<i64>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<i64>>(6)?,
+                    row.get::<_, Option<String>>(7)?,
+                    row.get::<_, String>(8)?,
+                    row.get::<_, Option<String>>(9)?,
                 ))
             },
         )
@@ -302,10 +315,15 @@ pub fn event_at_connection(
         .map_err(|error| sqlite_error(&error, format!("auxiliary event lookup: {error}")))?;
     let Some((
         encoded_bytes,
-        stored_event_id,
-        stored_conversation_id,
-        stored_attempt_id,
-        stored_turn_id,
+        seq,
+        wire_conv,
+        event_id,
+        attempt_num,
+        attempt_raw,
+        turn_num,
+        turn_raw,
+        timestamp,
+        payload,
     )) = row
     else {
         return Ok(None);
@@ -318,31 +336,26 @@ pub fn event_at_connection(
             "auxiliary source event exceeds its encoded byte bound".into(),
         ));
     }
-    let json: String = connection
-        .query_row(
-            "SELECT event_json FROM conversation_entries WHERE wire_sequence=?1",
-            [seq_to_i64(sequence)?],
-            |row| row.get(0),
-        )
-        .map_err(|error| sqlite_error(&error, format!("auxiliary bounded event read: {error}")))?;
-    if json.len() > AUXILIARY_TERMINAL_ENVELOPE_ENCODED_MAX {
-        return Err(StoreError::ResourceBoundExceeded(
+    let payload = payload.ok_or_else(|| {
+        StoreError::ResourceBoundExceeded(
             "auxiliary source event exceeds its encoded byte bound".into(),
-        ));
-    }
-    let event: RuntimeEventEnvelope = decode(&json, "auxiliary event")?;
-    if event.sequence != sequence
-        || event.event_id.as_str() != stored_event_id.as_str()
-        || event.conversation_id.as_str() != stored_conversation_id.as_str()
-        || event
-            .attempt_id
-            .as_ref()
-            .map(rustx_identity::AttemptId::as_str)
-            != stored_attempt_id.as_deref()
-        || event.turn_id.as_ref().map(rustx_identity::TurnId::as_str) != stored_turn_id.as_deref()
-    {
+        )
+    })?;
+    let event = crate::sqlite::event_envelope::decode_envelope(
+        &conv_key,
+        seq,
+        wire_conv,
+        event_id,
+        attempt_num,
+        attempt_raw,
+        turn_num,
+        turn_raw,
+        &timestamp,
+        &payload,
+    )?;
+    if event.sequence != sequence {
         return Err(StoreError::InvalidReference(
-            "auxiliary event payload disagrees with its Journal row".into(),
+            "auxiliary event disagrees with its Journal sequence".into(),
         ));
     }
     Ok(Some(event))

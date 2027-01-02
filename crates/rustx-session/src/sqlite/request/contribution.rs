@@ -5,7 +5,7 @@ use crate::sqlite::canonical::ledger::load_message_tx;
 use crate::sqlite::journal::find_event_by_id;
 use crate::sqlite::request::snapshot::read_request_snapshot_tx;
 use crate::sqlite::statements::FixedStatements;
-use crate::sqlite::{decode, storage};
+use crate::sqlite::storage;
 use crate::{ContributionEmissionRecord, StoreError};
 use rusqlite::OptionalExtension;
 use rusqlite::{Connection, Transaction, params};
@@ -320,20 +320,24 @@ pub fn read_contribution_head(
     producer: &rustx_identity::ContextContributorIdentity,
     key: &str,
 ) -> Result<Option<ContributionEmissionRecord>, StoreError> {
-    let json: Option<String> = connection
+    let conv_key: String = connection
+        .query_row_cached("SELECT rustx_conversation()", [], |r| r.get(0))
+        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+    let envelope: Option<RuntimeEventEnvelope> = connection
         .query_row_cached(
-            "SELECT event_json FROM conversation_entries
-             WHERE event_kind='context_contribution_emitted'
-               AND json_extract(event_json,'$.event.producer')=?1
-               AND json_extract(event_json,'$.event.emission.key')=?2
+            "SELECT wire_sequence,wire_conversation_id,event_id,attempt_num,attempt_id,turn_num,turn_id,event_timestamp,event_json
+             FROM entries INDEXED BY entries_kind
+             WHERE conversation_id=rustx_conversation_row() AND kind_code=23
+               AND json_extract(event_json,'$.producer')=?1
+               AND json_extract(event_json,'$.emission.key')=?2
              ORDER BY wire_sequence DESC LIMIT 1",
             params![producer.durable_key(), key],
-            |row| row.get(0),
+            |row| Ok(crate::sqlite::event_envelope::decode_row(row, 0, &conv_key)),
         )
         .optional()
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    let Some(json) = json else { return Ok(None) };
-    let envelope: RuntimeEventEnvelope = decode(&json, "contribution emission")?;
+        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
+        .transpose()?;
+    let Some(envelope) = envelope else { return Ok(None) };
     let RuntimeEvent::ContextContributionEmitted {
         producer,
         request_id,

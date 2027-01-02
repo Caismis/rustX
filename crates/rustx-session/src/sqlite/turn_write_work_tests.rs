@@ -16,7 +16,7 @@ struct TurnWork {
 }
 
 const WAL_HEADER: u64 = 32;
-const WAL_FRAME: u64 = 24 + 512;
+const WAL_FRAME: u64 = 24 + 4096;
 
 fn truncate_wal(store: &super::Session) {
     store
@@ -89,7 +89,7 @@ fn measure(tool: bool, observed: bool) -> (TurnWork, BTreeMap<(&'static str, Str
 }
 
 fn event_index_cells(store: &super::Session) -> BTreeMap<String, u64> {
-    store.lock().unwrap().prepare("SELECT name,sum(ncell) FROM dbstat WHERE name IN(SELECT name FROM sqlite_schema WHERE type='index' AND name GLOB 'entries_journal_*_idx') GROUP BY name").unwrap()
+    store.lock().unwrap().prepare("SELECT name,sum(ncell) FROM dbstat WHERE name IN('event_refs','event_aliases','lifecycle_terminals','turns','turn_anchors','turn_prompts','tool_events','tool_owners','tool_results','tool_call_refs','human_marks','todo_marks','code_mode_stores','trace_anchors','branch_marks','branch_terminals') GROUP BY name").unwrap()
         .query_map([],|row|Ok((row.get(0)?,row.get(1)?))).unwrap().collect::<Result<_,_>>().unwrap()
 }
 
@@ -117,36 +117,36 @@ fn report(tool: bool, phases: &BTreeMap<(&'static str, String), PhaseWork>) {
 fn warmed_turn_write_work_is_fixed() {
     let expected = [
         TurnWork {
-            calls: 58,
-            prepares: 19,
-            steps: 8_035,
+            calls: 89,
+            prepares: 18,
+            steps: 4_789,
             commits: 7,
-            wal_frames: 110,
-            event_index_entries: 34,
+            wal_frames: 81,
+            event_index_entries: 28,
         },
         TurnWork {
-            calls: 129,
-            prepares: 38,
-            steps: 16_876,
+            calls: 192,
+            prepares: 36,
+            steps: 10_405,
             commits: 14,
-            wal_frames: 258,
-            event_index_entries: 70,
+            wal_frames: 170,
+            event_index_entries: 56,
         },
         TurnWork {
-            calls: 59,
-            prepares: 19,
-            steps: 8_072,
+            calls: 90,
+            prepares: 18,
+            steps: 4_826,
             commits: 7,
-            wal_frames: 110,
-            event_index_entries: 34,
+            wal_frames: 81,
+            event_index_entries: 28,
         },
         TurnWork {
-            calls: 130,
-            prepares: 38,
-            steps: 16_913,
+            calls: 193,
+            prepares: 36,
+            steps: 10_442,
             commits: 14,
-            wal_frames: 258,
-            event_index_entries: 70,
+            wal_frames: 170,
+            event_index_entries: 56,
         },
     ];
     let actual =
@@ -290,5 +290,5 @@ fn each_extra_contribution_costs_one_event_insert() {
         assert_eq!(store.event_high_watermark().unwrap(), through);
         queries.values().map(|work| work.0).sum::<usize>()
     };
-    assert_eq!(measure(8), measure(1) + 7);
+    assert_eq!(measure(8), measure(1) + 7 * 7);
 }

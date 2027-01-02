@@ -258,11 +258,11 @@ mod scale {
         for (kind, predicate) in [
             (
                 "model_request_completed",
-                "json_type(event_json, '$.event.usage') = 'object'",
+                "json_type(event_json, '$.usage') = 'object'",
             ),
-            ("assistant_message_committed", "event_message_id = 'target'"),
+            ("assistant_message_committed", "event_json->>'$.message_id' = 'target'"),
         ] {
-            let mut statement = connection.prepare(&format!("SELECT event_json FROM entries INDEXED BY entries_journal_kind_idx WHERE wire_sequence IS NOT NULL AND event_kind_key=?1 AND {predicate} ORDER BY wire_sequence DESC LIMIT 1")).unwrap();
+            let mut statement = connection.prepare(&format!("SELECT event_json FROM entries INDEXED BY entries_kind WHERE conversation_id=rustx_conversation_row() AND wire_sequence IS NOT NULL AND kind_code=?1 AND {predicate} ORDER BY wire_sequence DESC LIMIT 1")).unwrap();
             let rows = statement
                 .query_map(
                     [rustx_session::sqlite::event_kind_key::parameter(kind)],
@@ -302,12 +302,12 @@ fn indexed_occupancy_propagates_missing_and_corrupt_evidence() {
         )
         .unwrap();
     assert!(crate::context::occupancy::read(&store, event.sequence).is_err());
-    store.lock().unwrap().execute("UPDATE entries SET event_json=json_set(event_json, '$.event.usage.input_tokens', 'corrupt') WHERE wire_sequence=?1", [event.sequence]).unwrap();
+    store.lock().unwrap().execute("UPDATE entries SET event_json=json_set(event_json, '$.usage.input_tokens', 'corrupt') WHERE wire_sequence=?1", [event.sequence]).unwrap();
     assert!(crate::context::occupancy::read(&store, event.sequence).is_err());
     store
         .lock()
         .unwrap()
-        .execute_batch("DROP INDEX entries_journal_context_reading_idx")
+        .execute_batch("DELETE FROM event_refs WHERE scope_kind=4")
         .unwrap();
     assert!(crate::context::occupancy::read(&store, event.sequence).is_err());
 }
@@ -320,7 +320,7 @@ pub(super) fn attempt_lookup_cost(connection: &Connection, id: &str, through: u6
             |row| row.get(3),
         )
         .unwrap();
-    assert!(plan.contains("SEARCH entries USING INDEX entries_journal_message_id_kind_idx (conversation_id=? AND event_message_id=? AND event_kind=? AND wire_sequence<?)"), "{plan}");
+    assert!(plan.contains("SEARCH r USING PRIMARY KEY"), "{plan}");
     println!("{plan}");
     let mut statement = connection.prepare(TRANSCRIPT_ATTEMPTS_SQL).unwrap();
     let results = statement
@@ -2200,7 +2200,7 @@ fn inherited_turn_reverse_membership_seeks_only_the_selected_ordinal() {
             .unwrap()
             .join("\n");
         assert!(
-            plan.contains("SEARCH entries USING INDEX entries_by_inherited_turn (conversation_id=? AND turn_ordinal=?)"),
+            plan.contains("SEARCH inherited_turns USING INDEX inherited_turns_by_turn (conversation_id=? AND turn_ordinal=?)"),
             "{plan}"
         );
         assert!(!plan.contains("SCAN"), "{plan}");

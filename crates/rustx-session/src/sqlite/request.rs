@@ -45,7 +45,7 @@ use rustx_transcript::message::types::MessageBlock;
 #[cfg(any(test, feature = "test-hooks"))]
 use std::sync::atomic::Ordering;
 
-pub const SNAPSHOT_HEADERS_SQL: &str = "SELECT event_request_id,wire_sequence FROM entries INDEXED BY entries_journal_primary_request_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_owner_kind='agent' AND event_kind='model_request_started' AND wire_sequence>?1 ORDER BY wire_sequence LIMIT ?2";
+pub const SNAPSHOT_HEADERS_SQL: &str = "SELECT e.event_json->>'$.request_id',r.wire_sequence FROM event_refs r CROSS JOIN entries e INDEXED BY entries_wire ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence WHERE r.conversation_id=rustx_conversation_row() AND r.scope_kind=3 AND r.ref_key='' AND r.kind_code=3 AND r.wire_sequence>?1 ORDER BY r.wire_sequence LIMIT ?2";
 
 fn activation_budget(connection: &Connection) -> Result<Option<ActivationBudget>, StoreError> {
     connection.query_row_cached(
@@ -79,8 +79,8 @@ fn admit_start(
             concat!(
                 "SELECT ",
                 tail_columns!(),
-                ",EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_request_id_kind_idx
-                         WHERE conversation_id=c.id AND event_request_id=?2),
+                ",EXISTS(SELECT 1 FROM event_refs
+                         WHERE conversation_id=c.id AND scope_kind=1 AND ref_key=?2),
                   c.record->>'$.step_seq',c.owner_conversation_id,c.primary_request
                  FROM conversations c WHERE c.id=rustx_conversation_row() AND c.key=?1"
             ),
@@ -88,10 +88,10 @@ fn admit_start(
             |row| {
                 Ok((
                     JournalTail::from_row(row)?,
-                    row.get::<_, bool>(17)?,
-                    row.get::<_, u64>(18)?,
-                    row.get::<_, Option<i64>>(19)?,
-                    row.get(20)?,
+                    row.get::<_, bool>(22)?,
+                    row.get::<_, u64>(23)?,
+                    row.get::<_, Option<i64>>(24)?,
+                    row.get(25)?,
                 ))
             },
         )
@@ -255,7 +255,7 @@ impl Session {
                 &snapshot,
                 timestamp,
                 selection_version,
-                position,
+                &position,
             )?;
             if context.iter().any(|message|matches!(message,MessageBlock::User(user) if user.kind==rustx_transcript::message::types::InboundKind::Context(rustx_transcript::message::types::ContextKind::HookContinuation))) {
                 let boundary=super::work::stop_boundary(transaction)?.ok_or_else(||storage("hook continuation has no durable owner"))?;
@@ -632,7 +632,7 @@ impl Session {
         snapshot: &RequestSnapshot,
         timestamp: DateTime<Utc>,
         selection_version: Option<projection::SelectionVersion>,
-        position: StartPosition,
+        position: &StartPosition,
     ) -> Result<(crate::ModelTurnStartCommit, document::CommittedInput), StoreError> {
         #[cfg(any(test, feature = "test-hooks"))]
         if self.consume_request_start_fault(RequestStartFaultOperation::BeforeContextAppend) {
@@ -708,7 +708,7 @@ impl Session {
             start_sequence,
             snapshot,
             selection_version,
-            position.predecessor,
+            position.predecessor.as_deref(),
             &input,
         )?;
         #[cfg(any(test, feature = "test-hooks"))]

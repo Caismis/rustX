@@ -889,7 +889,8 @@ fn arm_optional_layout_failure(store: &Session, probe: Arc<AtomicUsize>) -> Resu
              AFTER INSERT ON entries
              WHEN NEW.wire_sequence IS NOT NULL AND auxiliary_optional_layout_probe()=1
              BEGIN
-                 UPDATE entries SET observation_witness=NULL,observation_unavailable=1 WHERE id=NEW.id;
+                 UPDATE entries SET observation_witness=NULL WHERE id=NEW.id;
+                 INSERT OR REPLACE INTO unavailable_observations(conversation_id,wire_sequence) VALUES(NEW.conversation_id,NEW.wire_sequence);
              END;",
         )
         .map_err(|error| format!("arm optional auxiliary layout failure: {error}"))
@@ -908,7 +909,7 @@ fn observation_unavailable(store: &Session, sequence: u64) -> Result<bool, Strin
         .lock()
         .map_err(|error| error.to_string())?
         .query_row(
-            "SELECT observation_unavailable=1 FROM entries WHERE wire_sequence=?1",
+            "SELECT EXISTS(SELECT 1 FROM unavailable_observations WHERE conversation_id=rustx_conversation_row() AND wire_sequence=?1)",
             [seq_to_i64(sequence).map_err(|error| error.to_string())?],
             |row| row.get(0),
         )

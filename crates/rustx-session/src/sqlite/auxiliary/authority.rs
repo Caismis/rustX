@@ -53,8 +53,8 @@ pub fn require_human_message_in_ledger(
             "SELECT EXISTS(
                SELECT 1 FROM conversation_entries
                WHERE message_id=?1 AND message_ordinal<=?2
-                 AND json_extract(message_json,'$.role')='user'
-                 AND json_extract(message_json,'$.source')='human'
+                 AND message_role=1
+                 AND json_extract(record,'$.message.source')='human'
              )",
             params![message_id.as_str(), seq_to_i64(through)?],
             |row| row.get(0),
@@ -76,10 +76,9 @@ pub fn require_compaction_operation_through(
     let exists: bool = connection
         .query_row(
             "SELECT EXISTS(
-               SELECT 1 FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx
-               WHERE conversation_id=rustx_conversation_row() AND event_operation_id=?1
-                 AND event_kind IN
-                     ('compaction_started','compaction_completed','compaction_failed')
+               SELECT 1 FROM event_refs
+               WHERE conversation_id=rustx_conversation_row() AND scope_kind=5 AND ref_key=?1
+                 AND kind_code IN (33,38,39)
                  AND wire_sequence<=?2
              )",
             params![operation_id.as_str(), seq_to_i64(through_journal)?],
@@ -108,7 +107,7 @@ fn validate_preceding_call(
 ) -> Result<(), StoreError> {
     use rusqlite::OptionalExtension;
     let latest: Option<String> = connection.query_row(
-        "SELECT json_extract(event_json,'$.event.call_id') FROM entries INDEXED BY entries_journal_auxiliary_compaction_kind_idx WHERE conversation_id=rustx_conversation_row() AND json_extract(event_json,'$.event.business_source.operation_id')=?1 AND event_kind='auxiliary_call_started' AND wire_sequence<=?2 ORDER BY wire_sequence DESC LIMIT 1",
+        concat!("SELECT json_extract(e.event_json,'$.call_id') FROM event_refs r CROSS JOIN entries e INDEXED BY entries_wire ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence WHERE r.conversation_id=rustx_conversation_row() AND r.scope_kind=6 AND r.ref_key=?1 AND r.kind_code=", journal_key!(auxiliary_call_started), " AND r.wire_sequence<=?2 ORDER BY r.wire_sequence DESC LIMIT 1"),
         params![operation.as_str(), seq_to_i64(through_journal)?], |row| row.get(0),
     ).optional().map_err(|error| sqlite_error(&error, error.to_string()))?;
     match (latest, preceding) {
@@ -389,7 +388,7 @@ pub fn validate_request_start_event_tx(
     }
     if *ordinal > 0 {
         let scheduled: bool = transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM conversation_entries WHERE event_call_id=?1 AND event_kind='auxiliary_retry_scheduled' AND json_extract(event_json,'$.event.next_ordinal')=?2)",
+            concat!("SELECT EXISTS(SELECT 1 FROM event_refs r CROSS JOIN entries e INDEXED BY entries_wire ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence WHERE r.conversation_id=rustx_conversation_row() AND r.scope_kind=14 AND r.ref_key=?1 AND r.kind_code=", journal_key!(auxiliary_retry_scheduled), " AND json_extract(e.event_json,'$.next_ordinal')=?2)"),
             params![call_id.as_str(), ordinal], |row| row.get(0),
         ).map_err(|error| sqlite_error(&error, error.to_string()))?;
         if !scheduled {

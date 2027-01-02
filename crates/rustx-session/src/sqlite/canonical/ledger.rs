@@ -304,12 +304,13 @@ fn seeded_surface_tool_id(
     history: Option<&crate::sqlite::ConnectionOwner>,
 ) -> Result<Option<ToolId>, StoreError> {
     let exists = transaction.query_row_cached(
-        "SELECT EXISTS(SELECT 1 FROM entries m INDEXED BY entries_tool_owner
-         CROSS JOIN json_each(m.record,'$.message.content') b
-         WHERE m.conversation_id=rustx_conversation_row() AND m.record->>'$.message.role'='assistant'
-         AND NOT coalesce(m.record->>'$.message.aborted',0)
-         AND json_extract(b.value,'$.type')='tool_call' AND json_extract(b.value,'$.id')=?1
-         AND NOT EXISTS(SELECT 1 FROM conversation_entries WHERE event_message_id=m.message_id AND event_kind='assistant_message_committed'))",
+        concat!(
+            "SELECT EXISTS(SELECT 1 FROM tool_owners o
+             WHERE o.conversation_id=rustx_conversation_row() AND o.call_id=?1
+             AND NOT EXISTS(SELECT 1 FROM event_refs r
+               WHERE r.conversation_id=o.conversation_id AND r.scope_kind=2 AND r.ref_key=o.message_id
+                 AND r.kind_code=", journal_key!(assistant_message_committed), "))"
+        ),
         [call_id.as_str()],
         |row| row.get(0),
     ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
@@ -349,12 +350,10 @@ pub fn canonical_surface_tool_id(
 }
 
 pub const CANONICAL_SURFACE_TOOL_SQL: &str =
-    "SELECT m.message_id FROM entries m INDEXED BY entries_tool_owner
-     CROSS JOIN json_each(m.record,'$.message.content') b
-     WHERE m.conversation_id=rustx_conversation_row() AND m.message_ordinal>?2 AND m.message_ordinal<=?3
-     AND m.record->>'$.message.role'='assistant' AND NOT coalesce(m.record->>'$.message.aborted',0)
-     AND json_extract(b.value,'$.type')='tool_call' AND json_extract(b.value,'$.id')=?1
-     ORDER BY m.message_ordinal LIMIT 1";
+    "SELECT o.message_id FROM tool_owners o
+     WHERE o.conversation_id=rustx_conversation_row() AND o.call_id=?1
+       AND o.message_ordinal>?2 AND o.message_ordinal<=?3
+     ORDER BY o.message_ordinal LIMIT 1";
 
 fn canonical_message_tool_id(
     transaction: &Transaction<'_>,
@@ -435,6 +434,15 @@ pub(in crate::sqlite) fn append_with<T>(
     append_message_entry(transaction, message, revision, tail, scope, origin, insert)
 }
 
+pub(in crate::sqlite) fn strip_message_result(record: &str) -> Result<String, StoreError> {
+    let mut value: serde_json::Value =
+        serde_json::from_str(record).map_err(|e| storage(e.to_string()))?;
+    if let Some(msg) = value.get_mut("message").and_then(serde_json::Value::as_object_mut) {
+        msg.remove("result");
+    }
+    serde_json::to_string(&value).map_err(|e| storage(e.to_string()))
+}
+
 fn human_activity_max(
     connection: &Connection,
     position: i64,
@@ -500,6 +508,37 @@ impl PendingMessage<'_> {
     pub fn references_tool_result(&self) -> bool {
         self.tool_result.is_some()
     }
+
+    pub(in crate::sqlite) fn tool_result_position(&self) -> Option<i64> {
+        self.tool_result
+            .as_ref()
+            .and_then(|value| i64::try_from(value.position).ok())
+    }
+
+    pub(in crate::sqlite) fn producing_request_id(&self) -> Option<&str> {
+        match self.origin {
+            Origin::Generation { request, .. } => Some(request.as_str()),
+            #[cfg(any(test, feature = "test-hooks"))]
+            Origin::Fixture(request) => request,
+            _ => None,
+        }
+    }
+
+    pub(in crate::sqlite) fn has_code_mode_store(&self) -> bool {
+        matches!(self.origin, Origin::Tool { store: Some(_), .. })
+    }
+
+    #[allow(clippy::type_complexity)]
+    pub(in crate::sqlite) fn human_fields(
+        &self,
+    ) -> (bool, Option<bool>, Option<&str>, Option<(i64, u32)>) {
+        (
+            self.ordinary_human,
+            self.complete_input,
+            self.input_text.as_deref(),
+            self.activity_max,
+        )
+    }
     pub(in crate::sqlite) fn record(
         &self,
         transaction: &Transaction<'_>,
@@ -546,13 +585,63 @@ impl PendingMessage<'_> {
     ) -> Result<(), StoreError> {
         let committed_at_ms = chrono::Utc::now().timestamp_millis();
         let layout = self.layout.as_ref();
-        transaction.execute_cached("INSERT INTO entries(id,context,kind,at,record,human_activity_max_seconds,human_activity_max_nanos,input_text,ordinary_human,complete_input,todo_publication,transcript_kind,transcript_rank,observation_identity_digest,header_json,tool_result_json,header_journal)
-             VALUES(?12,?1,'message',?18,
-                    CASE WHEN ?9 THEN json_remove(?2,'$.message.result') ELSE ?2 END,
-                    ?3,?4,?5,?6,?7,?8,?10,
-                    ?17,?11,?13,?14,?15+?16)",
-            params![self.context,self.record(transaction)?,self.activity_max.map(|value|value.0),self.activity_max.map(|value|value.1),self.input_text,self.ordinary_human,self.complete_input,rustx_transcript::tools::todo::is_publication(self.message),self.tool_result.is_some(),self.transcript.map(|_| "message"),crate::sqlite::observation_membership::identity(self.message.id()).as_slice(),tail.next_position,layout.as_ref().map(|l|&l.header),layout.as_ref().and_then(|l|l.result.as_deref()),tail.through,self.release_offset,self.transcript.map(|_|tail.transcript_count+1),committed_at_ms],
-        ).map_err(|error| map_insert_error(&error, self.message.id()))?;
+        let record = self.record(transaction)?;
+        let record = if self.tool_result.is_some() {
+            strip_message_result(&record)?
+        } else {
+            record
+        };
+        let todo_pub = rustx_transcript::tools::todo::is_publication(self.message);
+        let msg_role = crate::sqlite::event_insert::message_role(self.message);
+        transaction
+            .execute_cached(
+                "INSERT INTO entries(
+                    id, context, kind, at,
+                    message_ordinal, message_id, message_object, message_role,
+                    tool_result_position, producing_request_id,
+                    ordinary_human, complete_input, input_text, todo_publication,
+                    transcript_kind, transcript_rank, observation_identity_digest,
+                    header_json, tool_result_json, header_journal, record
+                 ) VALUES (
+                    ?1, ?2, 'message', ?3,
+                    ?4, ?5, 1, ?6,
+                    ?7, ?8,
+                    ?9, ?10, ?11, ?12,
+                    ?13, ?14, ?15,
+                    ?16, ?17, ?18, ?19
+                 )",
+                params![
+                    tail.next_position,
+                    self.context,
+                    committed_at_ms,
+                    self.ordinal,
+                    self.message.id().as_str(),
+                    msg_role,
+                    self.tool_result_position(),
+                    self.producing_request_id(),
+                    self.ordinary_human,
+                    self.complete_input,
+                    self.input_text.as_deref(),
+                    todo_pub,
+                    self.transcript.map(|_| "message"),
+                    self.transcript.map(|_| tail.transcript_count + 1),
+                    crate::sqlite::observation_membership::identity(self.message.id()).as_slice(),
+                    layout.as_ref().map(|l| &l.header),
+                    layout.as_ref().and_then(|l| l.result.as_deref()),
+                    tail.through + i64::try_from(self.release_offset).expect("release offset fits i64"),
+                    record,
+                ],
+            )
+            .map_err(|error| map_insert_error(&error, self.message.id()))?;
+        crate::sqlite::event_insert::insert_message_side_tables(
+            transaction,
+            self,
+            tail.next_position,
+            self.ordinary_human,
+            self.complete_input,
+            self.activity_max,
+            todo_pub,
+        )?;
         transaction.message(self, tail.next_position, committed_at_ms);
         Ok(())
     }
@@ -744,7 +833,8 @@ pub fn load_transcript_reference(
             |row| row.get(0),
         ).optional(),
         "inherited_turn" => connection.query_row_cached(
-            "SELECT position FROM conversation_entries WHERE transcript_kind='inherited_turn' AND CAST(record->>'$.provenance_id' AS TEXT)=?1",
+            "SELECT entry_id FROM inherited_turns INDEXED BY inherited_turns_by_provenance
+             WHERE conversation_id=rustx_conversation_row() AND provenance_id=?1",
             [reference_id],
             |row| row.get(0),
         ).optional(),
@@ -878,8 +968,8 @@ pub fn load_surface_history(
     validate_surface_head(connection, revision)?;
     let mut statement = connection
         .prepare_cached(
-            "SELECT message_ordinal, message_id, json_extract(message_json,'$.id')
-             FROM ledger_entries WHERE wire_conversation_id=rustx_conversation()
+            "SELECT message_ordinal, message_id, json_extract(record,'$.message.id')
+             FROM ledger_entries WHERE coalesce(wire_conversation_id,rustx_conversation())=rustx_conversation()
              AND message_ordinal<=?1 ORDER BY message_ordinal",
         )
         .map_err(|error| {

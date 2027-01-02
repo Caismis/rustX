@@ -182,7 +182,7 @@ fn request_start_rolls_back_partial_writes_and_retries_atomically() {
             |r| r.get(0),
         )
         .unwrap();
-    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER mutate_selected_original AFTER INSERT ON documents WHEN NEW.kind='request' BEGIN UPDATE entries SET record=json_set(record,'$.message',json(json_set(message_json,'$.content[0].text','corrupt trigger'))) WHERE message_ordinal=1; SELECT RAISE(ABORT,'interrupted after native context change'); END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER mutate_selected_original AFTER INSERT ON documents WHEN NEW.kind='request' BEGIN UPDATE entries SET record=json_set(record,'$.message',json(json_set(record->>'$.message','$.content[0].text','corrupt trigger'))) WHERE message_ordinal=1; SELECT RAISE(ABORT,'interrupted after native context change'); END;").unwrap();
     assert!(
         store
             .commit_model_turn_start(&[], &snapshot, Utc::now())

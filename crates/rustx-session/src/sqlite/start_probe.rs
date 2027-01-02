@@ -91,14 +91,15 @@ impl super::Session {
         };
         self.lock().unwrap().execute_batch(&format!(
             "CREATE TRIGGER optional_start_layout_fault AFTER INSERT ON entries
-             WHEN NEW.event_kind='{kind}'
-             BEGIN UPDATE entries SET observation_witness=NULL,observation_unavailable=1 WHERE id=NEW.id; END;"
+             WHEN NEW.kind='{kind}'
+             BEGIN UPDATE entries SET observation_witness=NULL WHERE id=NEW.id;
+                   INSERT OR IGNORE INTO unavailable_observations(conversation_id,wire_sequence) VALUES(NEW.conversation_id,NEW.wire_sequence); END;"
         )).unwrap();
     }
     /// Journal head and physical event/Call/Request/owner/audit row counts.
     pub fn auxiliary_integrity_counts_for_test(&self) -> (u64, [u64; 5]) {
         self.lock().unwrap().query_row(
-            "SELECT (record->>'$.event_seq'),(SELECT count(*) FROM conversation_entries WHERE wire_sequence IS NOT NULL),(SELECT count(*) FROM conversation_entries WHERE event_kind='auxiliary_call_started'),(SELECT count(*) FROM conversation_entries WHERE event_kind='model_request_started' AND event_owner_kind='auxiliary'),(SELECT count(*) FROM conversation_entries WHERE event_kind='model_request_started'),(SELECT count(*) FROM conversation_entries WHERE event_kind IN ('auxiliary_call_started','auxiliary_call_settled','auxiliary_retry_scheduled') OR (event_owner_kind='auxiliary' AND event_kind IN ('model_request_started','model_request_completed','model_request_failed'))) FROM conversations WHERE rowid=rustx_conversation_row()",
+            "SELECT (record->>'$.event_seq'),(SELECT count(*) FROM conversation_entries WHERE wire_sequence IS NOT NULL),(SELECT count(*) FROM conversation_entries WHERE kind_code=24),(SELECT count(*) FROM conversation_entries WHERE kind_code=3 AND event_json->>'$.owner.type'='auxiliary'),(SELECT count(*) FROM conversation_entries WHERE kind_code=3),(SELECT count(*) FROM event_refs WHERE conversation_id=rustx_conversation_row() AND scope_kind=15 AND ref_key='' AND kind_code=0) FROM conversations WHERE rowid=rustx_conversation_row()",
             [], |row| Ok((row.get(0)?, [row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?])),
         ).unwrap()
     }

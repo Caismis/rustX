@@ -55,14 +55,14 @@ CREATE TEMP VIEW ledger_message_headers AS
 CREATE TEMP VIEW fork_messages AS
     SELECT m.*,
         CASE WHEN m.context=2 AND json_type(m.record,'$.message.kind.context.agent_status') IS NOT NULL
-             THEN rustx_inherited_context(m.message_json)
-             WHEN m.tool_result_position IS NULL THEN m.message_json ELSE (
-            SELECT json_set(m.message_json,'$.result',e.event_json->'$.event.result')
+             THEN rustx_inherited_context(m.record->>'$.message')
+             WHEN m.tool_result_position IS NULL THEN m.record->>'$.message' ELSE (
+            SELECT json_set(m.record->>'$.message','$.result',e.event_json->'$.result')
             FROM main.entries e
             WHERE e.conversation_id=m.conversation_id AND e.id=m.tool_result_position
-              AND e.event_kind='tool_execution_completed'
-              AND json_type(e.event_json,'$.event.result')='object'
-              AND rustx_content_digest(e.event_json->'$.event.result')=m.record->>'$.tool_result.digest'
+              AND e.kind_code=14
+              AND json_type(e.event_json,'$.result')='object'
+              AND rustx_content_digest(e.event_json->'$.result')=m.record->>'$.tool_result.digest'
         ) END AS resolved_message_json
     FROM fork_entries m;
 CREATE TEMP VIEW canonical_messages AS
@@ -70,16 +70,22 @@ CREATE TEMP VIEW canonical_messages AS
     UNION ALL
     SELECT m.id, rustx_conversation(), m.* FROM fork_messages m;
 CREATE TEMP VIEW fork_attempt_terminals AS
-    SELECT e.id,e.wire_conversation_id AS conversation,e.attempt_id AS attempt
-    FROM fork_chain c CROSS JOIN main.entries e ON e.conversation_id=c.id
-    WHERE e.transcript_kind='attempt_terminal' AND e.branch_excluded IS NULL
-      AND e.wire_sequence<=c.visible_journal AND e.id<=c.transcript;
+    SELECT e.id,coalesce(e.wire_conversation_id, p.key) AS conversation,
+           CASE WHEN e.attempt_id IS NOT NULL THEN e.attempt_id
+                WHEN e.attempt_num IS NOT NULL THEN coalesce(e.wire_conversation_id, p.key) || '-attempt-' || e.attempt_num END AS attempt
+    FROM fork_chain c CROSS JOIN main.conversations p ON p.id=c.id
+    CROSS JOIN main.branch_terminals bt ON bt.conversation_id=c.id AND bt.transcript_kind='attempt_terminal'
+      AND bt.wire_sequence<=c.visible_journal AND bt.entry_id<=c.transcript
+    CROSS JOIN main.entries e ON e.id=bt.entry_id;
 CREATE TEMP VIEW fork_seed_terminals AS
     SELECT e.id,p.provenance_payload->>'$.id.conversation_id',p.provenance_payload->>'$.id.attempt_id'
-    FROM fork_chain c CROSS JOIN main.entries e INDEXED BY entries_inherited_transcript ON e.conversation_id=c.id
+    FROM fork_chain c
+    CROSS JOIN main.branch_terminals bt ON bt.conversation_id=c.id AND bt.transcript_kind='inherited_turn'
+      AND bt.entry_id<=c.seed_through
+    CROSS JOIN main.entries e ON e.id=bt.entry_id
+    CROSS JOIN main.inherited_turns it ON it.conversation_id=c.id AND it.entry_id=e.id
     CROSS JOIN documents p ON p.scope=c.id AND p.kind='turn_provenance'
-      AND p.provenance_ordinal=e.record->>'$.provenance_id'
-    WHERE e.transcript_kind='inherited_turn' AND e.branch_excluded IS NULL AND e.id<=c.seed_through;
+      AND p.provenance_ordinal=it.provenance_id;
 CREATE TEMP VIEW fork_terminals AS
     SELECT * FROM fork_attempt_terminals
     UNION ALL SELECT * FROM fork_seed_terminals;
@@ -401,17 +407,16 @@ pub(super) fn transcript_bounds(
                   WHERE e.conversation_id=c.id AND e.transcript_kind='message'
                     AND e.message_ordinal<=min(c.ledger,?2) AND e.id<=min(?1,c.through)
                   ORDER BY e.message_ordinal DESC LIMIT 1),0),
-                coalesce((SELECT t.id FROM main.entries t INDEXED BY entries_branch_terminal
-                  WHERE t.conversation_id=c.id AND t.id<=min(?1,c.transcript) AND t.branch_excluded IS NULL
-                    AND t.transcript_kind IN ('attempt_terminal','inherited_turn')
-                    AND (t.wire_sequence<=c.visible_journal OR (t.transcript_kind='inherited_turn' AND t.id<=c.seed_through))
-                  ORDER BY t.id DESC LIMIT 1),0)
+                coalesce((SELECT t.entry_id FROM main.branch_terminals t
+                  WHERE t.conversation_id=c.id AND t.entry_id<=min(?1,c.transcript)
+                    AND (t.wire_sequence<=c.visible_journal OR (t.transcript_kind='inherited_turn' AND t.entry_id<=c.seed_through))
+                  ORDER BY t.entry_id DESC LIMIT 1),0)
             ) AS last FROM temp.fork_chain c
         )
         SELECT coalesce(max(h.last),0),coalesce(sum(e.transcript_rank -
-            coalesce((SELECT x.branch_excluded FROM main.entries x INDEXED BY entries_branch_excluded
-                      WHERE x.conversation_id=h.id AND x.branch_excluded IS NOT NULL AND x.id<=h.last
-                      ORDER BY x.id DESC LIMIT 1),0)),0)
+            coalesce((SELECT x.branch_excluded FROM main.branch_marks x
+                      WHERE x.conversation_id=h.id AND x.entry_id<=h.last
+                      ORDER BY x.entry_id DESC LIMIT 1),0)),0)
         FROM heads h CROSS JOIN main.entries e ON e.id=h.last",
         [limit, ledger],
         |row| Ok((row.get(0)?, row.get(1)?)),

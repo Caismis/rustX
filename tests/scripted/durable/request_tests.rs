@@ -1281,7 +1281,7 @@ fn stale_projection_head_rejects_request_start_without_snapshot_or_context_admis
     store
         .lock()
         .unwrap()
-        .execute("UPDATE entries SET context=3,head=(SELECT position FROM entries WHERE message_ordinal=1) WHERE record->>'$.activation.activation'=2", [])
+        .execute("UPDATE entries SET context=3,head=(SELECT id FROM entries WHERE message_ordinal=1) WHERE record->>'$.activation.activation'=2", [])
         .unwrap();
     store
         .commit_model_turn_start(std::slice::from_ref(&context), &snapshot, Utc::now())

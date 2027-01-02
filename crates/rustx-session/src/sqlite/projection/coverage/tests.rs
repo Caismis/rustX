@@ -617,11 +617,11 @@ fn restart_evidence_refuses_missing_or_corrupted_atomic_commit_parts() {
         );
         let connection = store.lock().unwrap();
         match damage {
-            "head" => connection.execute("UPDATE entries SET context=0,head=NULL WHERE event_operation_id=?1 AND context=3", [operation.as_str()]),
-            "activation_digest" => connection.execute("UPDATE entries SET record=json_set(record,'$.activation_digest',?1) WHERE event_operation_id=?2 AND context=3", rusqlite::params!["0".repeat(64), operation.as_str()]),
+            "head" => connection.execute("UPDATE entries SET context=0,head=NULL WHERE event_json->>'$.operation_id'=?1 AND context=3", [operation.as_str()]),
+            "activation_digest" => connection.execute("UPDATE entries SET record=json_set(record,'$.activation_digest',?1) WHERE event_json->>'$.operation_id'=?2 AND context=3", rusqlite::params!["0".repeat(64), operation.as_str()]),
             "checkpoint" => connection.execute("UPDATE documents SET content=json_set(content,'$.fingerprint',?1) WHERE kind='checkpoint' AND seq=1 AND key='coverage-new'", ["0".repeat(64)]),
             _ => unreachable!(),
-        }.unwrap();
+        }.map(|count| assert_eq!(count, 1, "{damage}")).unwrap();
         drop(connection);
         assert!(
             store.compaction_restart_evidence(&operation).is_err(),

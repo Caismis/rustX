@@ -222,7 +222,7 @@ pub(super) fn clock_matches(
         .as_ref()
         .ok_or_else(|| storage("native turn clock identity evidence unavailable"))?;
     connection
-        .prepare_cached("SELECT attempt_id=?2 FROM conversation_entries WHERE wire_sequence=?1")
+        .prepare_cached("SELECT (CASE WHEN attempt_id IS NOT NULL THEN attempt_id WHEN attempt_num IS NOT NULL THEN coalesce(wire_conversation_id,rustx_conversation()) || '-attempt-' || attempt_num END)=?2 FROM conversation_entries WHERE wire_sequence=?1")
         .and_then(|mut statement| {
             statement.query_row(params![source.sequence, attempt.as_str()], |row| row.get(0))
         })

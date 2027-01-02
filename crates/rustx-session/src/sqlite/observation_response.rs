@@ -46,8 +46,19 @@ pub(super) fn retry_source(
     let (position, identity, available): (Option<u64>, Option<String>, bool) = connection
         .query_row_cached(
             "SELECT m.message_ordinal, m.header_json->>'$.identity', m.header_json IS NOT NULL
-             FROM request_documents d LEFT JOIN conversation_entries m ON m.message_ordinal=d.retry_position
-             WHERE d.kind='request' AND d.wire_sequence=?1 AND ?1<=?2",
+             FROM entries ent INDEXED BY entries_wire
+             CROSS JOIN documents r INDEXED BY documents_request_position
+               ON r.scope=ent.conversation_id AND r.position=ent.id
+             LEFT JOIN conversation_entries m ON m.message_ordinal=(
+                 SELECT p.prompt_ordinal FROM turn_prompts p
+                 WHERE p.conversation_id=ent.conversation_id
+                   AND p.attempt_key=(CASE WHEN ent.attempt_num IS NOT NULL THEN 'n:' || ent.attempt_num
+                                           WHEN ent.attempt_id IS NOT NULL THEN 't:' || ent.attempt_id
+                                           ELSE '' END)
+                   AND p.wire_sequence<=ent.wire_sequence
+                 ORDER BY p.wire_sequence LIMIT 1)
+             WHERE ent.conversation_id=rustx_conversation_row() AND ent.wire_sequence=?1 AND ?1<=?2
+               AND r.kind='request' AND r.seq=1",
             params![request, through], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()
@@ -286,16 +297,22 @@ fn selected_entries(
                 CASE WHEN m.header_journal<=?2 THEN m.header_json->>'$.role' END,
                 CASE WHEN m.message_id=s.value->>2 THEN m.message_ordinal END,
                 m.complete_input IS NOT NULL,
-                CASE WHEN m.transcript_kind='attempt_terminal' AND m.wire_sequence<=?2 THEN m.attempt_id
+                CASE WHEN m.transcript_kind='attempt_terminal' AND m.wire_sequence<=?2
+                          THEN CASE WHEN m.attempt_id IS NOT NULL THEN m.attempt_id WHEN m.attempt_num IS NOT NULL THEN coalesce(m.wire_conversation_id,rustx_conversation()) || '-attempt-' || m.attempt_num END
                      WHEN m.transcript_kind='message' AND m.header_journal<=?2 THEN
-                     CASE WHEN m.event_kind_key=", journal_key!(assistant_message_committed), " THEN m.attempt_id
+                     CASE WHEN m.kind_code=", journal_key!(assistant_message_committed), "
+                          THEN CASE WHEN m.attempt_id IS NOT NULL THEN m.attempt_id WHEN m.attempt_num IS NOT NULL THEN coalesce(m.wire_conversation_id,rustx_conversation()) || '-attempt-' || m.attempt_num END
                           WHEN m.header_json->>'$.role'='tool' THEN
-                           (SELECT a.attempt_id FROM conversation_entries a
-                            WHERE a.message_id=json_extract(m.message_json,'$.occurrence.assistant_message_id'))
+                           (SELECT CASE WHEN a.attempt_id IS NOT NULL THEN a.attempt_id WHEN a.attempt_num IS NOT NULL THEN coalesce(a.wire_conversation_id,rustx_conversation()) || '-attempt-' || a.attempt_num END
+                            FROM entries a INDEXED BY entries_message_id
+                            WHERE a.conversation_id=m.conversation_id AND a.message_id=json_extract(m.record,'$.message.occurrence.assistant_message_id'))
                           WHEN m.header_json->>'$.role'='assistant' THEN
-                           (SELECT a.attempt_id FROM conversation_entries a WHERE a.event_message_id=m.message_id
-                              AND a.event_kind='assistant_message_committed' AND a.wire_sequence<=?2
-                            ORDER BY a.wire_sequence DESC LIMIT 1) END END
+                           (SELECT CASE WHEN a.attempt_id IS NOT NULL THEN a.attempt_id WHEN a.attempt_num IS NOT NULL THEN coalesce(a.wire_conversation_id,rustx_conversation()) || '-attempt-' || a.attempt_num END
+                            FROM event_refs er CROSS JOIN entries a INDEXED BY entries_wire
+                              ON a.conversation_id=er.conversation_id AND a.wire_sequence=er.wire_sequence
+                            WHERE er.conversation_id=m.conversation_id AND er.scope_kind=2 AND er.ref_key=m.message_id
+                              AND er.kind_code=", journal_key!(assistant_message_committed), " AND er.wire_sequence<=?2
+                            ORDER BY er.wire_sequence DESC LIMIT 1) END END
          FROM json_each(?1) s CROSS JOIN conversation_entries m
          WHERE m.position=s.value->>1 AND
                ((m.transcript_kind='message' AND m.message_ordinal<=?3)

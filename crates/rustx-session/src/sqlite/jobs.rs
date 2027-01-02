@@ -5,9 +5,7 @@ use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use rustx_identity::{JobId, ToolExecutionId};
 
 const FRONTIER: &str = "SELECT max(
-    coalesce((SELECT CAST(json_extract(event_json,'$.event.job_id') AS INTEGER) FROM entries
-        WHERE event_kind='background_execution_committed'
-        ORDER BY CAST(json_extract(event_json,'$.event.job_id') AS INTEGER) DESC LIMIT 1), 0),
+    coalesce((SELECT job_id FROM background_jobs ORDER BY job_id DESC LIMIT 1), 0),
     coalesce((SELECT CAST(record AS INTEGER) FROM session_records
         WHERE kind='job_handles' AND key='reserved'), 0))";
 
@@ -48,10 +46,10 @@ pub(super) fn execution_of(
 ) -> Result<Option<ToolExecutionId>, Error> {
     connection
         .query_row(
-            "SELECT event_execution_id FROM entries
-             WHERE event_kind='background_execution_committed'
-               AND CAST(json_extract(event_json,'$.event.job_id') AS INTEGER)=?1
-               AND conversation_id=rustx_conversation_row()",
+            "SELECT e.event_json->>'$.execution_id' FROM background_jobs j
+             CROSS JOIN entries e INDEXED BY entries_wire
+               ON e.conversation_id=j.conversation_id AND e.wire_sequence=j.wire_sequence
+             WHERE j.job_id=?1 AND j.conversation_id=rustx_conversation_row()",
             params![integer(job)],
             |row| row.get::<_, String>(0),
         )
@@ -110,10 +108,12 @@ pub(super) fn published_child(
     let row = connection
         .query_row(
             "SELECT t.record, c.record->>'$.owner_agent'
-         FROM entries e JOIN conversations c ON c.id=e.conversation_id
-         JOIN tasks t ON t.conversation_id=c.id AND t.task_key=e.event_execution_id
-         WHERE e.event_kind='background_execution_committed'
-           AND CAST(json_extract(e.event_json,'$.event.job_id') AS INTEGER)=?1
+         FROM background_jobs j
+         CROSS JOIN entries e INDEXED BY entries_wire
+           ON e.conversation_id=j.conversation_id AND e.wire_sequence=j.wire_sequence
+         JOIN conversations c ON c.id=j.conversation_id
+         JOIN tasks t ON t.conversation_id=c.id AND t.task_key=e.event_json->>'$.execution_id'
+         WHERE j.job_id=?1
            AND c.owner_conversation_id=rustx_conversation_row() AND c.retired_at IS NULL
            AND t.kind='job_output' AND t.status='terminal'",
             [integer(job)],
@@ -150,9 +150,9 @@ impl crate::SessionReader {
     pub fn active_job_handles(&self) -> Result<Vec<JobId>, Error> {
         let db = self.lock()?;
         let mut statement = db.prepare_cached(
-            "SELECT e.event_json->>'$.event.job_id' FROM tasks t INDEXED BY tasks_open
+            "SELECT e.event_json->>'$.job_id' FROM tasks t INDEXED BY tasks_open
              LEFT JOIN entries e ON e.conversation_id=t.conversation_id
-                AND e.wire_sequence=t.record->>0 AND e.event_kind='background_execution_committed'
+                AND e.wire_sequence=t.record->>0 AND e.kind_code=40
              WHERE t.conversation_id=rustx_conversation_row() AND t.kind='active_job' AND t.status<>'terminal'"
         ).map_err(|error| sql(&error))?;
         let mut jobs = statement

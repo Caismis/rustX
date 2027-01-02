@@ -146,11 +146,11 @@ const INLINE: &str = concat!("WITH source AS (
            OR e.header_json->>'$.deferred'=1 OR (e.observation_identity_digest=rustx_message_identity(e.header_json->>'$.display.id')
            AND e.header_json->>'$.display.role'=s.value->>2))");
 
-const DEFERRED: &str = concat!("SELECT s.key,",prefixes!("e.message_json","'$.content'"),"
+const DEFERRED: &str = concat!("SELECT s.key,",prefixes!("e.record->>'$.message'","'$.content'"),"
     FROM json_each(?1) s CROSS JOIN main.entries e INDEXED BY entries_message_ordinal
     WHERE e.conversation_id=coalesce(s.value->>0,rustx_conversation_row()) AND e.message_ordinal=s.value->>1
       AND e.observation_identity_digest=rustx_message_identity(e.message_id)
-      AND e.message_json->>'$.id'=e.message_id AND e.message_json->>'$.role'=s.value->>2");
+      AND e.record->>'$.message.id'=e.message_id AND e.record->>'$.message.role'=s.value->>2");
 
 impl Layout {
     fn outline(self) -> ObservedTurn {
@@ -201,27 +201,31 @@ fn native(
     journal: u64,
     ledger: u64,
 ) -> Result<Layout, StoreError> {
-    let sql = "SELECT s.wire_conversation_id, s.observation_turn_ordinal, s.oversized_attempt_bytes,
+    let sql = "SELECT coalesce(s.wire_conversation_id, c.key), t.turn_ordinal, s.oversized_attempt_bytes,
          CASE WHEN s.oversized_attempt_bytes IS NULL THEN
-             CASE WHEN typeof(s.attempt_key)='integer' THEN s.wire_conversation_id||'-attempt-'||s.attempt_key
-                  ELSE s.attempt_key END END,
-         (SELECT p.observation_turn_prompt FROM entries p INDEXED BY entries_journal_observation_turn_prompt_idx
-          WHERE p.conversation_id=s.conversation_id AND p.attempt_key=s.attempt_key
-            AND p.observation_turn_prompt IS NOT NULL AND p.wire_sequence BETWEEN s.wire_sequence AND ?3
+             CASE WHEN t.attempt_id IS NOT NULL THEN t.attempt_id
+                  WHEN t.attempt_num IS NOT NULL THEN coalesce(s.wire_conversation_id, c.key) || '-attempt-' || t.attempt_num END END,
+         (SELECT p.prompt_ordinal FROM turn_prompts p
+          WHERE p.conversation_id=s.conversation_id
+            AND p.attempt_key=(CASE WHEN t.attempt_num IS NOT NULL THEN 'n:' || t.attempt_num WHEN t.attempt_id IS NOT NULL THEN 't:' || t.attempt_id ELSE '' END)
+            AND p.wire_sequence BETWEEN s.wire_sequence AND ?3
           ORDER BY p.wire_sequence LIMIT 1),
-         (SELECT e.id FROM entries e INDEXED BY entries_journal_observation_turn_anchor_idx
-          WHERE e.conversation_id=s.conversation_id AND e.observation_turn_anchor=s.wire_sequence
-            AND e.branch_turn_rank IS NOT NULL AND e.wire_sequence<=?3
-          ORDER BY e.wire_sequence LIMIT 1),
-         (SELECT a.observation_assistant_ledger FROM entries a INDEXED BY entries_journal_observation_turn_anchor_idx
-          WHERE a.conversation_id=s.conversation_id AND a.observation_turn_anchor=s.wire_sequence
-            AND a.wire_sequence<=?3 AND a.observation_assistant_ledger<=?4
-          ORDER BY a.wire_sequence DESC LIMIT 1),
-         (SELECT e.kind!='assistant_message_committed' FROM entries e INDEXED BY entries_journal_observation_turn_anchor_idx
-          WHERE e.conversation_id=s.conversation_id AND e.observation_turn_anchor=s.wire_sequence
-            AND e.wire_sequence<=?3 ORDER BY e.wire_sequence DESC LIMIT 1)
-      FROM entries s INDEXED BY entries_wire WHERE s.conversation_id=coalesce(?1,rustx_conversation_row())
-        AND s.wire_sequence=?2 AND s.wire_sequence<=?3 AND s.kind='attempt_started'";
+         (SELECT ta.entry_id FROM turn_anchors ta
+          WHERE ta.conversation_id=s.conversation_id AND ta.start_seq=s.wire_sequence
+            AND ta.branch_turn_rank IS NOT NULL AND ta.wire_sequence<=?3
+          ORDER BY ta.wire_sequence LIMIT 1),
+         (SELECT ta.assistant_ledger FROM turn_anchors ta
+          WHERE ta.conversation_id=s.conversation_id AND ta.start_seq=s.wire_sequence
+            AND ta.wire_sequence<=?3 AND ta.assistant_ledger<=?4
+          ORDER BY ta.wire_sequence DESC LIMIT 1),
+         (SELECT ta.kind_code!=6 FROM turn_anchors ta
+          WHERE ta.conversation_id=s.conversation_id AND ta.start_seq=s.wire_sequence
+            AND ta.wire_sequence<=?3 ORDER BY ta.wire_sequence DESC LIMIT 1)
+      FROM entries s INDEXED BY entries_wire
+      CROSS JOIN conversations c ON c.id=s.conversation_id
+      CROSS JOIN turns t ON t.conversation_id=s.conversation_id AND t.start_seq=s.wire_sequence
+      WHERE s.conversation_id=coalesce(?1,rustx_conversation_row())
+        AND s.wire_sequence=?2 AND s.wire_sequence<=?3 AND s.kind_code=2";
     db.query_row_cached(sql, params![owner, start, journal, ledger], |row| {
         let large: Option<u64> = row.get(2)?;
         let attempt: Option<String> = row.get(3)?;
@@ -404,7 +408,7 @@ fn seed_layout(
     let cursor = if let Some(cursor) = members.first_cursor {
         Some(cursor)
     } else {
-        connection.query_row("SELECT position FROM entries WHERE conversation_id=rustx_conversation_row() AND transcript_kind='inherited_turn' AND CAST(record->>'$.provenance_id' AS TEXT)=?1",[ordinal.to_string()],|row|row.get::<_,u64>(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.map(rustx_transcript::durable::canonical::TranscriptCursor::new)
+        connection.query_row("SELECT entry_id FROM inherited_turns INDEXED BY inherited_turns_by_provenance WHERE conversation_id=rustx_conversation_row() AND provenance_id=?1",[ordinal.to_string()],|row|row.get::<_,u64>(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.map(rustx_transcript::durable::canonical::TranscriptCursor::new)
     };
     let inputs = turn.prompt_message_id.iter().chain(
         seed.completed_responses()
@@ -509,12 +513,8 @@ pub(super) fn inherited(connection: &Connection, ordinal: u64) -> Result<Layout,
 fn turn_total(connection: &Connection, through: u64) -> Result<u64, StoreError> {
     connection
         .query_row_cached(
-            concat!(
-                "SELECT COALESCE((SELECT observation_turn_ordinal FROM entries INDEXED BY entries_journal_kind_idx WHERE conversation_id=rustx_conversation_row() AND ",
-                "event_kind_key",
-                "=", journal_key!(attempt_started), " AND wire_sequence<=?1 ORDER BY wire_sequence DESC LIMIT 1),
-                (SELECT (record->>'$.seed.turns') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL),0)"
-            ),
+                "SELECT COALESCE((SELECT turn_ordinal FROM turns WHERE conversation_id=rustx_conversation_row() AND start_seq<=?1 ORDER BY start_seq DESC LIMIT 1),
+                (SELECT (record->>'$.seed.turns') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL),0)",
             [through],
             |row| row.get(0),
         )
@@ -645,7 +645,7 @@ fn local_header(
     let layout = if ordinal <= base {
         inherited(connection, ordinal - 1)?
     } else {
-        let start:u64=connection.query_row_cached("SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_turn_ordinal_idx WHERE conversation_id=rustx_conversation_row() AND observation_turn_ordinal=?1 AND observation_turn_ordinal IS NOT NULL AND kind='attempt_started' AND wire_sequence<=?2",params![ordinal,cut.journal],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,"native turn ordinal source unavailable"))?;
+        let start:u64=connection.query_row_cached("SELECT start_seq FROM turns WHERE conversation_id=rustx_conversation_row() AND turn_ordinal=?1 AND start_seq<=?2",params![ordinal,cut.journal],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,"native turn ordinal source unavailable"))?;
         native(connection, None, start, cut.journal, cut.ledger_through)?
     };
     pending.select(&layout, None, cut.ledger_through, slot)?;
@@ -681,12 +681,13 @@ fn branch_turns(
     let mut query=db.prepare_cached(
         "WITH segments AS MATERIALIZED (SELECT * FROM fork_chain),
         imported(owner,native,anchor) AS MATERIALIZED (
-        SELECT c.id,0,e.turn_ordinal FROM segments c
-        CROSS JOIN main.entries e INDEXED BY entries_by_inherited_turn ON e.conversation_id=c.id
-        WHERE e.turn_ordinal IS NOT NULL AND e.message_ordinal<=c.ledger
-        UNION SELECT c.id,0,e.record->>'$.provenance_id' FROM segments c
-        CROSS JOIN main.entries e INDEXED BY entries_inherited_transcript ON e.conversation_id=c.id
-        WHERE e.transcript_kind='inherited_turn' AND e.branch_excluded IS NULL AND e.id<=c.seed_through
+        SELECT c.id,0,it.turn_ordinal FROM segments c
+        CROSS JOIN main.inherited_turns it INDEXED BY inherited_turns_by_turn ON it.conversation_id=c.id
+        CROSS JOIN main.entries e ON e.id=it.entry_id
+        WHERE it.turn_ordinal IS NOT NULL AND e.message_ordinal<=c.ledger
+        UNION SELECT c.id,0,it.provenance_id FROM segments c
+        CROSS JOIN main.branch_terminals bt ON bt.conversation_id=c.id AND bt.transcript_kind='inherited_turn' AND bt.entry_id<=c.seed_through
+        CROSS JOIN main.inherited_turns it ON it.conversation_id=c.id AND it.entry_id=bt.entry_id
         ), first_message AS MATERIALIZED (
           SELECT min(first_id) AS pos FROM (
             SELECT s.through,(SELECT m.id FROM main.entries m INDEXED BY entries_transcript_position_idx
@@ -694,11 +695,11 @@ fn branch_turns(
               ORDER BY m.message_ordinal LIMIT 1) AS first_id FROM segments s
           ) WHERE first_id<=through
         ), cuts AS MATERIALIZED (
-          SELECT c.id, coalesce((SELECT e.branch_turn_rank FROM main.entries e INDEXED BY entries_branch_cut
-            WHERE e.conversation_id=c.id AND e.id<coalesce(f.pos,9223372036854775807) AND e.branch_turn_rank IS NOT NULL
-            ORDER BY e.id DESC LIMIT 1),0) AS skipped, coalesce((SELECT e.branch_turn_rank FROM main.entries e INDEXED BY entries_branch_cut
-            WHERE e.conversation_id=c.id AND e.id<=c.transcript AND e.branch_turn_rank IS NOT NULL
-              AND e.wire_sequence<=c.visible_journal ORDER BY e.id DESC LIMIT 1),0) AS last FROM segments c CROSS JOIN first_message f
+          SELECT c.id, coalesce((SELECT ta.branch_turn_rank FROM main.turn_anchors ta INDEXED BY turn_anchors_branch_cut
+            WHERE ta.conversation_id=c.id AND ta.entry_id<coalesce(f.pos,9223372036854775807) AND ta.branch_turn_rank IS NOT NULL
+            ORDER BY ta.entry_id DESC LIMIT 1),0) AS skipped, coalesce((SELECT ta.branch_turn_rank FROM main.turn_anchors ta INDEXED BY turn_anchors_branch_cut
+            WHERE ta.conversation_id=c.id AND ta.entry_id<=c.transcript AND ta.branch_turn_rank IS NOT NULL
+              AND ta.wire_sequence<=c.visible_journal ORDER BY ta.entry_id DESC LIMIT 1),0) AS last FROM segments c CROSS JOIN first_message f
         ), counts AS (
           SELECT id,skipped,max(0,last-skipped) AS n FROM cuts
         ), ranges AS MATERIALIZED (
@@ -708,10 +709,10 @@ fn branch_turns(
         page AS (
           SELECT * FROM (SELECT * FROM imported ORDER BY owner,anchor LIMIT ?1 OFFSET (SELECT start FROM bounds))
           UNION ALL
-          SELECT r.id,1,e.observation_turn_anchor FROM bounds b CROSS JOIN ranges r
-          CROSS JOIN main.entries e INDEXED BY entries_branch_rank ON e.conversation_id=r.id
+          SELECT r.id,1,ta.start_seq FROM bounds b CROSS JOIN ranges r
+          CROSS JOIN main.turn_anchors ta INDEXED BY turn_anchors_branch_rank ON ta.conversation_id=r.id
           WHERE r.base<b.start+?1 AND r.base+r.n>b.start
-            AND e.branch_turn_rank BETWEEN r.skipped+max(1,b.start+1-r.base) AND r.skipped+min(r.n,b.start+?1-r.base))
+            AND ta.branch_turn_rank BETWEEN r.skipped+max(1,b.start+1-r.base) AND r.skipped+min(r.n,b.start+?1-r.base))
         SELECT t.inherited,o.owner,o.native,o.anchor,c.journal,c.ledger FROM totals t
         LEFT JOIN page o ON true LEFT JOIN segments c ON o.owner=c.id
         ORDER BY o.owner,o.native,o.anchor").map_err(|e|super::sqlite_error(&e,"prepare branch turn ordinals"))?;
@@ -901,7 +902,16 @@ pub fn by_identity(
     {
         return fork_header(connection, cut, turn, index + 1);
     }
-    let local:Option<u64>=connection.query_row(concat!("SELECT observation_turn_ordinal FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE conversation_id=rustx_conversation_row() AND attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND wire_conversation_id=?2 AND event_kind_key=", journal_key!(attempt_started), " AND wire_sequence<=?3 ORDER BY wire_sequence LIMIT 1"),params![id.attempt_id.as_str(),id.conversation_id.as_str(),cut.journal],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.flatten();
+    let conv_key: String = connection
+        .query_row_cached("SELECT rustx_conversation()", [], |r| r.get(0))
+        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+    let local: Option<u64> = if let (Some(attempt_num), None) =
+        super::event_envelope::parse_attempt_key(conv_key.as_str(), Some(&id.attempt_id))
+    {
+        connection.query_row(concat!("SELECT t.turn_ordinal FROM entries e INDEXED BY entries_attempt_seq CROSS JOIN turns t ON t.conversation_id=e.conversation_id AND t.start_seq=e.wire_sequence WHERE e.conversation_id=rustx_conversation_row() AND e.attempt_num=?1 AND coalesce(e.wire_conversation_id,rustx_conversation())=?2 AND e.kind_code=", journal_key!(attempt_started), " AND e.wire_sequence<=?3 ORDER BY e.wire_sequence LIMIT 1"),params![attempt_num,id.conversation_id.as_str(),cut.journal],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?
+    } else {
+        connection.query_row(concat!("SELECT t.turn_ordinal FROM event_refs r CROSS JOIN entries e INDEXED BY entries_wire ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence CROSS JOIN turns t ON t.conversation_id=e.conversation_id AND t.start_seq=e.wire_sequence WHERE r.conversation_id=rustx_conversation_row() AND r.scope_kind=16 AND r.ref_key=?1 AND r.kind_code=", journal_key!(attempt_started), " AND r.wire_sequence<=?3 AND coalesce(e.wire_conversation_id,rustx_conversation())=?2 ORDER BY r.wire_sequence LIMIT 1"),params![id.attempt_id.as_str(),id.conversation_id.as_str(),cut.journal],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?
+    };
     let ordinal = if let Some(ordinal) = local {
         ordinal
     } else {

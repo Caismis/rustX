@@ -69,9 +69,11 @@ impl Page {
 fn latest_step(connection: &Connection, through: u64) -> Result<Option<Step>, StoreError> {
     connection
         .query_row_cached(
-            "SELECT attempt_id,turn_id FROM entries INDEXED BY entries_journal_primary_request_kind_idx
-             WHERE conversation_id=rustx_conversation_row() AND event_kind='model_request_started'
-               AND event_owner_kind='agent' AND wire_sequence<=?1 ORDER BY wire_sequence DESC LIMIT 1",
+            "SELECT CASE WHEN e.attempt_id IS NOT NULL THEN e.attempt_id WHEN e.attempt_num IS NOT NULL THEN coalesce(e.wire_conversation_id,rustx_conversation()) || '-attempt-' || e.attempt_num END, coalesce(e.turn_id,CAST(e.turn_num AS TEXT))
+             FROM event_refs r CROSS JOIN entries e INDEXED BY entries_wire
+               ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence
+             WHERE r.conversation_id=rustx_conversation_row() AND r.scope_kind=3 AND r.ref_key=''
+               AND r.kind_code=3 AND r.wire_sequence<=?1 ORDER BY r.wire_sequence DESC LIMIT 1",
             [through],
             |row| {
                 let attempt: String = row.get(0)?;

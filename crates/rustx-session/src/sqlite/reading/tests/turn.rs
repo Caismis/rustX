@@ -284,8 +284,8 @@ fn turn_start_indexes_the_ordinal_once_without_an_opening_prompt() {
     store.initialize(&[]).unwrap();
     store.lock().unwrap().execute_batch(
         "CREATE TEMP TABLE turn_writes(ordinal INTEGER,anchor INTEGER,prompt INTEGER);
-         CREATE TEMP TRIGGER count_turn_write AFTER INSERT ON entries WHEN NEW.observation_turn_ordinal IS NOT NULL
-         BEGIN INSERT INTO turn_writes VALUES(NEW.observation_turn_ordinal,NEW.wire_sequence,NEW.observation_turn_prompt); END;"
+         CREATE TEMP TRIGGER count_turn_write AFTER INSERT ON turns
+         BEGIN INSERT INTO turn_writes VALUES(NEW.turn_ordinal,NEW.start_seq,(SELECT prompt_ordinal FROM turn_prompts WHERE conversation_id=NEW.conversation_id AND wire_sequence=NEW.start_seq)); END;"
     ).unwrap();
     start(&store, "one-turn-write");
     let connection = store.lock().unwrap();

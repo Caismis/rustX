@@ -199,7 +199,7 @@ fn transcript_tool_reads_seek_occurrences_and_result_message_indexes() {
         .unwrap()
         .join("\n");
     assert!(
-        plan.contains("SEARCH entries USING INDEX entries_tool_result_idx"),
+        plan.contains("SEARCH tr USING PRIMARY KEY"),
         "{plan}"
     );
     assert!(
@@ -520,7 +520,7 @@ fn corrupt_surface_operation_reference_fails_closed() {
     let store = store();
     store.initialize(&[user_message("a", "A")]).unwrap();
     let connection = store.conn.lock().unwrap();
-    connection.execute_batch("PRAGMA foreign_keys=OFF; UPDATE entries SET record=json_set(record,'$.id','missing') WHERE position=1 AND message_ordinal IS NOT NULL; PRAGMA foreign_keys=ON").unwrap();
+    connection.execute_batch("PRAGMA foreign_keys=OFF; UPDATE entries SET message_id='missing',record=json_set(record,'$.id','missing') WHERE id=1 AND message_ordinal IS NOT NULL; PRAGMA foreign_keys=ON").unwrap();
     drop(connection);
     assert_eq!(store.load_head().unwrap().revision, SurfaceRevision::new(1));
     assert!(matches!(
@@ -884,7 +884,7 @@ fn lineage_prefix_cut_keeps_shared_adoption_whole() {
         );
     }
     let mut statement = connection
-        .prepare("SELECT position FROM entries WHERE message_ordinal IS NOT NULL ORDER BY position")
+        .prepare("SELECT id FROM entries WHERE message_ordinal IS NOT NULL ORDER BY id")
         .unwrap();
     let member_positions = statement
         .query_map([], |row| row.get::<_, u64>(0))
@@ -955,7 +955,7 @@ fn lineage_prefix_cut_excludes_later_turn_pre_adoption_events() {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT wire_sequence FROM entries WHERE attempt_id=?1 AND event_kind='attempt_started'",
+            "SELECT wire_sequence FROM entries WHERE attempt_id=?1 AND kind='attempt_started'",
             [later_attempt.as_str()],
             |row| row.get(0),
         )
@@ -998,7 +998,7 @@ fn lineage_prefix_cut_through_a_prompt_keeps_its_own_turn_facts() {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT wire_sequence FROM entries WHERE attempt_id=?1 AND event_kind='attempt_started'",
+            "SELECT wire_sequence FROM entries WHERE attempt_id=?1 AND kind='attempt_started'",
             [attempt.as_str()],
             |row| row.get(0),
         )
@@ -1063,12 +1063,9 @@ fn lineage_prefix_queries_use_indexed_seeks() {
     let connection = store.lock().unwrap();
     for (sql, index) in [
         (super::MESSAGE_FRONTIER_SQL, "entries_message_ordinal"),
-        (
-            super::MESSAGE_ATTEMPT_SQL,
-            "entries_journal_message_id_kind_idx",
-        ),
-        (super::ATTEMPT_FIRST_SQL, "entries_journal_attempt_kind_idx"),
-        (super::ATTEMPT_END_SQL, "entries_journal_attempt_kind_idx"),
+        (super::MESSAGE_ATTEMPT_SQL, "event_refs"),
+        (super::ATTEMPT_FIRST_SQL, "entries_attempt_seq"),
+        (super::ATTEMPT_END_SQL, "entries_attempt_seq"),
     ] {
         let mut statement = connection
             .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))

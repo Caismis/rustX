@@ -172,7 +172,7 @@ impl Session {
             let connection = self.lock().map_err(error)?;
             let selected: Option<(i64, String, Option<String>)> = connection
                 .query_row(
-                    "SELECT message_ordinal, message_id, json_extract(message_json,'$.id')
+                    "SELECT message_ordinal, message_id, json_extract(record,'$.message.id')
                  FROM ledger_entries WHERE message_ordinal>?1 AND message_ordinal<=?2
                  ORDER BY message_ordinal LIMIT 1",
                     params![after, through],

@@ -968,7 +968,7 @@ fn ordinary_projection_preparation_does_not_hydrate_retired_summary_provenance()
         2,
         "only the visible Original and post-base Tail are hydrated; 1000 retired provenance facts are scalar integrity reads"
     );
-    store.lock().unwrap().execute("UPDATE entries SET record=json_set(record,'$.message',json(replace(message_json,'content 1','corrupt 1'))) WHERE message_id='M1'",[]).unwrap();
+    store.lock().unwrap().execute("UPDATE entries SET record=json_set(record,'$.message',json(replace(record->>'$.message','content 1','corrupt 1'))) WHERE message_id='M1'",[]).unwrap();
     assert!(
         store.projected_history().is_err(),
         "provenance-only corruption still fails closed"
@@ -1719,7 +1719,7 @@ fn projection_authority_counts(store: &Session) -> [u64; 4] {
         .query_row(
             "SELECT (SELECT count(*) FROM documents WHERE kind='checkpoint')+(SELECT count(*) FROM checkpoint_pages),
                     (SELECT count(*) FROM entries WHERE context=3),
-                    (SELECT count(*) FROM entries WHERE event_kind='compaction_completed'),
+                    (SELECT count(*) FROM entries WHERE kind_code=38),
                     (SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL)",
             [],
             |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?]),
@@ -2128,9 +2128,9 @@ fn n1_header_work_is_bounded_by_the_historical_page_not_future_timeline() {
         "one page has only constant frontier/header work"
     );
     let plan:String = store.lock().unwrap().query_row(
-        concat!("EXPLAIN QUERY PLAN SELECT event_json FROM entries INDEXED BY entries_journal_kind_idx WHERE conversation_id=rustx_conversation_row() AND ","event_kind_key","='compaction_completed'"," AND wire_sequence<=2 ORDER BY wire_sequence DESC LIMIT 1"),[],|r|r.get(3),
+        "EXPLAIN QUERY PLAN SELECT event_json FROM entries INDEXED BY entries_kind WHERE conversation_id=rustx_conversation_row() AND kind_code=38 AND wire_sequence<=2 ORDER BY wire_sequence DESC LIMIT 1",[],|r|r.get(3),
     ).unwrap();
-    assert!(plan.contains("SEARCH") && plan.contains("entries_journal_kind_idx"));
+    assert!(plan.contains("SEARCH") && plan.contains("entries_kind"));
 }
 
 #[test]
@@ -4383,7 +4383,7 @@ fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE entries SET record=json_set(record,'$.message',json(json_set(message_json,'$.occurrence.block_index',1))) WHERE message_id=?1",
+            "UPDATE entries SET record=json_set(record,'$.message',json(json_set(record->>'$.message','$.occurrence.block_index',1))) WHERE message_id=?1",
             [result.id().as_str()],
         )
         .unwrap();
@@ -4397,7 +4397,7 @@ fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE entries SET record=json_set(record,'$.message',json(json_set(message_json,'$.occurrence.block_index',0))) WHERE message_id=?1",
+            "UPDATE entries SET record=json_set(record,'$.message',json(json_set(record->>'$.message','$.occurrence.block_index',0))) WHERE message_id=?1",
             [result.id().as_str()],
         )
         .unwrap();
@@ -4405,7 +4405,7 @@ fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT message_json FROM entries WHERE message_id=?1",
+            "SELECT record->>'$.message' FROM entries WHERE message_id=?1",
             [result.id().as_str()],
             |row| row.get(0),
         )

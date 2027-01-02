@@ -32,17 +32,32 @@ fn attempt_start(
     if pending && matches!(event.event, E::AttemptStarted { .. }) {
         return Ok(Some(event.sequence));
     }
-    find(
-        connection,
-        concat!(
-            "SELECT wire_sequence FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE conversation_id=rustx_conversation_row() AND attempt_key = ",
-            crate::sqlite::event_owner_key::attempt_parameter!("?1"),
-            " AND event_kind_key=",
-            journal_key!(attempt_started),
-            " AND wire_sequence<=?2 ORDER BY wire_sequence DESC LIMIT 1"
-        ),
-        params![attempt.as_str(), event.sequence],
-    )
+    let conv_key: String = connection
+        .query_row_cached("SELECT rustx_conversation()", [], |r| r.get(0))
+        .map_err(|error| super::super::sqlite_error(&error, error.to_string()))?;
+    if let (Some(attempt_num), None) =
+        crate::sqlite::event_envelope::parse_attempt_key(conv_key.as_str(), Some(attempt))
+    {
+        find(
+            connection,
+            concat!(
+                "SELECT wire_sequence FROM entries INDEXED BY entries_attempt_seq WHERE conversation_id=rustx_conversation_row() AND attempt_num=?1 AND wire_sequence<=?2 AND kind_code=",
+                journal_key!(attempt_started),
+                " ORDER BY wire_sequence DESC LIMIT 1"
+            ),
+            params![attempt_num, event.sequence],
+        )
+    } else {
+        find(
+            connection,
+            concat!(
+                "SELECT wire_sequence FROM event_refs WHERE conversation_id=rustx_conversation_row() AND scope_kind=16 AND ref_key=?1 AND wire_sequence<=?2 AND kind_code=",
+                journal_key!(attempt_started),
+                " ORDER BY wire_sequence DESC LIMIT 1"
+            ),
+            params![attempt.as_str(), event.sequence],
+        )
+    }
 }
 fn step_start(
     connection: &Connection,
@@ -58,11 +73,7 @@ fn step_start(
     find(
         connection,
         concat!(
-            "SELECT wire_sequence FROM entries INDEXED BY entries_journal_step_kind_idx WHERE conversation_id=rustx_conversation_row() AND attempt_key = ",
-            crate::sqlite::event_owner_key::attempt_parameter!("?1"),
-            " AND turn_key = (",
-            crate::sqlite::event_owner_key::turn!("?2"),
-            ") AND event_kind_key=",
+            "SELECT wire_sequence FROM event_refs WHERE conversation_id=rustx_conversation_row() AND scope_kind=19 AND ref_key=(length(rustx_attempt_key_text(?1)) || ':' || rustx_attempt_key_text(?1) || (CASE WHEN ?2=CAST(CAST(?2 AS INTEGER) AS TEXT) THEN 'n:' || ?2 ELSE 't:' || ?2 END)) AND kind_code=",
             journal_key!(turn_started),
             " AND wire_sequence<=?3 ORDER BY wire_sequence DESC LIMIT 1"
         ),
@@ -78,17 +89,32 @@ fn location_attempt_source(
         return Ok(None);
     };
     let started = attempt_start(connection, event, pending)?;
-    let request = find(
-        connection,
-        concat!(
-            "SELECT wire_sequence FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE conversation_id=rustx_conversation_row() AND attempt_key = ",
-            crate::sqlite::event_owner_key::attempt_parameter!("?1"),
-            " AND event_kind_key=",
-            journal_key!(model_request_started),
-            " AND wire_sequence<=?2 ORDER BY wire_sequence LIMIT 1"
-        ),
-        params![attempt.as_str(), event.sequence],
-    )?;
+    let conv_key: String = connection
+        .query_row_cached("SELECT rustx_conversation()", [], |r| r.get(0))
+        .map_err(|error| super::super::sqlite_error(&error, error.to_string()))?;
+    let request = if let (Some(attempt_num), None) =
+        crate::sqlite::event_envelope::parse_attempt_key(conv_key.as_str(), Some(attempt))
+    {
+        find(
+            connection,
+            concat!(
+                "SELECT wire_sequence FROM entries INDEXED BY entries_attempt_seq WHERE conversation_id=rustx_conversation_row() AND attempt_num=?1 AND wire_sequence<=?2 AND kind_code=",
+                journal_key!(model_request_started),
+                " ORDER BY wire_sequence LIMIT 1"
+            ),
+            params![attempt_num, event.sequence],
+        )?
+    } else {
+        find(
+            connection,
+            concat!(
+                "SELECT wire_sequence FROM event_refs WHERE conversation_id=rustx_conversation_row() AND scope_kind=16 AND ref_key=?1 AND wire_sequence<=?2 AND kind_code=",
+                journal_key!(model_request_started),
+                " ORDER BY wire_sequence LIMIT 1"
+            ),
+            params![attempt.as_str(), event.sequence],
+        )?
+    };
     let request = request.or_else(|| {
         (pending && matches!(event.event, E::ModelRequestStarted { .. })).then_some(event.sequence)
     });
@@ -106,11 +132,7 @@ fn location_step_source(
     let request = find(
         connection,
         concat!(
-            "SELECT wire_sequence FROM entries INDEXED BY entries_journal_step_kind_idx WHERE conversation_id=rustx_conversation_row() AND attempt_key = ",
-            crate::sqlite::event_owner_key::attempt_parameter!("?1"),
-            " AND turn_key = (",
-            crate::sqlite::event_owner_key::turn!("?2"),
-            ") AND event_kind_key=",
+            "SELECT wire_sequence FROM event_refs WHERE conversation_id=rustx_conversation_row() AND scope_kind=19 AND ref_key=(length(rustx_attempt_key_text(?1)) || ':' || rustx_attempt_key_text(?1) || (CASE WHEN ?2=CAST(CAST(?2 AS INTEGER) AS TEXT) THEN 'n:' || ?2 ELSE 't:' || ?2 END)) AND kind_code=",
             journal_key!(model_request_started),
             " AND wire_sequence<=?3 ORDER BY wire_sequence LIMIT 1"
         ),
@@ -296,7 +318,7 @@ fn terminal_owner(
         E::ModelRequestCompleted { request_id, .. } | E::ModelRequestFailed { request_id, .. } => {
             find(
                 connection,
-                "SELECT wire_sequence FROM entries INDEXED BY entries_journal_request_id_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_request_id=?1 AND event_kind='model_request_started' AND wire_sequence<?2 ORDER BY wire_sequence DESC LIMIT 1",
+                "SELECT wire_sequence FROM event_refs WHERE conversation_id=rustx_conversation_row() AND scope_kind=1 AND ref_key=?1 AND kind_code=3 AND wire_sequence<?2 ORDER BY wire_sequence DESC LIMIT 1",
                 params![request_id.as_str(), before],
             )
         }
@@ -316,7 +338,7 @@ fn terminal_owner(
             if let Some(occurrence) = &event.tool_occurrence {
                 find(
                     connection,
-                    "SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_tool_lifecycle_idx WHERE conversation_id=rustx_conversation_row() AND observation_tool_ledger=?1 AND observation_tool_block=?2 AND observation_tool_phase=1 AND kind='tool_execution_started' AND wire_sequence<?3 ORDER BY wire_sequence DESC LIMIT 1",
+                    "SELECT te.wire_sequence FROM tool_events te CROSS JOIN entries e INDEXED BY entries_wire ON e.conversation_id=te.conversation_id AND e.wire_sequence=te.wire_sequence WHERE te.conversation_id=rustx_conversation_row() AND te.ledger=?1 AND te.block_index=?2 AND te.phase=1 AND e.kind_code=13 AND te.wire_sequence<?3 ORDER BY te.wire_sequence DESC LIMIT 1",
                     params![
                         occurrence.ledger_position,
                         occurrence.block_index.get(),
@@ -327,13 +349,9 @@ fn terminal_owner(
                 find(
                     connection,
                     concat!(
-                        "SELECT wire_sequence FROM entries INDEXED BY entries_journal_tool_call_scope_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_tool_call_id=?1 AND attempt_key IS ",
-                        crate::sqlite::event_owner_key::attempt_parameter!("?2"),
-                        " AND turn_key IS (",
-                        crate::sqlite::event_owner_key::turn!("?3"),
-                        ") AND event_kind_key=",
+                        "SELECT r.wire_sequence FROM tool_call_refs r CROSS JOIN entries e INDEXED BY entries_wire ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence WHERE r.conversation_id=rustx_conversation_row() AND r.call_id=?1 AND r.attempt_key=rustx_attempt_key_text(?2) AND r.turn_key=(CASE WHEN ?3 IS NULL THEN '' WHEN ?3=CAST(CAST(?3 AS INTEGER) AS TEXT) THEN 'n:' || ?3 ELSE 't:' || ?3 END) AND r.kind_code=",
                         journal_key!(tool_execution_started),
-                        " AND json_extract(event_json,'$.event.tool_id')=?4 AND wire_sequence<?5 ORDER BY wire_sequence DESC LIMIT 1"
+                        " AND json_extract(e.event_json,'$.tool_id')=?4 AND r.wire_sequence<?5 ORDER BY r.wire_sequence DESC LIMIT 1"
                     ),
                     params![
                         tool_call_id.as_str(),
@@ -352,7 +370,7 @@ fn terminal_owner(
             if let Some(request) = tool_request_owner(connection, event)? {
                 return Ok(Some(request));
             }
-            event.tool_occurrence.as_ref().map(|occurrence|find(connection,"SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_tool_lifecycle_idx WHERE conversation_id=rustx_conversation_row() AND observation_tool_ledger=?1 AND observation_tool_block=?2 AND observation_tool_phase=1 AND kind='tool_execution_started' AND wire_sequence<?3 ORDER BY wire_sequence DESC LIMIT 1",params![occurrence.ledger_position,occurrence.block_index.get(),before])).transpose().map(Option::flatten)
+            event.tool_occurrence.as_ref().map(|occurrence|find(connection,"SELECT te.wire_sequence FROM tool_events te CROSS JOIN entries e INDEXED BY entries_wire ON e.conversation_id=te.conversation_id AND e.wire_sequence=te.wire_sequence WHERE te.conversation_id=rustx_conversation_row() AND te.ledger=?1 AND te.block_index=?2 AND te.phase=1 AND e.kind_code=13 AND te.wire_sequence<?3 ORDER BY te.wire_sequence DESC LIMIT 1",params![occurrence.ledger_position,occurrence.block_index.get(),before])).transpose().map(Option::flatten)
         }
         E::CompactionCompleted { operation_id, .. }
         | E::CompactionFailed { operation_id, .. }
@@ -365,13 +383,13 @@ fn terminal_owner(
         }
         E::BackgroundTerminalPublished { execution_id, .. } => find(
             connection,
-            "SELECT wire_sequence FROM entries INDEXED BY entries_journal_execution_id_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_execution_id=?1 AND event_kind='background_execution_committed' AND wire_sequence<?2 ORDER BY wire_sequence DESC LIMIT 1",
+            "SELECT wire_sequence FROM event_refs WHERE conversation_id=rustx_conversation_row() AND scope_kind=7 AND ref_key=?1 AND kind_code=40 AND wire_sequence<?2 ORDER BY wire_sequence DESC LIMIT 1",
             params![execution_id.as_str(), before],
         ),
         E::SubagentTerminalPublished { subagent_id, .. }
         | E::SubagentTerminalSettled { subagent_id, .. } => find(
             connection,
-            "SELECT wire_sequence FROM entries INDEXED BY entries_journal_subagent_id_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_subagent_id=?1 AND event_kind='subagent_ownership_committed' AND wire_sequence<?2 ORDER BY wire_sequence DESC LIMIT 1",
+            "SELECT wire_sequence FROM event_refs WHERE conversation_id=rustx_conversation_row() AND scope_kind=8 AND ref_key=?1 AND kind_code=42 AND wire_sequence<?2 ORDER BY wire_sequence DESC LIMIT 1",
             params![subagent_id.as_str(), before],
         ),
         E::WorkflowCompleted { run_id, .. }
@@ -389,14 +407,17 @@ fn terminal_owner(
                     ("scheduled", start_id.as_str())
                 }
             };
+            let coords = super::super::event_envelope::workflow_coordinates_key(
+                run_id.conversation_id.as_str(),
+                kind,
+                identity,
+                run_id.invocation,
+            );
             find(
                 connection,
-                "SELECT wire_sequence FROM entries INDEXED BY entries_journal_workflow_coordinates_idx WHERE conversation_id=rustx_conversation_row() AND json_extract(event_json,'$.event.run_id.conversation_id')=?1 AND json_extract(event_json,'$.event.run_id.origin.type')=?2 AND coalesce(json_extract(event_json,'$.event.run_id.origin.attempt_id'),json_extract(event_json,'$.event.run_id.origin.start_id'))=?3 AND json_extract(event_json,'$.event.run_id.invocation')=?4 AND event_kind='workflow_started' AND wire_sequence<?5 AND json_extract(event_json,'$.event.run_id')=?6 ORDER BY wire_sequence DESC LIMIT 1",
+                "SELECT r.wire_sequence FROM event_refs r CROSS JOIN entries e INDEXED BY entries_wire ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence WHERE r.conversation_id=rustx_conversation_row() AND r.scope_kind=18 AND r.ref_key=?1 AND r.kind_code=47 AND r.wire_sequence<?2 AND json_extract(e.event_json,'$.run_id')=?3 ORDER BY r.wire_sequence DESC LIMIT 1",
                 params![
-                    run_id.conversation_id.as_str(),
-                    kind,
-                    identity,
-                    run_id.invocation,
+                    coords,
                     before,
                     serde_json::to_string(run_id).map_err(|error| storage(error.to_string()))?
                 ],
@@ -404,7 +425,7 @@ fn terminal_owner(
         }
         E::InteractionSettled { interaction_id, .. } => find(
             connection,
-            "SELECT wire_sequence FROM entries INDEXED BY entries_journal_interaction_id_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_interaction_id=?1 AND event_kind='interaction_requested' AND wire_sequence<?2 ORDER BY wire_sequence DESC LIMIT 1",
+            "SELECT wire_sequence FROM event_refs WHERE conversation_id=rustx_conversation_row() AND scope_kind=13 AND ref_key=?1 AND kind_code=65 AND wire_sequence<?2 ORDER BY wire_sequence DESC LIMIT 1",
             params![interaction_id.as_str(), before],
         ),
         _ => Ok(Some(before)),
@@ -417,7 +438,7 @@ fn compaction_start(
 ) -> Result<Option<u64>, StoreError> {
     find(
         connection,
-        "SELECT wire_sequence FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_operation_id=?1 AND event_kind='compaction_started' AND wire_sequence<?2 ORDER BY wire_sequence DESC LIMIT 1",
+        "SELECT wire_sequence FROM event_refs WHERE conversation_id=rustx_conversation_row() AND scope_kind=5 AND ref_key=?1 AND kind_code=33 AND wire_sequence<?2 ORDER BY wire_sequence DESC LIMIT 1",
         params![operation.as_str(), before],
     )
 }
@@ -432,7 +453,7 @@ pub fn tool_request_owner(
     };
     find(
         connection,
-        "SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_tool_lifecycle_idx WHERE conversation_id=rustx_conversation_row() AND observation_tool_ledger=?1 AND observation_tool_block=?2 AND observation_tool_phase=1 AND kind='tool_call_requested' AND wire_sequence<?3 ORDER BY wire_sequence DESC LIMIT 1",
+        "SELECT te.wire_sequence FROM tool_events te CROSS JOIN entries e INDEXED BY entries_wire ON e.conversation_id=te.conversation_id AND e.wire_sequence=te.wire_sequence WHERE te.conversation_id=rustx_conversation_row() AND te.ledger=?1 AND te.block_index=?2 AND te.phase=1 AND e.kind_code=17 AND te.wire_sequence<?3 ORDER BY te.wire_sequence DESC LIMIT 1",
         params![
             occurrence.ledger_position,
             occurrence.block_index.get(),
@@ -881,7 +902,7 @@ fn contribution(
     request_id: &rustx_identity::RequestId,
 ) -> Result<TraceFactData, StoreError> {
     let already_emitted: bool = connection.query_row_cached(
-        "SELECT EXISTS(SELECT 1 FROM conversation_entries WHERE event_message_id=?1 AND event_kind='context_contribution_emitted' AND event_request_id=?2 AND wire_sequence<?3)",
+        "SELECT EXISTS(SELECT 1 FROM event_refs r CROSS JOIN entries e INDEXED BY entries_wire ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence WHERE r.conversation_id=rustx_conversation_row() AND r.scope_kind=2 AND r.ref_key=?1 AND r.kind_code=23 AND e.event_json->>'$.request_id'=?2 AND r.wire_sequence<?3)",
         params![message_id.as_str(), request_id.as_str(), sequence],
         |row| row.get(0),
     ).map_err(|error| storage(error.to_string()))?;
@@ -1072,12 +1093,22 @@ fn bootstrap(
                 .attempt_id
                 .as_ref()
                 .ok_or_else(|| storage("original Turn has no Attempt"))?;
-            let number = connection.query_row_cached(
-                concat!("SELECT count(*) FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE conversation_id=rustx_conversation_row() AND attempt_key=",
-                    crate::sqlite::event_owner_key::attempt_parameter!("?1"),
-                    " AND event_kind_key=", journal_key!(turn_started), " AND wire_sequence<=?2"),
-                params![attempt.as_str(), event.sequence], |row| row.get(0),
-            ).map_err(|error| super::super::sqlite_error(&error, error.to_string()))?;
+            let conv_key: String = connection
+                .query_row_cached("SELECT rustx_conversation()", [], |r| r.get(0))
+                .map_err(|error| super::super::sqlite_error(&error, error.to_string()))?;
+            let number = if let (Some(attempt_num), None) =
+                crate::sqlite::event_envelope::parse_attempt_key(conv_key.as_str(), Some(attempt))
+            {
+                connection.query_row_cached(
+                    concat!("SELECT count(*) FROM entries INDEXED BY entries_attempt_seq WHERE conversation_id=rustx_conversation_row() AND attempt_num=?1 AND wire_sequence<=?2 AND kind_code=", journal_key!(turn_started)),
+                    params![attempt_num, event.sequence], |row| row.get(0),
+                ).map_err(|error| super::super::sqlite_error(&error, error.to_string()))?
+            } else {
+                connection.query_row_cached(
+                    concat!("SELECT count(*) FROM event_refs WHERE conversation_id=rustx_conversation_row() AND scope_kind=16 AND ref_key=?1 AND wire_sequence<=?2 AND kind_code=", journal_key!(turn_started)),
+                    params![attempt.as_str(), event.sequence], |row| row.get(0),
+                ).map_err(|error| super::super::sqlite_error(&error, error.to_string()))?
+            };
             Some(TraceBootstrapFact::Turn { number })
         }
         _ => None,
@@ -1096,13 +1127,13 @@ pub fn producing_request(
     };
     connection.query_row_cached(
         concat!(
-            "SELECT CASE WHEN count(*)=1 THEN min(r.key) END FROM entries e INDEXED BY entries_journal_step_kind_idx ",
-            "CROSS JOIN documents r ON r.key=e.event_request_id AND r.seq=1 ",
+            "SELECT CASE WHEN count(*)=1 THEN min(r.key) END FROM event_refs er ",
+            "CROSS JOIN entries e INDEXED BY entries_wire ON e.conversation_id=er.conversation_id AND e.wire_sequence=er.wire_sequence ",
+            "CROSS JOIN documents r ON r.key=e.event_json->>'$.request_id' AND r.seq=1 ",
             "AND r.kind='request' AND r.position=e.id AND r.scope=e.conversation_id ",
-            "WHERE e.conversation_id=rustx_conversation_row() AND e.attempt_key = ",
-            crate::sqlite::event_owner_key::attempt_parameter!("?1"),
-            " AND e.turn_key = (", crate::sqlite::event_owner_key::turn!("?2"),
-            ") AND e.event_kind_key=", journal_key!(model_request_started), " ",
+            "WHERE er.conversation_id=rustx_conversation_row() AND er.scope_kind=19 ",
+            "AND er.ref_key=(length(rustx_attempt_key_text(?1)) || ':' || rustx_attempt_key_text(?1) || (CASE WHEN ?2=CAST(CAST(?2 AS INTEGER) AS TEXT) THEN 'n:' || ?2 ELSE 't:' || ?2 END)) ",
+            "AND er.kind_code=", journal_key!(model_request_started), " ",
             "AND r.request_provisional_id=?3"
         ),
         params![attempt.as_str(), step.as_str(), message_id.as_str()],

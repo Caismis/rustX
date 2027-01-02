@@ -266,8 +266,8 @@ fn unassigned_prompt(
     db.query_row_cached(
         "SELECT message_ordinal, header_json->>'$.identity' FROM conversation_entries
          WHERE message_ordinal=(
-             SELECT observation_turn_prompt FROM entries INDEXED BY entries_journal_observation_turn_prompt_idx
-             WHERE conversation_id=rustx_conversation_row() AND attempt_key IS NULL AND observation_turn_prompt IS NOT NULL
+             SELECT prompt_ordinal FROM turn_prompts
+             WHERE conversation_id=rustx_conversation_row() AND attempt_key=''
                AND wire_sequence>coalesce((SELECT last_closed_start FROM conversations WHERE rowid=rustx_conversation_row()),0)
                AND wire_sequence<=?1 ORDER BY wire_sequence LIMIT 1)",
         [through], |row| Ok((row.get(0)?,row.get::<_,Option<String>>(1)?.map(rustx_identity::MessageId::new))),

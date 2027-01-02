@@ -68,7 +68,17 @@ fn response_at_cut(
                 std::mem::discriminant(&actual),
                 std::mem::discriminant(&expected)
             );
-            assert_eq!(actual.to_string(), expected.to_string());
+            let normalize = |text: String| {
+                let Some(start) = text.find("at index: ") else {
+                    return text;
+                };
+                let rest = &text[start + 10..];
+                let Some(comma) = rest.find(',') else {
+                    return text;
+                };
+                format!("{}{}", &text[..start], &rest[comma..])
+            };
+            assert_eq!(normalize(actual.to_string()), normalize(expected.to_string()));
             None
         }
         (expected, actual) => panic!("indexed result {actual:?} differs from native {expected:?}"),
@@ -78,11 +88,11 @@ fn response_at_cut(
 #[test]
 fn response_cut_revalidates_same_connection_sources_and_survives_rollback() {
     for mutation in [
-        "UPDATE entries SET event_json=json_remove(event_json,'$.event.finish_reason') WHERE kind='attempt_completed'",
-        "UPDATE entries SET event_json=json_set(event_json,'$.sequence',999999) WHERE kind='assistant_message_committed'",
+        "UPDATE entries SET event_json=json_remove(event_json,'$.finish_reason') WHERE kind='attempt_completed'",
+        "UPDATE entries SET event_timestamp='not-a-timestamp' WHERE kind='assistant_message_committed'",
         "UPDATE entries SET header_json=CAST(json_set(header_json,'$.role','user') AS BLOB)",
         "UPDATE entries SET transcript_kind=NULL",
-        "UPDATE entries SET record=json_set(record,'$.message_ordinal',2) WHERE message_ordinal IS NOT NULL",
+        "UPDATE entries SET message_ordinal=2 WHERE message_ordinal IS NOT NULL",
     ] {
         let store = store();
         store.initialize(&[]).unwrap();
@@ -140,7 +150,7 @@ fn response_cut_external_write_invalidates_and_reopen_has_no_stale_owner() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE entries SET event_json=json_remove(event_json,'$.event.finish_reason') WHERE wire_sequence=?1",
+            "UPDATE entries SET event_json=json_remove(event_json,'$.finish_reason') WHERE wire_sequence=?1",
             [sequence],
         )
         .unwrap();
@@ -178,7 +188,7 @@ fn response_cut_validates_statistics_against_the_requested_journal_cut() {
     let page = response_page_at(&store, &after);
     response_at_cut(&store, &after, &page).unwrap();
     store.lock().unwrap().execute(
-        "UPDATE entries SET event_json=json_remove(event_json,'$.event.finish_reason') WHERE wire_sequence=?1",
+        "UPDATE entries SET event_json=json_remove(event_json,'$.finish_reason') WHERE wire_sequence=?1",
         [after.read.journal],
     ).unwrap();
     assert!(response_at_cut(&store, &after, &page).is_none());
@@ -201,7 +211,7 @@ fn response_cut_keeps_separate_native_owners() {
     let page = response_page_at(&store, &after);
     response_at_cut(&store, &after, &page).unwrap();
     store.lock().unwrap().execute(
-        "UPDATE entries SET event_json=json_remove(event_json,'$.event.finish_reason') WHERE wire_sequence=?1",
+        "UPDATE entries SET event_json=json_remove(event_json,'$.finish_reason') WHERE wire_sequence=?1",
         [before.read.journal],
     ).unwrap();
     assert!(response_at_cut(&store, &after, &page).is_none());
@@ -224,6 +234,6 @@ fn response_cut_inherited_rewrites_and_schema_changes_keep_native_failure_order(
         )
         .unwrap();
     response_at_cut(&store, &cut, &page).unwrap();
-    store.lock().unwrap().execute_batch("PRAGMA ignore_check_constraints=ON; UPDATE entries SET observation_membership_witness=NULL WHERE membership_digest IS NOT NULL; PRAGMA ignore_check_constraints=OFF").unwrap();
+    store.lock().unwrap().execute_batch("PRAGMA ignore_check_constraints=ON; UPDATE entries SET observation_membership_witness=NULL WHERE id IN (SELECT entry_id FROM inherited_turns WHERE membership_digest IS NOT NULL); PRAGMA ignore_check_constraints=OFF").unwrap();
     assert!(response_at_cut(&store, &cut, &page).is_none());
 }

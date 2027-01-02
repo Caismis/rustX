@@ -37,8 +37,8 @@ fn assert_surface_replay_rejects(store: &Session) {
 #[test]
 fn historical_surface_preserves_invalid_reference_for_invalid_ledger_identity() {
     for damage in [
-        "UPDATE entries SET record=json_set(record,'$.id',NULL) WHERE message_ordinal=1",
-        "UPDATE entries SET record=json_set(record,'$.id',CAST(x'80' AS TEXT)) WHERE message_ordinal=1",
+        "UPDATE entries SET message_id=NULL,record=json_set(record,'$.id',NULL) WHERE message_ordinal=1",
+        "UPDATE entries SET message_id=CAST(x'80' AS TEXT),record=json_set(record,'$.id',CAST(x'80' AS TEXT)) WHERE message_ordinal=1",
     ] {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("surface.sqlite");
@@ -97,14 +97,14 @@ fn check_damage_before_and_after_reopen(damage: &str) {
 #[test]
 fn historical_surface_rejects_relabelled_ledger_identity() {
     check_damage_before_and_after_reopen(
-        "UPDATE entries SET record=json_set(record,'$.id','relabelled') WHERE message_ordinal=1",
+        "UPDATE entries SET message_id='relabelled',record=json_set(record,'$.id','relabelled') WHERE message_ordinal=1",
     );
 }
 
 #[test]
 fn historical_surface_rejects_valid_but_wrong_ledger_position() {
     check_damage_before_and_after_reopen(
-        "UPDATE entries SET record=json_quote('later') WHERE position=1 AND message_ordinal IS NOT NULL",
+        "UPDATE entries SET record=json_quote('later') WHERE id=1 AND message_ordinal IS NOT NULL",
     );
 }
 
@@ -116,14 +116,14 @@ fn historical_surface_rejects_deleted_ledger_row() {
 #[test]
 fn historical_surface_rejects_recreated_ledger_row() {
     check_damage_before_and_after_reopen(
-        "DELETE FROM entries WHERE message_ordinal=1; INSERT INTO entries(conversation_id,wire_conversation_id,id,context,kind,at,record) SELECT conversation_id,wire_conversation_id,1,1,'message',0,json_object('id','replacement','message_ordinal',1,'message',json(message_json)) FROM entries WHERE message_ordinal=2",
+        "DELETE FROM entries WHERE message_ordinal=1; INSERT INTO entries(conversation_id,wire_conversation_id,id,context,kind,at,message_ordinal,message_id,record) SELECT conversation_id,wire_conversation_id,1,1,'message',0,1,'replacement',json_object('id','replacement','message_ordinal',1,'message',json(record->>'$.message')) FROM entries WHERE message_ordinal=2",
     );
 }
 
 #[test]
 fn historical_surface_rejects_original_identity_recreated_elsewhere() {
     check_damage_before_and_after_reopen(
-        "UPDATE entries SET record=json_set(record,'$.message_ordinal',3) WHERE message_ordinal=1",
+        "UPDATE entries SET message_ordinal=3,record=json_set(record,'$.message_ordinal',3) WHERE message_ordinal=1",
     );
 }
 
@@ -140,7 +140,7 @@ fn historical_surface_boundaries_reject_valid_but_wrong_ledger_position() {
         .lock()
         .unwrap()
         .execute_batch(
-            "PRAGMA foreign_keys=OFF; UPDATE entries SET record=json_quote('later') WHERE position=1 AND message_ordinal IS NOT NULL",
+            "PRAGMA foreign_keys=OFF; UPDATE entries SET record=json_quote('later') WHERE id=1 AND message_ordinal IS NOT NULL",
         )
         .unwrap();
     assert_invalid_reference(&store.load_user_message_boundaries_page(
@@ -156,7 +156,7 @@ fn historical_surface_archive_rejects_relabelled_ledger_identity() {
     store
         .initialize(&[user_message("original", "body")])
         .unwrap();
-    store.lock().unwrap().execute_batch("PRAGMA foreign_keys=OFF; UPDATE entries SET record=json_set(record,'$.id','relabelled') WHERE message_ordinal=1").unwrap();
+    store.lock().unwrap().execute_batch("PRAGMA foreign_keys=OFF; UPDATE entries SET message_id='relabelled',record=json_set(record,'$.id','relabelled') WHERE message_ordinal=1").unwrap();
     let archived = store.archive_record(Authority::Surface, 0, 1);
     assert!(archived.is_err(), "damaged Surface exported: {archived:?}");
 }
@@ -174,7 +174,7 @@ fn historical_surface_lineage_copy_rejects_valid_but_wrong_ledger_position() {
         .lock()
         .unwrap()
         .execute_batch(
-            "PRAGMA foreign_keys=OFF; UPDATE entries SET record=json_quote('later') WHERE position=1 AND message_ordinal IS NOT NULL",
+            "PRAGMA foreign_keys=OFF; UPDATE entries SET record=json_quote('later') WHERE id=1 AND message_ordinal IS NOT NULL",
         )
         .unwrap();
     assert_invalid_reference(&store.read_lineage_cut(SurfaceRevision::new(1)));
@@ -204,7 +204,7 @@ fn historical_surface_lineage_copy_keeps_original_operations() {
             message_id: MessageId::new("original")
         }]
     );
-    destination.lock().unwrap().execute_batch("PRAGMA foreign_keys=OFF; UPDATE entries SET record=json_set(record,'$.id','relabelled') WHERE message_ordinal=1").unwrap();
+    destination.lock().unwrap().execute_batch("PRAGMA foreign_keys=OFF; UPDATE entries SET message_id='relabelled',record=json_set(record,'$.id','relabelled') WHERE message_ordinal=1").unwrap();
     assert_surface_readers_reject(&destination);
 }
 
@@ -243,7 +243,7 @@ fn historical_boundary_pages_count_only_ordinary_messages_in_the_selected_prefix
         .lock()
         .unwrap()
         .execute_batch(
-            "UPDATE entries SET record=json_set(record,'$.id','changed') WHERE message_ordinal=5",
+            "UPDATE entries SET message_id='changed',record=json_set(record,'$.id','changed') WHERE message_ordinal=5",
         )
         .unwrap();
     assert_invalid_reference(&source.load_user_message_boundaries_page(through, 0, 1));
@@ -257,8 +257,8 @@ fn historical_reads_reject_a_zero_canonical_ordinal() {
         .lock()
         .unwrap()
         .execute_batch(
-            "INSERT INTO entries(context,kind,at,record)
-             VALUES(1,'message',0,json_object('message_ordinal',0))",
+            "INSERT INTO entries(context,kind,at,message_ordinal,record)
+             VALUES(1,'message',0,0,json_object('message_ordinal',0))",
         )
         .unwrap();
     let through = SurfaceRevision::new(1);

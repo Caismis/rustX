@@ -37,20 +37,21 @@ pub(super) const STATISTICS_AT_CUT_SQL: &str =
 macro_rules! statistic_kinds {
     ($first:ident) => {
         concat!(
-            "(event_kind_key BETWEEN ",
+            "(kind_code BETWEEN ",
             journal_key!($first),
             " AND ",
             journal_key!(tool_execution_failed),
-            " OR event_kind_key IN ('compaction_started','compaction_completed'))"
+            " OR kind_code IN (33,38))"
         )
     };
 }
 pub(super) use statistic_kinds;
 
 pub(super) const STATISTICS_TAIL_SQL: &str = concat!(
-    "SELECT wire_sequence,event_json
-    FROM conversation_entries WHERE wire_sequence>?1 AND wire_sequence<=?2
-      AND attempt_id IS NOT NULL AND ",
+    "SELECT wire_sequence,wire_conversation_id,event_id,attempt_num,attempt_id,turn_num,turn_id,event_timestamp,event_json
+    FROM entries INDEXED BY entries_wire WHERE conversation_id=rustx_conversation_row()
+      AND wire_sequence>?1 AND wire_sequence<=?2
+      AND (attempt_num IS NOT NULL OR attempt_id IS NOT NULL) AND ",
     statistic_kinds!(attempt_started),
     " ORDER BY wire_sequence"
 );
@@ -88,17 +89,15 @@ pub(super) fn layout(
     let checkpoint = checkpoint(through);
     let mut state = seed(connection, through, lineage)?;
     if checkpoint < through {
+        let conv_key: String = connection
+            .query_row_cached("SELECT rustx_conversation()", [], |r| r.get(0))
+            .map_err(row_error)?;
         let mut statement = connection
             .prepare_cached(STATISTICS_TAIL_SQL)
             .map_err(row_error)?;
         let mut rows = statement.query([checkpoint, through]).map_err(row_error)?;
         while let Some(row) = rows.next().map_err(row_error)? {
-            let sequence: u64 = row.get(0).map_err(row_error)?;
-            let json: String = row.get(1).map_err(row_error)?;
-            let event: RuntimeEventEnvelope = super::decode(&json, "statistics event")?;
-            if event.sequence != sequence {
-                return Err(storage("statistics event disagrees with Journal position"));
-            }
+            let event = super::event_envelope::decode_row(row, 0, &conv_key)?;
             state.replay(connection, &event)?;
         }
     }
@@ -260,7 +259,10 @@ impl NativeFacts {
         match &event.event {
             outcome if completes_response(outcome) => {
                 facts.completed_response = connection
-                    .prepare_cached(concat!("SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE conversation_id=rustx_conversation_row() AND attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND event_kind_key=", journal_key!(assistant_message_committed), " AND wire_sequence<?2)"))
+                    .prepare_cached(concat!(
+                        "SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_attempt_seq WHERE conversation_id=rustx_conversation_row() AND attempt_num=rustx_attempt_num(?1) AND wire_sequence<?2 AND kind_code=", journal_key!(assistant_message_committed), ")
+                         OR EXISTS(SELECT 1 FROM event_refs WHERE conversation_id=rustx_conversation_row() AND scope_kind=16 AND ref_key=?1 AND wire_sequence<?2 AND kind_code=", journal_key!(assistant_message_committed), ")"
+                    ))
                     .and_then(|mut statement| statement.query_row(params![attempt.as_str(),event.sequence],|row|row.get(0)))
                     .map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
             }
@@ -296,7 +298,7 @@ fn tool_settlement(
         "tool_execution_completed",
         "tool_execution_failed",
     ] {
-        let fact:Option<(u64,String)>=connection.prepare_cached(concat!("SELECT wire_sequence,event_timestamp FROM entries INDEXED BY entries_journal_observation_tool_idx WHERE conversation_id=rustx_conversation_row() AND event_tool_call_id=?1 AND attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?2"), " AND event_kind_key=?3 AND wire_sequence<?4 ORDER BY wire_sequence DESC LIMIT 1")).and_then(|mut statement| statement.query_row(params![tool_call_id.as_str(),attempt.as_str(),super::event_kind_key::parameter(kind),event.sequence],|row|Ok((row.get(0)?,row.get(1)?)))).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let fact:Option<(u64,String)>=connection.prepare_cached("SELECT r.wire_sequence,e.event_timestamp FROM tool_call_refs r CROSS JOIN entries e INDEXED BY entries_wire ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence WHERE r.conversation_id=rustx_conversation_row() AND r.call_id=?1 AND r.attempt_key=rustx_attempt_key_text(?2) AND r.kind_code=?3 AND r.wire_sequence<?4 ORDER BY r.wire_sequence DESC LIMIT 1").and_then(|mut statement| statement.query_row(params![tool_call_id.as_str(),attempt.as_str(),super::event_kind_key::parameter(kind),event.sequence],|row|Ok((row.get(0)?,row.get(1)?)))).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         if let Some((sequence, timestamp)) = fact
             && predecessor
                 .as_ref()
@@ -318,8 +320,8 @@ fn tool_settlement(
 pub fn trace_total(connection: &Connection, through: u64) -> Result<u64, StoreError> {
     connection
         .query_row_cached(
-            "SELECT trace_anchor_total FROM conversation_entries WHERE trace_anchor_total IS NOT NULL
-             AND wire_sequence<=?1 ORDER BY wire_sequence DESC LIMIT 1",
+            "SELECT total FROM trace_anchors
+             WHERE conversation_id=rustx_conversation_row() AND wire_sequence<=?1 ORDER BY wire_sequence DESC LIMIT 1",
             [through],
             |row| row.get(0),
         )

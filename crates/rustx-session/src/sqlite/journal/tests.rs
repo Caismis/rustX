@@ -953,7 +953,7 @@ fn workflow_ownership_requires_matching_kind_origin_and_parent_conversation() {
             .lock()
             .unwrap()
             .query_row(
-                "SELECT COUNT(*) FROM entries WHERE terminal_key IS NOT NULL",
+                "SELECT COUNT(*) FROM lifecycle_terminals",
                 [],
                 |row| row.get(0),
             )
@@ -1358,12 +1358,13 @@ fn subagent_terminal_provenance_revalidates_the_embedded_subagent_identity() {
             .expect("transaction");
         transaction
             .execute(
-                "INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,attempt_id,turn_id,event_json,event_timestamp,id,context,kind,at) VALUES(?1,?2,?3,NULL,NULL,?4,json_extract(?4,'$.timestamp'),(SELECT coalesce(max(position),0) FROM entries)+?1,0,'test_journal',0)",
+                "INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,attempt_id,turn_id,event_json,event_timestamp,id,context,kind,at) VALUES(?1,?2,?3,NULL,NULL,?4,?5,(SELECT coalesce(max(id),0) FROM entries)+?1,0,'test_journal',0)",
                 params![
                     1i64,
                     malformed.event_id.as_str(),
                     conversation_id.as_str(),
-                    encode(&malformed, "raw subagent ownership").expect("encode")
+                    encode(&malformed.event, "raw subagent ownership").expect("encode"),
+                    malformed.timestamp.to_rfc3339()
                 ],
             )
             .expect("raw ownership row");

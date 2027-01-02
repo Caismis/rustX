@@ -36,11 +36,7 @@ fn digest(bytes: &str) -> String {
     format!("{:x}", Sha256::digest(bytes.as_bytes()))
 }
 
-pub const OWNER_KIND_SQL: &str = concat!(
-    "SELECT wire_sequence FROM entries INDEXED BY entries_journal_kind_idx WHERE conversation_id=rustx_conversation_row() AND ",
-    "event_kind_key",
-    "=?1 AND wire_sequence IS NOT NULL ORDER BY wire_sequence DESC LIMIT 1"
-);
+pub const OWNER_KIND_SQL: &str = "SELECT wire_sequence FROM entries INDEXED BY entries_kind WHERE conversation_id=rustx_conversation_row() AND kind_code=?1 AND wire_sequence IS NOT NULL ORDER BY wire_sequence DESC LIMIT 1";
 
 pub fn owner(
     connection: &Connection,
@@ -67,14 +63,11 @@ pub fn owner(
     let (transition_sequence, active) = match last {
         None => (0, None),
         Some(sequence) => {
-            let json: String = connection
-                .query_row_cached(
-                    "SELECT event_json FROM conversation_entries WHERE wire_sequence=?1",
-                    [sequence],
-                    |row| row.get(0),
-                )
-                .map_err(|e| storage(e.to_string()))?;
-            let event: RuntimeEventEnvelope = decode(&json, "projection execution fence")?;
+            let event = super::journal::find_event_at_sequence(
+                connection,
+                nonnegative(sequence, "execution fence")?,
+            )?
+            .ok_or_else(|| storage("missing projection execution fence"))?;
             let active = match event.event {
                 RuntimeEvent::AttemptStarted { attempt_id } => Some(attempt_id),
                 _ => None,
@@ -309,21 +302,9 @@ fn installed_count(initialized: bool, seed: Option<String>) -> Result<u64, Store
 // index and the reader; no observation layout becomes semantic authority.
 // Keep numeric values as guarded expressions too: a naked json_extract can
 // make SQLite fetch the original overflow body instead of its index value.
-const COMPLETION_FIELDS: &str = "CASE WHEN typeof(json_extract(event_json,'$.conversation_id'))='text' AND octet_length(json_extract(event_json,'$.conversation_id'))<=128 THEN json_extract(event_json,'$.conversation_id') END,CASE WHEN typeof(json_extract(event_json,'$.event.activation_id'))='integer' THEN json_extract(event_json,'$.event.activation_id') END,CASE WHEN typeof(json_extract(event_json,'$.event.checkpoint_id'))='text' AND octet_length(json_extract(event_json,'$.event.checkpoint_id'))<=1024 THEN json_extract(event_json,'$.event.checkpoint_id') END,CASE WHEN typeof(json_extract(event_json,'$.event.generation'))='integer' THEN json_extract(event_json,'$.event.generation') END";
-#[must_use]
-pub fn completion_index_sql() -> String {
-    format!(
-        "CREATE INDEX IF NOT EXISTS entries_journal_projection_completion_idx ON entries(conversation_id,wire_sequence,{COMPLETION_FIELDS}) WHERE event_kind='compaction_completed'"
-    )
-}
 #[must_use]
 pub fn completion_query() -> &'static str {
-    static QUERY: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-        format!(
-            "SELECT wire_sequence,{COMPLETION_FIELDS} FROM entries INDEXED BY entries_journal_projection_completion_idx WHERE conversation_id=rustx_conversation_row() AND event_kind='compaction_completed' AND wire_sequence<=?1 ORDER BY wire_sequence DESC LIMIT 1"
-        )
-    });
-    &QUERY
+    "SELECT wire_sequence,completion_conv_id,activation_id,checkpoint_id,generation FROM compaction_completions WHERE conversation_id=rustx_conversation_row() AND wire_sequence<=?1 ORDER BY wire_sequence DESC LIMIT 1"
 }
 struct CompletionEvidence {
     sequence: u64,
@@ -669,7 +650,7 @@ fn trace(
     let activation = activation_at(connection, *activation_id)?;
     validate_completion(&activation, completed)?;
     let matches: bool = connection.query_row_cached(
-        "SELECT event_operation_id=?1 FROM entries WHERE conversation_id=rustx_conversation_row() AND wire_sequence=?2 AND context=3",
+        "SELECT event_json->>'$.operation_id'=?1 FROM entries WHERE conversation_id=rustx_conversation_row() AND wire_sequence=?2 AND context=3",
         params![operation_id.as_str(), completed.sequence], |row| row.get(0),
     ).map_err(|error| sqlite_error(&error, error.to_string()))?;
     if !matches {
@@ -871,17 +852,36 @@ fn completed_operation(
     connection: &Connection,
     id: &CompactionOperationId,
 ) -> Result<Option<(RuntimeEventEnvelope, ProjectionActivationId, String)>, StoreError> {
-    let row: Option<(Option<String>, Option<String>)> = connection.query_row_cached(
-        "SELECT CASE WHEN octet_length(event_json)<=1048576 THEN event_json END,
-                CASE WHEN octet_length(record->>'$.operation_fingerprint')=64 THEN record->>'$.operation_fingerprint' END
-         FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx
-         WHERE conversation_id=rustx_conversation_row() AND event_operation_id=?1 AND event_kind='compaction_completed' ORDER BY wire_sequence DESC LIMIT 1",
-        [id.as_str()], |row| Ok((row.get(0)?,row.get(1)?)),
+    let conv_key: String = connection
+        .query_row_cached("SELECT rustx_conversation()", [], |r| r.get(0))
+        .map_err(|error| sqlite_error(&error, error.to_string()))?;
+    let row = connection.query_row_cached(
+        concat!(
+            "SELECT e.wire_sequence,e.wire_conversation_id,e.event_id,e.attempt_num,e.attempt_id,e.turn_num,e.turn_id,e.event_timestamp,",
+            "CASE WHEN octet_length(e.event_json)<=1048576 THEN e.event_json END,",
+            "CASE WHEN octet_length(e.record->>'$.operation_fingerprint')=64 THEN e.record->>'$.operation_fingerprint' END ",
+            "FROM event_refs r CROSS JOIN entries e INDEXED BY entries_wire ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence ",
+            "WHERE r.conversation_id=rustx_conversation_row() AND r.scope_kind=5 AND r.ref_key=?1 AND r.kind_code=",
+            journal_key!(compaction_completed), " ORDER BY r.wire_sequence DESC LIMIT 1"
+        ),
+        [id.as_str()],
+        |row| Ok((
+            row.get::<_, u64>(0)?,
+            row.get::<_, Option<String>>(1)?,
+            row.get::<_, Option<String>>(2)?,
+            row.get::<_, Option<i64>>(3)?,
+            row.get::<_, Option<String>>(4)?,
+            row.get::<_, Option<i64>>(5)?,
+            row.get::<_, Option<String>>(6)?,
+            row.get::<_, String>(7)?,
+            row.get::<_, Option<String>>(8)?,
+            row.get::<_, Option<String>>(9)?,
+        )),
     ).optional().map_err(|error| sqlite_error(&error, error.to_string()))?;
-    row.map(|(json, fingerprint)| {
-        let event: RuntimeEventEnvelope = decode(
-            &json.ok_or_else(|| invalid("oversized compaction completion"))?,
-            "compaction completion",
+    row.map(|(seq, wire_conv, event_id, attempt_num, attempt_raw, turn_num, turn_raw, ts, json, fingerprint)| {
+        let json = json.ok_or_else(|| invalid("oversized compaction completion"))?;
+        let event = super::event_envelope::decode_envelope(
+            &conv_key, seq, wire_conv, event_id, attempt_num, attempt_raw, turn_num, turn_raw, &ts, &json,
         )?;
         let RuntimeEvent::CompactionCompleted {
             operation_id,
@@ -936,7 +936,7 @@ pub(super) fn accepted_fragment_count(
     operation: &CompactionOperationId,
 ) -> Result<u32, StoreError> {
     let accepted: Option<Option<i64>> = connection.query_row(
-        "SELECT CASE WHEN typeof(json_extract(event_json,'$.event.accepted_fragments'))='integer' THEN json_extract(event_json,'$.event.accepted_fragments') END FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_operation_id=?1 AND event_kind='compaction_chunk_accepted' ORDER BY wire_sequence DESC LIMIT 1",
+        concat!("SELECT CASE WHEN typeof(json_extract(e.event_json,'$.accepted_fragments'))='integer' THEN json_extract(e.event_json,'$.accepted_fragments') END FROM event_refs r CROSS JOIN entries e INDEXED BY entries_wire ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence WHERE r.conversation_id=rustx_conversation_row() AND r.scope_kind=5 AND r.ref_key=?1 AND r.kind_code=", journal_key!(compaction_chunk_accepted), " ORDER BY r.wire_sequence DESC LIMIT 1"),
         [operation.as_str()], |row| row.get(0),
     ).optional().map_err(|error| storage(error.to_string()))?;
     match accepted {
@@ -1898,7 +1898,7 @@ pub fn install_lineage(
         let activation = &checkpoint.activation;
         let mut record = head_record(activation)?;
         record.installed_fingerprint = Some(&checkpoint.fingerprint);
-        let position = transaction
+        let position: u64 = transaction
             .query_row_cached(
                 "INSERT INTO entries(context, kind, head, at, record)
              VALUES(3, 'checkpoint_installed', ?1, 0, ?2) RETURNING id",
@@ -1909,6 +1909,18 @@ pub fn install_lineage(
                 |row| row.get(0),
             )
             .map_err(|error| sqlite_error(&error, format!("install checkpoint: {error}")))?;
+        transaction
+            .execute_cached(
+                "INSERT INTO checkpoints(conversation_id,activation,entry_id,checkpoint_id,ledger_frontier)
+                 VALUES(rustx_conversation_row(),?1,?2,?3,?4)",
+                params![
+                    activation.activation.0,
+                    position,
+                    activation.checkpoint_id.as_str(),
+                    activation.ledger.0,
+                ],
+            )
+            .map_err(|error| sqlite_error(&error, format!("index installed checkpoint: {error}")))?;
         if first.is_none() {
             pages::store(
                 transaction,

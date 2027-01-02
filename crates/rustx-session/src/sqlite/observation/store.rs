@@ -207,8 +207,9 @@ impl crate::SessionReader {
             let position: Option<u64> = transaction
                 .query_row(
                     "SELECT m.message_ordinal FROM request_documents r
-                       JOIN conversation_entries m ON m.conversation_id=r.scope AND m.producing_request_id=r.key
-                       JOIN conversation_entries e ON e.event_kind='assistant_message_committed' AND e.event_message_id=m.message_id
+                       JOIN entries m INDEXED BY entries_producing_request_idx ON m.conversation_id=r.scope AND m.producing_request_id=r.key
+                       JOIN event_refs er ON er.conversation_id=m.conversation_id AND er.scope_kind=2 AND er.ref_key=m.message_id AND er.kind_code=6
+                       JOIN entries e INDEXED BY entries_wire ON e.conversation_id=er.conversation_id AND e.wire_sequence=er.wire_sequence
                      WHERE r.kind='request' AND r.wire_sequence=?1 AND e.wire_sequence>?1 AND e.wire_sequence<=?2",
                     params![source_sequence, cut.read.journal],
                     |row| row.get(0),
@@ -611,7 +612,7 @@ impl crate::SessionReader {
         }
         let position:Option<u64>=connection.query_row("SELECT message_ordinal FROM conversation_entries WHERE position=?1 AND transcript_kind='message' AND message_ordinal<=?2",params![transcript_cursor,cut.ledger_through],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         let Some(mut position) = position else {
-            let sequence:Option<u64>=connection.query_row("SELECT wire_sequence FROM conversation_entries WHERE position=?1 AND transcript_kind='attempt_terminal' AND wire_sequence<=?2 AND event_kind IN ('attempt_failed','attempt_cancelled','attempt_timed_out','attempt_limit_exceeded')",params![transcript_cursor,cut.read.journal],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+            let sequence:Option<u64>=connection.query_row("SELECT wire_sequence FROM entries WHERE conversation_id=rustx_conversation_row() AND id=?1 AND transcript_kind='attempt_terminal' AND wire_sequence<=?2 AND kind_code IN (8,9,10,11)",params![transcript_cursor,cut.read.journal],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
             return Ok(sequence
                 .map(|sequence| crate::observation::ResponseIdentitySource::Attempt { sequence }));
         };
@@ -1419,7 +1420,7 @@ impl crate::SessionReader {
                 "tool trace source beyond captured cut".into(),
             ));
         }
-        connection.query_row("SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_tool_lifecycle_idx WHERE conversation_id=rustx_conversation_row() AND observation_tool_ledger=?1 AND observation_tool_block=?2 AND observation_tool_phase=1 AND wire_sequence<=?3 ORDER BY CASE kind WHEN 'tool_call_requested' THEN 0 ELSE 1 END,wire_sequence DESC LIMIT 1",params![ledger_position,block_index.get(),seq_to_i64(cut.read.journal)?],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))
+        connection.query_row("SELECT te.wire_sequence FROM tool_events te CROSS JOIN entries e INDEXED BY entries_wire ON e.conversation_id=te.conversation_id AND e.wire_sequence=te.wire_sequence WHERE te.conversation_id=rustx_conversation_row() AND te.ledger=?1 AND te.block_index=?2 AND te.phase=1 AND te.wire_sequence<=?3 ORDER BY CASE e.kind_code WHEN 17 THEN 0 ELSE 1 END,te.wire_sequence DESC LIMIT 1",params![ledger_position,block_index.get(),seq_to_i64(cut.read.journal)?],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))
     }
     /// Exact admitted Workflow start, without scanning unrelated Journal history.
     pub fn observation_workflow_trace_sequence(

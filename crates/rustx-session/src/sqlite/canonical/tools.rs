@@ -11,19 +11,20 @@ use crate::{StoreError, sqlite::statements::FixedStatements as _};
 
 use super::super::{seq_to_i64, sqlite_error, storage};
 
-macro_rules! result_filter {
-    () => {
-        "CASE WHEN json_valid(message_json) THEN json_extract(message_json,'$.role') END='tool'
-         AND json_extract(message_json,'$.occurrence.assistant_message_id')=?1
-         AND json_extract(message_json,'$.occurrence.block_index')=?2"
-    };
-}
-pub(crate) use result_filter;
-
-pub const RESULT_POSITION: &str = concat!(
-    "SELECT message_ordinal FROM ledger_entries WHERE ",
-    result_filter!()
-);
+pub const RESULT_POSITION: &str = "SELECT m.message_ordinal FROM tool_results tr
+    CROSS JOIN entries m ON m.id=tr.entry_id
+    WHERE tr.conversation_id=rustx_conversation_row()
+      AND tr.assistant_message_id=?1 AND tr.block_index=?2
+      AND m.message_role=3 AND m.message_ordinal IS NOT NULL";
+const RESULT_POSITION_FORK: &str = "SELECT m.message_ordinal FROM (
+    SELECT tr.entry_id FROM tool_results tr
+    WHERE tr.conversation_id=rustx_conversation_row() AND tr.assistant_message_id=?1 AND tr.block_index=?2
+    UNION ALL
+    SELECT tr.entry_id FROM fork_chain c
+    CROSS JOIN tool_results tr ON tr.conversation_id=c.id AND tr.assistant_message_id=?1 AND tr.block_index=?2
+    WHERE tr.entry_id<=c.through
+) r CROSS JOIN main.entries m ON m.id=r.entry_id
+    WHERE m.message_role=3 AND m.message_ordinal IS NOT NULL";
 
 const RESULT_OWNER: &str = "tool result does not name a matching canonical Assistant call";
 
@@ -101,10 +102,14 @@ impl crate::Session {
         owner: &MessageId,
     ) -> Result<(AssistantMessageBlock, crate::ToolOrder), StoreError> {
         let row: Option<(u64,String,String)> = self.lock()?.query_row_cached(
-            "SELECT a.message_ordinal,a.message_json,a.turn_id
-             FROM conversations c JOIN entries a ON a.conversation_id=c.rowid AND a.message_id=?2
-             WHERE c.rowid=rustx_conversation_row() AND c.active_attempt=?1 AND c.task->>'$.phase'='tools'
-               AND c.task->>'$.assistant'=?2 AND a.attempt_id=?1 AND a.event_kind='assistant_message_committed'",
+            concat!(
+                "SELECT a.message_ordinal,a.record->>'$.message',coalesce(a.turn_id,CAST(a.turn_num AS TEXT))
+                 FROM conversations c JOIN entries a ON a.conversation_id=c.rowid AND a.message_id=?2
+                 WHERE c.rowid=rustx_conversation_row() AND c.active_attempt=?1 AND c.task->>'$.phase'='tools'
+                   AND c.task->>'$.assistant'=?2
+                   AND (CASE WHEN a.attempt_id IS NOT NULL THEN a.attempt_id WHEN a.attempt_num IS NOT NULL THEN c.key || '-attempt-' || a.attempt_num END)=?1
+                   AND a.kind_code=", journal_key!(assistant_message_committed)
+            ),
             [attempt.as_str(), owner.as_str()],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ).optional().map_err(|error| sqlite_error(&error,"read active tool batch"))?;
@@ -129,7 +134,7 @@ impl crate::Session {
 
 #[derive(Clone, serde::Serialize)]
 pub(super) struct ExecutionResultReference {
-    position: u64,
+    pub(super) position: u64,
     digest: String,
 }
 
@@ -148,14 +153,19 @@ pub(super) fn completed_result(
 ) -> Result<Option<ExecutionResultReference>, StoreError> {
     let occurrence = &message.occurrence;
     let recorded: Option<(u64, String, String)> = connection.query_row_cached(
-        "SELECT e.position,e.event_json->'$.event.result',rustx_content_digest(e.event_json->'$.event.result')
-         FROM conversation_entries a
-         CROSS JOIN entries e INDEXED BY entries_journal_observation_tool_lifecycle_idx
-           ON e.conversation_id=a.conversation_id AND e.observation_tool_ledger=a.message_ordinal
-         WHERE a.message_id=?1 AND e.observation_tool_block=?2 AND e.observation_tool_phase=2
-           AND e.event_kind='tool_execution_completed' AND e.event_tool_call_id=?3
-           AND e.event_json->>'$.event.tool_id'=?4 AND json_type(e.event_json,'$.event.result')='object'
-         ORDER BY e.wire_sequence DESC LIMIT 1",
+        concat!(
+            "SELECT e.id,e.event_json->'$.result',rustx_content_digest(e.event_json->'$.result')
+             FROM entries a
+             CROSS JOIN tool_events te
+               ON te.conversation_id=a.conversation_id AND te.ledger=a.message_ordinal AND te.block_index=?2 AND te.phase=2
+             CROSS JOIN entries e INDEXED BY entries_wire
+               ON e.conversation_id=te.conversation_id AND e.wire_sequence=te.wire_sequence
+             WHERE a.conversation_id=rustx_conversation_row() AND a.message_id=?1
+               AND e.kind_code=", journal_key!(tool_execution_completed), "
+               AND e.event_json->>'$.tool_call_id'=?3
+               AND e.event_json->>'$.tool_id'=?4 AND json_type(e.event_json,'$.result')='object'
+             ORDER BY te.wire_sequence DESC LIMIT 1"
+        ),
         params![occurrence.assistant_message_id.as_str(), occurrence.block_index.get(), message.tool_call_id.as_str(), message.tool_id.as_str()],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     ).optional().map_err(|error| sqlite_error(&error, error.to_string()))?;
@@ -202,26 +212,31 @@ pub fn assistant_commit(
     connection: &Connection,
     assistant: &MessageId,
 ) -> Result<Option<RuntimeEventEnvelope>, StoreError> {
-    let row: Option<(u64, Option<String>, String)> = connection
+    let conv_key: String = connection
+        .query_row_cached("SELECT rustx_conversation()", [], |r| r.get(0))
+        .map_err(|error| sqlite_error(&error, error.to_string()))?;
+    let row = connection
         .query_row_cached(
-            "SELECT wire_sequence,attempt_id,event_json FROM conversation_entries
-             WHERE event_kind='assistant_message_committed' AND event_message_id=?1
-             ORDER BY wire_sequence DESC LIMIT 1",
+            concat!(
+                "SELECT e.wire_sequence,e.wire_conversation_id,e.event_id,e.attempt_num,e.attempt_id,e.turn_num,e.turn_id,e.event_timestamp,e.event_json
+                 FROM event_refs r CROSS JOIN entries e INDEXED BY entries_wire
+                   ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence
+                 WHERE r.conversation_id=rustx_conversation_row() AND r.scope_kind=2 AND r.ref_key=?1
+                   AND r.kind_code=", journal_key!(assistant_message_committed), "
+                 ORDER BY r.wire_sequence DESC LIMIT 1"
+            ),
             [assistant.as_str()],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok(crate::sqlite::event_envelope::decode_row(row, 0, &conv_key)),
         )
         .optional()
-        .map_err(|error| sqlite_error(&error, error.to_string()))?;
-    row.map(|(sequence, attempt, json)| {
-        let event: RuntimeEventEnvelope = crate::sqlite::decode(&json, "Assistant commit")?;
-        if event.sequence != sequence
-            || event.attempt_id.as_ref().map(AttemptId::as_str) != attempt.as_deref()
-            || !matches!(&event.event, RuntimeEvent::AssistantMessageCommitted { message_id, aborted: false } if message_id == assistant)
-        {
-            return Err(storage("native Assistant commit disagrees with Journal"));
-        }
-        Ok(event)
-    }).transpose()
+        .map_err(|error| sqlite_error(&error, error.to_string()))?
+        .transpose()?;
+    if let Some(event) = &row
+        && !matches!(&event.event, RuntimeEvent::AssistantMessageCommitted { message_id, aborted: false } if message_id == assistant)
+    {
+        return Err(storage("native Assistant commit disagrees with Journal"));
+    }
+    Ok(row)
 }
 
 pub fn scoped_call(
@@ -232,25 +247,53 @@ pub fn scoped_call(
     ledger: u64,
     turn: Option<&TurnId>,
 ) -> Result<Option<(MessageId, u64, ContentBlockIndex)>, StoreError> {
+    let conv_key: String = connection
+        .query_row_cached("SELECT rustx_conversation()", [], |r| r.get(0))
+        .map_err(|error| sqlite_error(&error, error.to_string()))?;
+    let (attempt_num, attempt_raw) =
+        crate::sqlite::event_envelope::parse_attempt_key(&conv_key, Some(attempt));
+    let query = if attempt_num.is_some() {
+        concat!(
+            "SELECT m.message_id,m.message_ordinal,b.key FROM entries e INDEXED BY entries_attempt_seq
+             CROSS JOIN entries m INDEXED BY entries_message_id
+               ON m.conversation_id=e.conversation_id AND m.message_id=e.event_json->>'$.message_id'
+             CROSS JOIN json_each(m.record,'$.message.content') b
+             WHERE e.conversation_id=rustx_conversation_row() AND e.attempt_num=?1
+               AND e.kind_code=", journal_key!(assistant_message_committed), " AND e.wire_sequence<=?3
+               AND m.message_ordinal<=?4 AND (?5 IS NULL OR coalesce(e.turn_id,CAST(e.turn_num AS TEXT))=?5)
+               AND m.message_role=2
+               AND NOT coalesce(json_extract(m.record,'$.message.aborted'),0)
+               AND json_extract(b.value,'$.type')='tool_call'
+               AND json_extract(b.value,'$.id')=?2
+             ORDER BY e.wire_sequence DESC LIMIT 1"
+        )
+    } else {
+        concat!(
+            "SELECT m.message_id,m.message_ordinal,b.key FROM event_refs r
+             CROSS JOIN entries e INDEXED BY entries_wire
+               ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence
+             CROSS JOIN entries m INDEXED BY entries_message_id
+               ON m.conversation_id=e.conversation_id AND m.message_id=e.event_json->>'$.message_id'
+             CROSS JOIN json_each(m.record,'$.message.content') b
+             WHERE r.conversation_id=rustx_conversation_row() AND r.scope_kind=16 AND r.ref_key=?1
+               AND r.kind_code=", journal_key!(assistant_message_committed), " AND r.wire_sequence<=?3
+               AND m.message_ordinal<=?4 AND (?5 IS NULL OR coalesce(e.turn_id,CAST(e.turn_num AS TEXT))=?5)
+               AND m.message_role=2
+               AND NOT coalesce(json_extract(m.record,'$.message.aborted'),0)
+               AND json_extract(b.value,'$.type')='tool_call'
+               AND json_extract(b.value,'$.id')=?2
+             ORDER BY r.wire_sequence DESC LIMIT 1"
+        )
+    };
+    let bound = attempt_num.map_or_else(
+        || rusqlite::types::Value::Text(attempt_raw.unwrap_or_default().to_owned()),
+        rusqlite::types::Value::Integer,
+    );
     connection
         .query_row_cached(
-            concat!(
-                "SELECT m.message_id,m.message_ordinal,b.key FROM conversation_entries e
-                 CROSS JOIN conversation_entries m ON m.message_id=e.event_message_id
-                 CROSS JOIN json_each(m.message_json,'$.content') b
-                 WHERE e.attempt_key=",
-                crate::sqlite::event_owner_key::attempt_parameter!("?1"),
-                "
-                   AND e.event_kind='assistant_message_committed' AND e.wire_sequence<=?3
-                   AND m.message_ordinal<=?4 AND (?5 IS NULL OR e.turn_id=?5)
-                   AND json_extract(m.message_json,'$.role')='assistant'
-                   AND NOT coalesce(json_extract(m.message_json,'$.aborted'),0)
-                   AND json_extract(b.value,'$.type')='tool_call'
-                   AND json_extract(b.value,'$.id')=?2
-                 ORDER BY e.wire_sequence DESC LIMIT 1"
-            ),
+            query,
             params![
-                attempt.as_str(),
+                bound,
                 call.as_str(),
                 seq_to_i64(journal)?,
                 seq_to_i64(ledger)?,
@@ -273,9 +316,14 @@ pub fn result_position(
     assistant: &MessageId,
     block: ContentBlockIndex,
 ) -> Result<Option<u64>, StoreError> {
+    let sql = if crate::sqlite::forks::is_fork(connection)? {
+        RESULT_POSITION_FORK
+    } else {
+        RESULT_POSITION
+    };
     connection
         .query_row_cached(
-            RESULT_POSITION,
+            sql,
             params![assistant.as_str(), block.get()],
             |row| row.get(0),
         )
@@ -409,11 +457,12 @@ const PENDING: &str = concat!(
     "WITH pending(ordinal,block) AS (",imports!(),
     " UNION ALL SELECT a.message_ordinal,b.key FROM (",live_owner!(),") owner
       JOIN entries a ON a.conversation_id=rustx_conversation_row() AND a.message_ordinal=owner.message_ordinal
-      CROSS JOIN json_each(a.message_json,'$.content') b
+      CROSS JOIN json_each(a.record,'$.message.content') b
       WHERE ?1 AND json_extract(b.value,'$.type')='tool_call')
     SELECT a.message_ordinal,a.message_id,p.block,
-           json_extract(a.message_json,'$.content['||p.block||'].id'),
-           json_extract(a.message_json,'$.content['||p.block||'].tool_id'),a.attempt_id
+           json_extract(a.record,'$.message.content['||p.block||'].id'),
+           json_extract(a.record,'$.message.content['||p.block||'].tool_id'),
+           CASE WHEN a.attempt_id IS NOT NULL THEN a.attempt_id WHEN a.attempt_num IS NOT NULL THEN rustx_conversation() || '-attempt-' || a.attempt_num END
     FROM pending p CROSS JOIN entries a ON a.conversation_id=rustx_conversation_row() AND a.message_ordinal=p.ordinal
     ORDER BY p.ordinal,p.block LIMIT ?2"
 );
@@ -486,11 +535,10 @@ pub fn result_transcript(
 ) -> Result<Option<(String, u64)>, StoreError> {
     connection
         .query_row_cached(
-            "SELECT message_id,CASE WHEN transcript_kind='message' THEN position END FROM ledger_entries
-             WHERE CASE WHEN json_valid(message_json) THEN json_extract(message_json,'$.role') END='tool'
-               AND json_extract(message_json,'$.occurrence.assistant_message_id')=?1
-               AND json_extract(message_json,'$.occurrence.block_index')=?2
-               AND transcript_kind='message'",
+            "SELECT e.message_id,CASE WHEN e.transcript_kind='message' THEN e.id END
+             FROM tool_results tr CROSS JOIN entries e ON e.conversation_id=tr.conversation_id AND e.id=tr.entry_id
+             WHERE tr.conversation_id=rustx_conversation_row() AND tr.assistant_message_id=?1 AND tr.block_index=?2
+               AND e.transcript_kind='message'",
             params![assistant.as_str(), block.get()],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -505,8 +553,8 @@ pub fn result_assistant_position(
     connection
         .query_row_cached(
             "SELECT a.message_ordinal FROM ledger_entries r
-             JOIN ledger_entries a ON a.message_id=json_extract(r.message_json,'$.occurrence.assistant_message_id')
-             WHERE r.message_ordinal=?1 AND json_extract(r.message_json,'$.role')='tool'",
+             JOIN ledger_entries a ON a.message_id=json_extract(r.record,'$.message.occurrence.assistant_message_id')
+             WHERE r.message_ordinal=?1 AND r.message_role=3",
             [result_position],
             |row| row.get(0),
         )

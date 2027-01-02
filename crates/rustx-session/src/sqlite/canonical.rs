@@ -239,11 +239,11 @@ fn validate_fork_bootstrap(
     supplied: Option<&[MessageBlock]>,
 ) -> Result<(), StoreError> {
     const SEED: &str =
-        "SELECT message_id, CASE WHEN context=2 THEN message_json ELSE resolved_message_json END,
+        "SELECT message_id, CASE WHEN context=2 THEN record->>'$.message' ELSE resolved_message_json END,
                 message_ordinal
          FROM temp.fork_messages WHERE message_ordinal<=?1 ORDER BY message_ordinal";
     const TAIL: &str =
-        "SELECT message_id, CASE WHEN context=2 THEN message_json ELSE resolved_message_json END,
+        "SELECT message_id, CASE WHEN context=2 THEN record->>'$.message' ELSE resolved_message_json END,
                 message_ordinal
          FROM temp.fork_messages WHERE ?1=0 OR message_ordinal>?1";
     let (count, seed_len, digest): (usize, usize, Option<String>) = connection.query_row_cached(
@@ -360,7 +360,7 @@ impl Session {
         let connection = self.lock()?;
         let row: Option<(String, String)> = connection
             .query_row_cached(
-                "SELECT message_id,resolved_message_json FROM canonical_messages WHERE todo_publication=1 ORDER BY message_ordinal DESC LIMIT 1",
+                "SELECT e.message_id,e.resolved_message_json FROM todo_marks tm CROSS JOIN canonical_messages e ON e.message_ordinal=tm.message_ordinal WHERE tm.conversation_id=rustx_conversation_row() ORDER BY tm.message_ordinal DESC LIMIT 1",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -779,10 +779,10 @@ impl crate::SessionReader {
         let connection = self.lock()?;
         let mut query = connection
             .prepare_cached(
-                "SELECT json_extract(message_json, '$.id'),
-                    json_extract(message_json, '$.role') = 'user'
-                    AND json_extract(message_json, '$.source') = 'human'
-                    AND json_extract(message_json, '$.kind') = 'message'
+                "SELECT json_extract(record, '$.message.id'),
+                    message_role = 1
+                    AND json_extract(record, '$.message.source') = 'human'
+                    AND json_extract(record, '$.message.kind') = 'message'
              FROM ledger_entries WHERE message_id = ?1",
             )
             .map_err(|error| {
@@ -1414,7 +1414,7 @@ pub struct CanonicalSourceScalars {
     pub todos: Option<crate::NativeTodoObservation>,
 }
 
-pub const HUMAN_ACTIVITY_SQL: &str = "SELECT human_activity_max_seconds,human_activity_max_nanos FROM entries INDEXED BY entries_human_activity_idx WHERE conversation_id=rustx_conversation_row() AND human_activity_max_seconds IS NOT NULL AND message_ordinal<=?1 ORDER BY message_ordinal DESC LIMIT 1";
+pub const HUMAN_ACTIVITY_SQL: &str = "SELECT activity_max_seconds,activity_max_nanos FROM human_marks INDEXED BY human_marks_activity WHERE conversation_id=rustx_conversation_row() AND activity_max_seconds IS NOT NULL AND message_ordinal<=?1 ORDER BY message_ordinal DESC LIMIT 1";
 
 pub(super) fn complete_canonical_scalars(
     connection: &Connection,
@@ -1427,10 +1427,10 @@ pub(super) fn complete_canonical_scalars(
         .optional()
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     let opening: Option<Option<String>> = connection.query_row_cached(
-        "SELECT input_text FROM entries INDEXED BY entries_opening_idx WHERE conversation_id=rustx_conversation_row() AND complete_input IS NOT NULL AND message_ordinal<=?1 ORDER BY message_ordinal LIMIT 1",
+        "SELECT e.input_text FROM human_marks h INDEXED BY human_marks_opening CROSS JOIN entries e INDEXED BY entries_message_ordinal ON e.conversation_id=h.conversation_id AND e.message_ordinal=h.message_ordinal WHERE h.conversation_id=rustx_conversation_row() AND h.complete_input IS NOT NULL AND h.message_ordinal<=?1 ORDER BY h.message_ordinal LIMIT 1",
         [cut.ledger_through], |row| row.get(0),
     ).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let first_human_position = connection.query_row_cached("SELECT message_ordinal FROM entries INDEXED BY entries_first_human_idx WHERE conversation_id=rustx_conversation_row() AND ordinary_human=1 AND message_ordinal<=?1 ORDER BY message_ordinal LIMIT 1",[cut.ledger_through],|row|row.get::<_,u64>(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let first_human_position = connection.query_row_cached("SELECT message_ordinal FROM human_marks INDEXED BY human_marks_ordinary WHERE conversation_id=rustx_conversation_row() AND ordinary_human=1 AND message_ordinal<=?1 ORDER BY message_ordinal LIMIT 1",[cut.ledger_through],|row|row.get::<_,u64>(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     Ok(CanonicalSourceScalars {
         human_activity_at: activity
             .map(|(seconds, nanos)| {
@@ -1697,10 +1697,12 @@ impl crate::SessionReader {
         let connection = self.lock()?;
         select_ordinary_human_boundary(
             &connection,
-            "SELECT message_id,message_ordinal
-             FROM entries INDEXED BY entries_first_human_idx
-             WHERE conversation_id=rustx_conversation_row() AND ordinary_human=1 AND message_ordinal>(SELECT coalesce(record->>'$.parent_ledger',record->>'$.seed.messages') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL)
-             ORDER BY message_ordinal LIMIT 1",
+            "SELECT e.message_id,h.message_ordinal
+             FROM human_marks h INDEXED BY human_marks_ordinary
+             CROSS JOIN entries e INDEXED BY entries_message_ordinal
+               ON e.conversation_id=h.conversation_id AND e.message_ordinal=h.message_ordinal
+             WHERE h.conversation_id=rustx_conversation_row() AND h.ordinary_human=1 AND h.message_ordinal>(SELECT coalesce(record->>'$.parent_ledger',record->>'$.seed.messages') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL)
+             ORDER BY h.message_ordinal LIMIT 1",
         [],
         )
     }
@@ -1830,11 +1832,11 @@ const WHOLE_LEDGER_PREFIX_SQL: &str = "
         (SELECT min(m.message_ordinal)
          FROM boundary l CROSS JOIN boundary r
          CROSS JOIN entries a ON a.conversation_id=l.conversation_id AND a.wire_sequence=l.header_journal
-         CROSS JOIN json_each(a.event_json,'$.event.message_ids') member
+         CROSS JOIN json_each(a.event_json,'$.message_ids') member
          CROSS JOIN entries m INDEXED BY entries_message_id ON m.conversation_id=l.conversation_id
               AND m.message_id=member.value AND m.id<=max(l.id,r.id)
          WHERE l.message_ordinal=?1 AND r.message_ordinal=?1+1 AND r.conversation_id=l.conversation_id
-           AND r.header_journal=l.header_journal AND a.event_kind='inbound_turn_adopted'))";
+           AND r.header_journal=l.header_journal AND a.kind_code=1))";
 
 pub(super) fn whole_ledger_prefix(
     connection: &Connection,
@@ -1918,21 +1920,39 @@ fn prefix_cut(
 
 const MESSAGE_FRONTIER_SQL: &str = "SELECT message_id,CASE WHEN header_json IS NOT NULL THEN header_journal END FROM ledger_entries WHERE message_ordinal=?1";
 
-const MESSAGE_ATTEMPT_SQL: &str = "SELECT wire_sequence,attempt_id FROM entries INDEXED BY entries_journal_message_id_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_message_id=?1 AND wire_conversation_id=?2 AND attempt_id IS NOT NULL ORDER BY wire_sequence ASC LIMIT 1";
-
-const ATTEMPT_FIRST_SQL: &str = concat!(
-    "SELECT MIN(wire_sequence) FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE conversation_id=rustx_conversation_row() AND attempt_key = ",
-    crate::sqlite::event_owner_key::attempt_parameter!("?1"),
-    " AND wire_sequence IS NOT NULL"
+const MESSAGE_ATTEMPT_SQL: &str = concat!(
+    "SELECT r.wire_sequence, CASE WHEN e.attempt_id IS NOT NULL THEN e.attempt_id WHEN e.attempt_num IS NOT NULL THEN coalesce(e.wire_conversation_id,rustx_conversation()) || '-attempt-' || e.attempt_num END FROM (",
+    "SELECT wire_sequence FROM event_refs WHERE conversation_id=rustx_conversation_row() AND scope_kind=2 AND ref_key=?1 AND kind_code=", journal_key!(assistant_message_committed), " ",
+    "UNION ALL SELECT wire_sequence FROM event_refs WHERE conversation_id=rustx_conversation_row() AND scope_kind=2 AND ref_key=?1 AND kind_code=", journal_key!(context_contribution_emitted), " ",
+    "UNION ALL SELECT wire_sequence FROM event_refs WHERE conversation_id=rustx_conversation_row() AND scope_kind=2 AND ref_key=?1 AND kind_code=", journal_key!(tool_message_committed), " ",
+    "UNION ALL SELECT wire_sequence FROM event_refs WHERE conversation_id=rustx_conversation_row() AND scope_kind=2 AND ref_key=?1 AND kind_code=", journal_key!(background_terminal_published), " ",
+    "UNION ALL SELECT wire_sequence FROM event_refs WHERE conversation_id=rustx_conversation_row() AND scope_kind=2 AND ref_key=?1 AND kind_code=", journal_key!(subagent_terminal_published),
+    ") r CROSS JOIN entries e INDEXED BY entries_wire ON e.conversation_id=rustx_conversation_row() AND e.wire_sequence=r.wire_sequence ",
+    "WHERE coalesce(e.wire_conversation_id,rustx_conversation())=?2 AND (e.attempt_num IS NOT NULL OR e.attempt_id IS NOT NULL) ORDER BY r.wire_sequence ASC LIMIT 1"
 );
 
+const ATTEMPT_FIRST_SQL: &str = "SELECT MIN(seq) FROM (
+    SELECT MIN(wire_sequence) AS seq FROM entries INDEXED BY entries_attempt_seq
+    WHERE conversation_id=rustx_conversation_row() AND attempt_num=rustx_attempt_num(?1) AND wire_sequence IS NOT NULL
+    UNION ALL
+    SELECT MIN(wire_sequence) AS seq FROM event_refs
+    WHERE conversation_id=rustx_conversation_row() AND scope_kind=16 AND ref_key=?1
+)";
+
 const ATTEMPT_END_SQL: &str = concat!(
-    "SELECT MAX(wire_sequence) FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE conversation_id=rustx_conversation_row() AND attempt_key = ",
-    crate::sqlite::event_owner_key::attempt_parameter!("?1"),
-    " AND wire_sequence IS NOT NULL AND event_kind_key BETWEEN ",
+    "SELECT MAX(seq) FROM (
+    SELECT MAX(wire_sequence) AS seq FROM entries INDEXED BY entries_attempt_seq
+    WHERE conversation_id=rustx_conversation_row() AND attempt_num=rustx_attempt_num(?1) AND wire_sequence IS NOT NULL AND kind_code BETWEEN ",
     journal_key!(attempt_completed),
     " AND ",
-    journal_key!(attempt_limit_exceeded)
+    journal_key!(attempt_limit_exceeded),
+    " UNION ALL
+    SELECT MAX(wire_sequence) AS seq FROM event_refs
+    WHERE conversation_id=rustx_conversation_row() AND scope_kind=16 AND ref_key=?1 AND kind_code BETWEEN ",
+    journal_key!(attempt_completed),
+    " AND ",
+    journal_key!(attempt_limit_exceeded),
+    ")"
 );
 
 struct MessageLineage {
@@ -1963,12 +1983,12 @@ fn message_lineage(
     let adopted_attempt = if frontier > 0 {
         connection
             .query_row_cached(
-                "SELECT event_kind,attempt_id FROM conversation_entries WHERE wire_sequence=?1",
+                "SELECT kind_code, CASE WHEN attempt_id IS NOT NULL THEN attempt_id WHEN attempt_num IS NOT NULL THEN coalesce(wire_conversation_id,rustx_conversation()) || '-attempt-' || attempt_num END FROM entries INDEXED BY entries_wire WHERE conversation_id=rustx_conversation_row() AND wire_sequence=?1",
                 [seq_to_i64(frontier)?],
                 |row| {
-                    let kind: String = row.get(0)?;
+                    let kind: i64 = row.get(0)?;
                     let attempt: Option<String> = row.get(1)?;
-                    Ok((kind == "inbound_turn_adopted")
+                    Ok((kind == journal_key!(inbound_turn_adopted))
                         .then_some(attempt)
                         .flatten())
                 },

@@ -95,7 +95,7 @@ fn t14_t19_t20_fresh_request_start_uses_prepared_input_and_rejects_duplicates() 
 fn t14_t19_reading_a_frozen_request_rejects_changed_snapshot_or_selected_original() {
     for action in [
         "UPDATE documents SET content=json_set(content,'$.snapshot.effective_system_prompt','changed original R') WHERE kind='request'",
-        "UPDATE entries SET record=json_set(record,'$.message',json(json_set(message_json,'$.content[0].text','changed original C'))) WHERE message_ordinal=1",
+        "UPDATE entries SET record=json_set(record,'$.message',json(json_set(record->>'$.message','$.content[0].text','changed original C'))) WHERE message_ordinal=1",
     ] {
         let (store, snapshot, _) = fresh_start_fixture();
         store
@@ -133,7 +133,7 @@ fn t14_t19_generic_request_start_reference_still_reconstructs_and_rejects_tamper
     assert!(validate_event_reference(&transaction, &foreign).is_err());
     assert_eq!(take_request_input_reconstructions(), (0, 0));
     transaction.execute(
-        "UPDATE entries SET record=json_set(record,'$.message',json(json_set(message_json,'$.content[0].text','changed after start'))) WHERE message_ordinal=1", [],
+        "UPDATE entries SET record=json_set(record,'$.message',json(json_set(record->>'$.message','$.content[0].text','changed after start'))) WHERE message_ordinal=1", [],
     ).unwrap();
     assert!(matches!(
         validate_event_reference(&transaction, &original),

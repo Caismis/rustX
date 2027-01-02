@@ -23,21 +23,24 @@ pub(super) fn children(
     let sql_error = |error: rusqlite::Error| crate::sqlite::sqlite_error(&error, error.to_string());
     let mut statement = connection
         .prepare_cached(
-            "WITH facts AS (SELECT event_json, json_extract(event_json, '$.event.invocation_id.child_sequence') AS seq, wire_sequence FROM entries INDEXED BY entries_journal_programmatic_parent_idx
-         WHERE conversation_id=rustx_conversation_row() AND event_kind='native_tool_invocation'
-           AND json_extract(event_json,'$.event.invocation_id.caller')='programmatic'
-           AND json_extract(event_json,'$.event.invocation_id.parent.assistant_message_id')=?1
-           AND json_extract(event_json,'$.event.invocation_id.parent.block_index')=?2
-           AND wire_sequence<=?3
-           AND (json_extract(event_json,'$.event.fact.type') IN ('prepared','started','completed')
-               OR json_extract(event_json,'$.event.fact.fact.type')='settlement_control_failed')
+            "WITH facts AS (SELECT e.wire_sequence, e.wire_conversation_id, e.event_id, e.attempt_num, e.attempt_id, e.turn_num, e.turn_id, e.event_timestamp, e.event_json, p.child_seq AS seq
+             FROM programmatic_events p
+             CROSS JOIN entries e INDEXED BY entries_wire
+               ON e.conversation_id=p.conversation_id AND e.wire_sequence=p.wire_sequence
+             WHERE p.conversation_id=rustx_conversation_row()
+               AND p.parent_message_id=?1 AND p.parent_block_index=?2
+               AND p.wire_sequence<=?3
+               AND p.fact_kind IN ('prepared','started','completed','settlement_control_failed')
          ), page AS (SELECT DISTINCT seq FROM facts
          ORDER BY seq LIMIT ?4 OFFSET ?5)
-         SELECT event_json, NULL, wire_sequence
+         SELECT wire_sequence, wire_conversation_id, event_id, attempt_num, attempt_id, turn_num, turn_id, event_timestamp, event_json, NULL
          FROM facts WHERE seq IN page
-         UNION ALL SELECT NULL, COUNT(DISTINCT seq), NULL FROM facts
+         UNION ALL SELECT NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, COUNT(DISTINCT seq) FROM facts
          ORDER BY wire_sequence",
         )
+        .map_err(sql_error)?;
+    let conv_key: String = connection
+        .query_row_cached("SELECT rustx_conversation()", [], |r| r.get(0))
         .map_err(sql_error)?;
     let mut rows = statement
         .query(params![
@@ -52,18 +55,20 @@ pub(super) fn children(
     let mut starts = Starts::new();
     let mut total = 0;
     while let Some(row) = rows.next().map_err(sql_error)? {
-        let Some(json) = row.get::<_, Option<String>>(0).map_err(sql_error)? else {
-            total = row.get(1).map_err(sql_error)?;
+        let Some(_) = row.get::<_, Option<String>>(8).map_err(sql_error)? else {
+            total = row.get(9).map_err(sql_error)?;
             continue;
         };
-        let envelope = crate::sqlite::decode(&json, "Code Mode child fact")?;
+        let envelope = crate::sqlite::event_envelope::decode_row(row, 0, &conv_key)?;
         apply_child_fact(&mut children, &mut starts, envelope, message, block)?;
     }
     let control_failure = connection.query_row_cached(
-        "SELECT json_extract(event_json,'$.event.reason') FROM entries INDEXED BY entries_journal_programmatic_control_idx
-         WHERE conversation_id=rustx_conversation_row() AND event_kind='tool_execution_settlement_control_failed'
-           AND observation_tool_ledger=?1 AND observation_tool_block=?2 AND wire_sequence<=?3
-         ORDER BY wire_sequence DESC LIMIT 1",
+        "SELECT json_extract(e.event_json,'$.reason') FROM programmatic_controls pc
+         CROSS JOIN entries e INDEXED BY entries_wire
+           ON e.conversation_id=pc.conversation_id AND e.wire_sequence=pc.wire_sequence
+         WHERE pc.conversation_id=rustx_conversation_row()
+           AND pc.ledger=?1 AND pc.block_index=?2 AND pc.wire_sequence<=?3
+         ORDER BY pc.wire_sequence DESC LIMIT 1",
         params![ledger, block.get(), through], |row| row.get::<_, String>(0),
     ).optional().map_err(sql_error)?.map(|reason| preview(&reason));
     Ok((

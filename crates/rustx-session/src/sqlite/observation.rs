@@ -811,30 +811,48 @@ fn latest_event(
     attempt: Option<&rustx_identity::AttemptId>,
 ) -> Result<Option<crate::observation::ObservationEventHeader>, StoreError> {
     let bound = before.map(seq_to_i64).transpose()?.unwrap_or(i64::MAX);
+    let conv_key: String = connection
+        .query_row_cached("SELECT rustx_conversation()", [], |r| r.get(0))
+        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+    let kind_code = super::event_kind_key::code_for_name(kind).unwrap_or(-1);
     let (sql, parameters) = if let Some(attempt) = attempt {
-        (
-            concat!(
-                "SELECT wire_sequence FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE conversation_id=rustx_conversation_row() AND attempt_key = ",
-                crate::sqlite::event_owner_key::attempt_parameter!("?1"),
-                " AND event_kind_key=?2 AND wire_sequence<=?3 AND wire_sequence<?4 ORDER BY wire_sequence DESC LIMIT 1"
-            ),
-            vec![
-                rusqlite::types::Value::Text(attempt.to_string()),
-                super::event_kind_key::parameter(kind),
-                rusqlite::types::Value::Integer(seq_to_i64(through)?),
-                rusqlite::types::Value::Integer(bound),
-            ],
-        )
+        if let (Some(attempt_num), None) =
+            super::event_envelope::parse_attempt_key(conv_key.as_str(), Some(attempt))
+        {
+            (
+                "SELECT wire_sequence FROM entries INDEXED BY entries_attempt_seq \
+                 WHERE conversation_id=rustx_conversation_row() AND attempt_num=?1 \
+                   AND wire_sequence<=?3 AND wire_sequence<?4 AND kind_code=?2 \
+                 ORDER BY wire_sequence DESC LIMIT 1",
+                vec![
+                    rusqlite::types::Value::Integer(attempt_num),
+                    rusqlite::types::Value::Integer(kind_code),
+                    rusqlite::types::Value::Integer(seq_to_i64(through)?),
+                    rusqlite::types::Value::Integer(bound),
+                ],
+            )
+        } else {
+            (
+                "SELECT wire_sequence FROM event_refs \
+                 WHERE conversation_id=rustx_conversation_row() AND scope_kind=16 AND ref_key=?1 \
+                   AND wire_sequence<=?3 AND wire_sequence<?4 AND kind_code=?2 \
+                 ORDER BY wire_sequence DESC LIMIT 1",
+                vec![
+                    rusqlite::types::Value::Text(attempt.to_string()),
+                    rusqlite::types::Value::Integer(kind_code),
+                    rusqlite::types::Value::Integer(seq_to_i64(through)?),
+                    rusqlite::types::Value::Integer(bound),
+                ],
+            )
+        }
     } else {
         (
-            concat!(
-                "SELECT wire_sequence FROM entries INDEXED BY entries_journal_kind_idx WHERE conversation_id=rustx_conversation_row() AND ",
-                "event_kind_key",
-                "=?1",
-                " AND wire_sequence<=?2 AND wire_sequence<?3 ORDER BY wire_sequence DESC LIMIT 1"
-            ),
+            "SELECT wire_sequence FROM entries INDEXED BY entries_kind \
+             WHERE conversation_id=rustx_conversation_row() AND kind_code=?1 \
+               AND wire_sequence<=?2 AND wire_sequence<?3 \
+             ORDER BY wire_sequence DESC LIMIT 1",
             vec![
-                super::event_kind_key::parameter(kind),
+                rusqlite::types::Value::Integer(kind_code),
                 rusqlite::types::Value::Integer(seq_to_i64(through)?),
                 rusqlite::types::Value::Integer(bound),
             ],
@@ -928,7 +946,7 @@ fn tool_owner(
             connection
                 .query_row_cached(
                     concat!(
-                        "SELECT message_ordinal,header_json,message_id,message_json
+                        "SELECT message_ordinal,header_json,message_id,record->>'$.message'
                     FROM ledger_entries WHERE ",
                         $key,
                         "=?1 AND message_ordinal<=?2
@@ -1047,9 +1065,14 @@ fn observed_result(
     owner: &rustx_identity::MessageId,
     block: rustx_transcript::message::types::ContentBlockIndex,
 ) -> Result<Option<ObservedResult>, StoreError> {
+    let sql = if super::forks::is_fork(connection)? {
+        super::observation_tools::TOOL_RESULT_FORK_SQL
+    } else {
+        super::observation_tools::TOOL_RESULT_SQL
+    };
     let row = connection
         .query_row_cached(
-            super::observation_tools::TOOL_RESULT_SQL,
+            sql,
             params![
                 owner.as_str(),
                 block.get(),
@@ -1427,9 +1450,9 @@ pub fn tool_occurrence_receipt(
         | RuntimeEvent::ToolExecutionSettlementControlFailed { tool_call_id, .. } => tool_call_id,
         RuntimeEvent::ToolMessageCommitted { message_id, .. } => {
             let occurrence: Option<(u64,u32)> = connection.query_row_cached(
-                "SELECT a.message_ordinal,json_extract(r.message_json,'$.occurrence.block_index')
-                 FROM conversation_entries r JOIN conversation_entries a ON a.message_id=json_extract(r.message_json,'$.occurrence.assistant_message_id')
-                 WHERE r.message_id=?1 AND json_extract(r.message_json,'$.role')='tool'", [message_id.as_str()],
+                "SELECT a.message_ordinal,json_extract(r.record,'$.message.occurrence.block_index')
+                 FROM conversation_entries r JOIN conversation_entries a ON a.message_id=json_extract(r.record,'$.message.occurrence.assistant_message_id')
+                 WHERE r.message_id=?1 AND r.message_role=3", [message_id.as_str()],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             ).optional().map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
             return occurrence
@@ -1680,7 +1703,7 @@ mod tool_owner_work_tests {
         );
         connection
             .execute(
-                "UPDATE entries SET record=json_set(record,'$.message_ordinal',2), header_json=?1 WHERE message_ordinal=1",
+                "UPDATE entries SET message_ordinal=2, header_json=?1 WHERE message_ordinal=1",
                 [&bytes],
             )
             .unwrap();

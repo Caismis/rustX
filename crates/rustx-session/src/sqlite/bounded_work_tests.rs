@@ -435,7 +435,7 @@ fn bounded_work_projection_owner_seeks_past_a_long_unrelated_tail() {
             ))
             .unwrap();
         let connection = store.lock().unwrap();
-        connection.execute("WITH RECURSIVE n(x) AS (VALUES(2) UNION ALL SELECT x+1 FROM n WHERE x<=?1) INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,event_json,id,context,kind,at) SELECT x,'unrelated-'||x,rustx_conversation(),'time','{\"event\":{\"type\":\"unrelated\"}}',(SELECT coalesce(max(position),0) FROM entries)+x,0,'test_journal',0 FROM n", [size]).unwrap();
+        connection.execute("WITH RECURSIVE n(x) AS (VALUES(2) UNION ALL SELECT x+1 FROM n WHERE x<=?1) INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,event_json,id,context,kind,at) SELECT x,'unrelated-'||x,rustx_conversation(),'time','{\"type\":\"unrelated\"}',(SELECT coalesce(max(id),0) FROM entries)+x,0,'test_journal',0 FROM n", [size]).unwrap();
         found.push((
             size,
             query_work::measure(
@@ -704,8 +704,12 @@ fn bounded_work_projection_owner_preserves_every_terminal_kind_and_latest_transi
         event.sequence = 1;
         connection
             .execute(
-                "UPDATE entries SET event_json=?1 WHERE wire_sequence=1",
-                [serde_json::to_string(&event).unwrap()],
+                "UPDATE entries SET event_json=?1,kind=?2,kind_code=?3 WHERE wire_sequence=1",
+                params![
+                    serde_json::to_string(&event.event).unwrap(),
+                    observation_event::native_kind(&event.event),
+                    event_kind_key::code_for_event(&event.event),
+                ],
             )
             .unwrap();
         let owner = projection::owner(&connection, None).unwrap();
@@ -722,7 +726,7 @@ fn bounded_work_projection_owner_preserves_every_terminal_kind_and_latest_transi
         },
     );
     event.sequence = 2;
-    connection.execute("INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,attempt_id,event_json,id,context,kind,at) VALUES(2,'later',?1,'time',?2,?3,(SELECT coalesce(max(position),0) FROM entries)+2,0,'test_journal',0)", params![store.conversation_id().as_str(), attempt.as_str(), serde_json::to_string(&event).unwrap()]).unwrap();
+    connection.execute("INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,attempt_id,event_json,id,context,kind,kind_code,at) VALUES(2,'later',?1,'2026-01-01T00:00:00Z',?2,?3,(SELECT coalesce(max(id),0) FROM entries)+2,0,'attempt_started',2,0)", params![store.conversation_id().as_str(), attempt.as_str(), serde_json::to_string(&event.event).unwrap()]).unwrap();
     assert_eq!(
         projection::owner(&connection, Some(&attempt))
             .unwrap()
@@ -775,7 +779,8 @@ fn bounded_work_workflow_tool_parent_seeks_kind_without_a_turn_prefix_gap() {
     for size in HISTORY_SIZES {
         let store = store();
         let connection = store.lock().unwrap();
-        connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<=?1) INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,attempt_id,turn_id,event_json,id,context,kind,at) SELECT x,'tool-parent-'||x,rustx_conversation(),'time','attempt',CAST(x AS TEXT),json_object('event',json_object('type','tool_execution_failed','tool_call_id','reused')),(SELECT coalesce(max(position),0) FROM entries)+x,0,'test_journal',0 FROM n", [size]).unwrap();
+        connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<=?1) INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,attempt_id,turn_id,event_json,id,context,kind,kind_code,at) SELECT x,'tool-parent-'||x,rustx_conversation(),'time','attempt',CAST(x AS TEXT),json_object('type','tool_execution_failed','tool_call_id','reused'),(SELECT coalesce(max(id),0) FROM entries)+x,0,'tool_execution_failed',15,0 FROM n", [size]).unwrap();
+        connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<=?1) INSERT INTO tool_call_refs(conversation_id,call_id,attempt_key,turn_key,kind_code,wire_sequence) SELECT rustx_conversation_row(),'reused','t:attempt','n:'||x,15,x FROM n", [size]).unwrap();
         let empty = query_work::measure(
             &connection,
             workflow_trace::TOOL_START_SQL,
@@ -783,7 +788,8 @@ fn bounded_work_workflow_tool_parent_seeks_kind_without_a_turn_prefix_gap() {
         );
         assert_eq!(empty.rows, 0);
         samples.push((size, empty));
-        connection.execute("UPDATE entries SET event_json=json_set(event_json,'$.event.type','tool_execution_started') WHERE wire_sequence IN (1,2)", []).unwrap();
+        connection.execute("UPDATE entries SET event_json=json_set(event_json,'$.type','tool_execution_started'),kind='tool_execution_started',kind_code=13 WHERE wire_sequence IN (1,2)", []).unwrap();
+        connection.execute("UPDATE tool_call_refs SET kind_code=13 WHERE wire_sequence IN (1,2)", []).unwrap();
         let ambiguous = query_work::measure(
             &connection,
             workflow_trace::TOOL_START_SQL,
@@ -829,9 +835,9 @@ fn bounded_work_turn_outline_checks_page_evidence_once() {
             .map(|(_, execution)| execution.calls)
             .sum::<usize>()
     };
-    assert_eq!(calls("SELECT COALESCE((SELECT observation_turn_ordinal"), 1);
+    assert_eq!(calls("SELECT COALESCE((SELECT turn_ordinal FROM turns"), 1);
     assert_eq!(calls("ORDER BY provenance_ordinal"), 2);
-    assert_eq!(calls("entries_journal_observation_turn_anchor_idx"), 8);
+    assert_eq!(calls("turn_anchors"), 8);
 }
 
 #[test]
@@ -841,7 +847,8 @@ fn bounded_work_turn_prompt_seeks_exact_owner_and_old_cut() {
     for size in HISTORY_SIZES {
         let store = store();
         let connection = store.lock().unwrap();
-        connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<?1) INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,attempt_id,event_json,kind,observation_turn_prompt,id,context,at) SELECT x,'prompt-'||x,rustx_conversation(),'time','chosen','{}','inbound_turn_adopted',1,(SELECT coalesce(max(position),0) FROM entries)+x,0,0 FROM n", [size]).unwrap();
+        connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<?1) INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,attempt_id,event_json,kind,kind_code,id,context,at) SELECT x,'prompt-'||x,rustx_conversation(),'time','chosen','{}','inbound_turn_adopted',1,(SELECT coalesce(max(id),0) FROM entries)+x,0,0 FROM n", [size]).unwrap();
+        connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<?1) INSERT INTO turn_prompts(conversation_id,attempt_key,wire_sequence,prompt_ordinal) SELECT rustx_conversation_row(),'t:chosen',x,1 FROM n", [size]).unwrap();
         let winner = query_work::measure(
             &connection,
             reading::TURN_PROMPT_SQL,
@@ -853,6 +860,12 @@ fn bounded_work_turn_prompt_seeks_exact_owner_and_old_cut() {
         connection
             .execute(
                 "UPDATE entries SET attempt_id='other' WHERE wire_sequence<?1",
+                [size],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "UPDATE turn_prompts SET attempt_key='t:other' WHERE wire_sequence<?1",
                 [size],
             )
             .unwrap();

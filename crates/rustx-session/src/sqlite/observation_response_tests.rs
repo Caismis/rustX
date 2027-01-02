@@ -4,7 +4,7 @@ use crate::observation::{ObservationReadCut, ResponsePageSelection, ResponsePage
 fn response_folds(store: &Session) -> usize {
     crate::sqlite::query_work::finish(&store.lock().unwrap())
         .into_iter()
-        .filter(|(sql, _)| sql.contains("a.observation_turn_prompt"))
+        .filter(|(sql, _)| sql.contains("FROM turn_prompts tp"))
         .map(|(_, work)| {
             assert_eq!((work.scans, work.sorts, work.automatic), (0, 0, 0));
             work.calls
@@ -205,7 +205,7 @@ fn bounded_response_page_preserves_inherited_membership_and_corruption_refusal()
         let cut = store.observation_read_cut().unwrap();
         assert_response_page_oracle(&store, &cut);
         let page = response_page_at(&store, &cut);
-        store.lock().unwrap().execute_batch("PRAGMA ignore_check_constraints=ON; UPDATE entries SET observation_membership_witness=NULL WHERE membership_digest IS NOT NULL; PRAGMA ignore_check_constraints=OFF;").unwrap();
+        store.lock().unwrap().execute_batch("PRAGMA ignore_check_constraints=ON; UPDATE entries SET observation_membership_witness=NULL WHERE id IN (SELECT entry_id FROM inherited_turns WHERE membership_digest IS NOT NULL); PRAGMA ignore_check_constraints=OFF;").unwrap();
         let mut old = page.clone();
         let mut bulk = page;
         assert!(

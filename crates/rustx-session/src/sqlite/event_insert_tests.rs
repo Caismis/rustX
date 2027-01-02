@@ -93,7 +93,7 @@ fn prepared_event_insert_materializes_complete_rows_without_transient_updates() 
         .lock()
         .unwrap()
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM entries WHERE observation_unavailable=1)",
+            "SELECT EXISTS(SELECT 1 FROM unavailable_observations)",
             [],
             |row| row.get(0),
         )
@@ -255,7 +255,7 @@ fn prepared_native_insert_failure_rolls_back_lifecycle_and_reuses_sequence() {
         Err(StoreError::Storage(_))
     ));
     let connection = store.lock().unwrap();
-    let state:(u64,u64,u64)=connection.query_row("SELECT (SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL),(SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL AND event_kind IN ('attempt_started','turn_started')),(record->>'$.event_seq') FROM conversations WHERE rowid=1",[],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap();
+    let state:(u64,u64,u64)=connection.query_row("SELECT (SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL),(SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL AND kind IN ('attempt_started','turn_started')),(record->>'$.event_seq') FROM conversations WHERE rowid=1",[],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap();
     assert_eq!(state, (0, 0, 0));
     drop(connection);
     let event = envelope(
@@ -448,7 +448,7 @@ fn prepared_terminal_and_interaction_headers_match_stored_path_without_event_upd
             .lock()
             .unwrap()
             .query_row(
-                "SELECT count(*) FROM entries WHERE observation_unavailable!=0",
+                "SELECT count(*) FROM unavailable_observations",
                 [],
                 |row| row.get(0),
             )

@@ -145,11 +145,11 @@ fn root_page_and_journal_wal_work() {
         let turn = std::fs::metadata(&wal_path).unwrap().len();
         println!(
             "tool={tool} append frames={} turn frames={}",
-            (after_append - 32) / 536,
-            (turn - 32) / 536
+            (after_append - 32) / 4120,
+            (turn - 32) / 4120
         );
-        assert_eq!((after_append - 32) % 536, 0);
-        assert_eq!((turn - 32) % 536, 0);
+        assert_eq!((after_append - 32) % 4120, 0);
+        assert_eq!((turn - 32) % 4120, 0);
         assert!(store.open_work().unwrap().task.is_none());
     }
 }
@@ -233,7 +233,7 @@ fn reopened_store_keeps_settled_request_and_exact_adoption_task() {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT json_extract(event_json,'$.event.request_id') FROM entries WHERE event_kind='model_request_started' ORDER BY wire_sequence DESC LIMIT 1",
+            "SELECT json_extract(event_json,'$.request_id') FROM entries WHERE kind='model_request_started' ORDER BY wire_sequence DESC LIMIT 1",
             [],
             |row| row.get(0),
         )

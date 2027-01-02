@@ -35,8 +35,8 @@ fn transition_evidence<'a>(
     let missing = || {
         connection
             .query_row_cached(
-                "SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_observation_unavailable_idx
-                 WHERE conversation_id=rustx_conversation_row() AND wire_sequence>=?1 AND wire_sequence<=?2 AND observation_unavailable=1)",
+                "SELECT EXISTS(SELECT 1 FROM unavailable_observations
+                 WHERE conversation_id=rustx_conversation_row() AND wire_sequence>=?1 AND wire_sequence<=?2)",
                 super::params![first, end],
                 |row| row.get(0),
             )

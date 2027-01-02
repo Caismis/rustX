@@ -11,7 +11,7 @@ fn append_frontier_matches_materialized_head_with_sparse_positions() {
         .initialize(&[user_message("a", "A"), user_message("b", "B")])
         .unwrap();
     let connection = store.conn.lock().unwrap();
-    connection.execute_batch("PRAGMA foreign_keys=OFF; UPDATE entries SET record=json_set(record,'$.message_ordinal',7) WHERE message_ordinal=2; PRAGMA foreign_keys=ON").unwrap();
+    connection.execute_batch("PRAGMA foreign_keys=OFF; UPDATE entries SET message_ordinal=7,record=json_set(record,'$.message_ordinal',7) WHERE message_ordinal=2; PRAGMA foreign_keys=ON").unwrap();
     connection
         .execute(
             "UPDATE conversations SET record=json_set(record,'$.surface_revision',7) WHERE rowid=1",
@@ -44,7 +44,7 @@ fn append_frontier_crosses_8192_without_losing_identities() {
     store.initialize(&[]).unwrap();
     {
         let connection = store.conn.lock().unwrap();
-        connection.execute_batch("WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<8192) INSERT INTO entries(wire_conversation_id,id,context,kind,at,record) SELECT s.key,n,1,'message',0,json_object('id',printf('id-%d',n),'message_ordinal',n,'message',json('{}')) FROM ids CROSS JOIN conversations s WHERE s.rowid=1; UPDATE conversations SET record=json_set(record,'$.surface_revision',8192) WHERE rowid=1").unwrap();
+        connection.execute_batch("WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<8192) INSERT INTO entries(wire_conversation_id,id,context,kind,at,message_ordinal,message_id,record) SELECT s.key,n,1,'message',0,n,printf('id-%d',n),json_object('id',printf('id-%d',n),'message_ordinal',n,'message',json('{}')) FROM ids CROSS JOIN conversations s WHERE s.rowid=1; UPDATE conversations SET record=json_set(record,'$.surface_revision',8192) WHERE rowid=1").unwrap();
         assert_eq!(
             load_head(&connection).unwrap().active_message_ids.len(),
             8192

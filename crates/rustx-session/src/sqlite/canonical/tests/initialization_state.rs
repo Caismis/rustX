@@ -29,7 +29,7 @@ fn native_initialization_state_distinguishes_fresh_empty_and_inherited_without_e
         .unwrap();
     for sql in [
         "SELECT event_json FROM entries WHERE wire_sequence=1",
-        "SELECT message_json FROM entries WHERE message_ordinal=1",
+        "SELECT record FROM entries WHERE message_ordinal=1",
     ] {
         let error = store.lock().unwrap().prepare(sql).err().unwrap();
         assert_eq!(
@@ -270,7 +270,7 @@ fn fork_bootstrap_rejects_duplicate_positions_across_ancestors() {
     let leaf = fork_at(&fork, 2);
     leaf.initialize_session().unwrap();
     fork.lock().unwrap().execute_batch(
-        "UPDATE entries SET record=json_set(record,'$.message_ordinal',1) WHERE message_id='local'"
+        "UPDATE entries SET message_ordinal=1 WHERE message_id='local'"
     ).unwrap();
     assert!(leaf.initialize_session().is_err());
 }
@@ -302,7 +302,7 @@ fn user_boundaries_reject_a_missing_final_ordinal_even_outside_the_page() {
     let through = SurfaceRevision::new(2);
     assert_eq!(root.load_user_message_boundaries(through).unwrap().len(), 2);
     root.lock().unwrap().execute_batch(
-        "UPDATE entries SET record=json_remove(record,'$.message_ordinal') WHERE message_ordinal=2"
+        "UPDATE entries SET message_ordinal=NULL WHERE message_ordinal=2"
     ).unwrap();
     assert!(matches!(
         root.load_user_message_boundaries_page(through, 0, 1),

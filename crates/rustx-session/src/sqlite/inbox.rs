@@ -280,9 +280,9 @@ impl Session {
                 |row| {
                     Ok((
                         super::journal::JournalTail::from_row(row)?,
-                        row.get(17)?,
-                        row.get::<_, bool>(18)?,
-                        row.get::<_, bool>(19)?,
+                        row.get(22)?,
+                        row.get::<_, bool>(23)?,
+                        row.get::<_, bool>(24)?,
                     ))
                 },
             )
@@ -2024,7 +2024,7 @@ const MAX_JOB_WAKES: i64 = 8;
 
 fn job_wakes(tx: &Connection) -> Result<(i64, i64), StoreError> {
     tx.query_row_cached(
-        "SELECT coalesce((SELECT message_ordinal FROM entries INDEXED BY entries_first_human_idx
+        "SELECT coalesce((SELECT message_ordinal FROM human_marks INDEXED BY human_marks_ordinary
                           WHERE conversation_id=rustx_conversation_row() AND ordinary_human=1
                           ORDER BY message_ordinal DESC LIMIT 1),-1),
                 record->>'$.job_wake_human',coalesce(record->>'$.job_wakes',0)

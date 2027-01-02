@@ -16,14 +16,12 @@ use crate::model::snapshot::RequestSnapshot;
 use crate::observation::trace::{
     TraceCompactionAdoption, TraceIndependentInputReason, TraceRequestInputRelation,
 };
-use crate::records::documents::create_document_base;
+use crate::records::documents::create_request_document_base;
 use crate::sqlite::projection::SelectionVersion;
 use crate::sqlite::statements::FixedStatements;
 use crate::sqlite::{
     ConnectionOwner, StoreError, observation_request_summary, projection, sqlite_error, storage,
 };
-
-pub(crate) const REQUEST: &str = "request";
 
 #[derive(Serialize)]
 struct RequestDocument<'a> {
@@ -31,7 +29,7 @@ struct RequestDocument<'a> {
     input: &'a RawValue,
     input_digest: String,
     manifest_digest: String,
-    predecessor: Option<String>,
+    predecessor: Option<&'a str>,
     summary: crate::observation::RequestReadSummary,
 }
 
@@ -142,9 +140,9 @@ fn compaction_adoption(
     }
     if has_predecessor {
         let already_used: bool = connection.query_row_cached(
-            "SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_primary_request_kind_idx
-             WHERE conversation_id=rustx_conversation_row() AND event_owner_kind='agent'
-               AND event_kind='model_request_started' AND wire_sequence>?1)",
+            "SELECT EXISTS(SELECT 1 FROM event_refs
+             WHERE conversation_id=rustx_conversation_row() AND scope_kind=3 AND ref_key=''
+               AND kind_code=3 AND wire_sequence>?1)",
             [activation.journal],
             |row| row.get(0),
         ).ok()?;
@@ -166,7 +164,7 @@ pub(super) fn freeze(
     start_sequence: u64,
     snapshot: &RequestSnapshot,
     version: Option<SelectionVersion>,
-    predecessor: Option<String>,
+    predecessor: Option<&str>,
     input: &input::Encoded,
 ) -> Result<CommittedInput, StoreError> {
     let cached = store
@@ -193,12 +191,7 @@ pub(super) fn freeze(
         catalog: configuration.catalog_digest,
         response_schema: configuration.schema_digest,
     };
-    let relation = input_relation(
-        snapshot,
-        &headers,
-        predecessor.as_deref(),
-        cached.as_deref(),
-    );
+    let relation = input_relation(snapshot, &headers, predecessor, cached.as_deref());
     let adoption =
         compaction_adoption(transaction, snapshot, predecessor.is_some(), start_sequence);
     let summary =
@@ -210,6 +203,7 @@ pub(super) fn freeze(
         let _stage = crate::sqlite::query_work::time_stage("hash_input");
         format!("{:x}", Sha256::digest(input.as_bytes()))
     };
+    let catalog_digest = headers.catalog.clone();
     let document = RequestDocument {
         snapshot: serde_json::from_str(json).map_err(|error| storage(error.to_string()))?,
         input: serde_json::from_str(input).map_err(|error| storage(error.to_string()))?,
@@ -221,12 +215,15 @@ pub(super) fn freeze(
     let content = serde_json::to_string(&document).map_err(|error| storage(error.to_string()))?;
     #[cfg(any(test, feature = "test-hooks"))]
     let _stage = crate::sqlite::query_work::time_stage("save_request");
-    create_document_base(
+    create_request_document_base(
         transaction,
         store.conversation_id.as_str(),
-        REQUEST,
         snapshot.request_id.as_str(),
-        Some(start_position),
+        start_position,
+        snapshot.identity.retry_number,
+        snapshot.provisional_message_id.as_str(),
+        predecessor,
+        &catalog_digest,
         &content,
     )?;
     Ok(CommittedInput {

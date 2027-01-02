@@ -972,9 +972,16 @@ fn assert_derived_source_unavailable(store: &Session, event: &RuntimeEventEnvelo
     let before = read();
     assert!(!before.source_unavailable);
     let set_unavailable = |flag: bool| {
-        assert_eq!(store.lock().unwrap().execute(
-            "UPDATE entries SET observation_unavailable=?1 WHERE wire_sequence=?2 AND observation_unavailable<>?1",
-            params![flag,event.sequence]).unwrap(),1);
+        let changed = if flag {
+            store.lock().unwrap().execute(
+                "INSERT INTO unavailable_observations(conversation_id,wire_sequence) VALUES(rustx_conversation_row(),?1)",
+                params![event.sequence]).unwrap()
+        } else {
+            store.lock().unwrap().execute(
+                "DELETE FROM unavailable_observations WHERE conversation_id=rustx_conversation_row() AND wire_sequence=?1",
+                params![event.sequence]).unwrap()
+        };
+        assert_eq!(changed, 1);
     };
     set_unavailable(true);
     assert!(read().source_unavailable);

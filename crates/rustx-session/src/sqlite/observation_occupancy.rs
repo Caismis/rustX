@@ -133,30 +133,17 @@ fn reading(
     })
 }
 
-macro_rules! context_reading {
-    () => {
-        concat!(
-            "(event_kind_key='compaction_completed' OR
-        (event_kind_key BETWEEN ",
-            journal_key!(model_request_completed),
-            " AND ",
-            journal_key!(model_request_failed),
-            " AND event_owner_kind='agent'
-         AND coalesce(json_type(event_json,'$.event.usage.input_tokens'),'null')!='null'))"
+const LATEST: &str = "SELECT e.wire_sequence,e.wire_conversation_id,e.event_id,e.attempt_num,e.attempt_id,e.turn_num,e.turn_id,e.event_timestamp,e.event_json
+    FROM (
+        SELECT max(seq) AS wire_sequence FROM (
+            SELECT max(wire_sequence) AS seq FROM event_refs
+            WHERE conversation_id=rustx_conversation_row() AND scope_kind=4 AND ref_key='' AND kind_code=4 AND wire_sequence<=?1
+            UNION ALL
+            SELECT max(wire_sequence) AS seq FROM event_refs
+            WHERE conversation_id=rustx_conversation_row() AND scope_kind=4 AND ref_key='' AND kind_code=38 AND wire_sequence<=?1
         )
-    };
-}
-pub(super) const PREDICATE: &str = context_reading!();
-pub(super) const INDEX: &str = concat!(
-    "CREATE INDEX IF NOT EXISTS entries_journal_context_reading_idx ON entries(conversation_id,wire_sequence) WHERE ",
-    context_reading!()
-);
-const LATEST: &str = concat!(
-    "SELECT wire_sequence,event_json FROM entries INDEXED BY entries_journal_context_reading_idx
-     WHERE conversation_id=rustx_conversation_row() AND wire_sequence<=?1 AND ",
-    context_reading!(),
-    " ORDER BY wire_sequence DESC LIMIT 1"
-);
+    ) r CROSS JOIN entries e INDEXED BY entries_wire
+      ON e.conversation_id=rustx_conversation_row() AND e.wire_sequence=r.wire_sequence";
 
 pub fn read(
     connection: &Connection,
@@ -172,23 +159,30 @@ pub(super) fn at(
 ) -> Result<Option<ViewContextOccupancy>, StoreError> {
     #[cfg(any(test, feature = "test-hooks"))]
     READ_WORK.with(|work| work.set((0, 0)));
+    let conv_key: String = connection
+        .query_row_cached("SELECT rustx_conversation()", [], |r| r.get(0))
+        .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
     let selected = connection
         .query_row_cached(LATEST, [through], |row| {
-            Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?))
+            Ok(super::event_envelope::decode_row(row, 0, &conv_key))
         })
         .optional()
-        .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
-    let value = if let Some((sequence, json)) = selected {
-        let event: RuntimeEventEnvelope = super::decode(&json, "event sequence")?;
+        .map_err(|error| super::sqlite_error(&error, error.to_string()))?
+        .transpose()?;
+    let value = if let Some(event) = selected {
+        let sequence = event.sequence;
         if !matches!(event.event, RuntimeEvent::CompactionCompleted { .. }) {
             let valid: bool = connection.query_row_cached(
-                "SELECT EXISTS(SELECT 1 FROM conversation_entries e
-                    JOIN documents d ON d.scope=e.conversation_id AND d.kind='request' AND d.key=e.event_request_id
-                    JOIN conversation_entries started ON started.conversation_id=d.scope AND started.position=d.position
-                    WHERE e.wire_sequence=?1 AND started.wire_sequence<e.wire_sequence
-                      AND started.event_kind='model_request_started' AND started.event_owner_kind='agent'
-                      AND started.event_request_id=d.key AND started.attempt_id=e.attempt_id AND started.turn_id=e.turn_id
-                      AND started.event_json->'$.event.owner.identity'=e.event_json->'$.event.owner.identity')",
+                "SELECT EXISTS(SELECT 1 FROM entries e INDEXED BY entries_wire
+                    JOIN documents d ON d.scope=e.conversation_id AND d.kind='request' AND d.key=e.event_json->>'$.request_id'
+                    JOIN entries started ON started.conversation_id=d.scope AND started.id=d.position
+                    WHERE e.conversation_id=rustx_conversation_row() AND e.wire_sequence=?1
+                      AND started.wire_sequence<e.wire_sequence
+                      AND started.kind_code=3 AND started.event_json->>'$.owner.type'='agent'
+                      AND started.event_json->>'$.request_id'=d.key
+                      AND started.attempt_num IS e.attempt_num AND started.attempt_id IS e.attempt_id
+                      AND started.turn_num IS e.turn_num AND started.turn_id IS e.turn_id
+                      AND started.event_json->'$.owner.identity'=e.event_json->'$.owner.identity')",
                 [sequence], |row| row.get(0),
             ).map_err(|error| super::sqlite_error(&error, error.to_string()))?;
             if !valid {

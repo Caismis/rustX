@@ -591,13 +591,13 @@ pub(super) fn journal_witness(
         }
         "inbound_turn_adopted" => {
             "SELECT max(c.message_ordinal) FROM conversation_entries e
-             CROSS JOIN json_each(e.event_json, '$.event.message_ids') ids
+             CROSS JOIN json_each(e.event_json, '$.message_ids') ids
              CROSS JOIN ledger_entries c ON c.message_id=ids.value
              WHERE e.wire_sequence=?1"
         }
         "context_contribution_emitted" => {
             "SELECT max(c.message_ordinal) FROM conversation_entries e
-             CROSS JOIN ledger_entries c ON c.message_id=e.event_message_id
+             CROSS JOIN ledger_entries c ON c.message_id=e.event_json->>'$.message_id'
              WHERE e.wire_sequence=?1"
         }
         _ => return Ok(Some(value)),
@@ -610,9 +610,11 @@ pub(super) fn journal_witness(
 
 macro_rules! witness_columns {
     () => {
-        "id,observation_witness,observation_unavailable,inline_event,
-            transcript_kind IS NOT NULL AND transcript_kind<>'message',
-            observation_tool_ledger, observation_tool_block, observation_tool_ordinal"
+        "e.id,e.observation_witness,EXISTS(SELECT 1 FROM unavailable_observations u WHERE u.conversation_id=e.conversation_id AND u.wire_sequence=e.wire_sequence),
+            CASE WHEN e.observation_witness IS NULL AND octet_length(e.event_json)<=16384 THEN e.event_json END,
+            e.transcript_kind IS NOT NULL AND e.transcript_kind<>'message',
+            te.ledger, te.block_index, te.ordinal,
+            e.wire_sequence, e.wire_conversation_id, e.event_id, e.attempt_num, e.attempt_id, e.turn_num, e.turn_id, e.event_timestamp"
     };
 }
 pub(super) use witness_columns;
@@ -627,12 +629,31 @@ pub fn witness(
             "event outside native read cut".into(),
         ));
     }
+    let stored: Option<(Option<Vec<u8>>, bool)> = connection
+        .query_row_cached(
+            "SELECT e.observation_witness,
+                    EXISTS(SELECT 1 FROM unavailable_observations u WHERE u.conversation_id=e.conversation_id AND u.wire_sequence=e.wire_sequence)
+             FROM entries e INDEXED BY entries_wire
+             WHERE e.conversation_id=rustx_conversation_row() AND e.wire_sequence=?1",
+            [sequence],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|error| sqlite_error(&error, error.to_string()))?;
+    let Some((bytes, missing)) = stored else {
+        return Ok(None);
+    };
+    if let Some(bytes) = bytes {
+        return decode_witness(&bytes, missing).map(Some);
+    }
     let row = connection
         .query_row_cached(
             concat!(
                 "SELECT ",
                 witness_columns!(),
-                " FROM entries WHERE conversation_id=rustx_conversation_row() AND wire_sequence=?1"
+                " FROM entries e INDEXED BY entries_wire
+                  LEFT JOIN tool_events te ON te.conversation_id=e.conversation_id AND te.wire_sequence=e.wire_sequence
+                  WHERE e.conversation_id=rustx_conversation_row() AND e.wire_sequence=?1"
             ),
             [sequence],
             WitnessRow::read,
@@ -651,6 +672,14 @@ pub(super) struct WitnessRow {
     inline: Option<String>,
     on_transcript: bool,
     occurrence: Option<rustx_events::types::ToolObservationOccurrence>,
+    sequence: u64,
+    wire_conv: Option<String>,
+    event_id: Option<String>,
+    attempt_num: Option<i64>,
+    attempt_raw: Option<String>,
+    turn_num: Option<i64>,
+    turn_raw: Option<String>,
+    timestamp: String,
 }
 
 impl WitnessRow {
@@ -671,6 +700,14 @@ impl WitnessRow {
                 }),
                 None => None,
             },
+            sequence: row.get(8)?,
+            wire_conv: row.get(9)?,
+            event_id: row.get(10)?,
+            attempt_num: row.get(11)?,
+            attempt_raw: row.get(12)?,
+            turn_num: row.get(13)?,
+            turn_raw: row.get(14)?,
+            timestamp: row.get(15)?,
         })
     }
 
@@ -685,11 +722,33 @@ impl WitnessRow {
             inline,
             on_transcript,
             occurrence,
+            sequence,
+            wire_conv,
+            event_id,
+            attempt_num,
+            attempt_raw,
+            turn_num,
+            turn_raw,
+            timestamp,
         } = self;
         let mut witness = if let Some(bytes) = bytes {
             decode_witness(&bytes, missing)?
-        } else if let Some(json) = inline {
-            let mut event: RuntimeEventEnvelope = super::decode(&json, "event")?;
+        } else if let Some(payload) = inline {
+            let conv_key: String = connection
+                .query_row_cached("SELECT rustx_conversation()", [], |r| r.get(0))
+                .map_err(|error| sqlite_error(&error, error.to_string()))?;
+            let mut event = super::event_envelope::decode_envelope(
+                &conv_key,
+                sequence,
+                wire_conv,
+                event_id,
+                attempt_num,
+                attempt_raw,
+                turn_num,
+                turn_raw,
+                &timestamp,
+                &payload,
+            )?;
             event.tool_occurrence = occurrence;
             let Some(header) = capture(connection, &event, None)? else {
                 return Ok(None);

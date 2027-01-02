@@ -175,10 +175,10 @@ fn decode_turn(json: &str) -> Result<TurnReadingProvenance, StoreError> {
 }
 
 pub const TURN_MEMBERS: &str =
-    "SELECT message_id FROM conversation_entries WHERE turn_ordinal=?1 ORDER BY message_id";
+    "SELECT message_id FROM inherited_turns INDEXED BY inherited_turns_by_turn WHERE conversation_id=rustx_conversation_row() AND turn_ordinal=?1 ORDER BY message_id";
 
-pub const TURN_LOOKUP: &str = "SELECT l.message_id,l.turn_ordinal,l.response_ordinal,l.membership_digest,p.provenance_ordinal,p.provenance_payload,p.provenance_digest FROM conversation_entries l LEFT JOIN documents p ON p.scope=l.conversation_id AND p.kind='turn_provenance' AND p.key=CAST(l.turn_ordinal AS TEXT) AND p.seq=1 WHERE l.message_id=?1 AND l.message_ordinal<=(SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL) AND json_extract(l.message_json,'$.role')='assistant'";
-pub const RESPONSE_LOOKUP: &str = "SELECT l.message_id,l.turn_ordinal,l.response_ordinal,l.membership_digest,p.provenance_ordinal,p.provenance_payload,p.provenance_digest FROM conversation_entries l LEFT JOIN documents p ON p.scope=l.conversation_id AND p.kind='response_provenance' AND p.key=CAST(l.response_ordinal AS TEXT) AND p.seq=1 WHERE l.message_id=?1 AND l.message_ordinal<=(SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL) AND json_extract(l.message_json,'$.role')='assistant'";
+pub const TURN_LOOKUP: &str = "SELECT l.message_id,it.turn_ordinal,CAST(l.record->>'$.inherited.response' AS INTEGER),it.membership_digest,p.provenance_ordinal,p.provenance_payload,p.provenance_digest FROM entries l INDEXED BY entries_message_id LEFT JOIN inherited_turns it ON it.conversation_id=l.conversation_id AND it.entry_id=l.id LEFT JOIN documents p ON p.scope=l.conversation_id AND p.kind='turn_provenance' AND p.key=CAST(it.turn_ordinal AS TEXT) AND p.seq=1 WHERE l.conversation_id=rustx_conversation_row() AND l.message_id=?1 AND l.message_ordinal<=(SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL) AND l.message_role=2";
+pub const RESPONSE_LOOKUP: &str = "SELECT l.message_id,it.turn_ordinal,CAST(l.record->>'$.inherited.response' AS INTEGER),it.membership_digest,p.provenance_ordinal,p.provenance_payload,p.provenance_digest FROM entries l INDEXED BY entries_message_id LEFT JOIN inherited_turns it ON it.conversation_id=l.conversation_id AND it.entry_id=l.id LEFT JOIN documents p ON p.scope=l.conversation_id AND p.kind='response_provenance' AND p.key=CAST(l.record->>'$.inherited.response' AS TEXT) AND p.seq=1 WHERE l.conversation_id=rustx_conversation_row() AND l.message_id=?1 AND l.message_ordinal<=(SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL) AND l.message_role=2";
 
 fn digest(value: &str) -> String {
     use std::fmt::Write as _;
@@ -424,7 +424,7 @@ fn verify_members(
         });
     }
     let mut seen = BTreeSet::new();
-    let mut statement = connection.prepare_cached("SELECT l.turn_ordinal,l.response_ordinal,l.membership_digest FROM conversation_entries l WHERE l.message_id=?1 AND json_extract(l.message_json,'$.role')='assistant' AND l.message_ordinal<=(SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL)").map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let mut statement = connection.prepare_cached("SELECT it.turn_ordinal,CAST(l.record->>'$.inherited.response' AS INTEGER),it.membership_digest FROM entries l INDEXED BY entries_message_id LEFT JOIN inherited_turns it ON it.conversation_id=l.conversation_id AND it.entry_id=l.id WHERE l.conversation_id=rustx_conversation_row() AND l.message_id=?1 AND l.message_role=2 AND l.message_ordinal<=(SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL)").map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
     for id in members {
         let (turn, response, hash): (Option<i64>, Option<i64>, String) = statement
             .query_row([id.as_str()], |row| {
@@ -468,7 +468,7 @@ fn validated_turn(
         (&turn.prompt_message_id, true),
     ] {
         if let Some(id) = id {
-            let role:Option<String>=connection.query_row("SELECT json_extract(message_json,'$.role') FROM conversation_entries WHERE message_id=?1 AND message_ordinal<=(SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL)",[id.as_str()],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+            let role:Option<String>=connection.query_row("SELECT json_extract(record,'$.message.role') FROM conversation_entries WHERE message_id=?1 AND message_ordinal<=(SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL)",[id.as_str()],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
             if role.is_none() || (prompt && role.as_deref() != Some("user")) {
                 return Err(storage("invalid inherited Turn canonical anchor"));
             }
@@ -712,10 +712,11 @@ pub fn verify_seed_membership(
     }
     let actual = connection
         .prepare_cached(
-            "SELECT message_id,turn_ordinal,response_ordinal,membership_digest
-             FROM entries INDEXED BY entries_inherited_membership
-             WHERE conversation_id=rustx_conversation_row()
-               AND membership_digest IS NOT NULL",
+            "SELECT it.message_id,it.turn_ordinal,CAST(e.record->>'$.inherited.response' AS INTEGER),it.membership_digest
+             FROM inherited_turns it INDEXED BY inherited_turns_membership
+             CROSS JOIN entries e ON e.id=it.entry_id
+             WHERE it.conversation_id=rustx_conversation_row()
+               AND it.membership_digest IS NOT NULL",
         )
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
         .query_map([], |row| {
@@ -879,7 +880,7 @@ pub fn observation_native_oracle(
     }
     let mut turns: BTreeMap<i64, TurnReadingProvenance> = BTreeMap::new();
     let mut responses: BTreeMap<i64, crate::observation::InheritedResponseHeader> = BTreeMap::new();
-    let mut statement=connection.prepare_cached("SELECT l.turn_ordinal,l.response_ordinal,l.membership_digest,t.display_provenance,r.display_provenance FROM conversation_entries l LEFT JOIN documents t ON t.scope=l.conversation_id AND t.kind='turn_provenance' AND t.key=CAST(l.turn_ordinal AS TEXT) LEFT JOIN documents r ON r.scope=l.conversation_id AND r.kind='response_provenance' AND r.key=CAST(l.response_ordinal AS TEXT) WHERE l.message_id=?1 AND json_extract(l.header_json,'$.role')='assistant' AND l.message_ordinal<=(SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL)").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let mut statement=connection.prepare_cached("SELECT it.turn_ordinal,CAST(l.record->>'$.inherited.response' AS INTEGER),it.membership_digest,t.display_provenance,r.display_provenance FROM entries l INDEXED BY entries_message_id LEFT JOIN inherited_turns it ON it.conversation_id=l.conversation_id AND it.entry_id=l.id LEFT JOIN documents t ON t.scope=l.conversation_id AND t.kind='turn_provenance' AND t.key=CAST(it.turn_ordinal AS TEXT) LEFT JOIN documents r ON r.scope=l.conversation_id AND r.kind='response_provenance' AND r.key=CAST(l.record->>'$.inherited.response' AS TEXT) WHERE l.conversation_id=rustx_conversation_row() AND l.message_id=?1 AND l.message_role=2 AND l.message_ordinal<=(SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL)").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     for id in messages.iter().collect::<BTreeSet<_>>() {
         let row: Option<DisplayMembershipRow> = statement
             .query_row([id.as_str()], |row| {

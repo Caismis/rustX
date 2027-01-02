@@ -1,5 +1,6 @@
 use super::sql_error;
 use crate::StoreError;
+use crate::sqlite::statements::FixedStatements;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
 macro_rules! address {
@@ -50,6 +51,27 @@ pub fn create_document_base(
         params![scope, kind, key, position, content],
     )
     .map_err(|error| sql_error("create document", &error))?;
+    Ok(1)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn create_request_document_base(
+    tx: &Transaction<'_>,
+    scope: &str,
+    key: &str,
+    position: u64,
+    retry_number: u32,
+    provisional_id: &str,
+    predecessor: Option<&str>,
+    catalog_digest: &str,
+    content: &str,
+) -> Result<u64, StoreError> {
+    tx.execute_cached(
+        "INSERT INTO documents(scope,kind,key,seq,position,request_retry_number,request_provisional_id,predecessor,request_catalog_digest,content)
+         VALUES(CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END,'request',?2,1,?3,?4,?5,?6,?7,?8)",
+        params![scope, key, position, retry_number, provisional_id, predecessor, catalog_digest, content],
+    )
+    .map_err(|error| sql_error("create request document", &error))?;
     Ok(1)
 }
 

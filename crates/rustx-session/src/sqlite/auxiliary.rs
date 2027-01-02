@@ -76,7 +76,6 @@ pub use index::{index_event_tx, load_request_owner_tx};
 #[cfg(any(test, feature = "test-hooks"))]
 pub use read::install_after_request_row_read_hook;
 pub use retry::validate_retry_event_tx;
-pub use schema::create_schema;
 
 impl Session {
     /// Publish immutable Summary source pages in the same transaction as `CallStart`.

@@ -299,10 +299,8 @@ const OWNERS: &str = concat!(
     FROM documents p WHERE p.kind='turn_provenance' AND p.scope=rustx_conversation_row()
     UNION ALL
     SELECT 1,wire_sequence
-    FROM entries INDEXED BY entries_journal_kind_idx
-    WHERE conversation_id=rustx_conversation_row() AND wire_sequence<=?1 AND ",
-    "event_kind_key",
-    "=",
+    FROM entries INDEXED BY entries_kind
+    WHERE conversation_id=rustx_conversation_row() AND wire_sequence<=?1 AND kind_code=",
     journal_key!(attempt_started),
     "
 ) "
@@ -322,7 +320,34 @@ fn location(
         "attempt_timed_out",
         "attempt_limit_exceeded",
     ] {
-        let fact:Option<(String,Option<String>)>=connection.query_row(concat!("SELECT event_id,event_message_id FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE conversation_id=rustx_conversation_row() AND attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND event_kind_key=?2 AND wire_sequence<=?3 ORDER BY wire_sequence LIMIT 1"),params![id.attempt_id.as_str(),super::event_kind_key::parameter(kind),cut.journal],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let kind_code = super::event_kind_key::code_for_name(kind).unwrap_or(-1);
+        let conv_key: String = connection
+            .query_row_cached("SELECT rustx_conversation()", [], |r| r.get(0))
+            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+        let fact: Option<(String, Option<String>)> = if let (Some(attempt_num), None) =
+            super::event_envelope::parse_attempt_key(conv_key.as_str(), Some(&id.attempt_id))
+        {
+            connection.query_row(
+                "SELECT coalesce(event_id, coalesce(wire_conversation_id,rustx_conversation()) || '-event-' || wire_sequence), event_json->>'$.message_id'
+                 FROM entries INDEXED BY entries_attempt_seq
+                 WHERE conversation_id=rustx_conversation_row() AND attempt_num=?1
+                   AND wire_sequence<=?3 AND kind_code=?2
+                 ORDER BY wire_sequence LIMIT 1",
+                params![attempt_num,kind_code,cut.journal],
+                |row|Ok((row.get(0)?,row.get(1)?))
+            ).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?
+        } else {
+            connection.query_row(
+                "SELECT coalesce(e.event_id, coalesce(e.wire_conversation_id,rustx_conversation()) || '-event-' || e.wire_sequence), e.event_json->>'$.message_id'
+                 FROM event_refs r CROSS JOIN entries e INDEXED BY entries_wire
+                   ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence
+                 WHERE r.conversation_id=rustx_conversation_row() AND r.scope_kind=16 AND r.ref_key=?1
+                   AND r.wire_sequence<=?3 AND r.kind_code=?2
+                 ORDER BY r.wire_sequence LIMIT 1",
+                params![id.attempt_id.as_str(),kind_code,cut.journal],
+                |row|Ok((row.get(0)?,row.get(1)?))
+            ).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?
+        };
         if let Some((event_id, message_id)) = fact {
             let (reference_kind, reference_id) = message_id
                 .as_deref()
@@ -366,13 +391,12 @@ fn message_preview(
 }
 
 macro_rules! turn_prompt_sql {
-    () => { concat!(
-    "SELECT observation_turn_prompt FROM entries INDEXED BY entries_journal_observation_turn_prompt_idx
-     WHERE conversation_id=rustx_conversation_row() AND attempt_key=",
-    crate::sqlite::event_owner_key::attempt_parameter!("?1"),
-    " AND observation_turn_prompt IS NOT NULL AND wire_sequence<=?2
-     ORDER BY wire_sequence LIMIT 1"
-) };
+    () => {
+        "SELECT prompt_ordinal FROM turn_prompts
+         WHERE conversation_id=rustx_conversation_row() AND attempt_key=rustx_attempt_key_text(?1)
+           AND wire_sequence<=?2
+         ORDER BY wire_sequence LIMIT 1"
+    };
 }
 
 #[cfg(test)]
@@ -423,8 +447,14 @@ fn local_previews(
         .unwrap_or_default();
     let settled: bool = connection
         .query_row(
-            concat!("SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE conversation_id=rustx_conversation_row() AND attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND wire_sequence<=?2
-             AND event_kind_key BETWEEN ", journal_key!(attempt_completed), " AND ", journal_key!(attempt_limit_exceeded), " )"),
+            concat!(
+                "SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_attempt_seq
+                 WHERE conversation_id=rustx_conversation_row() AND attempt_num=rustx_attempt_num(?1)
+                   AND wire_sequence<=?2 AND kind_code BETWEEN ", journal_key!(attempt_completed), " AND ", journal_key!(attempt_limit_exceeded), ")
+                 OR EXISTS(SELECT 1 FROM event_refs
+                 WHERE conversation_id=rustx_conversation_row() AND scope_kind=16 AND ref_key=?1
+                   AND wire_sequence<=?2 AND kind_code BETWEEN ", journal_key!(attempt_completed), " AND ", journal_key!(attempt_limit_exceeded), ")"
+            ),
             params![attempt.as_str(), seq_to_i64(cut.journal)?],
             |row| row.get(0),
         )
@@ -432,21 +462,46 @@ fn local_previews(
     if !settled {
         return Ok((prompt, String::new()));
     }
-    let mut statement = connection
-        .prepare_cached(
-            concat!("SELECT event_message_id FROM entries INDEXED BY entries_journal_attempt_kind_idx
-             WHERE conversation_id=rustx_conversation_row() AND attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND wire_sequence<=?2 AND event_kind_key=", journal_key!(assistant_message_committed), "
-             AND EXISTS(SELECT 1 FROM conversation_entries h WHERE h.message_id=event_message_id AND json_extract(h.header_json,'$.has_text_preview')=1)
-             ORDER BY wire_sequence DESC LIMIT 1"),
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error,format!("turn response: {error}")))?;
-    let members = statement
-        .query_map(params![attempt.as_str(), seq_to_i64(cut.journal)?], |row| {
-            row.get::<_, String>(0)
-        })
-        .map_err(|error| crate::sqlite::sqlite_error(&error, format!("turn response: {error}")))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| storage(format!("turn response: {error}")))?;
+    let conv_key: String = connection
+        .query_row_cached("SELECT rustx_conversation()", [], |r| r.get(0))
+        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+    let members = if let (Some(attempt_num), None) =
+        super::event_envelope::parse_attempt_key(conv_key.as_str(), Some(attempt))
+    {
+        let mut statement = connection
+            .prepare_cached(
+                concat!("SELECT e.event_json->>'$.message_id' FROM entries e INDEXED BY entries_attempt_seq
+                 WHERE e.conversation_id=rustx_conversation_row() AND e.attempt_num=?1 AND e.wire_sequence<=?2 AND e.kind_code=", journal_key!(assistant_message_committed), "
+                 AND EXISTS(SELECT 1 FROM entries h INDEXED BY entries_message_id WHERE h.conversation_id=e.conversation_id AND h.message_id=e.event_json->>'$.message_id' AND json_extract(h.header_json,'$.has_text_preview')=1)
+                 ORDER BY e.wire_sequence DESC LIMIT 1"),
+            )
+            .map_err(|error| crate::sqlite::sqlite_error(&error,format!("turn response: {error}")))?;
+        statement
+            .query_map(params![attempt_num, seq_to_i64(cut.journal)?], |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(|error| crate::sqlite::sqlite_error(&error, format!("turn response: {error}")))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| storage(format!("turn response: {error}")))?
+    } else {
+        let mut statement = connection
+            .prepare_cached(
+                concat!("SELECT e.event_json->>'$.message_id' FROM event_refs r
+                 CROSS JOIN entries e INDEXED BY entries_wire
+                   ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence
+                 WHERE r.conversation_id=rustx_conversation_row() AND r.scope_kind=16 AND r.ref_key=?1 AND r.wire_sequence<=?2 AND r.kind_code=", journal_key!(assistant_message_committed), "
+                 AND EXISTS(SELECT 1 FROM entries h INDEXED BY entries_message_id WHERE h.conversation_id=e.conversation_id AND h.message_id=e.event_json->>'$.message_id' AND json_extract(h.header_json,'$.has_text_preview')=1)
+                 ORDER BY r.wire_sequence DESC LIMIT 1"),
+            )
+            .map_err(|error| crate::sqlite::sqlite_error(&error,format!("turn response: {error}")))?;
+        statement
+            .query_map(params![attempt.as_str(), seq_to_i64(cut.journal)?], |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(|error| crate::sqlite::sqlite_error(&error, format!("turn response: {error}")))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| storage(format!("turn response: {error}")))?
+    };
     Ok((
         prompt,
         final_response(connection, members.into_iter().map(MessageId::new))?,
@@ -582,7 +637,9 @@ pub fn turns(
         }
         let id = connection
                 .query_row(
-                    "SELECT wire_conversation_id,attempt_id FROM conversation_entries WHERE wire_sequence=?1",
+                    "SELECT coalesce(wire_conversation_id,rustx_conversation()),
+                            CASE WHEN attempt_id IS NOT NULL THEN attempt_id WHEN attempt_num IS NOT NULL THEN coalesce(wire_conversation_id,rustx_conversation()) || '-attempt-' || attempt_num END
+                     FROM conversation_entries WHERE wire_sequence=?1",
                     [start],
                     |row| {
                         Ok(ConversationTurnId {
@@ -851,25 +908,26 @@ fn turn_execution(
     through: u64,
     prefix: &mut super::request::input::VerifiedPrefix,
 ) -> Result<TurnExecution, StoreError> {
-    use rustx_events::types::{RuntimeEvent as E, RuntimeEventEnvelope};
+    use rustx_events::types::RuntimeEvent as E;
     use rustx_transcript::model::finish::ModelFinishReason;
     let mut execution = TurnExecution::default();
     let mut activity = crate::response::timing::ActivityFold::default();
     let mut boundary = None;
     let mut closing = false;
+    let conv_key: String = connection
+        .query_row_cached("SELECT rustx_conversation()", [], |r| r.get(0))
+        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     let mut statement = connection
         .prepare_cached(&attempt_facts::EXECUTION)
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    let rows = statement
-        .query_map(params![attempt.as_str(), seq_to_i64(through)?], |row| {
-            row.get::<_, String>(0)
-        })
+    let mut rows = statement
+        .query(params![attempt.as_str(), seq_to_i64(through)?])
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    for json in rows {
-        let event: RuntimeEventEnvelope = super::decode(
-            &json.map_err(|error| storage(error.to_string()))?,
-            "turn execution fact",
-        )?;
+    while let Some(row) = rows
+        .next()
+        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
+    {
+        let event = super::event_envelope::decode_row(row, 0, &conv_key)?;
         match event.event {
             E::TurnStarted => execution.steps += 1,
             E::ModelRequestStarted { request_id, .. } => {
@@ -941,19 +999,24 @@ pub fn lineage_turns(
     conversation: &ConversationId,
     through: u64,
 ) -> Result<Vec<crate::reading::TurnReadingProvenance>, StoreError> {
-    use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
+    use rustx_events::types::RuntimeEvent;
     let mut turns = inherited_turns(connection)?;
     let mut prefix = super::request::input::VerifiedPrefix::default();
-    let mut statement = connection.prepare("SELECT event_json,wire_sequence FROM conversation_entries WHERE wire_sequence<=?1 AND event_kind='attempt_started' ORDER BY wire_sequence").map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let starts = statement
-        .query_map([seq_to_i64(through)?], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-        })
+    let conv_key: String = connection
+        .query_row_cached("SELECT rustx_conversation()", [], |r| r.get(0))
+        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+    let mut statement = connection.prepare("SELECT wire_sequence,wire_conversation_id,event_id,attempt_num,attempt_id,turn_num,turn_id,event_timestamp,event_json FROM entries INDEXED BY entries_kind WHERE conversation_id=rustx_conversation_row() AND kind_code=2 AND wire_sequence<=?1 ORDER BY wire_sequence").map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let mut rows = statement
+        .query([seq_to_i64(through)?])
+        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+    let mut starts = Vec::new();
+    while let Some(row) = rows
+        .next()
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| storage(error.to_string()))?;
-    for (json, _) in starts {
-        let start: RuntimeEventEnvelope = super::decode(&json, "turn start")?;
+    {
+        starts.push(super::event_envelope::decode_row(row, 0, &conv_key)?);
+    }
+    for start in starts {
         let id = start
             .attempt_id
             .ok_or_else(|| storage("Attempt start has no identity"))?;
@@ -979,16 +1042,14 @@ pub fn lineage_turns(
         let mut facts = connection
             .prepare_cached(&attempt_facts::LINEAGE)
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        let events = facts
-            .query_map(params![id.as_str(), seq_to_i64(through)?], |row| {
-                row.get::<_, String>(0)
-            })
+        let mut events = facts
+            .query(params![id.as_str(), seq_to_i64(through)?])
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        for json in events {
-            let event: RuntimeEventEnvelope = super::decode(
-                &json.map_err(|error| storage(error.to_string()))?,
-                "turn fact",
-            )?;
+        while let Some(row) = events
+            .next()
+            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
+        {
+            let event = super::event_envelope::decode_row(row, 0, &conv_key)?;
             match event.event {
                 RuntimeEvent::AssistantMessageCommitted { message_id, .. } => {
                     turn.process_message_ids.push(message_id);

@@ -37,7 +37,7 @@ fn common_event_headers_defer_all_full_source_construction_and_match_the_oracle(
     let connection = store.lock().unwrap();
     for event in &events {
         let native_only:bool = connection.query_row(
-            "SELECT observation_witness IS NULL AND inline_event IS NOT NULL FROM entries WHERE wire_sequence=?1",
+            "SELECT observation_witness IS NULL AND octet_length(event_json)<=16384 FROM entries WHERE wire_sequence=?1",
             [event.sequence],|row|row.get(0)).unwrap();
         assert!(native_only);
         assert_event_value(&connection, event);
@@ -696,7 +696,7 @@ fn event_value_reads_share_a_snapshot_with_their_owning_record() {
         assert_eq!(
             writer
                 .execute(
-                    "UPDATE entries SET event_json=json_remove(event_json,'$.event') WHERE wire_sequence=?1",
+                    "UPDATE entries SET event_json=json_set(event_json,'$.type','changed') WHERE wire_sequence=?1",
                     [sequence]
                 )
                 .unwrap(),

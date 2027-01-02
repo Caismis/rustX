@@ -16,10 +16,26 @@ fn append(connection: &Connection, sequence: &mut u64, instance: &WorkflowNodeIn
         event,
     );
     event.sequence = *sequence;
+    let kind = crate::sqlite::observation_event::native_kind(&event.event);
+    let kind_code = crate::sqlite::event_kind_key::code_for_event(&event.event);
+    let payload = serde_json::to_string(&event.event).unwrap();
+    let seq = i64::try_from(event.sequence).unwrap();
     connection.execute(
-        "INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,event_json,id,context,kind,at) VALUES(?1,?2,?3,?4,?5,(SELECT coalesce(max(position),0) FROM conversation_entries)+?1,0,'test_journal',0)",
-        params![event.sequence,event.event_id.as_str(),event.conversation_id.as_str(),event.timestamp.to_rfc3339(),serde_json::to_string(&event).unwrap()],
+        "INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,event_json,id,context,kind,kind_code,at) VALUES(?1,?2,?3,?4,?5,(SELECT coalesce(max(id),0) FROM conversation_entries)+?1,0,?6,?7,0)",
+        params![seq,event.event_id.as_str(),event.conversation_id.as_str(),event.timestamp.to_rfc3339(),payload,kind,kind_code],
     ).unwrap();
+    crate::sqlite::event_envelope::index_event_side_tables(
+        connection,
+        &event,
+        kind_code,
+        seq,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
 }
 
 fn bind_run(connection: &Connection, instance: &WorkflowNodeInstance) {
@@ -103,9 +119,10 @@ fn work(connection: &Connection, sql: &str, values: &[rusqlite::types::Value], i
         .collect::<Result<Vec<_>, _>>()
         .unwrap()
         .join("\n");
+    let normalized = plan.replace("USING COVERING INDEX", "USING INDEX");
     assert!(
-        plan.replace("USING COVERING INDEX", "USING INDEX")
-            .contains(&format!("SEARCH entries USING INDEX {index}")),
+        normalized.contains(&format!("SEARCH r USING {index}"))
+            || normalized.contains(&format!("SEARCH event_refs USING {index}")),
         "{plan}"
     );
     assert!(
@@ -135,7 +152,7 @@ fn node_work(connection: &Connection, start: u64, through: u64, instance: &str) 
         connection,
         NODE_TERMINAL_SQL,
         &[number(start), number(through), instance.to_owned().into()],
-        "entries_journal_workflow_node_instance_kind_idx",
+        "PRIMARY KEY",
     );
     for event in [
         "workflow_node_input_recorded",
@@ -150,7 +167,7 @@ fn node_work(connection: &Connection, start: u64, through: u64, instance: &str) 
                 number(through),
                 instance.to_owned().into(),
             ],
-            "entries_journal_workflow_node_instance_kind_idx",
+            "PRIMARY KEY",
         );
     }
     for sql in [NODE_OWNERSHIP_SQL, NODE_ADMITTED_SQL] {
@@ -158,7 +175,7 @@ fn node_work(connection: &Connection, start: u64, through: u64, instance: &str) 
             connection,
             sql,
             &[number(start), number(through), instance.to_owned().into()],
-            "entries_journal_workflow_agent_node_idx",
+            "PRIMARY KEY",
         );
     }
     cost
@@ -288,7 +305,7 @@ fn absent_visit_facts_and_run_headers_ignore_unrelated_later_history() {
                     &connection,
                     sql,
                     &values,
-                    "entries_journal_workflow_node_run_kind_idx",
+                    "PRIMARY KEY",
                 ));
             }
             assert!(costs.iter().all(|cost| *cost < 200), "{costs:?}");
@@ -329,7 +346,7 @@ fn exact_run_locator_has_constant_index_work_across_unrelated_runs() {
             .unwrap();
         assert!(
             plan.replace("USING COVERING INDEX", "USING INDEX")
-                .contains("SEARCH entries USING INDEX entries_journal_run_id_kind_idx"),
+                .contains("SEARCH event_refs USING PRIMARY KEY"),
             "{plan}"
         );
         assert!(
@@ -376,7 +393,7 @@ fn exact_visit_lookup_has_constant_index_work_across_unrelated_runs() {
         for (sql, idx_name, params_vec) in [
             (
                 RUN_END_SQL,
-                "entries_journal_run_id_kind_idx",
+                "PRIMARY KEY",
                 vec![
                     rusqlite::types::Value::from(target_run_json.clone()),
                     rusqlite::types::Value::from(1_i64),
@@ -385,7 +402,7 @@ fn exact_visit_lookup_has_constant_index_work_across_unrelated_runs() {
             ),
             (
                 NODE_VISIT_SQL,
-                "entries_journal_workflow_node_instance_kind_idx",
+                "PRIMARY KEY",
                 vec![
                     rusqlite::types::Value::from(1_i64),
                     rusqlite::types::Value::from(i64::try_from(through).unwrap()),
@@ -402,7 +419,10 @@ fn exact_visit_lookup_has_constant_index_work_across_unrelated_runs() {
                 .unwrap();
             assert!(
                 plan.replace("USING COVERING INDEX", "USING INDEX")
-                    .contains(&format!("SEARCH entries USING INDEX {idx_name}")),
+                    .contains(&format!("SEARCH event_refs USING {idx_name}"))
+                    || plan
+                        .replace("USING COVERING INDEX", "USING INDEX")
+                        .contains(&format!("SEARCH r USING {idx_name}")),
                 "{sql}: {plan}"
             );
             assert!(
@@ -456,29 +476,43 @@ fn workflow_agent_node_queries_seek_generated_indexes() {
         )
         .unwrap();
     assert!(
-        table_sql.contains(
-            "event_workflow_agent_node ANY GENERATED ALWAYS AS (COALESCE(json_extract(event_json,'$.event.origin.node_id'), json_extract(event_json,'$.event.node_id')))"
-        ),
+        !table_sql.contains("GENERATED ALWAYS"),
         "{table_sql}"
     );
     let conversation = owner.conversation_id().as_str();
     let insert = |sequence: i64, event_id: &str, event_json: &str| {
+        let parsed: serde_json::Value = serde_json::from_str(event_json).unwrap();
+        let kind_code = crate::sqlite::event_kind_key::parameter("subagent_ownership_committed");
         connection
             .execute(
-                "INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,event_json,id,context,kind,at) VALUES(?1,?2,?3,'2026-01-01T00:00:00Z',?4,(SELECT coalesce(max(position),0) FROM conversation_entries)+?1,0,'test_journal',0)",
-                params![sequence, event_id, conversation, event_json],
+                "INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,event_json,id,context,kind,kind_code,at) VALUES(?1,?2,?3,'2026-01-01T00:00:00Z',?4,(SELECT coalesce(max(id),0) FROM entries)+?1,0,'subagent_ownership_committed',?5,0)",
+                params![sequence, event_id, conversation, event_json, kind_code],
             )
             .unwrap();
+        connection
+            .execute(
+                "INSERT INTO event_refs(conversation_id,scope_kind,ref_key,kind_code,wire_sequence) VALUES(rustx_conversation_row(),8,'sub-1',?1,?2)",
+                params![kind_code, sequence],
+            )
+            .unwrap();
+        if let Some(node) = parsed.pointer("/origin/node_id") {
+            connection
+                .execute(
+                    "INSERT INTO event_refs(conversation_id,scope_kind,ref_key,kind_code,wire_sequence) VALUES(rustx_conversation_row(),12,?1,?2,?3)",
+                    params![node.to_string(), kind_code, sequence],
+                )
+                .unwrap();
+        }
     };
     insert(
         1,
         "ownership-exact",
-        r#"{"event":{"type":"subagent_ownership_committed","subagent_id":"sub-1","child_agent_id":"child-exact","ownership":"workflow","origin":{"kind":"workflow","node_id":"node-exact"}}}"#,
+        r#"{"type":"subagent_ownership_committed","subagent_id":"sub-1","child_agent_id":"child-exact","ownership":"workflow","origin":{"kind":"workflow","node_id":"node-exact"}}"#,
     );
     insert(
         2,
         "ownership-node-only",
-        r#"{"event":{"type":"subagent_ownership_committed","subagent_id":"sub-1","child_agent_id":"child-broad","ownership":"workflow","node_id":"node-exact","origin":{"kind":"workflow"}}}"#,
+        r#"{"type":"subagent_ownership_committed","subagent_id":"sub-1","child_agent_id":"child-broad","ownership":"workflow","node_id":"node-exact","origin":{"kind":"workflow"}}"#,
     );
     let matched: Vec<String> = connection
         .prepare(NODE_OWNERSHIP_BY_SUBAGENT_SQL)
@@ -495,7 +529,7 @@ fn workflow_agent_node_queries_seek_generated_indexes() {
     let cases = [
         (
             NODE_OWNERSHIP_SQL,
-            "entries_journal_workflow_agent_node_idx",
+            "PRIMARY KEY",
             vec![
                 rusqlite::types::Value::from(1_i64),
                 rusqlite::types::Value::from(9_i64),
@@ -504,7 +538,7 @@ fn workflow_agent_node_queries_seek_generated_indexes() {
         ),
         (
             NODE_ADMITTED_SQL,
-            "entries_journal_workflow_agent_node_idx",
+            "PRIMARY KEY",
             vec![
                 rusqlite::types::Value::from(1_i64),
                 rusqlite::types::Value::from(9_i64),
@@ -513,7 +547,7 @@ fn workflow_agent_node_queries_seek_generated_indexes() {
         ),
         (
             NODE_OWNERSHIP_BY_SUBAGENT_SQL,
-            "entries_journal_subagent_id_kind_idx",
+            "PRIMARY KEY",
             vec![
                 rusqlite::types::Value::Text("subagent".to_owned()),
                 rusqlite::types::Value::from(9_i64),
@@ -529,7 +563,7 @@ fn workflow_agent_node_queries_seek_generated_indexes() {
             .unwrap();
         assert!(
             plan.replace("USING COVERING INDEX", "USING INDEX")
-                .contains(&format!("SEARCH entries USING INDEX {index}")),
+                .contains(&format!("SEARCH r USING {index}")),
             "{sql}: {plan}"
         );
         assert!(

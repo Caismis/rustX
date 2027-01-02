@@ -1,4 +1,5 @@
 //! Attempt execution summaries folded from native Journal facts.
+use crate::sqlite::statements::FixedStatements;
 use super::{Connection, OptionalExtension, StoreError, params, storage};
 use crate::observation::{
     AttemptExecutionSummary, AttemptModelName, AttemptModelNamePage, HEADER_PAGE_MAX,
@@ -36,9 +37,11 @@ pub(super) fn scan(
     through: u64,
     mut visit: impl FnMut(&RuntimeEventEnvelope, &rusqlite::Row<'_>) -> Result<(), StoreError>,
 ) -> Result<(), StoreError> {
+    let mut conv_key: Option<String> = None;
     let mut statement = connection
         .prepare_cached(statement)
         .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
+    let col_count = statement.column_count();
     let mut rows = statement
         .query(params![attempt.as_str(), through])
         .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
@@ -46,14 +49,19 @@ pub(super) fn scan(
         .next()
         .map_err(|error| super::sqlite_error(&error, error.to_string()))?
     {
-        let sequence: u64 = row
-            .get(1)
-            .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
-        let json: String = row
-            .get(0)
-            .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
-        let event: RuntimeEventEnvelope = super::decode(&json, "execution fact")?;
-        if event.sequence != sequence || event.attempt_id.as_ref() != Some(attempt) {
+        let key = match conv_key.as_deref() {
+            Some(key) => key,
+            None => conv_key.insert(if col_count == 13 {
+                row.get(12)
+                    .map_err(|error| super::sqlite_error(&error, error.to_string()))?
+            } else {
+                connection
+                    .query_row_cached("SELECT rustx_conversation()", [], |r| r.get(0))
+                    .map_err(|error| super::sqlite_error(&error, error.to_string()))?
+            }),
+        };
+        let event = super::event_envelope::decode_row(row, 0, key)?;
+        if event.attempt_id.as_ref() != Some(attempt) {
             return Err(storage(
                 "execution fact disagrees with native Journal owner",
             ));
@@ -305,15 +313,26 @@ fn close(summary: &mut AttemptExecutionSummary, event: &RuntimeEventEnvelope, ki
     summary.terminal_sequence = Some(event.sequence);
     summary.terminal_kind = Some(kind.into());
 }
-const MODEL_SOURCES: &str = concat!(
-    "SELECT first.wire_sequence,first.event_request_id,first.event_json->>'$.event.model' FROM (
-         SELECT min(wire_sequence) AS wire_sequence FROM entries INDEXED BY entries_journal_attempt_kind_idx
-           WHERE conversation_id=rustx_conversation_row() AND attempt_key=",
-    super::event_owner_key::attempt_parameter!("?1"),
-    " AND event_kind_key=", journal_key!(model_request_started), " AND event_owner_kind='agent' AND wire_sequence<=?2
-           GROUP BY event_json->>'$.event.model'
+const MODEL_SOURCES_CANONICAL: &str = concat!(
+    "SELECT first.wire_sequence,first.event_json->>'$.request_id',first.event_json->>'$.model' FROM (
+         SELECT min(wire_sequence) AS wire_sequence FROM entries INDEXED BY entries_attempt_seq
+           WHERE conversation_id=rustx_conversation_row() AND attempt_num=?1
+             AND kind_code=", journal_key!(model_request_started), " AND event_json->>'$.owner.type'='agent' AND wire_sequence<=?2
+           GROUP BY event_json->>'$.model'
            ORDER BY min(wire_sequence) LIMIT ?3 OFFSET ?4
-     ) AS models JOIN conversation_entries first ON first.wire_sequence=models.wire_sequence ORDER BY first.wire_sequence",
+     ) AS models JOIN entries first INDEXED BY entries_wire ON first.conversation_id=rustx_conversation_row() AND first.wire_sequence=models.wire_sequence ORDER BY first.wire_sequence",
+);
+
+const MODEL_SOURCES_RAW: &str = concat!(
+    "SELECT first.wire_sequence,first.event_json->>'$.request_id',first.event_json->>'$.model' FROM (
+         SELECT min(r.wire_sequence) AS wire_sequence FROM event_refs r
+           CROSS JOIN entries e INDEXED BY entries_wire
+             ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence
+           WHERE r.conversation_id=rustx_conversation_row() AND r.scope_kind=16 AND r.ref_key=?1
+             AND r.kind_code=", journal_key!(model_request_started), " AND e.event_json->>'$.owner.type'='agent' AND r.wire_sequence<=?2
+           GROUP BY e.event_json->>'$.model'
+           ORDER BY min(r.wire_sequence) LIMIT ?3 OFFSET ?4
+     ) AS models JOIN entries first INDEXED BY entries_wire ON first.conversation_id=rustx_conversation_row() AND first.wire_sequence=models.wire_sequence ORDER BY first.wire_sequence",
 );
 
 fn model_sources(
@@ -323,17 +342,35 @@ fn model_sources(
     offset: u64,
     limit: usize,
 ) -> Result<Vec<(u64, String, String)>, StoreError> {
-    let mut statement = connection
-        .prepare_cached(MODEL_SOURCES)
+    let conv_key: String = connection
+        .query_row_cached("SELECT rustx_conversation()", [], |r| r.get(0))
         .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
-    let sources = statement
-        .query_map(params![attempt.as_str(), through, limit, offset], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-        })
-        .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
-    sources
-        .collect::<Result<_, _>>()
-        .map_err(|error| super::sqlite_error(&error, error.to_string()))
+    let sources = if let (Some(attempt_num), None) =
+        super::event_envelope::parse_attempt_key(conv_key.as_str(), Some(attempt))
+    {
+        let mut statement = connection
+            .prepare_cached(MODEL_SOURCES_CANONICAL)
+            .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
+        statement
+            .query_map(params![attempt_num, through, limit, offset], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .map_err(|error| super::sqlite_error(&error, error.to_string()))?
+            .collect::<Result<_, _>>()
+            .map_err(|error| super::sqlite_error(&error, error.to_string()))?
+    } else {
+        let mut statement = connection
+            .prepare_cached(MODEL_SOURCES_RAW)
+            .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
+        statement
+            .query_map(params![attempt.as_str(), through, limit, offset], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .map_err(|error| super::sqlite_error(&error, error.to_string()))?
+            .collect::<Result<_, _>>()
+            .map_err(|error| super::sqlite_error(&error, error.to_string()))?
+    };
+    Ok(sources)
 }
 
 pub fn models(

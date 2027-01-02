@@ -12,14 +12,14 @@ use std::rc::Rc;
 
 const INSERT_LEDGER: &str = "
     INSERT INTO entries(id,context,kind,at,record,
-        human_activity_max_seconds,human_activity_max_nanos,input_text,
-        ordinary_human,complete_input,todo_publication,transcript_kind,transcript_rank,
-        observation_identity_digest,branch_excluded)
+        message_ordinal,message_id,message_object,message_role,
+        input_text,ordinary_human,complete_input,todo_publication,
+        transcript_kind,transcript_rank,observation_identity_digest)
     SELECT ?2+rowid,value->>'$.context',value->>'$.kind',?3,value->>'$.record',
-        value->>'$.activity_seconds',value->>'$.activity_nanos',value->>'$.input_text',
-        coalesce(value->>'$.ordinary_human',0),
+        value->>'$.message_ordinal',value->>'$.message_id',coalesce(value->>'$.message_object',0),value->>'$.message_role',
+        value->>'$.input_text',coalesce(value->>'$.ordinary_human',0),
         value->>'$.complete_input',coalesce(value->>'$.todo_publication',0),
-        value->>'$.transcript_kind',value->>'$.transcript_rank',unhex(value->>'$.identity'),value->>'$.branch_excluded'
+        value->>'$.transcript_kind',value->>'$.transcript_rank',unhex(value->>'$.identity')
     FROM rarray(?1) ORDER BY rowid";
 
 #[derive(serde::Serialize)]
@@ -27,6 +27,10 @@ struct Entry {
     context: u8,
     kind: &'static str,
     record: String,
+    message_ordinal: i64,
+    message_id: String,
+    message_object: i64,
+    message_role: i64,
     ordinary_human: bool,
     todo_publication: bool,
     activity_seconds: Option<i64>,
@@ -110,6 +114,10 @@ fn entry(
     Ok(Entry {
         context: if visible { 1 } else { 2 },
         kind: "message",
+        message_ordinal: seq_to_i64(ordinal as u64)?,
+        message_id: message.id().as_str().to_owned(),
+        message_object: 1,
+        message_role: crate::sqlite::event_insert::message_role(message),
         record: encode(
             &MessageRecord {
                 id: message.id(),
@@ -194,6 +202,7 @@ fn copy_member(
     Ok(())
 }
 
+#[allow(clippy::too_many_lines)]
 pub(in crate::sqlite::canonical) fn copy(
     transaction: &Transaction<'_>,
     conversation: &rustx_identity::ConversationId,
@@ -264,12 +273,146 @@ pub(in crate::sqlite::canonical) fn copy(
     if !rows.is_empty() {
         rusqlite::vtab::array::load_module(transaction)
             .map_err(|error| storage(format!("bind copied ledger: {error}")))?;
+        let side_rows = rows.clone();
         transaction
             .execute(
                 INSERT_LEDGER,
                 rusqlite::params![Rc::new(rows), base, chrono::Utc::now().timestamp_millis()],
             )
             .map_err(|error| storage(format!("copy frozen ledger: {error}")))?;
+        for (idx, value) in side_rows.iter().enumerate() {
+            let Value::Text(json) = value else { continue };
+            let parsed: serde_json::Value =
+                serde_json::from_str(json).map_err(|e| storage(e.to_string()))?;
+            let entry_id = base + idx as u64 + 1;
+            let ord = parsed.get("message_ordinal").and_then(serde_json::Value::as_i64);
+            let tk = parsed.get("transcript_kind").and_then(serde_json::Value::as_str);
+            if let Some(ordinal) = ord {
+                let oh = parsed.get("ordinary_human").and_then(serde_json::Value::as_bool).unwrap_or(false);
+                let ci = parsed.get("complete_input").and_then(serde_json::Value::as_bool);
+                let asec = parsed.get("activity_seconds").and_then(serde_json::Value::as_i64);
+                let ananos = parsed.get("activity_nanos").and_then(serde_json::Value::as_i64);
+                if oh || ci.is_some() || asec.is_some() {
+                    transaction
+                        .execute(
+                            "INSERT INTO human_marks(conversation_id,message_ordinal,ordinary_human,complete_input,activity_max_seconds,activity_max_nanos)
+                             VALUES(rustx_conversation_row(),?1,?2,?3,?4,?5)",
+                            rusqlite::params![ordinal, oh, ci, asec, ananos],
+                        )
+                        .map_err(|e| storage(e.to_string()))?;
+                }
+                if parsed.get("todo_publication").and_then(serde_json::Value::as_bool).unwrap_or(false) {
+                    transaction
+                        .execute(
+                            "INSERT INTO todo_marks(conversation_id,message_ordinal) VALUES(rustx_conversation_row(),?1)",
+                            [ordinal],
+                        )
+                        .map_err(|e| storage(e.to_string()))?;
+                }
+                if let Some(record_val) = parsed
+                    .get("record")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+                {
+                    if record_val.get("code_mode_store").is_some_and(|c| !c.is_null()) {
+                        transaction
+                            .execute(
+                                "INSERT INTO code_mode_stores(conversation_id,message_ordinal) VALUES(rustx_conversation_row(),?1)",
+                                [ordinal],
+                            )
+                            .map_err(|e| storage(e.to_string()))?;
+                    }
+                    if let Some(msg) = record_val.get("message") {
+                        let role = msg.get("role").and_then(serde_json::Value::as_str);
+                        if role == Some("tool")
+                            && let (Some(owner), Some(block)) = (
+                                msg.pointer("/occurrence/assistant_message_id").and_then(serde_json::Value::as_str),
+                                msg.pointer("/occurrence/block_index").and_then(serde_json::Value::as_i64),
+                            )
+                        {
+                            transaction
+                                .execute(
+                                    "INSERT INTO tool_results(conversation_id,assistant_message_id,block_index,entry_id)
+                                     VALUES(rustx_conversation_row(),?1,?2,?3)",
+                                    rusqlite::params![owner, block, entry_id],
+                                )
+                                .map_err(|e| storage(format!("copy tool_results: {e}")))?;
+                        } else if role == Some("assistant")
+                            && !msg.get("aborted").and_then(serde_json::Value::as_bool).unwrap_or(false)
+                            && let (Some(msg_id), Some(content)) = (
+                                parsed.get("message_id").and_then(serde_json::Value::as_str),
+                                msg.get("content").and_then(serde_json::Value::as_array),
+                            )
+                        {
+                            for block in content {
+                                if block.get("type").and_then(serde_json::Value::as_str) == Some("tool_call")
+                                    && let Some(call_id) = block.get("id").and_then(serde_json::Value::as_str)
+                                {
+                                    transaction
+                                        .execute(
+                                            "INSERT INTO tool_owners(conversation_id,call_id,message_ordinal,message_id)
+                                             VALUES(rustx_conversation_row(),?1,?2,?3)",
+                                            rusqlite::params![call_id, ordinal, msg_id],
+                                        )
+                                        .map_err(|e| storage(format!("copy tool_owners: {e}")))?;
+                                }
+                            }
+                        }
+                    }
+                    if let Some(inherited) = record_val.get("inherited") {
+                        transaction
+                            .execute(
+                                "INSERT INTO inherited_turns(conversation_id,entry_id,turn_ordinal,message_id,membership_digest)
+                                 VALUES(rustx_conversation_row(),?1,?2,?3,?4)",
+                                rusqlite::params![
+                                    entry_id,
+                                    inherited.get("turn").and_then(serde_json::Value::as_i64),
+                                    parsed.get("message_id").and_then(serde_json::Value::as_str),
+                                    inherited.get("digest").and_then(serde_json::Value::as_str),
+                                ],
+                            )
+                            .map_err(|e| storage(e.to_string()))?;
+                    }
+                }
+            }
+            if tk == Some("inherited_turn") {
+                let prov = parsed
+                    .get("record")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+                    .and_then(|v| v.get("provenance_id").and_then(serde_json::Value::as_str).map(str::to_owned));
+                transaction
+                    .execute(
+                        "INSERT INTO inherited_turns(conversation_id,entry_id,provenance_id)
+                         VALUES(rustx_conversation_row(),?1,?2)",
+                        rusqlite::params![entry_id, prov],
+                    )
+                    .map_err(|e| storage(e.to_string()))?;
+                if let Some(excluded) = parsed.get("branch_excluded").and_then(serde_json::Value::as_i64) {
+                    transaction
+                        .execute(
+                            "INSERT INTO branch_marks(conversation_id,entry_id,branch_excluded)
+                             VALUES(rustx_conversation_row(),?1,?2)",
+                            rusqlite::params![entry_id, excluded],
+                        )
+                        .map_err(|e| storage(e.to_string()))?;
+                    transaction
+                        .execute(
+                            "UPDATE conversations SET branch_excluded=max(branch_excluded,?1) WHERE id=rustx_conversation_row()",
+                            [excluded],
+                        )
+                        .map_err(|e| storage(e.to_string()))?;
+                } else {
+                    transaction
+                        .execute(
+                            "INSERT INTO branch_terminals(conversation_id,entry_id,transcript_kind,wire_sequence)
+                             VALUES(rustx_conversation_row(),?1,'inherited_turn',NULL)",
+                            [entry_id],
+                        )
+                        .map_err(|e| storage(e.to_string()))?;
+                }
+            }
+        }
     }
     for (index, (record_bytes, message, member, cursor)) in descriptors.into_iter().enumerate() {
         let inline = pages::index_message(transaction, index as u64 + 1, message)?;

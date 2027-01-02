@@ -1727,7 +1727,7 @@ fn fork_resolution_rejects_reordered_and_overlapping_frontiers() {
             }
             for (id, ordinal) in &rewrites {
                 assert_eq!(connection.execute(
-                    "UPDATE entries SET record=json_set(record,'$.message_ordinal',?2) WHERE message_id=?1",
+                    "UPDATE entries SET message_ordinal=?2,record=json_set(record,'$.message_ordinal',?2) WHERE message_id=?1",
                     rusqlite::params![id, ordinal],
                 ).unwrap(), 1);
             }
@@ -1914,7 +1914,7 @@ fn fork_ancestor_order_is_revalidated_after_a_savepoint_rollback() {
     let tx = connection.transaction().unwrap();
     let rewrite = |ordinal| {
         tx.execute(
-        "UPDATE entries SET record=json_set(record,'$.message_ordinal',?1) WHERE message_id='a'",
+        "UPDATE entries SET message_ordinal=?1,record=json_set(record,'$.message_ordinal',?1) WHERE message_id='a'",
         [ordinal],
     ).unwrap()
     };

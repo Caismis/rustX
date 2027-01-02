@@ -944,7 +944,7 @@ impl Session {
                 }
                 _ => {}
             }
-            let pending_interactions:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM entries r INDEXED BY entries_journal_alias_idx WHERE r.conversation_id=rustx_conversation_row() AND r.event_id != r.wire_conversation_id || '-event-' || r.wire_sequence AND r.event_id GLOB ?1 AND NOT EXISTS(SELECT 1 FROM entries s INDEXED BY entries_journal_alias_idx WHERE s.conversation_id=rustx_conversation_row() AND s.event_id != s.wire_conversation_id || '-event-' || s.wire_sequence AND s.event_id=replace(r.event_id,'interaction-requested-event:','interaction-settled-event:')))",[format!("interaction-requested-event:scheduled:{id}:*")],|r|r.get(0)).map_err(sql)?;
+            let pending_interactions:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM event_aliases r WHERE r.conversation_id=rustx_conversation_row() AND r.event_id GLOB ?1 AND NOT EXISTS(SELECT 1 FROM event_aliases s WHERE s.conversation_id=rustx_conversation_row() AND s.event_id=replace(r.event_id,'interaction-requested-event:','interaction-settled-event:')))",[format!("interaction-requested-event:scheduled:{id}:*")],|r|r.get(0)).map_err(sql)?;
             if pending_interactions {
                 return Ok(ScheduledWorkflowSettlement::AwaitingNativeProof);
             }
@@ -1110,19 +1110,15 @@ impl Session {
         use crate::ConversationInteractionAudit;
         let requests = {
             let c = self.lock()?;
-            let mut query=c.prepare("SELECT r.event_json FROM entries r INDEXED BY entries_journal_alias_idx WHERE r.conversation_id=rustx_conversation_row() AND r.event_id != r.wire_conversation_id || '-event-' || r.wire_sequence AND r.event_id GLOB ?1 AND NOT EXISTS(SELECT 1 FROM entries s INDEXED BY entries_journal_alias_idx WHERE s.conversation_id=rustx_conversation_row() AND s.event_id != s.wire_conversation_id || '-event-' || s.wire_sequence AND s.event_id=replace(r.event_id,'interaction-requested-event:','interaction-settled-event:')) ORDER BY r.wire_sequence LIMIT 100").map_err(sql)?;
+            let mut query=c.prepare("SELECT e.wire_sequence,e.wire_conversation_id,e.event_id,e.attempt_num,e.attempt_id,e.turn_num,e.turn_id,e.event_timestamp,e.event_json FROM event_aliases r CROSS JOIN entries e INDEXED BY entries_wire ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence WHERE r.conversation_id=rustx_conversation_row() AND r.event_id GLOB ?1 AND NOT EXISTS(SELECT 1 FROM event_aliases s WHERE s.conversation_id=rustx_conversation_row() AND s.event_id=replace(r.event_id,'interaction-requested-event:','interaction-settled-event:')) ORDER BY r.wire_sequence LIMIT 100").map_err(sql)?;
+            let conv_key = self.conversation_id.as_str().to_owned();
             query
                 .query_map(
                     [format!("interaction-requested-event:scheduled:{id}:*")],
-                    |r| r.get::<_, String>(0),
+                    |r| Ok(super::event_envelope::decode_row(r, 0, &conv_key)),
                 )
                 .map_err(sql)?
-                .map(|r| {
-                    decode::<rustx_events::types::RuntimeEventEnvelope>(
-                        &r.map_err(sql)?,
-                        "scheduled interaction request",
-                    )
-                })
+                .map(|r| r.map_err(sql)?)
                 .collect::<Result<Vec<_>, _>>()?
         };
         for mut request in requests {

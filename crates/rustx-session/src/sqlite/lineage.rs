@@ -140,9 +140,9 @@ fn read_at_cut(
     addresses.last_job = super::jobs::frontier(connection)?;
     let mut names = connection
         .prepare_cached(
-            "SELECT DISTINCT event_json->>'$.event.task_name' FROM conversation_entries
-         WHERE event_kind='subagent_ownership_committed' AND wire_sequence<=?1
-           AND event_json->>'$.event.task_name' IS NOT NULL",
+            "SELECT DISTINCT event_json->>'$.task_name' FROM entries INDEXED BY entries_kind
+         WHERE conversation_id=rustx_conversation_row() AND kind_code=42 AND wire_sequence<=?1
+           AND event_json->>'$.task_name' IS NOT NULL",
         )
         .map_err(|error| super::sqlite_error(&error, "prepare inherited Agent names"))?;
     let rows = names
@@ -218,12 +218,14 @@ pub(super) fn child_reports(
     through: u64,
 ) -> Result<crate::reading::ChildReports, StoreError> {
     let mut statement = connection.prepare_cached(
-        "SELECT m.message_ordinal, coalesce(m.record->'$.child_report', e.event_json->'$.event.report')
-         FROM ledger_entries m LEFT JOIN entries e
-           ON e.conversation_id=m.conversation_id AND e.event_kind='subagent_terminal_published'
-           AND e.event_message_id=m.message_id AND e.wire_sequence IS NOT NULL
+        "SELECT m.message_ordinal, coalesce(m.record->'$.child_report', e.event_json->'$.report')
+         FROM ledger_entries m LEFT JOIN event_refs r
+           ON r.conversation_id=m.conversation_id AND r.scope_kind=2 AND r.ref_key=m.message_id
+           AND r.kind_code=44
+         LEFT JOIN entries e INDEXED BY entries_wire
+           ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence
          WHERE m.message_ordinal<=?1 AND (m.record->'$.child_report' IS NOT NULL
-           OR json_type(e.event_json,'$.event.report.archive')='object')"
+           OR json_type(e.event_json,'$.report.archive')='object')"
     ).map_err(|error| storage(error.to_string()))?;
     let rows = statement
         .query_map([through], |row| {
@@ -303,11 +305,11 @@ fn native_adopted_batches(
     let mut statement = connection
         .prepare_cached(concat!(
             "SELECT min(m.message_ordinal),max(m.message_ordinal)
-             FROM entries a INDEXED BY entries_journal_kind_idx
-             CROSS JOIN json_each(a.event_json,'$.event.message_ids') AS member
+             FROM entries a INDEXED BY entries_kind
+             CROSS JOIN json_each(a.event_json,'$.message_ids') AS member
              CROSS JOIN entries m INDEXED BY entries_message_id
                ON m.conversation_id=a.conversation_id AND m.message_id=member.value
-             WHERE a.conversation_id=rustx_conversation_row() AND a.event_kind_key=",
+             WHERE a.conversation_id=rustx_conversation_row() AND a.kind_code=",
             journal_key!(inbound_turn_adopted),
             "
                AND a.wire_sequence IS NOT NULL AND m.message_id IS NOT NULL
@@ -413,16 +415,19 @@ fn responses(
         .map(|response| (response.closing_message_id.clone(), response))
         .collect();
     let mut attempts: BTreeMap<AttemptId, AttemptEvidence> = BTreeMap::new();
-    let mut statement = connection.prepare("SELECT event_json FROM conversation_entries WHERE wire_sequence<=?1 AND event_kind IN ('attempt_started','assistant_message_committed','model_request_started','model_request_completed','model_request_failed','attempt_completed','attempt_cancelled','attempt_failed','attempt_timed_out','attempt_limit_exceeded') AND (event_kind NOT IN ('model_request_started','model_request_completed','model_request_failed') OR event_owner_kind='agent') ORDER BY wire_sequence")
-        .map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let rows = statement
-        .query_map([seq_to_i64(through)?], |row| row.get::<_, String>(0))
+    let conv_key: String = connection
+        .query_row("SELECT rustx_conversation()", [], |r| r.get(0))
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    for json in rows {
-        let event: RuntimeEventEnvelope = decode(
-            &json.map_err(|error| storage(error.to_string()))?,
-            "lineage response fact",
-        )?;
+    let mut statement = connection.prepare("SELECT wire_sequence,wire_conversation_id,event_id,attempt_num,attempt_id,turn_num,turn_id,event_timestamp,event_json FROM entries INDEXED BY entries_wire WHERE conversation_id=rustx_conversation_row() AND wire_sequence<=?1 AND kind_code IN (2,6,3,4,5,7,8,9,10,11) AND (kind_code NOT IN (3,4,5) OR event_json->>'$.owner.type'='agent') ORDER BY wire_sequence")
+        .map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let mut rows = statement
+        .query([seq_to_i64(through)?])
+        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+    while let Some(row) = rows
+        .next()
+        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
+    {
+        let event = super::event_envelope::decode_row(row, 0, &conv_key)?;
         if event.event.auxiliary_call_id().is_some() {
             continue;
         }
@@ -592,11 +597,9 @@ pub(super) fn selected_attempt(
     let mut response = None;
 
     while let Some(row) = rows.next().map_err(sql_error)? {
-        let json: String = row.get(0).map_err(sql_error)?;
-        let sequence: u64 = row.get(1).map_err(sql_error)?;
-        let event: RuntimeEventEnvelope = decode(&json, "selected fork attempt")?;
+        let event = super::event_envelope::decode_row(row, 0, conversation.as_str())?;
+        let sequence = event.sequence;
         if event.conversation_id != *conversation
-            || event.sequence != sequence
             || event.attempt_id.as_ref() != Some(attempt)
         {
             return Err(storage(

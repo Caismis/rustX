@@ -9,12 +9,10 @@ use crate::sqlite::request::contribution::validate_carryover_snapshot;
 use crate::sqlite::statements::FixedStatements;
 #[cfg(any(test, feature = "test-hooks"))]
 use crate::sqlite::storage;
-use crate::sqlite::{decode, sequence_from_i64, sqlite_error};
+use crate::sqlite::{sequence_from_i64, sqlite_error};
 use rusqlite::OptionalExtension;
 use rusqlite::{Connection, Transaction, params};
 use rustx_events::types::{RuntimeEvent, RuntimeEventEnvelope};
-use rustx_identity::AttemptId;
-use rustx_identity::TurnId;
 use rustx_identity::{ConversationId, RequestId};
 use rustx_model::types::ModelRequest;
 use sha2::Digest;
@@ -148,7 +146,7 @@ fn load_snapshot_start(
     let lookup = |error| sqlite_error(&error, format!("request start event lookup: {error}"));
     let mut statement = connection
         .prepare_cached(
-            "SELECT wire_sequence,event_id,wire_conversation_id,attempt_id,turn_id,event_json
+            "SELECT wire_sequence,wire_conversation_id,event_id,attempt_num,attempt_id,turn_num,turn_id,event_timestamp,event_json
          FROM conversation_entries WHERE position=?1 AND wire_sequence IS NOT NULL",
         )
         .map_err(lookup)?;
@@ -334,23 +332,25 @@ fn read_frozen_bounded(
 }
 
 pub const REQUEST_START_PROBE_SQL: &str =
-    "SELECT wire_sequence,event_id,wire_conversation_id,attempt_id,turn_id,event_json
-    FROM entries INDEXED BY entries_journal_request_id_kind_idx
-    WHERE conversation_id=rustx_conversation_row() AND event_request_id=?1
-      AND event_kind='model_request_started'
-    ORDER BY wire_sequence LIMIT 2";
+    "SELECT e.wire_sequence,e.wire_conversation_id,e.event_id,e.attempt_num,e.attempt_id,e.turn_num,e.turn_id,e.event_timestamp,e.event_json,rustx_conversation()
+    FROM event_refs r CROSS JOIN entries e INDEXED BY entries_wire
+      ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence
+    WHERE r.conversation_id=rustx_conversation_row() AND r.scope_kind=1 AND r.ref_key=?1
+      AND r.kind_code=3
+    ORDER BY r.wire_sequence LIMIT 2";
 
 pub const REQUEST_OUTCOME_PROBE_SQL: &str =
-    "SELECT event_json FROM conversation_entries WHERE wire_sequence=(SELECT min(wire_sequence) FROM (
-    SELECT (SELECT wire_sequence FROM entries INDEXED BY entries_journal_request_id_kind_idx
-        WHERE conversation_id=rustx_conversation_row() AND event_request_id=?1
-          AND event_kind='model_request_completed'
-        ORDER BY wire_sequence LIMIT 1) AS wire_sequence
-    UNION ALL
-    SELECT (SELECT wire_sequence FROM entries INDEXED BY entries_journal_request_id_kind_idx
-        WHERE conversation_id=rustx_conversation_row() AND event_request_id=?1
-          AND event_kind='model_request_failed'
-        ORDER BY wire_sequence LIMIT 1)))";
+    "SELECT e.wire_sequence,e.wire_conversation_id,e.event_id,e.attempt_num,e.attempt_id,e.turn_num,e.turn_id,e.event_timestamp,e.event_json
+    FROM (
+        SELECT min(seq) AS wire_sequence FROM (
+            SELECT min(wire_sequence) AS seq FROM event_refs
+            WHERE conversation_id=rustx_conversation_row() AND scope_kind=1 AND ref_key=?1 AND kind_code=4
+            UNION ALL
+            SELECT min(wire_sequence) AS seq FROM event_refs
+            WHERE conversation_id=rustx_conversation_row() AND scope_kind=1 AND ref_key=?1 AND kind_code=5
+        )
+    ) r CROSS JOIN entries e INDEXED BY entries_wire
+      ON e.conversation_id=rustx_conversation_row() AND e.wire_sequence=r.wire_sequence";
 
 #[cfg(any(test, feature = "test-hooks"))]
 thread_local! {
@@ -377,8 +377,8 @@ pub fn has_request_journal_fact_tx(
 
     transaction
         .query_row_cached(
-            "SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_request_id_kind_idx
-             WHERE conversation_id=rustx_conversation_row() AND event_request_id=?1 LIMIT 1)",
+            "SELECT EXISTS(SELECT 1 FROM event_refs
+             WHERE conversation_id=rustx_conversation_row() AND scope_kind=1 AND ref_key=?1 LIMIT 1)",
             [request_id.as_str()],
             |row| row.get(0),
         )
@@ -398,30 +398,27 @@ pub fn find_request_start_event(
     let mut statement = transaction
         .prepare_cached(REQUEST_START_PROBE_SQL)
         .map_err(|error| sqlite_error(&error, format!("request-start event probe: {error}")))?;
-    let rows = statement
-        .query_map([request_id.as_str()], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, Option<String>>(3)?,
-                row.get::<_, Option<String>>(4)?,
-                row.get::<_, String>(5)?,
-            ))
-        })
+    let mut rows = statement
+        .query([request_id.as_str()])
         .map_err(|error| sqlite_error(&error, format!("request-start event query: {error}")))?;
     let mut found = None;
-    for row in rows {
-        let (sequence, event_id, conversation_id, attempt_id, turn_id, json) =
-            row.map_err(|error| sqlite_error(&error, format!("request-start event row: {error}")))?;
+    while let Some(row) = rows
+        .next()
+        .map_err(|error| sqlite_error(&error, format!("request-start event row: {error}")))?
+    {
         #[cfg(any(test, feature = "test-hooks"))]
-        record_start_probe_work(&json);
+        if let Ok(payload) = row.get::<_, String>(8) {
+            record_start_probe_work(&payload);
+        }
+        let conv_key: String = row
+            .get(9)
+            .map_err(|error| sqlite_error(&error, error.to_string()))?;
         if found.is_some() {
             return Err(StoreError::InvalidReference(format!(
                 "request {request_id} has duplicate request-start facts"
             )));
         }
-        let event: RuntimeEventEnvelope = decode(&json, "request-start event")?;
+        let event = crate::sqlite::event_envelope::decode_row(row, 0, &conv_key)?;
         if !matches!(
             &event.event,
             RuntimeEvent::ModelRequestStarted {
@@ -431,16 +428,6 @@ pub fn find_request_start_event(
         ) {
             return Err(StoreError::InvalidReference(format!(
                 "request-start lookup for {request_id} returned a different fact"
-            )));
-        }
-        if event.sequence != sequence_from_i64(sequence)?
-            || event.event_id.as_str() != event_id
-            || event.conversation_id.as_str() != conversation_id
-            || event.attempt_id.as_ref().map(AttemptId::as_str) != attempt_id.as_deref()
-            || event.turn_id.as_ref().map(TurnId::as_str) != turn_id.as_deref()
-        {
-            return Err(StoreError::InvalidReference(format!(
-                "request-start fact for {request_id} disagrees with its stored envelope"
             )));
         }
         validate_event_identity(&event)?;
@@ -504,7 +491,7 @@ pub fn read_request_snapshot_tx(
         .query_row_cached(
             request_metadata!(
                 "SELECT CASE WHEN octet_length(snapshot_json)<=67125850 THEN snapshot_json END, started.wire_sequence,
-                    (SELECT wire_sequence FROM conversation_entries WHERE event_request_id=?1 AND event_kind='model_request_completed' ORDER BY wire_sequence LIMIT 1),
+                    (SELECT wire_sequence FROM event_refs WHERE conversation_id=d.scope AND scope_kind=1 AND ref_key=?1 AND kind_code=4 ORDER BY wire_sequence LIMIT 1),
                     CASE WHEN typeof(digest)='text' AND octet_length(digest)=64 THEN digest ELSE '' END,
                     CASE WHEN typeof(input_digest)='text' AND octet_length(input_digest)=64 THEN input_digest ELSE '' END
                  FROM request d LEFT JOIN conversation_entries started ON started.position=d.position AND started.conversation_id=d.scope"
@@ -636,18 +623,24 @@ pub fn find_request_outcome_event(
     transaction: &Connection,
     request_id: &RequestId,
 ) -> Result<Option<RuntimeEventEnvelope>, StoreError> {
+    let conv_key: String = transaction
+        .query_row_cached("SELECT rustx_conversation()", [], |r| r.get(0))
+        .map_err(|error| sqlite_error(&error, error.to_string()))?;
     let mut statement = transaction
         .prepare_cached(REQUEST_OUTCOME_PROBE_SQL)
         .map_err(|error| sqlite_error(&error, format!("request outcome probe: {error}")))?;
-    let rows = statement
-        .query_map([request_id.as_str()], |row| row.get::<_, String>(0))
+    let mut rows = statement
+        .query([request_id.as_str()])
         .map_err(|error| sqlite_error(&error, format!("request outcome query: {error}")))?;
-    for row in rows {
-        let json =
-            row.map_err(|error| sqlite_error(&error, format!("request outcome row: {error}")))?;
+    while let Some(row) = rows
+        .next()
+        .map_err(|error| sqlite_error(&error, format!("request outcome row: {error}")))?
+    {
         #[cfg(any(test, feature = "test-hooks"))]
-        record_start_probe_work(&json);
-        let event: RuntimeEventEnvelope = decode(&json, "request outcome")?;
+        if let Ok(payload) = row.get::<_, String>(8) {
+            record_start_probe_work(&payload);
+        }
+        let event = crate::sqlite::event_envelope::decode_row(row, 0, &conv_key)?;
         if matches!(
             &event.event,
             RuntimeEvent::ModelRequestCompleted {

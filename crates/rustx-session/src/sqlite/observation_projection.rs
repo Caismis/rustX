@@ -4,7 +4,7 @@ use crate::observation::head::LiveProjectionHeadView;
 use crate::projection::ProjectionCheckpoint;
 use rustx_model::context::checkpoint::{CheckpointCandidate, ProjectionActivation};
 use sha2::{Digest, Sha256};
-pub const INHERITED_TRANSCRIPT_ANCHOR_SQL: &str = "SELECT coalesce((SELECT position FROM entries INDEXED BY entries_transcript_position_idx WHERE conversation_id=rustx_conversation_row() AND message_ordinal<=?1 AND transcript_kind='message' ORDER BY message_ordinal DESC LIMIT 1),0)";
+pub const INHERITED_TRANSCRIPT_ANCHOR_SQL: &str = "SELECT coalesce((SELECT id FROM entries INDEXED BY entries_transcript_position_idx WHERE conversation_id=rustx_conversation_row() AND message_ordinal<=?1 AND transcript_kind='message' ORDER BY message_ordinal DESC LIMIT 1),0)";
 
 const MAX: usize = 16_384;
 #[cfg(any(test, feature = "test-hooks"))]
@@ -132,7 +132,7 @@ pub fn index_activation(
         }
         let encoded = serde_json::to_string(&detail).map_err(|e| storage(e.to_string()))?;
         let seal = witness(fingerprint, &native, encoded.as_bytes());
-        transaction.execute("UPDATE entries SET record=json_set(record,'$.summary_detail',?4,'$.summary_detail_witness',?5,'$.observation_header',json(?1),'$.observation_header_witness',?2) WHERE conversation_id=rustx_conversation_row() AND position=(SELECT position FROM checkpoint_heads WHERE activation=?3)",params![json,integrity,activation.activation.0,encoded,seal]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        transaction.execute("UPDATE entries SET record=json_set(record,'$.summary_detail',?4,'$.summary_detail_witness',?5,'$.observation_header',json(?1),'$.observation_header_witness',?2) WHERE conversation_id=rustx_conversation_row() AND id=(SELECT position FROM checkpoint_heads WHERE activation=?3)",params![json,integrity,activation.activation.0,encoded,seal]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         Ok(())
     })?;
     Ok(())

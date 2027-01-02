@@ -68,6 +68,11 @@ pub(super) struct JournalTail {
     active: Option<AttemptId>,
     active_since: Option<u64>,
     pub(super) closed_turn: i64,
+    pub(super) last_closed_start: u64,
+    pub(super) turn_ordinal: u64,
+    pub(super) branch_turn_rank: u64,
+    pub(super) branch_excluded: u64,
+    pub(super) conversation_key: String,
 }
 
 impl JournalTail {
@@ -290,7 +295,10 @@ macro_rules! tail_columns {
          coalesce(c.record->>'$.parent_ledger',0)>0,c.record->>'$.inbound_seq',
          c.stop_boundary IS NOT NULL,c.record->>'$.admission_pause' IS 'user',
          c.record->>'$.transcript',c.record->>'$.transcript_count',
-         c.record->>'$.mutation',c.record->>'$.parent_position',c.record->>'$.seed.transcript'"
+         c.record->>'$.mutation',c.record->>'$.parent_position',c.record->>'$.seed.transcript',
+         c.last_closed_start,
+         CASE WHEN c.turn_ordinal>0 THEN c.turn_ordinal ELSE coalesce(c.record->>'$.seed.turns',0) END,
+         c.branch_turn_rank,c.branch_excluded,c.key"
     };
 }
 pub(super) use tail_columns;
@@ -315,6 +323,11 @@ impl JournalTail {
             mutation: row.get(14)?,
             parent_position: row.get(15)?,
             seed_transcript: row.get(16)?,
+            last_closed_start: row.get(17)?,
+            turn_ordinal: row.get(18)?,
+            branch_turn_rank: row.get(19)?,
+            branch_excluded: row.get(20)?,
+            conversation_key: row.get(21)?,
         })
     }
 }
@@ -342,33 +355,8 @@ pub(super) fn decode_journal_row(
     row: &rusqlite::Row<'_>,
     conversation_id: &ConversationId,
 ) -> Result<RuntimeEventEnvelope, StoreError> {
-    let sequence: i64 = row
-        .get(0)
-        .map_err(|error| storage(format!("event sequence: {error}")))?;
-    let stored_event_id: String = row
-        .get(1)
-        .map_err(|error| storage(format!("event identity: {error}")))?;
-    let stored_conversation_id: String = row
-        .get(2)
-        .map_err(|error| storage(format!("event conversation identity: {error}")))?;
-    let stored_attempt_id: Option<String> = row
-        .get(3)
-        .map_err(|error| storage(format!("event attempt identity: {error}")))?;
-    let stored_turn_id: Option<String> = row
-        .get(4)
-        .map_err(|error| storage(format!("event turn identity: {error}")))?;
-    let json: String = row
-        .get(5)
-        .map_err(|error| storage(format!("event json: {error}")))?;
-    let event: RuntimeEventEnvelope = decode(&json, "event page")?;
-    let sequence = u64::try_from(sequence).map_err(|_| storage("negative event sequence"))?;
-    if event.sequence != sequence
-        || event.event_id.as_str() != stored_event_id
-        || event.conversation_id.as_str() != stored_conversation_id
-        || event.conversation_id != *conversation_id
-        || event.attempt_id.as_ref().map(ToString::to_string) != stored_attempt_id
-        || event.turn_id.as_ref().map(ToString::to_string) != stored_turn_id
-    {
+    let event = super::event_envelope::decode_row(row, 0, conversation_id.as_str())?;
+    if event.conversation_id != *conversation_id {
         return Err(StoreError::InvalidReference(
             "Event Journal row metadata disagrees with its envelope".to_owned(),
         ));
@@ -911,10 +899,11 @@ impl crate::SessionReader {
         let after = after_sequence.unwrap_or(0);
         let limit = i64::try_from(limit).map_err(|_| storage("event page limit is too large"))?;
         let mut statement = connection
-            .prepare_cached(
-                "SELECT wire_sequence,event_id,wire_conversation_id,attempt_id,turn_id,event_json
-                 FROM conversation_entries WHERE wire_sequence > ?1 ORDER BY wire_sequence LIMIT ?2",
-            )
+            .prepare_cached(concat!(
+                "SELECT ",
+                "wire_sequence,wire_conversation_id,event_id,attempt_num,attempt_id,turn_num,turn_id,event_timestamp,event_json",
+                " FROM entries INDEXED BY entries_wire WHERE conversation_id=rustx_conversation_row() AND wire_sequence > ?1 ORDER BY wire_sequence LIMIT ?2",
+            ))
             .map_err(|error| crate::sqlite::sqlite_error(&error, format!("event page: {error}")))?;
         let mut rows = statement.query(params![after, limit]).map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("event page query: {error}"))
@@ -941,7 +930,43 @@ pub(super) fn read_presentation_at(
     conversation: &ConversationId,
     query: &crate::presentation::FactQuery,
 ) -> Result<Vec<RuntimeEventEnvelope>, StoreError> {
-    let statements = presentation_statements(query)?;
+    let statements = if let crate::presentation::FactScope::Attempt(attempt) = &query.scope
+        && super::event_envelope::parse_attempt_key(conversation.as_str(), Some(attempt)).0.is_none()
+    {
+        let direction = if query.ascending { "ASC" } else { "DESC" };
+        let env_cols = super::event_envelope::prefixed_envelope_columns("e");
+        let mut stmts = Vec::new();
+        for kind in &query.kinds {
+            let kind_code = super::event_kind_key::code_for_name(kind).unwrap_or(-1);
+            let sql = format!(
+                "SELECT {env_cols} FROM event_refs r \
+                 CROSS JOIN entries e INDEXED BY entries_wire \
+                   ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence \
+                 WHERE r.conversation_id=rustx_conversation_row() \
+                 AND r.scope_kind={} AND r.ref_key=?3 \
+                 AND r.wire_sequence>?5 AND r.wire_sequence<=?1 AND r.wire_sequence<?2 \
+                 AND r.kind_code=?4 \
+                 ORDER BY r.wire_sequence {direction} LIMIT ?6",
+                super::event_envelope::ref_scope::NON_CANONICAL_ATTEMPT
+            );
+            let params = vec![
+                rusqlite::types::Value::Integer(seq_to_i64(query.through)?),
+                rusqlite::types::Value::Integer(seq_to_i64(
+                    query.before.unwrap_or(query.through.saturating_add(1)),
+                )?),
+                rusqlite::types::Value::Text(attempt.to_string()),
+                rusqlite::types::Value::Integer(kind_code),
+                rusqlite::types::Value::Integer(seq_to_i64(query.after)?),
+                rusqlite::types::Value::Integer(
+                    i64::try_from(query.limit).map_err(|_| storage("fact limit"))?,
+                ),
+            ];
+            stmts.push((sql, params));
+        }
+        stmts
+    } else {
+        presentation_statements(query)?
+    };
     let mut events: Vec<RuntimeEventEnvelope> = Vec::new();
     for (sql, params) in statements {
         let mut statement = connection.prepare(&sql).map_err(|error| {
@@ -954,12 +979,7 @@ pub(super) fn read_presentation_at(
             .next()
             .map_err(|error| crate::sqlite::sqlite_error(&error, "presentation row failed"))?
         {
-            let event = if matches!(query.scope, crate::presentation::FactScope::All) {
-                decode_journal_row(row, conversation)?
-            } else {
-                let json: String = row.get(0).map_err(|_| storage("presentation row failed"))?;
-                decode(&json, "presentation fact")?
-            };
+            let event = decode_journal_row(row, conversation)?;
             events.push(event);
         }
     }
@@ -1378,7 +1398,7 @@ fn validate_compaction_status(
             "compaction status identity exceeds its bound".into(),
         ));
     }
-    let started: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_operation_id=?1 AND event_kind='compaction_started' AND json_extract(event_json,'$.event.mode')='proactive')", [status.operation_id.as_str()], |row| row.get(0)).map_err(|e| storage(e.to_string()))?;
+    let started: bool = transaction.query_row(concat!("SELECT EXISTS(SELECT 1 FROM event_refs r CROSS JOIN entries e INDEXED BY entries_wire ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence WHERE r.conversation_id=rustx_conversation_row() AND r.scope_kind=5 AND r.ref_key=?1 AND r.kind_code=", journal_key!(compaction_started), " AND json_extract(e.event_json,'$.mode')='proactive')"), [status.operation_id.as_str()], |row| row.get(0)).map_err(|e| storage(e.to_string()))?;
     if !started {
         return Err(StoreError::InvalidReference(
             "compaction status requires a proactive start".into(),
@@ -1405,7 +1425,7 @@ fn validate_compaction_status(
         u64::try_from(i64::MAX).expect("positive"),
     )?;
     if status.phase == rustx_events::context::operation::CompactionOperationPhase::Committed {
-        let completed: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_operation_id=?1 AND event_kind='compaction_completed')", [status.operation_id.as_str()], |row| row.get(0)).map_err(|e| storage(e.to_string()))?;
+        let completed: bool = transaction.query_row(concat!("SELECT EXISTS(SELECT 1 FROM event_refs WHERE conversation_id=rustx_conversation_row() AND scope_kind=5 AND ref_key=?1 AND kind_code=", journal_key!(compaction_completed), ")"), [status.operation_id.as_str()], |row| row.get(0)).map_err(|e| storage(e.to_string()))?;
         if !completed {
             return Err(StoreError::InvalidReference(
                 "committed status requires a completed compaction".into(),
@@ -1467,7 +1487,7 @@ fn validate_compaction_progress(
     }
     crate::context_resources::bounded_encoded_len(&envelope.event, 8 * 1024)?;
     let active = transaction.query_row_cached(
-        "SELECT EXISTS(SELECT 1 FROM conversation_entries WHERE event_operation_id=?1 AND event_kind='compaction_started')",
+        concat!("SELECT EXISTS(SELECT 1 FROM event_refs WHERE conversation_id=rustx_conversation_row() AND scope_kind=5 AND ref_key=?1 AND kind_code=", journal_key!(compaction_started), ")"),
         [operation_id.as_str()], |row| row.get::<_, bool>(0),
     ).map_err(|error| storage(error.to_string()))?
         && terminal_sequence(transaction, &format!("compaction:{operation_id}"))?.is_none();
@@ -1477,7 +1497,7 @@ fn validate_compaction_progress(
         ));
     }
     let previous: Option<Option<String>> = transaction.query_row(
-        "SELECT CASE WHEN octet_length(event_json)<=?2 THEN event_json END FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_operation_id=?1 AND event_kind='compaction_chunk_accepted' ORDER BY wire_sequence DESC LIMIT 1",
+        concat!("SELECT CASE WHEN octet_length(e.event_json)<=?2 THEN e.event_json END FROM event_refs r CROSS JOIN entries e INDEXED BY entries_wire ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence WHERE r.conversation_id=rustx_conversation_row() AND r.scope_kind=5 AND r.ref_key=?1 AND r.kind_code=", journal_key!(compaction_chunk_accepted), " ORDER BY r.wire_sequence DESC LIMIT 1"),
         params![operation_id.as_str(), 16 * 1024], |row| row.get(0),
     ).optional().map_err(|error| storage(error.to_string()))?;
     let previous = match previous {
@@ -1490,10 +1510,10 @@ fn validate_compaction_progress(
         }
     };
     let previous = previous
-        .map(|text| decode::<RuntimeEventEnvelope>(&text, "compaction progress"))
+        .map(|text| decode::<RuntimeEvent>(&text, "compaction progress"))
         .transpose()?;
     let (previous_count, previous_manifest, previous_generation) =
-        match previous.as_ref().map(|item| &item.event) {
+        match previous.as_ref() {
             Some(RuntimeEvent::CompactionChunkAccepted {
                 accepted_fragments,
                 source_manifest,
@@ -1528,7 +1548,7 @@ fn validate_compaction_progress(
         ));
     }
     let used: bool = transaction.query_row(
-        "SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_operation_id=?1 AND event_kind='compaction_chunk_accepted' AND json_extract(event_json,'$.event.generation.call_id')=?2)",
+        concat!("SELECT EXISTS(SELECT 1 FROM event_refs r CROSS JOIN entries e INDEXED BY entries_wire ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence WHERE r.conversation_id=rustx_conversation_row() AND r.scope_kind=5 AND r.ref_key=?1 AND r.kind_code=", journal_key!(compaction_chunk_accepted), " AND json_extract(e.event_json,'$.generation.call_id')=?2)"),
         params![operation_id.as_str(), reference.call_id.as_str()], |row| row.get(0),
     ).map_err(|error| storage(error.to_string()))?;
     if used {
@@ -1619,11 +1639,8 @@ pub fn validate_attempt_start_uniqueness(
     }
     let exists: bool = transaction
         .query_row_cached(
-            concat!(
-                "SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE conversation_id=rustx_conversation_row() AND attempt_key=",
-                super::event_owner_key::attempt_parameter!("?1"),
-                " AND wire_sequence IS NOT NULL)"
-            ),
+            "SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_attempt_seq WHERE conversation_id=rustx_conversation_row() AND attempt_num=rustx_attempt_num(?1) AND wire_sequence IS NOT NULL)
+             OR EXISTS(SELECT 1 FROM event_refs WHERE conversation_id=rustx_conversation_row() AND scope_kind=16 AND ref_key=?1)",
             [attempt_id.as_str()],
             |row| row.get(0),
         )
@@ -1663,9 +1680,12 @@ pub fn runtime_event_dependency_name(event: &RuntimeEvent) -> &'static str {
 }
 
 const EVENT_SEQUENCE_SQL: &str = "SELECT min(wire_sequence),count(*) FROM (
-    SELECT wire_sequence FROM conversation_entries WHERE wire_sequence=?2 AND event_id=?1
-    UNION ALL SELECT wire_sequence FROM entries INDEXED BY entries_journal_alias_idx
-    WHERE conversation_id=rustx_conversation_row() AND event_id=?1 AND event_id != wire_conversation_id || '-event-' || wire_sequence AND wire_sequence!=?2)";
+    SELECT wire_sequence FROM entries INDEXED BY entries_wire
+    WHERE conversation_id=rustx_conversation_row() AND wire_sequence=?2
+      AND event_id IS NULL
+      AND coalesce(wire_conversation_id,rustx_conversation()) || '-event-' || wire_sequence = ?1
+    UNION ALL SELECT wire_sequence FROM event_aliases
+    WHERE conversation_id=rustx_conversation_row() AND event_id=?1)";
 
 pub fn find_event_sequence(
     connection: &rusqlite::Connection,
@@ -1696,9 +1716,10 @@ pub fn find_event_by_id(
     connection: &rusqlite::Connection,
     event_id: &EventId,
 ) -> Result<Option<RuntimeEventEnvelope>, StoreError> {
-    find_event_json_by_id(connection, event_id.as_str(), "event identity probe")?
-        .map(|json| decode(&json, "event identity"))
-        .transpose()
+    let Some(sequence) = find_event_sequence(connection, event_id.as_str())? else {
+        return Ok(None);
+    };
+    find_event_at_sequence(connection, sequence)
 }
 
 pub fn find_event_json_by_id(
@@ -1709,14 +1730,10 @@ pub fn find_event_json_by_id(
     let Some(sequence) = find_event_sequence(connection, event_id)? else {
         return Ok(None);
     };
-    connection
-        .query_row_cached(
-            "SELECT event_json FROM conversation_entries WHERE wire_sequence=?1",
-            [sequence],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()
-        .map_err(|error| sqlite_error(&error, format!("{lookup}: {error}")))
+    let Some(event) = find_event_at_sequence(connection, sequence)? else {
+        return Ok(None);
+    };
+    super::encode(&event, lookup).map(Some)
 }
 
 /// Compares a retried event with its durable copy. Event Journal sequence is
@@ -1740,18 +1757,20 @@ pub fn find_event_at_sequence(
     sequence: u64,
 ) -> Result<Option<RuntimeEventEnvelope>, StoreError> {
     let sequence = seq_to_i64(sequence)?;
-    let Some(json) = transaction
+    let conv_key: String = transaction
+        .query_row_cached("SELECT rustx_conversation()", [], |r| r.get(0))
+        .map_err(|error| sqlite_error(&error, format!("conversation key: {error}")))?;
+    transaction
         .query_row_cached(
-            "SELECT event_json FROM conversation_entries WHERE wire_sequence=?1",
+            "SELECT wire_sequence,wire_conversation_id,event_id,attempt_num,attempt_id,turn_num,turn_id,event_timestamp,event_json
+             FROM entries INDEXED BY entries_wire
+             WHERE conversation_id=rustx_conversation_row() AND wire_sequence=?1",
             [sequence],
-            |row| row.get::<_, String>(0),
+            |row| Ok(super::event_envelope::decode_row(row, 0, &conv_key)),
         )
         .optional()
         .map_err(|error| sqlite_error(&error, format!("event sequence probe: {error}")))?
-    else {
-        return Ok(None);
-    };
-    Ok(Some(decode(&json, "event sequence")?))
+        .transpose()
 }
 
 /// Loads the User notification a detached terminal fact references: the
@@ -2034,14 +2053,14 @@ pub(super) fn terminal_sequence(
     };
     if has_related_terminal(key) {
         let related = terminal(
-            "SELECT wire_sequence FROM entries INDEXED BY entries_related_terminal WHERE conversation_id=rustx_conversation_row() AND related_terminal_key=?1 LIMIT 1",
+            "SELECT wire_sequence FROM lifecycle_terminals INDEXED BY lifecycle_terminals_related WHERE conversation_id=rustx_conversation_row() AND related_key=?1 LIMIT 1",
         )?;
         if related.is_some() {
             return Ok(related);
         }
     }
     terminal(
-        "SELECT wire_sequence FROM entries INDEXED BY entries_terminal WHERE conversation_id=rustx_conversation_row() AND terminal_key=?1 LIMIT 1",
+        "SELECT wire_sequence FROM lifecycle_terminals WHERE conversation_id=rustx_conversation_row() AND terminal_key=?1 LIMIT 1",
     )
 }
 

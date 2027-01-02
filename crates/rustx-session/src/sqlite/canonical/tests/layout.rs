@@ -171,7 +171,7 @@ fn context_entries_have_no_transcript_cursor() {
     assert!(observation::messages(&connection, store.conversation_id(), &cut, Some(0), 8).is_ok());
     let hidden: bool = connection
         .query_row(
-            "SELECT position>0 AND transcript_kind IS NULL FROM entries WHERE message_ordinal=1",
+            "SELECT id>0 AND transcript_kind IS NULL FROM entries WHERE message_ordinal=1",
             [],
             |row| row.get(0),
         )
@@ -241,7 +241,7 @@ fn hidden_context_carriers_do_not_encode_inbound_sequences_in_rowids() {
         let connection = store.lock().unwrap();
         let adopted: (i64, bool) = connection
             .query_row(
-                "SELECT position,message_ordinal=2 AND transcript_kind IS NULL FROM entries WHERE message_id=?1",
+                "SELECT id,message_ordinal=2 AND transcript_kind IS NULL FROM entries WHERE message_id=?1",
                 [accepted.message_id.as_str()],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )

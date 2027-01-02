@@ -41,14 +41,15 @@ impl Owner {
                       AND NOT coalesce(a.record->>'$.message.aborted',0)
                       AND json_type(e.record,'$.message.occurrence.block_index')='integer'
                       AND e.record->>'$.message.occurrence.block_index'>=0
-                      AND (e.observation_tool_ledger IS NULL OR
-                        (a.message_ordinal,e.record->>'$.message.occurrence.block_index')=
-                        (e.observation_tool_ledger,e.observation_tool_block))
+                      AND (NOT EXISTS(SELECT 1 FROM main.tool_events te WHERE te.conversation_id=e.conversation_id AND te.wire_sequence=e.wire_sequence) OR
+                        EXISTS(SELECT 1 FROM main.tool_events te WHERE te.conversation_id=e.conversation_id AND te.wire_sequence=e.wire_sequence
+                          AND (a.message_ordinal,e.record->>'$.message.occurrence.block_index')=(te.ledger,te.block_index)))
                       AND json_extract(a.record,'$.message.content['||(e.record->>'$.message.occurrence.block_index')||'].type')='tool_call'
                       AND json_extract(a.record,'$.message.content['||(e.record->>'$.message.occurrence.block_index')||'].id')=e.record->>'$.message.tool_call_id'
                       AND json_extract(a.record,'$.message.content['||(e.record->>'$.message.occurrence.block_index')||'].tool_id')=e.record->>'$.message.tool_id'
                   ) END END,
-             CASE WHEN e.transcript_kind='inherited_turn' THEN e.record->>'$.provenance_id' END,e.attempt_id
+             CASE WHEN e.transcript_kind='inherited_turn' THEN e.record->>'$.provenance_id' END,
+             CASE WHEN e.attempt_id IS NOT NULL THEN e.attempt_id WHEN e.attempt_num IS NOT NULL THEN coalesce(e.wire_conversation_id,p.key) || '-attempt-' || e.attempt_num END
              FROM main.entries e CROSS JOIN temp.fork_chain f ON f.id=e.conversation_id
              CROSS JOIN main.conversations p ON p.id=f.id
              WHERE e.id=?1 AND (

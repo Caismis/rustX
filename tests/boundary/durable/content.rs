@@ -17,9 +17,9 @@ fn t08_t15_native_schema_initializes_all_bounded_read_indexes_before_reopen() {
     drop(store);
     let connection = rusqlite::Connection::open(&path).unwrap();
     for name in [
-        "entries_journal_trace_anchors_idx",
-        "entries_journal_observation_tool_idx",
-        "entries_journal_attempt_kind_idx",
+        "entries_kind",
+        "entries_attempt_seq",
+        "entries_wire",
     ] {
         let table: String = connection
             .query_row(
@@ -29,6 +29,16 @@ fn t08_t15_native_schema_initializes_all_bounded_read_indexes_before_reopen() {
             )
             .unwrap();
         assert_eq!(table, "entries");
+    }
+    for name in ["trace_anchors", "tool_events", "event_refs"] {
+        let kind: String = connection
+            .query_row(
+                "SELECT type FROM sqlite_schema WHERE name=?1",
+                [name],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(kind, "table");
     }
     drop(connection);
     let reopened = Session::open(conversation, &path).unwrap();
@@ -2255,13 +2265,13 @@ fn corrupt_tool_result_and_terminal_payload(path: &std::path::Path) {
         .unwrap();
     assert_eq!(connection
         .execute(
-            "UPDATE entries SET event_json=json_set(event_json,'$.event.result',json('{}')) WHERE event_kind='tool_execution_completed'",
+            "UPDATE entries SET event_json=json_set(event_json,'$.result',json('{}')) WHERE kind_code=14",
             [],
         )
         .unwrap(), 1);
-    let plan: String = connection.query_row("EXPLAIN QUERY PLAN SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_tool_lifecycle_idx WHERE observation_tool_phase IS NOT NULL AND observation_tool_ledger=1 AND observation_tool_block=0 AND observation_tool_phase=2 AND wire_sequence<=99 ORDER BY wire_sequence DESC LIMIT 1", [], |row| row.get(3)).unwrap();
+    let plan: String = connection.query_row("EXPLAIN QUERY PLAN SELECT wire_sequence FROM tool_events WHERE conversation_id=rustx_conversation_row() AND ledger=1 AND block_index=0 AND phase=2 AND wire_sequence<=99 ORDER BY wire_sequence DESC LIMIT 1", [], |row| row.get(3)).unwrap();
     assert!(
-        plan.contains("entries_journal_observation_tool_lifecycle_idx"),
+        plan.contains("SEARCH tool_events USING PRIMARY KEY"),
         "{plan}"
     );
     drop(connection);
@@ -2867,12 +2877,12 @@ fn canonical_complete_tail(index: u32, time: chrono::DateTime<chrono::Utc>) -> M
 fn assert_complete_canonical_index_plans(connection: &rusqlite::Connection) {
     for (sql, index) in [
         (
-            "EXPLAIN QUERY PLAN SELECT input_text FROM entries INDEXED BY entries_opening_idx WHERE complete_input IS NOT NULL AND message_ordinal<=14 ORDER BY message_ordinal LIMIT 1",
-            "entries_opening_idx",
+            "EXPLAIN QUERY PLAN SELECT e.input_text FROM human_marks h INDEXED BY human_marks_opening CROSS JOIN entries e INDEXED BY entries_message_ordinal ON e.conversation_id=h.conversation_id AND e.message_ordinal=h.message_ordinal WHERE h.conversation_id=rustx_conversation_row() AND h.complete_input IS NOT NULL AND h.message_ordinal<=14 ORDER BY h.message_ordinal LIMIT 1",
+            "human_marks_opening",
         ),
         (
-            "EXPLAIN QUERY PLAN SELECT human_activity_max_seconds,human_activity_max_nanos FROM entries INDEXED BY entries_human_activity_idx WHERE human_activity_max_seconds IS NOT NULL AND message_ordinal<=14 ORDER BY message_ordinal DESC LIMIT 1",
-            "entries_human_activity_idx",
+            "EXPLAIN QUERY PLAN SELECT activity_max_seconds,activity_max_nanos FROM human_marks INDEXED BY human_marks_activity WHERE conversation_id=rustx_conversation_row() AND activity_max_seconds IS NOT NULL AND message_ordinal<=14 ORDER BY message_ordinal DESC LIMIT 1",
+            "human_marks_activity",
         ),
     ] {
         let plan: String = connection.query_row(sql, [], |row| row.get(3)).unwrap();

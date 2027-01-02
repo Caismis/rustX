@@ -209,7 +209,7 @@ pub fn events(
     limits: ResourceLimits,
 ) -> Result<ResourcePage<RuntimeEventEnvelope>, StoreError> {
     validate(connection, conversation, cut, limits)?;
-    let mut query = connection.prepare_cached("SELECT wire_sequence,CASE WHEN octet_length(event_json)<=?3 THEN event_json END,octet_length(event_json),event_id,wire_conversation_id,attempt_id,turn_id FROM conversation_entries WHERE wire_sequence>?1 AND wire_sequence<=?2 ORDER BY wire_sequence LIMIT ?4")
+    let mut query = connection.prepare_cached("SELECT wire_sequence,CASE WHEN octet_length(event_json)<=?3 THEN event_json END,octet_length(event_json),wire_conversation_id,event_id,attempt_num,attempt_id,turn_num,turn_id,event_timestamp FROM conversation_entries WHERE wire_sequence>?1 AND wire_sequence<=?2 ORDER BY wire_sequence LIMIT ?4")
         .map_err(|e| storage(e.to_string()))?;
     let mut rows = query
         .query(params![
@@ -231,23 +231,29 @@ pub fn events(
         if !page.rows.is_empty() && bytes > limits.page_bytes.saturating_sub(page.bytes) {
             break;
         }
-        let event: RuntimeEventEnvelope = decode(
-            &body(row, &mut page.bytes, limits)?,
-            "compaction Journal page",
-        )?;
+        let payload = body(row, &mut page.bytes, limits)?;
         let sequence: i64 = row.get(0).map_err(|e| storage(e.to_string()))?;
         let position = nonnegative(sequence, "Journal position")?;
-        let id: String = row.get(3).map_err(|e| storage(e.to_string()))?;
-        let scope: String = row.get(4).map_err(|e| storage(e.to_string()))?;
-        let attempt: Option<String> = row.get(5).map_err(|e| storage(e.to_string()))?;
-        let turn: Option<String> = row.get(6).map_err(|e| storage(e.to_string()))?;
-        if event.sequence != position
-            || event.event_id.as_str() != id
-            || event.conversation_id != *conversation
-            || scope != conversation.as_str()
-            || event.attempt_id.as_ref().map(ToString::to_string) != attempt
-            || event.turn_id.as_ref().map(ToString::to_string) != turn
-        {
+        let wire_conv: Option<String> = row.get(3).map_err(|e| storage(e.to_string()))?;
+        let event_id: Option<String> = row.get(4).map_err(|e| storage(e.to_string()))?;
+        let attempt_num: Option<i64> = row.get(5).map_err(|e| storage(e.to_string()))?;
+        let attempt_raw: Option<String> = row.get(6).map_err(|e| storage(e.to_string()))?;
+        let turn_num: Option<i64> = row.get(7).map_err(|e| storage(e.to_string()))?;
+        let turn_raw: Option<String> = row.get(8).map_err(|e| storage(e.to_string()))?;
+        let timestamp: String = row.get(9).map_err(|e| storage(e.to_string()))?;
+        let event = crate::sqlite::event_envelope::decode_envelope(
+            conversation.as_str(),
+            position,
+            wire_conv,
+            event_id,
+            attempt_num,
+            attempt_raw,
+            turn_num,
+            turn_raw,
+            &timestamp,
+            &payload,
+        )?;
+        if event.sequence != position || event.conversation_id != *conversation {
             return Err(StoreError::InvalidReference(
                 "compaction Journal row metadata mismatch".into(),
             ));
@@ -275,25 +281,47 @@ pub fn trajectory(
     let mut result = Vec::new();
     for (position, message) in source.rows {
         let transcript: Option<u64> = connection.query_row_cached("SELECT position FROM ledger_entries WHERE message_id=?1 AND transcript_kind='message' AND position<=?2", params![message.id().as_str(), cut.transcript.get()], |r|r.get(0)).optional().map_err(|e|storage(e.to_string()))?;
-        let mut query = connection.prepare_cached("SELECT wire_sequence,CASE WHEN octet_length(event_json)<=?4 THEN event_json END,octet_length(event_json) FROM conversation_entries WHERE event_message_id=?1 AND event_kind=?2 AND wire_sequence<=?3 ORDER BY wire_sequence DESC LIMIT 1").map_err(|e|storage(e.to_string()))?;
+        let mut query = connection.prepare_cached("SELECT e.wire_sequence,e.wire_conversation_id,e.event_id,e.attempt_num,e.attempt_id,e.turn_num,e.turn_id,e.event_timestamp,CASE WHEN octet_length(e.event_json)<=?4 THEN e.event_json END,octet_length(e.event_json) FROM event_refs r CROSS JOIN entries e INDEXED BY entries_wire ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence WHERE r.conversation_id=rustx_conversation_row() AND r.scope_kind=2 AND r.ref_key=?1 AND r.kind_code=?2 AND r.wire_sequence<=?3 ORDER BY r.wire_sequence DESC LIMIT 1").map_err(|e|storage(e.to_string()))?;
         let kind = match &message {
             MessageBlock::Assistant(_) => "assistant_message_committed",
             MessageBlock::Tool(_) => "tool_message_committed",
             MessageBlock::User(_) => "context_contribution_emitted",
         };
+        let conv_key: String = connection
+            .query_row_cached("SELECT rustx_conversation()", [], |r| r.get(0))
+            .map_err(|e| storage(e.to_string()))?;
+        let kind_code = crate::sqlite::event_kind_key::code_for_name(kind).unwrap_or(-1);
         let committed: Option<RuntimeEventEnvelope> = query
             .query_row(
                 params![
                     message.id().as_str(),
-                    kind,
+                    kind_code,
                     cut.journal.0,
                     limits.record_bytes
                 ],
-                |row| Ok(body(row, &mut bytes, limits)),
+                |row| {
+                    let seq: u64 = row.get(0)?;
+                    let wire_conv: Option<String> = row.get(1)?;
+                    let event_id: Option<String> = row.get(2)?;
+                    let attempt_num: Option<i64> = row.get(3)?;
+                    let attempt_raw: Option<String> = row.get(4)?;
+                    let turn_num: Option<i64> = row.get(5)?;
+                    let turn_raw: Option<String> = row.get(6)?;
+                    let timestamp: String = row.get(7)?;
+                    let payload: Option<String> = row.get(8)?;
+                    let size: usize = row.get(9)?;
+                    Ok((seq, wire_conv, event_id, attempt_num, attempt_raw, turn_num, turn_raw, timestamp, payload, size))
+                },
             )
             .optional()
             .map_err(|e| storage(e.to_string()))?
-            .map(|json| decode(&json?, "trajectory commit"))
+            .map(|(seq, wire_conv, event_id, attempt_num, attempt_raw, turn_num, turn_raw, timestamp, payload, size)| {
+                let payload = payload.ok_or_else(|| bound("trajectory commit exceeds bound"))?;
+                bytes = bytes.checked_sub(size).ok_or_else(|| bound("trajectory bytes exceed budget"))?;
+                crate::sqlite::event_envelope::decode_envelope(
+                    &conv_key, seq, wire_conv, event_id, attempt_num, attempt_raw, turn_num, turn_raw, &timestamp, &payload,
+                )
+            })
             .transpose()?;
         let mut tools = Vec::new();
         if let MessageBlock::Assistant(assistant) = &message {
@@ -313,7 +341,7 @@ pub fn trajectory(
                 if let Some(commit) = &committed
                     && let (Some(attempt), Some(turn)) = (&commit.attempt_id, &commit.turn_id)
                 {
-                    let mut query = connection.prepare_cached("SELECT wire_sequence,CASE WHEN octet_length(event_json)<=?5 THEN event_json END,octet_length(event_json) FROM conversation_entries WHERE event_tool_call_id=?1 AND attempt_id=?2 AND turn_id=?3 AND wire_sequence<=?4 AND event_kind IN ('tool_execution_started','tool_execution_completed','tool_execution_failed') ORDER BY wire_sequence LIMIT 3").map_err(|e|storage(e.to_string()))?;
+                    let mut query = connection.prepare_cached("SELECT e.wire_sequence,e.wire_conversation_id,e.event_id,e.attempt_num,e.attempt_id,e.turn_num,e.turn_id,e.event_timestamp,CASE WHEN octet_length(e.event_json)<=?5 THEN e.event_json END,octet_length(e.event_json) FROM tool_call_refs r CROSS JOIN entries e INDEXED BY entries_wire ON e.conversation_id=r.conversation_id AND e.wire_sequence=r.wire_sequence WHERE r.conversation_id=rustx_conversation_row() AND r.call_id=?1 AND r.attempt_key=rustx_attempt_key_text(?2) AND r.turn_key=(CASE WHEN ?3 IS NULL THEN '' WHEN ?3=CAST(CAST(?3 AS INTEGER) AS TEXT) THEN 'n:' || ?3 ELSE 't:' || ?3 END) AND r.wire_sequence<=?4 AND r.kind_code IN (13,14,15) ORDER BY r.wire_sequence LIMIT 3").map_err(|e|storage(e.to_string()))?;
                     let mut rows = query
                         .query(params![
                             call.id.as_str(),
@@ -324,9 +352,20 @@ pub fn trajectory(
                         ])
                         .map_err(|e| storage(e.to_string()))?;
                     while let Some(row) = rows.next().map_err(|e| storage(e.to_string()))? {
-                        facts.push(decode::<RuntimeEventEnvelope>(
-                            &body(row, &mut bytes, limits)?,
-                            "trajectory lifecycle",
+                        let seq: u64 = row.get(0).map_err(|e| storage(e.to_string()))?;
+                        let wire_conv: Option<String> = row.get(1).map_err(|e| storage(e.to_string()))?;
+                        let event_id: Option<String> = row.get(2).map_err(|e| storage(e.to_string()))?;
+                        let attempt_num: Option<i64> = row.get(3).map_err(|e| storage(e.to_string()))?;
+                        let attempt_raw: Option<String> = row.get(4).map_err(|e| storage(e.to_string()))?;
+                        let turn_num: Option<i64> = row.get(5).map_err(|e| storage(e.to_string()))?;
+                        let turn_raw: Option<String> = row.get(6).map_err(|e| storage(e.to_string()))?;
+                        let timestamp: String = row.get(7).map_err(|e| storage(e.to_string()))?;
+                        let payload: Option<String> = row.get(8).map_err(|e| storage(e.to_string()))?;
+                        let size: usize = row.get(9).map_err(|e| storage(e.to_string()))?;
+                        let payload = payload.ok_or_else(|| bound("trajectory lifecycle exceeds bound"))?;
+                        bytes = bytes.checked_sub(size).ok_or_else(|| bound("trajectory bytes exceed budget"))?;
+                        facts.push(crate::sqlite::event_envelope::decode_envelope(
+                            &conv_key, seq, wire_conv, event_id, attempt_num, attempt_raw, turn_num, turn_raw, &timestamp, &payload,
                         )?);
                     }
                     if facts

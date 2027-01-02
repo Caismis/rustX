@@ -2,7 +2,7 @@
 use super::{Connection, ConversationId, MessageId, OptionalExtension, StoreError};
 use crate::canonical::FirstHumanSource;
 
-pub const FIRST_HUMAN_SQL: &str = "SELECT message_ordinal,message_id,CASE WHEN complete_input THEN input_text END,message_ordinal>(SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL) FROM entries INDEXED BY entries_first_human_idx WHERE conversation_id=rustx_conversation_row() AND ordinary_human=1 ORDER BY message_ordinal LIMIT 1";
+pub const FIRST_HUMAN_SQL: &str = "SELECT e.message_ordinal,e.message_id,CASE WHEN e.complete_input THEN e.input_text END,e.message_ordinal>(SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL) FROM human_marks h INDEXED BY human_marks_ordinary CROSS JOIN entries e INDEXED BY entries_message_ordinal ON e.conversation_id=h.conversation_id AND e.message_ordinal=h.message_ordinal WHERE h.conversation_id=rustx_conversation_row() AND h.ordinary_human=1 ORDER BY h.message_ordinal LIMIT 1";
 
 pub fn read(
     connection: &Connection,
@@ -130,7 +130,7 @@ mod tests {
             .unwrap();
         assert!(
             plan.iter()
-                .any(|line| line.contains("entries_first_human_idx"))
+                .any(|line| line.contains("human_marks_ordinary"))
         );
         assert!(!plan.iter().any(|line| line.contains("TEMP B-TREE")));
     }

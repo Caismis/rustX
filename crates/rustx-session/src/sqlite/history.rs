@@ -25,15 +25,15 @@ const IN_BATCH_SIZE: usize = 500;
 
 const RESOLVED_PHYSICAL_MESSAGE_SQL: &str = "CASE
     WHEN m.message_ordinal IS NULL THEN NULL
-    WHEN m.tool_result_position IS NULL THEN m.message_json
+    WHEN m.tool_result_position IS NULL THEN m.record->>'$.message'
     ELSE (
-        SELECT json_set(m.message_json, '$.result', e.event_json->'$.event.result')
+        SELECT json_set(m.record->>'$.message', '$.result', e.event_json->'$.result')
         FROM main.entries e
         WHERE e.conversation_id = m.conversation_id
           AND e.id = m.tool_result_position
-          AND e.event_kind = 'tool_execution_completed'
-          AND json_type(e.event_json, '$.event.result') = 'object'
-          AND rustx_content_digest(e.event_json->'$.event.result') = m.record->>'$.tool_result.digest'
+          AND e.kind_code = 14
+          AND json_type(e.event_json, '$.result') = 'object'
+          AND rustx_content_digest(e.event_json->'$.result') = m.record->>'$.tool_result.digest'
     )
 END";
 
@@ -44,14 +44,14 @@ const PHYSICAL_FRONTIER_SQL: &str = "SELECT COALESCE((
 ), 0)";
 
 const PROGRAMMATIC_CHILD_TOOL_IDS_SQL: &str =
-    "SELECT DISTINCT json_extract(event_json, '$.event.tool_id')
-FROM main.entries INDEXED BY entries_journal_programmatic_parent_idx
-WHERE conversation_id = rustx_conversation_row()
-  AND event_kind = 'native_tool_invocation'
-  AND json_extract(event_json, '$.event.invocation_id.caller') = 'programmatic'
-  AND json_extract(event_json, '$.event.invocation_id.parent.assistant_message_id') = ?1
-  AND json_extract(event_json, '$.event.invocation_id.parent.block_index') = ?2
-  AND json_extract(event_json, '$.event.tool_id') IS NOT NULL
+    "SELECT DISTINCT json_extract(e.event_json, '$.tool_id')
+FROM main.programmatic_events p
+CROSS JOIN main.entries e INDEXED BY entries_wire
+  ON e.conversation_id = p.conversation_id AND e.wire_sequence = p.wire_sequence
+WHERE p.conversation_id = rustx_conversation_row()
+  AND p.parent_message_id = ?1
+  AND p.parent_block_index = ?2
+  AND json_extract(e.event_json, '$.tool_id') IS NOT NULL
 ORDER BY 1 ASC";
 
 fn validate_scope_owner(

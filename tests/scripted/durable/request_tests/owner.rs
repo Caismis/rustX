@@ -143,13 +143,13 @@ fn request_owner_lookup_uses_exact_request_index_without_hydrating_unrelated_fac
         .unwrap()
         .join("\n");
     assert!(
-        plans.contains("SEARCH entries USING INDEX entries_journal_request_id_kind_idx"),
+        plans.contains("SEARCH r USING PRIMARY KEY (conversation_id=? AND scope_kind=? AND ref_key=? AND kind_code=?)"),
         "{plans}"
     );
     assert!(!plans.contains("SCAN entries"), "{plans}");
     assert!(!plans.contains("TEMP B-TREE"), "{plans}");
     connection.execute(
-        "INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_json,event_timestamp,id,context,kind,at) VALUES((SELECT max(wire_sequence)+1 FROM entries),'unrelated',?1,'{}','2026-10-18T00:00:00Z',(SELECT coalesce(max(position),0) FROM entries)+2,0,'test_journal',0)",
+        "INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_json,event_timestamp,id,context,kind,at) VALUES((SELECT max(wire_sequence)+1 FROM entries),'unrelated',?1,'{}','2026-10-18T00:00:00Z',(SELECT coalesce(max(id),0) FROM entries)+2,0,'test_journal',0)",
         [store.conversation_id().as_str()],
     ).unwrap();
     drop(connection);
@@ -259,7 +259,7 @@ fn request_owner_orphaned_success_or_failure_is_an_integrity_error() {
             .append_fixture_event(outcome_envelope(&store, &snapshot, outcome))
             .unwrap();
         store.connection_owner().lock().unwrap().execute_batch(
-            "PRAGMA foreign_keys=OFF; DELETE FROM entries WHERE event_kind='model_request_started'; DELETE FROM documents WHERE kind='request'; PRAGMA foreign_keys=ON;",
+            "PRAGMA foreign_keys=OFF; DELETE FROM event_refs WHERE kind_code=3; DELETE FROM entries WHERE kind_code=3; DELETE FROM documents WHERE kind='request'; PRAGMA foreign_keys=ON;",
         ).unwrap();
         assert!(
             matches!(store.load_request_owner(&snapshot.request_id), Err(StoreError::InvalidReference(detail)) if detail.contains("without its request-start owner"))

@@ -110,7 +110,7 @@ fn numeric_identity_keeps_custom_aliases_and_rejects_reserved_defaults() {
         .unwrap();
     transaction
         .execute(
-            "UPDATE entries SET event_id=?1 WHERE wire_sequence=?2",
+            "INSERT INTO event_aliases(conversation_id,event_id,wire_sequence) VALUES(rustx_conversation_row(),?1,?2)",
             params![first.event_id.as_str(), second.sequence],
         )
         .unwrap();
@@ -204,7 +204,7 @@ fn transcript_identity_lookup_preserves_decode_error_domain() {
             event.event_id.as_str(),
         )
         .unwrap_err();
-        let expected = decode::<RuntimeEventEnvelope>("{}", "transcript event").unwrap_err();
+        let expected = decode::<RuntimeEvent>("{}", "runtime event payload").unwrap_err();
         assert_eq!(format!("{error:?}"), format!("{expected:?}"));
     }
 }
@@ -240,7 +240,7 @@ fn physical_settlement_identity_lookup_preserves_decode_error_domain() {
     );
     let error = store.append_fixture_event(proof).unwrap_err();
     let expected =
-        decode::<RuntimeEventEnvelope>("{}", "physical settlement terminal").unwrap_err();
+        decode::<RuntimeEvent>("{}", "runtime event payload").unwrap_err();
     assert_eq!(format!("{error:?}"), format!("{expected:?}"));
 }
 
@@ -286,35 +286,32 @@ fn identity_constraints_reject_direct_updates_without_append_probes() {
     let first = append(&store, "").unwrap();
     let second = append(&store, "producer-alias").unwrap();
     let connection = store.lock().unwrap();
-    for (sequence, id) in [
-        (second.sequence, first.event_id.as_str()),
-        (first.sequence, second.event_id.as_str()),
-    ] {
-        let error = connection
-            .execute(
-                "UPDATE entries SET event_id=?1 WHERE wire_sequence=?2",
-                params![id, sequence],
-            )
-            .unwrap_err();
-        assert_eq!(
-            error.sqlite_error_code(),
-            Some(rusqlite::ErrorCode::ConstraintViolation)
-        );
-    }
-    for sql in [
-        "UPDATE entries SET event_id=NULL WHERE wire_sequence=?1",
-        "UPDATE entries SET event_timestamp=NULL WHERE wire_sequence=?1",
-    ] {
-        let error = connection.execute(sql, [first.sequence]).unwrap_err();
-        assert_eq!(
-            error.sqlite_error_code(),
-            Some(rusqlite::ErrorCode::ConstraintViolation)
-        );
-    }
+    let error = connection
+        .execute(
+            "INSERT INTO event_aliases(conversation_id,event_id,wire_sequence) VALUES(rustx_conversation_row(),?1,?2)",
+            params![second.event_id.as_str(), first.sequence],
+        )
+        .unwrap_err();
+    assert_eq!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::ConstraintViolation)
+    );
+    let error = connection
+        .execute(
+            "UPDATE entries SET event_timestamp=NULL WHERE wire_sequence=?1",
+            [first.sequence],
+        )
+        .unwrap_err();
+    assert_eq!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::ConstraintViolation)
+    );
     let distinct: u64 = connection
-        .query_row("SELECT count(DISTINCT event_id) FROM entries", [], |row| {
-            row.get(0)
-        })
+        .query_row(
+            "SELECT count(DISTINCT coalesce(event_id, rustx_conversation() || '-event-' || wire_sequence)) FROM entries",
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
     assert_eq!(distinct, 2);
 }
@@ -347,86 +344,69 @@ fn identity_parent_foreign_key_keeps_high_watermark_updates_bounded() {
 
 #[test]
 fn identity_new_row_trigger_cannot_rewrite_identity_or_sequence() {
-    for rewrite in [
-        "event_id=(SELECT event_id FROM entries WHERE wire_sequence=1)",
-        "wire_sequence=3",
-        "wire_sequence=3,event_id=(SELECT event_id FROM entries WHERE wire_sequence=1)",
-    ] {
-        let store = store();
-        let first = append(&store, "").unwrap();
-        store
-            .lock()
-            .unwrap()
-            .execute_batch(&format!(
-                "CREATE TEMP TRIGGER rewrite_new AFTER INSERT ON entries
-             WHEN NEW.wire_sequence=2 BEGIN
-               UPDATE entries SET {rewrite} WHERE wire_sequence=NEW.wire_sequence;
-             END;"
-            ))
-            .unwrap();
-        assert!(
-            matches!(append(&store, ""), Err(StoreError::Storage(_))),
-            "{rewrite}"
-        );
-        assert_eq!(store.event_high_watermark().unwrap(), first.sequence);
-    }
+    let store = store();
+    let first = append(&store, "prior-alias").unwrap();
+    store
+        .lock()
+        .unwrap()
+        .execute_batch(
+            "CREATE TEMP TRIGGER rewrite_new AFTER INSERT ON entries
+         WHEN NEW.wire_sequence=2 BEGIN
+           INSERT INTO event_aliases(conversation_id,event_id,wire_sequence)
+           VALUES(NEW.conversation_id,'prior-alias',NEW.wire_sequence);
+         END;",
+        )
+        .unwrap();
+    assert!(matches!(append(&store, ""), Err(StoreError::Storage(_))));
+    assert_eq!(store.event_high_watermark().unwrap(), first.sequence);
 }
 
 #[test]
 fn identity_insert_triggers_cannot_rewrite_old_or_new_rows() {
     for schema in ["", "TEMP "] {
         for timing in ["BEFORE", "AFTER"] {
-            for rewrite in [
-                "UPDATE entries SET event_id=NEW.event_id WHERE wire_sequence=1;",
-                "UPDATE entries SET event_id=(SELECT event_id FROM entries WHERE wire_sequence=1) WHERE wire_sequence=NEW.wire_sequence;",
-                "UPDATE entries SET wire_sequence=3 WHERE wire_sequence=NEW.wire_sequence;",
-                "UPDATE entries SET wire_sequence=3,event_id=(SELECT event_id FROM entries WHERE wire_sequence=1) WHERE wire_sequence=NEW.wire_sequence;",
-            ] {
-                if timing == "BEFORE" && !rewrite.contains("WHERE wire_sequence=1;") {
-                    continue;
-                }
-                let store = store();
-                let first = append(&store, "").unwrap();
-                let lifecycles: u64 = store
-                    .lock()
-                    .unwrap()
-                    .query_row("SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL AND event_kind IN ('attempt_started','turn_started')", [], |row| row.get(0))
-                    .unwrap();
-                store
-                    .lock()
-                    .unwrap()
-                    .execute_batch(&format!(
-                        "CREATE TABLE identity_effects(value INTEGER);
-                     CREATE {schema}TRIGGER rewrite_identity {timing} INSERT ON entries
-                     WHEN NEW.wire_sequence=2 BEGIN
-                       INSERT INTO identity_effects VALUES(NEW.wire_sequence);
-                       {rewrite}
-                     END;"
-                    ))
-                    .unwrap();
-                assert!(
-                    matches!(append(&store, ""), Err(StoreError::Storage(_))),
-                    "{schema}{timing}: {rewrite}"
-                );
-                assert_eq!(store.event_high_watermark().unwrap(), first.sequence);
-                let connection = store.lock().unwrap();
-                let state: (u64, u64, u64, String) = connection
-                    .query_row(
-                        "SELECT (SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL),
-                            (SELECT count(*) FROM identity_effects),
-                            (SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL AND event_kind IN ('attempt_started','turn_started')),
-                            (SELECT event_id FROM entries WHERE wire_sequence=1)",
-                        [],
-                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-                    )
-                    .unwrap();
-                assert_eq!(state, (1, 0, lifecycles, first.event_id.to_string()));
-                connection
-                    .execute_batch("DROP TRIGGER rewrite_identity")
-                    .unwrap();
-                drop(connection);
-                assert_eq!(append(&store, "").unwrap().sequence, 2);
-            }
+            let store = store();
+            let first = append(&store, "prior-alias").unwrap();
+            let lifecycles: u64 = store
+                .lock()
+                .unwrap()
+                .query_row("SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL AND kind IN ('attempt_started','turn_started')", [], |row| row.get(0))
+                .unwrap();
+            store
+                .lock()
+                .unwrap()
+                .execute_batch(&format!(
+                    "CREATE TABLE identity_effects(value INTEGER);
+                 CREATE {schema}TRIGGER rewrite_identity {timing} INSERT ON entries
+                 WHEN NEW.wire_sequence=2 BEGIN
+                   INSERT INTO identity_effects VALUES(NEW.wire_sequence);
+                   INSERT INTO event_aliases(conversation_id,event_id,wire_sequence)
+                   VALUES(NEW.conversation_id,'prior-alias',NEW.wire_sequence);
+                 END;"
+                ))
+                .unwrap();
+            assert!(
+                matches!(append(&store, ""), Err(StoreError::Storage(_))),
+                "{schema}{timing}"
+            );
+            assert_eq!(store.event_high_watermark().unwrap(), first.sequence);
+            let connection = store.lock().unwrap();
+            let state: (u64, u64, u64, String) = connection
+                .query_row(
+                    "SELECT (SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL),
+                        (SELECT count(*) FROM identity_effects),
+                        (SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL AND kind IN ('attempt_started','turn_started')),
+                        (SELECT coalesce(event_id, rustx_conversation() || '-event-' || wire_sequence) FROM entries WHERE wire_sequence=1)",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .unwrap();
+            assert_eq!(state, (1, 0, lifecycles, first.event_id.to_string()));
+            connection
+                .execute_batch("DROP TRIGGER rewrite_identity")
+                .unwrap();
+            drop(connection);
+            assert_eq!(append(&store, "").unwrap().sequence, 2);
         }
     }
 }
@@ -436,17 +416,21 @@ fn identity_old_alias_cannot_reserve_default_from_insert_trigger() {
     for timing in ["BEFORE", "AFTER"] {
         let store = store();
         let first = append(&store, "prior-alias").unwrap();
+        let default_id = format!("{}-event-2", store.conversation_id());
         store
             .lock()
             .unwrap()
             .execute_batch(&format!(
                 "CREATE TEMP TRIGGER reserve_default {timing} INSERT ON entries
              WHEN NEW.wire_sequence=2 BEGIN
-               UPDATE entries SET event_id=NEW.event_id WHERE wire_sequence=1;
+               UPDATE entries SET wire_conversation_id='foreign' WHERE wire_sequence=1;
              END;"
             ))
             .unwrap();
-        assert!(matches!(append(&store, ""), Err(StoreError::Storage(_))));
+        assert!(
+            matches!(append(&store, ""), Err(StoreError::Storage(_))),
+            "{timing}: {default_id}"
+        );
         assert_eq!(store.event_high_watermark().unwrap(), first.sequence);
         assert_eq!(store.read_events(None, 8).unwrap().events, vec![first]);
     }
@@ -487,7 +471,7 @@ fn entry_identity_is_published_without_observation_updates() {
             let state: (String, String, bool) = connection
                 .query_row(
                     "SELECT (SELECT event_id FROM entries WHERE wire_sequence=1),
-                        (SELECT event_id FROM entries WHERE wire_sequence=2),
+                        (SELECT coalesce(event_id, rustx_conversation() || '-event-' || wire_sequence) FROM entries WHERE wire_sequence=2),
                         (SELECT observation_witness IS NULL FROM entries WHERE wire_sequence=2)",
                     [],
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),

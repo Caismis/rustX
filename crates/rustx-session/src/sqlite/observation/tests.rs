@@ -207,7 +207,7 @@ fn trace_anchor_cursor_and_scoped_endings_match_the_original_journal() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE entries SET event_json=json_set(event_json,'$.timestamp','not-a-time') WHERE wire_sequence=?1",
+            "UPDATE entries SET event_timestamp='not-a-time' WHERE wire_sequence=?1",
             [direct[0].sequence],
         )
         .unwrap();

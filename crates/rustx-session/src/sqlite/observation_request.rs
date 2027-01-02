@@ -235,8 +235,11 @@ pub fn validate_start(
 ) -> Result<(), StoreError> {
     let agent: bool = connection
         .query_row_cached(
-            "SELECT EXISTS(SELECT 1 FROM conversation_entries WHERE wire_sequence=?1 AND wire_sequence>0 AND wire_sequence<=?2
-             AND trace_anchor_total IS NOT NULL AND event_owner_kind='agent' AND event_kind='model_request_started')",
+            "SELECT EXISTS(SELECT 1 FROM trace_anchors t
+             CROSS JOIN entries e INDEXED BY entries_wire
+               ON e.conversation_id=t.conversation_id AND e.wire_sequence=t.wire_sequence
+             WHERE t.conversation_id=rustx_conversation_row() AND t.wire_sequence=?1 AND t.wire_sequence>0 AND t.wire_sequence<=?2
+               AND e.kind_code=3 AND e.event_json->>'$.owner.type'='agent')",
             params![sequence, through],
             |row| row.get(0),
         )
@@ -311,9 +314,9 @@ fn terminal_at(
 ) -> Result<Option<rustx_events::types::RuntimeEventEnvelope>, StoreError> {
     let terminal: Option<u64> = connection
         .query_row_cached(
-            "SELECT min(wire_sequence) FROM entries INDEXED BY entries_journal_request_id_kind_idx
-             WHERE conversation_id=rustx_conversation_row() AND event_request_id=?1
-               AND event_kind IN ('model_request_completed','model_request_failed')
+            "SELECT min(wire_sequence) FROM event_refs
+             WHERE conversation_id=rustx_conversation_row() AND scope_kind=1 AND ref_key=?1
+               AND kind_code IN (4,5)
                AND wire_sequence<=?2",
             params![request.as_str(), through],
             |row| row.get(0),
@@ -393,9 +396,9 @@ fn retained_through(
         return None;
     }
     let previous_start = connection.query_row_cached(
-        "SELECT coalesce(max(wire_sequence),0) FROM entries INDEXED BY entries_journal_primary_request_kind_idx
-         WHERE conversation_id=rustx_conversation_row() AND event_owner_kind='agent'
-           AND event_kind='model_request_started' AND wire_sequence<?1",
+        "SELECT coalesce(max(wire_sequence),0) FROM event_refs
+         WHERE conversation_id=rustx_conversation_row() AND scope_kind=3 AND ref_key=''
+           AND kind_code=3 AND wire_sequence<?1",
         [sequence], |row| row.get::<_, u64>(0),
     ).ok()?;
     if previous_start > activation.journal {
@@ -406,9 +409,9 @@ fn retained_through(
         .query_row_cached(
             concat!(
                 "SELECT (SELECT message_ordinal FROM conversation_entries
-                      WHERE message_id=json_extract(e.event_json,'$.event.message_ids[0]'))
-             FROM entries e INDEXED BY entries_journal_kind_idx
-             WHERE conversation_id=rustx_conversation_row() AND event_kind_key=",
+                      WHERE message_id=json_extract(e.event_json,'$.message_ids[0]'))
+             FROM entries e INDEXED BY entries_kind
+             WHERE conversation_id=rustx_conversation_row() AND kind_code=",
                 journal_key!(inbound_turn_adopted),
                 "
                AND wire_sequence>?1 AND wire_sequence<?2 ORDER BY wire_sequence LIMIT 1"

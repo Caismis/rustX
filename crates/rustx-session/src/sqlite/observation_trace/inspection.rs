@@ -104,10 +104,10 @@ pub fn adoption_page(
     }
     let (total, first): (u64, Option<u64>) = connection
         .query_row_cached(
-            "SELECT json_array_length(e.event_json,'$.event.message_ids'), l.message_ordinal
+            "SELECT json_array_length(e.event_json,'$.message_ids'), l.message_ordinal
              FROM conversation_entries e LEFT JOIN conversation_entries l
-               ON l.message_id=json_extract(e.event_json,'$.event.message_ids[0]')
-             WHERE e.wire_sequence=?1 AND e.event_kind='inbound_turn_adopted'",
+               ON l.message_id=json_extract(e.event_json,'$.message_ids[0]')
+             WHERE e.wire_sequence=?1 AND e.kind_code=1",
             [sequence],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -133,7 +133,7 @@ pub fn adoption_page(
     }
     let mut member = connection
         .prepare_cached(
-            "SELECT l.message_id = json_extract(e.event_json,'$.event.message_ids[' || ?2 || ']')
+            "SELECT l.message_id = json_extract(e.event_json,'$.message_ids[' || ?2 || ']')
          FROM conversation_entries e JOIN conversation_entries l ON l.message_ordinal = ?3 WHERE e.wire_sequence = ?1",
         )
         .map_err(|error| storage(error.to_string()))?;

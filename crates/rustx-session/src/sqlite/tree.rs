@@ -148,11 +148,11 @@ fn read_tree<T: DeserializeOwned>(
     let head = serde_json::from_str(&head).map_err(|e| storage(e.to_string()))?;
     let mut query = tx
         .prepare(
-            "SELECT n.record,e.human_activity_max_seconds,e.human_activity_max_nanos
+            "SELECT n.record,h.activity_max_seconds,h.activity_max_nanos
              FROM session_records n LEFT JOIN conversations c ON c.key=n.record->>'$.conversation_id'
-             LEFT JOIN entries e ON e.id=(
-                 SELECT id FROM entries INDEXED BY entries_human_activity_idx
-                 WHERE conversation_id=c.id AND human_activity_max_seconds IS NOT NULL
+             LEFT JOIN human_marks h ON h.conversation_id=c.id AND h.message_ordinal=(
+                 SELECT message_ordinal FROM human_marks INDEXED BY human_marks_activity
+                 WHERE conversation_id=c.id AND activity_max_seconds IS NOT NULL
                  ORDER BY message_ordinal DESC LIMIT 1
              ) WHERE n.kind='tree_node'",
         )

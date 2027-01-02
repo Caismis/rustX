@@ -138,15 +138,12 @@ fn a_refused_commit_consumes_no_handle_and_duplicates_are_rejected() {
     let transaction = connection.transaction().unwrap();
     let reassigned = transaction
         .execute(
-            "UPDATE entries SET event_json=json_set(event_json,'$.event.job_id',?1)
-             WHERE event_kind='background_execution_committed' AND event_json->>'$.event.job_id'=?2",
-            [first.to_string(), second.to_string()],
+            "UPDATE background_jobs SET job_id=?1 WHERE job_id=?2",
+            [super::integer(first), super::integer(second)],
         )
         .unwrap_err();
     assert!(
-        reassigned
-            .to_string()
-            .contains("entries_journal_job_handle_idx"),
+        reassigned.to_string().contains("UNIQUE constraint failed"),
         "{reassigned}"
     );
 }

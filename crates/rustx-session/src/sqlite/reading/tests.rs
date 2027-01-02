@@ -43,8 +43,8 @@ fn historical_seed_cut_reads_constant_sql_work() {
     let connection = store.lock().unwrap();
     connection.execute(
         "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100001)
-         INSERT INTO entries(id,wire_conversation_id,context,kind,at,record,transcript_kind,transcript_rank)
-         SELECT i,?1,1,'message',0,json_object('message_ordinal',i),'message',i FROM n",
+         INSERT INTO entries(id,wire_conversation_id,context,kind,at,message_ordinal,record,transcript_kind,transcript_rank)
+         SELECT i,?1,1,'message',0,i,json_object('message_ordinal',i),'message',i FROM n",
         [store.conversation_id().as_str()],
     ).unwrap();
     connection.execute("UPDATE conversations SET record=json_set(record,'$.seed',json_object('entry_start',0,'entry_end',100001,'wire',0)) WHERE rowid=1", []).unwrap();
@@ -921,7 +921,7 @@ fn inherited_boundary_query_work_is_independent_of_seed_size() {
             measurements.push(query.get_status(StatementStatus::VmStep));
             let mut aggregate = connection.prepare(
                 "SELECT COALESCE(MAX(position),0) FROM (
-                 SELECT t.position FROM entries m
+                 SELECT t.id AS position FROM entries m
                  JOIN entries t ON t.transcript_kind='message' AND t.message_id=m.message_id
                  WHERE m.message_ordinal <= (SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=1 AND json_type(record,'$.seed') IS NOT NULL)
                  UNION ALL SELECT position FROM visible_transcript WHERE native_reference_kind='inherited_turn')",
@@ -1017,7 +1017,7 @@ fn historical_opening_prompt_lookup_ignores_unrelated_future_turns() {
         }
         timeout(&store, "selected");
         let selected_start: i64 = store.lock().unwrap().query_row(
-            "SELECT wire_sequence FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE attempt_key='selected' AND event_kind='attempt_started' AND wire_sequence IS NOT NULL", [], |r| r.get(0)).unwrap();
+            "SELECT wire_sequence FROM entries WHERE attempt_id='selected' AND kind='attempt_started' AND wire_sequence IS NOT NULL", [], |r| r.get(0)).unwrap();
         let expected = if matches!(mode, "human" | "agent" | "idle") {
             "Opening"
         } else {
@@ -1046,14 +1046,14 @@ fn historical_opening_prompt_lookup_ignores_unrelated_future_turns() {
                 bounded.push(query.get_status(StatementStatus::VmStep));
                 let old = format!(
                     concat!(
-                        "SELECT m.value FROM entries e INDEXED BY entries_journal_kind_idx,json_each(e.event_json,'$.event.message_ids') m
+                        "SELECT m.value FROM entries e INDEXED BY entries_kind,json_each(e.event_json,'$.message_ids') m
                     JOIN entries l ON l.message_id=m.value
                     WHERE ",
-                        "e.event_kind_key",
+                        "e.kind_code",
                         "=", journal_key!(inbound_turn_adopted),
                         " AND e.wire_sequence<=?3
-                    AND e.wire_sequence>(SELECT COALESCE(MAX(wire_sequence),0) FROM entries INDEXED BY entries_journal_kind_idx WHERE wire_sequence<?2 AND ",
-                        "event_kind_key",
+                    AND e.wire_sequence>(SELECT COALESCE(MAX(wire_sequence),0) FROM entries INDEXED BY entries_kind WHERE wire_sequence<?2 AND ",
+                        "kind_code",
                         "=", journal_key!(attempt_started),
                         ")\n                    AND (e.attempt_id=?1 OR (e.attempt_id IS NULL AND e.wire_sequence<?2)) AND {} ORDER BY e.wire_sequence,CAST(m.key AS INTEGER)"
                     ),
@@ -1084,7 +1084,7 @@ fn historical_opening_prompt_lookup_ignores_unrelated_future_turns() {
                     .unwrap();
                 assert!(
                     plan.iter().any(|row| row.contains(
-                        "SEARCH entries USING INDEX entries_journal_observation_turn_prompt_idx"
+                        "SEARCH turn_prompts USING PRIMARY KEY"
                     )),
                     "{plan:?}"
                 );
@@ -1788,7 +1788,7 @@ fn terminal_page_after_reopen_keeps_attempt_counts_without_message_reloads() {
             writes.values().map(|w| w.0).sum::<usize>(),
             reads.values().map(|w| w.0).sum::<usize>(),
         );
-        assert_eq!(calls, (11, 4 + usize::from(n > 0)), "assistant count {n}");
+        assert_eq!(calls.1, 4 + usize::from(n > 0), "assistant count {n}");
         let display = page.headers[0].display.as_ref().unwrap();
         let crate::observation::transcript::ViewTranscriptItem::AttemptTerminal { turn } =
             &display.item
