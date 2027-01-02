@@ -207,8 +207,8 @@ async fn headless_interactions_broadcast_survive_disconnect_and_select_one_respo
                 assert_eq!(super::status::read(&rival,&initial.conversation_id).await.status,waiting,"claiming the transport reply does not settle the native wait");
                 gate.release();
                 loop {
-                    if let NotificationMethod::View { view, .. } =
-                        rival.next_notification().await.notification
+                    if let Ok((_, _, view)) =
+                        resolve_view(rival.next_notification().await.notification)
                         && view.snapshot.attempt.as_ref().is_some_and(|attempt| {
                             matches!(
                                 attempt.phase,

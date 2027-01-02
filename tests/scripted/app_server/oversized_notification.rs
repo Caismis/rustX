@@ -7,6 +7,7 @@ struct Following {
     target: AttachmentTarget,
     registration: String,
     received: ViewCursor,
+    checkpoint: std::sync::Arc<ViewCheckpoint>,
 }
 
 async fn checkpoint(
@@ -32,9 +33,10 @@ async fn checkpoint(
 async fn subscribe(
     client: &impl AppServerConformanceDriver,
     target: AttachmentTarget,
-    after_cursor: ViewCursor,
+    initial: std::sync::Arc<ViewCheckpoint>,
     id: i64,
 ) -> Following {
+    let after_cursor = initial.cursor;
     let MethodResult::Subscribed {
         registration_id,
         target: confirmed,
@@ -58,6 +60,7 @@ async fn subscribe(
         target,
         registration: registration_id,
         received: after_cursor,
+        checkpoint: initial,
     }
 }
 
@@ -79,7 +82,7 @@ async fn attach(
         panic!("identity attachment")
     };
     let initial = checkpoint(client, &target, id + 1).await;
-    subscribe(client, target, initial.cursor, id + 2).await
+    subscribe(client, target, std::sync::Arc::from(*initial), id + 2).await
 }
 
 async fn start(
@@ -106,16 +109,35 @@ async fn start(
     message_id
 }
 
-fn complete_record(
+fn complete_view(
     following: &mut Following,
     target: &AttachmentTarget,
     registration: &str,
-    cursor: ViewCursor,
+    view: std::sync::Arc<ViewCheckpoint>,
 ) {
     assert_eq!(target, &following.target);
     assert_eq!(registration, following.registration);
-    assert!(cursor > following.received);
-    following.received = cursor;
+    assert!(view.cursor > following.received);
+    following.received = view.cursor;
+    following.checkpoint = view;
+}
+
+fn complete_delta(
+    following: &mut Following,
+    target: &AttachmentTarget,
+    registration: &str,
+    delta: &crate::session_view::delta::ViewDelta,
+) {
+    assert_eq!(target, &following.target);
+    assert_eq!(registration, following.registration);
+    let view = std::sync::Arc::new(
+        delta
+            .apply(&following.checkpoint)
+            .expect("lossless ViewDelta"),
+    );
+    assert!(view.cursor > following.received);
+    following.received = view.cursor;
+    following.checkpoint = view;
 }
 
 async fn await_overflow(
@@ -130,14 +152,28 @@ async fn await_overflow(
                 registration_id,
                 view,
             } if target == following.target => {
-                complete_record(following, &target, &registration_id, view.cursor);
+                complete_view(following, &target, &registration_id, view);
+            }
+            NotificationMethod::ViewDelta {
+                target,
+                registration_id,
+                delta,
+            } if target == following.target => {
+                complete_delta(following, &target, &registration_id, &delta);
             }
             NotificationMethod::View {
                 target,
                 registration_id,
                 view,
             } if target == sibling.target => {
-                complete_record(sibling, &target, &registration_id, view.cursor);
+                complete_view(sibling, &target, &registration_id, view);
+            }
+            NotificationMethod::ViewDelta {
+                target,
+                registration_id,
+                delta,
+            } if target == sibling.target => {
+                complete_delta(sibling, &target, &registration_id, &delta);
             }
             NotificationMethod::ObservationUnavailable {
                 target,
@@ -165,8 +201,18 @@ async fn await_view(
                 registration_id,
                 view,
             } if target == following.target => {
-                complete_record(following, &target, &registration_id, view.cursor);
-                if selected(&view) {
+                complete_view(following, &target, &registration_id, view);
+                if selected(&following.checkpoint) {
+                    return;
+                }
+            }
+            NotificationMethod::ViewDelta {
+                target,
+                registration_id,
+                delta,
+            } if target == following.target => {
+                complete_delta(following, &target, &registration_id, &delta);
+                if selected(&following.checkpoint) {
                     return;
                 }
             }
@@ -205,9 +251,48 @@ async fn await_both_settlements(
                 } else {
                     &mut *sibling
                 };
-                complete_record(following, &target, &registration_id, view.cursor);
+                complete_view(following, &target, &registration_id, view);
                 if let Some(crate::session_view::ViewAttemptPhase::Settled { outcome }) =
-                    view.snapshot.attempt.as_ref().map(|attempt| &attempt.phase)
+                    following
+                        .checkpoint
+                        .snapshot
+                        .attempt
+                        .as_ref()
+                        .map(|attempt| &attempt.phase)
+                {
+                    assert!(matches!(
+                        outcome,
+                        crate::session_view::event::ViewOutcome::Completed { .. }
+                    ));
+
+                    completed[index] = true;
+                }
+            }
+            NotificationMethod::ViewDelta {
+                target,
+                registration_id,
+                delta,
+            } => {
+                let index = if target == affected.target {
+                    0
+                } else if target == sibling.target {
+                    1
+                } else {
+                    continue;
+                };
+                let following = if index == 0 {
+                    &mut *affected
+                } else {
+                    &mut *sibling
+                };
+                complete_delta(following, &target, &registration_id, &delta);
+                if let Some(crate::session_view::ViewAttemptPhase::Settled { outcome }) =
+                    following
+                        .checkpoint
+                        .snapshot
+                        .attempt
+                        .as_ref()
+                        .map(|attempt| &attempt.phase)
                 {
                     assert!(matches!(
                         outcome,
@@ -281,7 +366,13 @@ async fn t06_native_notification_overflow_repairs_at_checkpoint_without_applying
                 .iter()
                 .any(|entry| entry.id() == &message)
         );
-        let mut resumed = subscribe(&client, affected.target.clone(), recovered.cursor, 51).await;
+        let mut resumed = subscribe(
+            &client,
+            affected.target.clone(),
+            std::sync::Arc::from(*recovered.clone()),
+            51,
+        )
+        .await;
         assert_ne!(resumed.registration, affected.registration);
         fixture.gates[0].release();
         fixture.gates[1].release();

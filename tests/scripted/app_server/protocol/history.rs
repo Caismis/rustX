@@ -791,8 +791,8 @@ async fn trace_reads_are_read_only_and_reconnect_repairs_the_same_native_facts()
         native.inner.unpark_projection_worker();
         f.gates[0].release();
         loop {
-            if let NotificationMethod::View { view, .. } =
-                repaired.next_notification().await.notification
+            if let Ok((_, _, view)) =
+                resolve_view(repaired.next_notification().await.notification)
                 && view.snapshot.attempt.as_ref().is_some_and(|attempt| {
                     matches!(
                         attempt.phase,

@@ -1238,7 +1238,8 @@ use rustx_transcript::tools::types::{ManagedOutputContinuation, ToolExecutionSta
             .spawn().unwrap();
         let client = driver::jsonl(child.stdout.take().unwrap(), child.stdin.take().unwrap());
         initialize_client(&client).await;
-        let target = attach(&client, session.clone(), 2).await;
+        let (target, registration, mut last_view) =
+            attach_with_view(&client, session.clone(), 2).await;
         #[cfg(target_os = "linux")]
         let measurement = measurement_bytes.map(|_| {
             let process = PathBuf::from(format!("/proc/{}", child.id().unwrap()));
@@ -1248,7 +1249,30 @@ use rustx_transcript::tools::types::{ManagedOutputContinuation, ToolExecutionSta
         let attempt = start_turn(&client, &target, "overflow through a machine Workspace").await;
         loop {
             match client.next_notification().await.notification {
-                NotificationMethod::View { target: owner, view, .. } if owner == target => {
+                NotificationMethod::View {
+                    target: owner,
+                    registration_id,
+                    view,
+                } if owner == target => {
+                    assert_eq!(registration_id, registration);
+                    last_view = std::sync::Arc::clone(&view);
+                    let outcome = settlement_outcome(&view, &attempt);
+                    if let Some(outcome) = outcome {
+                        assert!(matches!(outcome, ViewOutcome::Completed { .. }), "{outcome:?}");
+                        break;
+                    }
+                }
+                NotificationMethod::ViewDelta {
+                    target: owner,
+                    registration_id,
+                    delta,
+                } if owner == target => {
+                    assert_eq!(registration_id, registration);
+                    let view = std::sync::Arc::new(
+                        delta.apply(&last_view).expect("lossless HTTP MCP ViewDelta"),
+                    );
+                    assert!(view.cursor > last_view.cursor);
+                    last_view = std::sync::Arc::clone(&view);
                     let outcome = settlement_outcome(&view, &attempt);
                     if let Some(outcome) = outcome {
                         assert!(matches!(outcome, ViewOutcome::Completed { .. }), "{outcome:?}");
@@ -4956,6 +4980,17 @@ async fn attach(
     session: SessionId,
     id: i64,
 ) -> rustx::app_server::protocol::AttachmentTarget {
+    attach_with_view(client, session, id).await.0
+}
+async fn attach_with_view(
+    client: &driver::Driver,
+    session: SessionId,
+    id: i64,
+) -> (
+    rustx::app_server::protocol::AttachmentTarget,
+    String,
+    std::sync::Arc<rustx::session_view::checkpoint::ViewCheckpoint>,
+) {
     use rustx::app_server::protocol::*;
     let response = rpc(
         client,
@@ -5010,7 +5045,7 @@ async fn attach(
     assert_eq!(following, target);
     assert_eq!(after_cursor, checkpoint.cursor);
     assert_ne!(registration_id, "");
-    target
+    (target, registration_id, std::sync::Arc::from(*checkpoint))
 }
 
 #[tokio::test]
@@ -5544,6 +5579,7 @@ async fn app_server_concurrent_sessions_finish_across_external_disconnect() {
         )
         .unwrap();
         let mut targets = Vec::new();
+        let mut views = std::collections::HashMap::new();
         for cwd in ["a", "b"] {
             let MethodResult::SessionTransition { session, .. } = result(
                 &client,
@@ -5567,7 +5603,10 @@ async fn app_server_concurrent_sessions_finish_across_external_disconnect() {
                 },
             )
             .await;
-            targets.push(attach(&client, session.id, 2).await);
+            let (target, registration_id, checkpoint) =
+                attach_with_view(&client, session.id, 2).await;
+            views.insert((target.clone(), registration_id), checkpoint);
+            targets.push(target);
         }
         let [a, b]: [AttachmentTarget; 2] = targets.try_into().unwrap();
         start_turn(&client, &a, "tui multi-session: session A long task").await;
@@ -5596,8 +5635,34 @@ async fn app_server_concurrent_sessions_finish_across_external_disconnect() {
             ) {
                 continue;
             }
-            let NotificationMethod::View { target, view, .. } = notification else {
-                panic!("unexpected invalidation")
+            let (target, view) = match notification {
+                NotificationMethod::View {
+                    target,
+                    registration_id,
+                    view,
+                } => {
+                    views.insert(
+                        (target.clone(), registration_id),
+                        std::sync::Arc::clone(&view),
+                    );
+                    (target, view)
+                }
+                NotificationMethod::ViewDelta {
+                    target,
+                    registration_id,
+                    delta,
+                } => {
+                    let key = (target.clone(), registration_id);
+                    let base = views.get(&key).unwrap_or_else(|| {
+                        panic!("received ViewDelta without base checkpoint for {key:?}")
+                    });
+                    let view =
+                        std::sync::Arc::new(delta.apply(base).expect("lossless process ViewDelta"));
+                    assert!(view.cursor > base.cursor, "ViewDelta cursor must advance");
+                    views.insert(key, std::sync::Arc::clone(&view));
+                    (target, view)
+                }
+                _ => panic!("unexpected invalidation"),
             };
             assert!(target == a || target == b);
             let rendered = serde_json::to_string(&view).unwrap();

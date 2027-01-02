@@ -5,7 +5,8 @@ use rustx::{
     runtime::identity::AttemptId,
     session_view::{ViewAttemptPhase, ViewOutcome, checkpoint::ViewCheckpoint},
 };
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream,
     tungstenite::{Message, client::IntoClientRequest},
@@ -14,6 +15,7 @@ pub struct Peer {
     socket: WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
     callbacks: VecDeque<ServerMessage>,
     notifications: VecDeque<Notification>,
+    views: HashMap<(AttachmentTarget, String), Arc<ViewCheckpoint>>,
     next: i64,
 }
 impl Peer {
@@ -27,6 +29,7 @@ impl Peer {
             socket,
             callbacks: VecDeque::new(),
             notifications: VecDeque::new(),
+            views: HashMap::new(),
             next: 0,
         };
         peer.rpc(Method::Initialize(InitializeParams {
@@ -109,11 +112,19 @@ impl Peer {
         else {
             panic!("checkpoint")
         };
-        self.rpc(Method::SessionSubscribe {
-            target: target.clone(),
-            after_cursor: checkpoint.cursor,
-        })
-        .await;
+        let MethodResult::Subscribed {
+            registration_id, ..
+        } = self
+            .rpc(Method::SessionSubscribe {
+                target: target.clone(),
+                after_cursor: checkpoint.cursor,
+            })
+            .await
+        else {
+            panic!("subscribed")
+        };
+        self.views
+            .insert((target.clone(), registration_id), Arc::from(*checkpoint));
         target
     }
     pub async fn callback(&mut self) -> ServerMessage {
@@ -151,7 +162,29 @@ impl Peer {
                 }
             };
             match notification.notification {
-                NotificationMethod::View { view, .. } => {
+                NotificationMethod::View {
+                    target,
+                    registration_id,
+                    view,
+                } => {
+                    self.views
+                        .insert((target, registration_id), Arc::clone(&view));
+                    if settlement_outcome(&view, expected).is_some() {
+                        return;
+                    }
+                }
+                NotificationMethod::ViewDelta {
+                    target,
+                    registration_id,
+                    delta,
+                } => {
+                    let key = (target, registration_id);
+                    let base = self.views.get(&key).unwrap_or_else(|| {
+                        panic!("received ViewDelta without base checkpoint for {key:?}")
+                    });
+                    let view = Arc::new(delta.apply(base).expect("lossless peer ViewDelta"));
+                    assert!(view.cursor > base.cursor, "ViewDelta cursor must advance");
+                    self.views.insert(key, Arc::clone(&view));
                     if settlement_outcome(&view, expected).is_some() {
                         return;
                     }

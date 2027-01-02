@@ -45,13 +45,13 @@ pub(super) async fn next_status(
     }
     let mut receiver = driver.events.lock().await;
     loop {
-        let record = match tokio::time::timeout(
+        let view = match tokio::time::timeout(
             std::time::Duration::from_secs(120),
             receiver.recv(),
         )
         .await
         {
-            Ok(Some(record)) => record,
+            Ok(Some(view)) => view,
             result => {
                 let projected = driver
                     .snapshot()
@@ -66,9 +66,6 @@ pub(super) async fn next_status(
                     "waiting for {phase:?}: notification={result:?}, projected={projected:?}, durable={durable:?}"
                 );
             }
-        };
-        let NotificationMethod::View { view, .. } = record else {
-            unreachable!()
         };
         let previous = driver
             .consumed_cursor

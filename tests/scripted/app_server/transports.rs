@@ -131,7 +131,14 @@ async fn legacy_app_server_revision_is_refused_before_normal_admission() {
     .await;
 }
 
-async fn attach(client: &impl AppServerConformanceDriver, f: &Fixture) -> AttachmentTarget {
+async fn attach_with_view(
+    client: &impl AppServerConformanceDriver,
+    f: &Fixture,
+) -> (
+    AttachmentTarget,
+    String,
+    std::sync::Arc<crate::session_view::checkpoint::ViewCheckpoint>,
+) {
     let MethodResult::Attached { target, .. } = call(
         client,
         1,
@@ -155,7 +162,9 @@ async fn attach(client: &impl AppServerConformanceDriver, f: &Fixture) -> Attach
     else {
         panic!("checkpoint")
     };
-    call(
+    let MethodResult::Subscribed {
+        registration_id, ..
+    } = call(
         client,
         20_000_001,
         Method::SessionSubscribe {
@@ -163,8 +172,15 @@ async fn attach(client: &impl AppServerConformanceDriver, f: &Fixture) -> Attach
             after_cursor: checkpoint.cursor,
         },
     )
-    .await;
-    target
+    .await
+    else {
+        panic!("subscribed")
+    };
+    (target, registration_id, std::sync::Arc::from(*checkpoint))
+}
+
+async fn attach(client: &impl AppServerConformanceDriver, f: &Fixture) -> AttachmentTarget {
+    attach_with_view(client, f).await.0
 }
 
 pub(crate) async fn cached_python_catalog_disconnect_scenario(uv: std::path::PathBuf) {
@@ -763,7 +779,7 @@ async fn adapter_disconnect_preserves_active_execution_and_replacement_authority
             let replacement = AppServerConnection::new(f.host.clone());
             let direct = app_server_conformance::DirectDriver(&replacement);
             initialize(&direct).await;
-            let new = attach(&direct, &f).await;
+            let (new, new_registration, mut new_view) = attach_with_view(&direct, &f).await;
             assert_ne!(old.attachment_id, new.attachment_id);
             assert_eq!(new.runtime_incarnation, old.runtime_incarnation);
             let stale = direct
@@ -779,8 +795,32 @@ async fn adapter_disconnect_preserves_active_execution_and_replacement_authority
             assert!(matches!(stale, Response::Failure(_)));
             f.gates[0].release();
             loop {
-                if let NotificationMethod::View { view, .. } =
-                    direct.next_notification().await.notification
+                let view = match direct.next_notification().await.notification {
+                    NotificationMethod::View {
+                        registration_id,
+                        view,
+                        ..
+                    } => {
+                        assert_eq!(registration_id, new_registration);
+                        new_view = std::sync::Arc::clone(&view);
+                        Some(view)
+                    }
+                    NotificationMethod::ViewDelta {
+                        registration_id,
+                        delta,
+                        ..
+                    } => {
+                        assert_eq!(registration_id, new_registration);
+                        let view = std::sync::Arc::new(
+                            delta.apply(&new_view).expect("lossless reconnect ViewDelta"),
+                        );
+                        assert!(view.cursor > new_view.cursor);
+                        new_view = std::sync::Arc::clone(&view);
+                        Some(view)
+                    }
+                    _ => None,
+                };
+                if let Some(view) = view
                     && view.snapshot.attempt.as_ref().is_some_and(|attempt| {
                         matches!(
                             attempt.phase,
@@ -1502,7 +1542,7 @@ async fn pending_application_observation_does_not_block_attachment_notifications
         let connection = AppServerConnection::new(f.host.clone());
         let direct = app_server_conformance::DirectDriver(&connection);
         initialize(&direct).await;
-        let target = attach(&direct, &f).await;
+        let (target, registration, base_view) = attach_with_view(&direct, &f).await;
         let managed = f.manager.load(&target.session_id, None).await.unwrap();
         let native = managed.inspect_runtime().unwrap();
         let owner = f.manager.clone();
@@ -1518,10 +1558,26 @@ async fn pending_application_observation_does_not_block_attachment_notifications
         held.await.unwrap();
         replenish_observation(&native);
         loop {
-            if matches!(connection.next_notification().await.notification,
-                NotificationMethod::View { target: observed, .. } if observed == target)
-            {
-                break;
+            match connection.next_notification().await.notification {
+                NotificationMethod::View {
+                    target: observed,
+                    registration_id,
+                    ..
+                } if observed == target => {
+                    assert_eq!(registration_id, registration);
+                    break;
+                }
+                NotificationMethod::ViewDelta {
+                    target: observed,
+                    registration_id,
+                    delta,
+                } if observed == target => {
+                    assert_eq!(registration_id, registration);
+                    let next = delta.apply(&base_view).expect("lossless replenish ViewDelta");
+                    assert!(next.cursor > base_view.cursor);
+                    break;
+                }
+                _ => {}
             }
         }
         let released = release.send(()).is_ok();
@@ -3378,11 +3434,16 @@ async fn t17_partial_event_disconnect_replays_from_locally_applied_cursor() {
                 break candidate;
             }
         };
-        let NotificationMethod::View { view, .. } = &candidate.notification.notification else {
-            unreachable!()
+        let delivered = match &candidate.notification.notification {
+            NotificationMethod::View { view, .. } => std::sync::Arc::clone(view),
+            NotificationMethod::ViewDelta { delta, .. } => std::sync::Arc::new(
+                delta
+                    .apply(&checkpoint)
+                    .expect("lossless partial-event ViewDelta"),
+            ),
+            _ => unreachable!(),
         };
-        let delivered_cursor = view.cursor;
-        let delivered = view.clone();
+        let delivered_cursor = delivered.cursor;
         assert!(delivered_cursor > applied);
         let mut outbound = transport::Outbound::notification(candidate).unwrap();
         // Parallel process fixtures must not inherit this pipe and postpone EOF.
@@ -3449,14 +3510,21 @@ async fn t17_partial_event_disconnect_replays_from_locally_applied_cursor() {
         .await;
         let recovered = loop {
             let notification = replacement.next_notification().await;
-            if matches!(&notification.notification, NotificationMethod::View { .. }) {
+            if matches!(
+                &notification.notification,
+                NotificationMethod::View { .. } | NotificationMethod::ViewDelta { .. }
+            ) {
                 break notification;
             }
         };
         let record = serde_json::to_string(&recovered).unwrap();
         let parsed: Notification = serde_json::from_str(&record).unwrap();
-        let NotificationMethod::View { view, .. } = parsed.notification else {
-            unreachable!()
+        let view = match parsed.notification {
+            NotificationMethod::View { view, .. } => view,
+            NotificationMethod::ViewDelta { delta, .. } => {
+                std::sync::Arc::new(delta.apply(&checkpoint).expect("lossless replayed ViewDelta"))
+            }
+            _ => unreachable!(),
         };
         assert!(view.cursor >= delivered_cursor);
         assert!(view.read_cut.through >= delivered.read_cut.through);
@@ -3591,14 +3659,38 @@ async fn read_effective_configuration_bytes(
 async fn await_effective_read_execution(
     client: &impl AppServerConformanceDriver,
     target: &AttachmentTarget,
+    expected_registration: &str,
+    last_view: &mut std::sync::Arc<crate::session_view::checkpoint::ViewCheckpoint>,
 ) {
     loop {
-        if let NotificationMethod::View {
-            target: delivered,
-            view,
-            ..
-        } = client.next_notification().await.notification
-            && &delivered == target
+        let view = match client.next_notification().await.notification {
+            NotificationMethod::View {
+                target: delivered,
+                registration_id,
+                view,
+            } if &delivered == target => {
+                assert_eq!(registration_id, expected_registration);
+                *last_view = std::sync::Arc::clone(&view);
+                Some(view)
+            }
+            NotificationMethod::ViewDelta {
+                target: delivered,
+                registration_id,
+                delta,
+            } if &delivered == target => {
+                assert_eq!(registration_id, expected_registration);
+                let view = std::sync::Arc::new(
+                    delta
+                        .apply(last_view)
+                        .expect("lossless effective-read ViewDelta"),
+                );
+                assert!(view.cursor > last_view.cursor);
+                *last_view = std::sync::Arc::clone(&view);
+                Some(view)
+            }
+            _ => None,
+        };
+        if let Some(view) = view
             && view.snapshot.attempt.as_ref().is_some_and(|attempt| {
                 matches!(
                     attempt.phase,
@@ -3614,7 +3706,11 @@ async fn await_effective_read_execution(
 async fn start_effective_read_secondary(
     client: &impl AppServerConformanceDriver,
     f: &Fixture,
-) -> AttachmentTarget {
+) -> (
+    AttachmentTarget,
+    String,
+    std::sync::Arc<crate::session_view::checkpoint::ViewCheckpoint>,
+) {
     let MethodResult::Attached { target, .. } = call(
         client,
         106,
@@ -3638,7 +3734,9 @@ async fn start_effective_read_secondary(
     else {
         panic!("secondary native checkpoint");
     };
-    call(
+    let MethodResult::Subscribed {
+        registration_id, ..
+    } = call(
         client,
         108,
         Method::SessionSubscribe {
@@ -3646,7 +3744,10 @@ async fn start_effective_read_secondary(
             after_cursor: checkpoint.cursor,
         },
     )
-    .await;
+    .await
+    else {
+        panic!("secondary subscription");
+    };
     call(
         client,
         109,
@@ -3662,7 +3763,7 @@ async fn start_effective_read_secondary(
     )
     .await;
     f.gates[1].wait_entered().await;
-    target
+    (target, registration_id, std::sync::Arc::from(*checkpoint))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -3674,7 +3775,8 @@ async fn t11_t15_effective_configuration_ranges_survive_model_commit_on_real_web
         let (client, serving) = connected(&f, true).await;
         initialize(&client).await;
         let target = attach(&client, &f).await;
-        let secondary = start_effective_read_secondary(&client, &f).await;
+        let (secondary, secondary_registration, mut secondary_view) =
+            start_effective_read_secondary(&client, &f).await;
         let mut config = SessionModelConfig::of(ModelRef::parse("local/a").unwrap());
         config
             .request_params
@@ -3739,7 +3841,13 @@ async fn t11_t15_effective_configuration_ranges_survive_model_commit_on_real_web
             MethodResult::ServerInfo { .. }
         ));
         f.gates[1].release();
-        await_effective_read_execution(&client, &secondary).await;
+        await_effective_read_execution(
+            &client,
+            &secondary,
+            &secondary_registration,
+            &mut secondary_view,
+        )
+        .await;
         assert!(!serving.is_finished(), "field reads keep the carrier alive");
         client.close().await;
         let _ = serving.await.unwrap();

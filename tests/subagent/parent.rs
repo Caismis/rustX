@@ -8,9 +8,10 @@
 //! Readiness is the protocol itself: a request blocks on its correlated
 //! response. Wall-clock timeouts are outer liveness guards only.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 
 use rustx::app_server::protocol::{
     AttachmentTarget, ClientIdentity, Failure, InitializeParams, JsonRpcVersion, Method,
@@ -36,6 +37,8 @@ pub(crate) struct Parent {
     pub(crate) session_id: SessionId,
     target: Option<AttachmentTarget>,
     notifications: VecDeque<NotificationMethod>,
+    checkpoints: HashMap<(AttachmentTarget, ViewCursor), Arc<rustx::session_view::checkpoint::ViewCheckpoint>>,
+    views: HashMap<(AttachmentTarget, String), Arc<rustx::session_view::checkpoint::ViewCheckpoint>>,
 }
 
 pub(crate) struct ParentBindings {
@@ -118,6 +121,8 @@ impl Parent {
             session_id,
             target: None,
             notifications: VecDeque::new(),
+            checkpoints: HashMap::new(),
+            views: HashMap::new(),
         }
     }
 
@@ -228,12 +233,17 @@ impl Parent {
         let target = self.target();
         match self
             .call(Method::SessionCheckpoint {
-                target,
+                target: target.clone(),
                 trace_records: Vec::new(),
             })
             .await
         {
-            Ok(MethodResult::Checkpoint { checkpoint }) => (checkpoint.snapshot, checkpoint.cursor),
+            Ok(MethodResult::Checkpoint { checkpoint }) => {
+                let cursor = checkpoint.cursor;
+                self.checkpoints
+                    .insert((target, cursor), Arc::new((*checkpoint).clone()));
+                (checkpoint.snapshot, cursor)
+            }
             other => panic!("session/checkpoint must succeed: {other:?}"),
         }
     }
@@ -388,14 +398,19 @@ impl Parent {
         let target = self.target();
         let subscribed = self
             .call(Method::SessionSubscribe {
-                target,
+                target: target.clone(),
                 after_cursor,
             })
             .await;
-        assert!(
-            matches!(subscribed, Ok(MethodResult::Subscribed { .. })),
-            "{subscribed:?}"
-        );
+        let Ok(MethodResult::Subscribed {
+            registration_id, ..
+        }) = subscribed
+        else {
+            panic!("{subscribed:?}");
+        };
+        if let Some(base) = self.checkpoints.get(&(target.clone(), after_cursor)).cloned() {
+            self.views.insert((target, registration_id), base);
+        }
     }
 
     pub(crate) async fn next_view(
@@ -409,8 +424,31 @@ impl Parent {
                     Record::Response(response) => panic!("uncorrelated response: {response:?}"),
                 },
             };
-            if let NotificationMethod::View { view, .. } = notification {
-                return view;
+            match notification {
+                NotificationMethod::View {
+                    target,
+                    registration_id,
+                    view,
+                } => {
+                    self.views
+                        .insert((target, registration_id), Arc::clone(&view));
+                    return view;
+                }
+                NotificationMethod::ViewDelta {
+                    target,
+                    registration_id,
+                    delta,
+                } => {
+                    let key = (target, registration_id);
+                    let base = self.views.get(&key).unwrap_or_else(|| {
+                        panic!("received ViewDelta without base checkpoint for {key:?}")
+                    });
+                    let view = Arc::new(delta.apply(base).expect("lossless parent ViewDelta"));
+                    assert!(view.cursor > base.cursor, "ViewDelta cursor must advance");
+                    self.views.insert(key, Arc::clone(&view));
+                    return view;
+                }
+                _ => {}
             }
         }
     }

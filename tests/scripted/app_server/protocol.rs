@@ -154,6 +154,122 @@ impl Drop for CallDiagnostic {
     }
 }
 
+#[derive(Default)]
+struct ViewTracker {
+    checkpoints: std::collections::HashMap<
+        (AttachmentTarget, crate::session_view::ViewCursor),
+        std::sync::Arc<crate::session_view::checkpoint::ViewCheckpoint>,
+    >,
+    views: std::collections::HashMap<
+        (AttachmentTarget, String),
+        std::sync::Arc<crate::session_view::checkpoint::ViewCheckpoint>,
+    >,
+}
+
+impl ViewTracker {
+    fn record_checkpoint(
+        &mut self,
+        target: &AttachmentTarget,
+        checkpoint: &crate::session_view::checkpoint::ViewCheckpoint,
+    ) {
+        self.checkpoints.insert(
+            (target.clone(), checkpoint.cursor),
+            std::sync::Arc::new(checkpoint.clone()),
+        );
+    }
+
+    fn record_subscribed(
+        &mut self,
+        target: &AttachmentTarget,
+        registration_id: &str,
+        after_cursor: crate::session_view::ViewCursor,
+    ) {
+        if let Some(base) = self.checkpoints.get(&(target.clone(), after_cursor)).cloned() {
+            self.views
+                .insert((target.clone(), registration_id.to_owned()), base);
+        }
+    }
+
+    fn remove_target(&mut self, target: &AttachmentTarget) {
+        self.checkpoints.retain(|(existing, _), _| existing != target);
+        self.views.retain(|(existing, _), _| existing != target);
+    }
+
+    fn resolve(
+        &mut self,
+        notification: NotificationMethod,
+    ) -> Result<
+        (
+            String,
+            AttachmentTarget,
+            std::sync::Arc<crate::session_view::checkpoint::ViewCheckpoint>,
+        ),
+        NotificationMethod,
+    > {
+        match notification {
+            NotificationMethod::View {
+                registration_id,
+                target,
+                view,
+            } => {
+                self.views.insert(
+                    (target.clone(), registration_id.clone()),
+                    std::sync::Arc::clone(&view),
+                );
+                Ok((registration_id, target, view))
+            }
+            NotificationMethod::ViewDelta {
+                registration_id,
+                target,
+                delta,
+            } => {
+                let key = (target.clone(), registration_id.clone());
+                let base = self.views.get(&key).unwrap_or_else(|| {
+                    panic!(
+                        "received ViewDelta without installed checkpoint for target={target:?} registration_id={registration_id} base_cursor={}",
+                        delta.base_cursor.get()
+                    )
+                });
+                let next = std::sync::Arc::new(delta.apply(base).unwrap_or_else(|error| {
+                    panic!(
+                        "invalid ViewDelta for target={target:?} registration_id={registration_id}: {error}"
+                    )
+                }));
+                assert!(
+                    next.cursor > base.cursor,
+                    "ViewDelta cursor did not advance: base={}, next={}",
+                    base.cursor.get(),
+                    next.cursor.get()
+                );
+                self.views.insert(key, std::sync::Arc::clone(&next));
+                Ok((registration_id, target, next))
+            }
+            other => Err(other),
+        }
+    }
+}
+
+fn view_tracker() -> std::sync::MutexGuard<'static, ViewTracker> {
+    static TRACKER: std::sync::LazyLock<std::sync::Mutex<ViewTracker>> =
+        std::sync::LazyLock::new(|| std::sync::Mutex::new(ViewTracker::default()));
+    TRACKER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+pub(super) fn resolve_view(
+    notification: NotificationMethod,
+) -> Result<
+    (
+        String,
+        AttachmentTarget,
+        std::sync::Arc<crate::session_view::checkpoint::ViewCheckpoint>,
+    ),
+    NotificationMethod,
+> {
+    view_tracker().resolve(notification)
+}
+
 pub(super) async fn call(connection: &AppServerConnection, id: i64, call: Method) -> MethodResult {
     static SCHEMA: std::sync::OnceLock<jsonschema::Validator> = std::sync::OnceLock::new();
     let started = std::time::Instant::now();
@@ -170,6 +286,14 @@ pub(super) async fn call(connection: &AppServerConnection, id: i64, call: Method
     };
     let configuration_target = match &call {
         Method::ConfigurationGet { target } => Some(target.clone()),
+        _ => None,
+    };
+    let checkpoint_target = match &call {
+        Method::SessionCheckpoint { target, .. } => Some(target.clone()),
+        _ => None,
+    };
+    let detach_target = match &call {
+        Method::SessionDetach { target } => Some(target.clone()),
         _ => None,
     };
     let response = connection
@@ -214,20 +338,53 @@ pub(super) async fn call(connection: &AppServerConnection, id: i64, call: Method
         let MethodResult::Checkpoint { checkpoint } = checkpoint.result else {
             panic!("checkpoint")
         };
+        view_tracker().record_checkpoint(target, &checkpoint);
         diagnostic.enter("subscribe");
-        assert!(matches!(
-            connection
-                .handle_request(Request {
-                    jsonrpc: JsonRpcVersion::V2,
-                    id: RequestId::Integer(id + 20_000_000),
-                    call: Method::SessionSubscribe {
-                        target: target.clone(),
-                        after_cursor: checkpoint.cursor
-                    }
-                })
-                .await,
-            Response::Success(_)
-        ));
+        let subscribe_response = connection
+            .handle_request(Request {
+                jsonrpc: JsonRpcVersion::V2,
+                id: RequestId::Integer(id + 20_000_000),
+                call: Method::SessionSubscribe {
+                    target: target.clone(),
+                    after_cursor: checkpoint.cursor,
+                },
+            })
+            .await;
+        let Response::Success(subscribe_success) = subscribe_response else {
+            panic!("subscribe failed: {subscribe_response:?}");
+        };
+        if let MethodResult::Subscribed {
+            target: subscribed_target,
+            registration_id,
+            after_cursor,
+            ..
+        } = subscribe_success.result
+        {
+            view_tracker().record_subscribed(&subscribed_target, &registration_id, after_cursor);
+        } else {
+            panic!("unexpected subscribe result: {:?}", subscribe_success.result);
+        }
+    }
+    match &response.result {
+        MethodResult::Checkpoint { checkpoint } => {
+            if let Some(target) = &checkpoint_target {
+                view_tracker().record_checkpoint(target, checkpoint);
+            }
+        }
+        MethodResult::Subscribed {
+            target,
+            registration_id,
+            after_cursor,
+            ..
+        } => {
+            view_tracker().record_subscribed(target, registration_id, *after_cursor);
+        }
+        MethodResult::Detached {} => {
+            if let Some(target) = &detach_target {
+                view_tracker().remove_target(target);
+            }
+        }
+        _ => {}
     }
     diagnostic.enter("selected fixture read");
     let result = materialize_source_fixture(connection, id, response.result).await;
@@ -927,7 +1084,7 @@ impl AttemptCompletion {
                 }
                 _ => {}
             }
-            let NotificationMethod::View { target, view, .. } = notification else {
+            let Ok((_, target, view)) = resolve_view(notification) else {
                 continue;
             };
             if &target != expected {

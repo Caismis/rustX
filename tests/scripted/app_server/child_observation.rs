@@ -39,7 +39,11 @@ async fn observed(
 async fn attach_other_session(
     client: &impl AppServerConformanceDriver,
     fixture: &Fixture,
-) -> AttachmentTarget {
+) -> (
+    AttachmentTarget,
+    String,
+    std::sync::Arc<crate::session_view::checkpoint::ViewCheckpoint>,
+) {
     let MethodResult::Attached { target, .. } = transports::call(
         client,
         20,
@@ -63,7 +67,9 @@ async fn attach_other_session(
     else {
         panic!("independent checkpoint")
     };
-    transports::call(
+    let MethodResult::Subscribed {
+        registration_id, ..
+    } = transports::call(
         client,
         22,
         Method::SessionSubscribe {
@@ -71,8 +77,11 @@ async fn attach_other_session(
             after_cursor: checkpoint.cursor,
         },
     )
-    .await;
-    target
+    .await
+    else {
+        panic!("independent subscription")
+    };
+    (target, registration_id, std::sync::Arc::from(*checkpoint))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -94,7 +103,8 @@ async fn t02_t03_large_child_observation_keeps_parent_websocket_and_other_sessio
             panic!("same Runtime reattachment")
         };
         assert_eq!(target.runtime_incarnation, child.target.runtime_incarnation);
-        let other = attach_other_session(&client, &child.fixture).await;
+        let (other, other_registration, mut other_view) =
+            attach_other_session(&client, &child.fixture).await;
         let AgentObservation::Checkpoint {
             source: ObservationSource::Live,
             cursor: Some(start),
@@ -266,8 +276,32 @@ async fn t02_t03_large_child_observation_keeps_parent_websocket_and_other_sessio
         .await;
         loop {
             let notification = client.next_notification().await.notification;
-            if let NotificationMethod::View { target, view, .. } = notification
-                && target == other
+            let view = match notification {
+                NotificationMethod::View {
+                    target,
+                    registration_id,
+                    view,
+                } if target == other => {
+                    assert_eq!(registration_id, other_registration);
+                    other_view = std::sync::Arc::clone(&view);
+                    Some(view)
+                }
+                NotificationMethod::ViewDelta {
+                    target,
+                    registration_id,
+                    delta,
+                } if target == other => {
+                    assert_eq!(registration_id, other_registration);
+                    let view = std::sync::Arc::new(
+                        delta.apply(&other_view).expect("lossless other ViewDelta"),
+                    );
+                    assert!(view.cursor > other_view.cursor);
+                    other_view = std::sync::Arc::clone(&view);
+                    Some(view)
+                }
+                _ => None,
+            };
+            if let Some(view) = view
                 && view.snapshot.attempt.as_ref().is_some_and(|attempt| {
                     matches!(
                         attempt.phase,

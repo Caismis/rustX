@@ -685,12 +685,7 @@ async fn one_connection_pipelines_sessions_without_cross_routing_and_detach_keep
             ) {
                 continue;
             }
-            let NotificationMethod::View {
-                target,
-                view: checkpoint,
-                ..
-            } = notification
-            else {
+            let Ok((_, target, checkpoint)) = resolve_view(notification) else {
                 panic!("event")
             };
             assert!(target == a || target == b);
@@ -770,8 +765,8 @@ async fn one_connection_pipelines_sessions_without_cross_routing_and_detach_keep
         assert_eq!(snapshot.conversation_id, a.conversation_id);
         f.gates[1].release();
         loop {
-            if let NotificationMethod::View { target, view, .. } =
-                connection.next_notification().await.notification
+            if let Ok((_, target, view)) =
+                resolve_view(connection.next_notification().await.notification)
                 && view.snapshot.attempt.as_ref().is_some_and(|attempt| {
                     matches!(
                         attempt.phase,
@@ -901,12 +896,7 @@ async fn t13_attach_identity_checkpoint_and_subscribe_preserve_the_native_cut() 
             ) {
                 continue;
             }
-            let NotificationMethod::View {
-                target: routed,
-                view,
-                ..
-            } = notification
-            else {
+            let Ok((_, routed, view)) = resolve_view(notification) else {
                 panic!("event")
             };
             assert_eq!(routed, target);
@@ -1308,6 +1298,7 @@ async fn t07_t13_source_failure_fences_registration_without_replay_loss_or_curso
                     break;
                 }
                 NotificationMethod::View { .. }
+                | NotificationMethod::ViewDelta { .. }
                 | NotificationMethod::Closed { .. } => {
                     panic!("a failed source cannot publish a view")
                 }
@@ -1368,12 +1359,8 @@ async fn t07_t13_source_failure_fences_registration_without_replay_loss_or_curso
         assert_ne!(successor, registration_id);
         assert_eq!(journal_through, (original_cut.read.journal != 0).then_some(original_cut.read.journal));
         loop {
-            match connection.next_notification().await.notification {
-                NotificationMethod::View {
-                    registration_id: found,
-                    view,
-                    ..
-                } => {
+            match resolve_view(connection.next_notification().await.notification) {
+                Ok((found, _, view)) => {
                     assert_eq!(found, successor);
                     assert!(view.cursor > checkpoint.cursor);
                     assert_eq!(
@@ -1382,11 +1369,13 @@ async fn t07_t13_source_failure_fences_registration_without_replay_loss_or_curso
                     );
                     break;
                 }
-                NotificationMethod::ObservationUnavailable { .. }
-                | NotificationMethod::Closed { .. } => {
+                Err(
+                    NotificationMethod::ObservationUnavailable { .. }
+                    | NotificationMethod::Closed { .. },
+                ) => {
                     panic!("successful repair must publish the current view")
                 }
-                _ => {}
+                Err(_) => {}
             }
         }
         assert_eq!(
@@ -1417,7 +1406,8 @@ async fn accepted_view_releases_a_settled_turn_without_a_display_frame_delay() {
         let runtime = identity.inspect_runtime().unwrap();
         let host = f.manager.configuration_host(&target.session_id).unwrap();
         host.projection_settled().await;
-        let after_cursor = host.checkpoint().unwrap().cursor;
+        let initial = std::sync::Arc::new(host.checkpoint().unwrap());
+        let after_cursor = initial.cursor;
         call(
             &connection,
             400,
@@ -1433,8 +1423,18 @@ async fn accepted_view_releases_a_settled_turn_without_a_display_frame_delay() {
         let (first, publication) = loop {
             let candidate = connection.next_notification_candidate().await;
             let (notification, publication) = (candidate.notification, candidate.publication);
-            if let NotificationMethod::View { view, .. } = notification.notification {
-                break (view, publication.unwrap());
+            match notification.notification {
+                NotificationMethod::View { view, .. } => {
+                    break (view, publication.unwrap());
+                }
+                NotificationMethod::ViewDelta { delta, .. } => {
+                    let view = std::sync::Arc::new(
+                        delta.apply(&initial).expect("lossless initial ViewDelta"),
+                    );
+                    assert!(view.cursor > initial.cursor);
+                    break (view, publication.unwrap());
+                }
+                _ => {}
             }
         };
         f.gates[0].release();
@@ -1460,10 +1460,16 @@ async fn accepted_view_releases_a_settled_turn_without_a_display_frame_delay() {
         drop(publication);
         let next = || async {
             loop {
-                if let NotificationMethod::View { view, .. } =
-                    connection.next_notification().await.notification
-                {
-                    break view;
+                match connection.next_notification().await.notification {
+                    NotificationMethod::View { view, .. } => break view,
+                    NotificationMethod::ViewDelta { delta, .. } => {
+                        let view = std::sync::Arc::new(
+                            delta.apply(&first).expect("lossless terminal ViewDelta"),
+                        );
+                        assert!(view.cursor > first.cursor);
+                        break view;
+                    }
+                    _ => {}
                 }
             }
         };

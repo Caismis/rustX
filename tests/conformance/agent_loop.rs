@@ -128,7 +128,7 @@ struct Driver {
     target: AttachmentTarget,
     access: SessionAccess,
     store: Arc<Session>,
-    events: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<NotificationMethod>>,
+    events: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<Arc<ViewCheckpoint>>>,
     submitted_after: std::sync::atomic::AtomicU64,
     consumed_cursor: std::sync::atomic::AtomicU64,
     relay: tokio::task::JoinHandle<()>,
@@ -421,7 +421,9 @@ impl Driver {
             panic!("checkpoint response");
         };
         let cursor = checkpoint.cursor;
-        rpc(
+        let MethodResult::Subscribed {
+            registration_id, ..
+        } = rpc(
             &connection,
             Method::SessionSubscribe {
                 target: target.clone(),
@@ -429,7 +431,12 @@ impl Driver {
             },
         )
         .await
-        .expect("subscribe");
+        .expect("subscribe")
+        else {
+            panic!("subscribe response");
+        };
+        let mut current_view = Arc::from(*checkpoint);
+        let expected_target = target.clone();
         let runtime = manager
             .load(&session.id, None)
             .await
@@ -448,8 +455,33 @@ impl Driver {
         let relay = tokio::spawn(async move {
             loop {
                 match notifications.next_notification().await.notification {
-                    record @ NotificationMethod::View { .. } => {
-                        if send.send(record).await.is_err() {
+                    NotificationMethod::View {
+                        target,
+                        registration_id: found,
+                        view,
+                    } => {
+                        assert_eq!(target, expected_target);
+                        assert_eq!(found, registration_id);
+                        current_view = Arc::clone(&view);
+                        if send.send(view).await.is_err() {
+                            return;
+                        }
+                    }
+                    NotificationMethod::ViewDelta {
+                        target,
+                        registration_id: found,
+                        delta,
+                    } => {
+                        assert_eq!(target, expected_target);
+                        assert_eq!(found, registration_id);
+                        let view = Arc::new(
+                            delta
+                                .apply(&current_view)
+                                .expect("lossless conformance ViewDelta"),
+                        );
+                        assert!(view.cursor > current_view.cursor);
+                        current_view = Arc::clone(&view);
+                        if send.send(view).await.is_err() {
                             return;
                         }
                     }
@@ -776,13 +808,13 @@ impl Driver {
         let mut events = self.events.lock().await;
         let mut owner = None;
         loop {
-            let record = match tokio::time::timeout(
+            let view = match tokio::time::timeout(
                 std::time::Duration::from_secs(30),
                 events.recv(),
             )
             .await
             {
-                Ok(Some(record)) => record,
+                Ok(Some(view)) => view,
                 Ok(other) => panic!(
                     "the observation stream ended early: {other:?}; native state: {:?}",
                     self.snapshot().map(|(snapshot, cursor)| (
@@ -798,9 +830,6 @@ impl Driver {
                     self.consumed_cursor
                         .load(std::sync::atomic::Ordering::SeqCst)
                 ),
-            };
-            let NotificationMethod::View { view, .. } = record else {
-                unreachable!()
             };
             let previous = self
                 .consumed_cursor
