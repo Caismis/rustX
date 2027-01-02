@@ -462,14 +462,16 @@ pub enum InFlightBlockPatch {
     },
 }
 
-fn strict_eq<T: PartialEq + Serialize>(a: &T, b: &T) -> bool {
-    if a != b {
-        return false;
+impl ViewDelta {
+    pub(crate) fn is_incremental(&self) -> bool {
+        self.snapshot
+            .as_ref()
+            .is_none_or(|s| s.capabilities.is_none() && s.model.is_none())
     }
-    match (serde_json::to_vec(a), serde_json::to_vec(b)) {
-        (Ok(left), Ok(right)) => left == right,
-        _ => false,
-    }
+}
+
+fn strict_eq<T: PartialEq>(a: &T, b: &T) -> bool {
+    a == b
 }
 
 fn build_collections_patch(

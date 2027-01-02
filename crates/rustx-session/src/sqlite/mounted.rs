@@ -181,7 +181,9 @@ impl SessionReader {
         else {
             return Ok(None);
         };
-        let mut window = view.window.lock().expect("mounted transcript");
+        let Ok(mut window) = view.window.try_lock() else {
+            return Ok(None);
+        };
         if let Some(previous) = window.as_ref() {
             if previous.page.cut.read.journal > through || previous.limit != limit {
                 return Ok(None);

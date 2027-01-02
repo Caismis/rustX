@@ -80,8 +80,8 @@ impl super::CheckpointSeed {
         base: Option<&CheckpointSeed>,
     ) -> Result<super::super::host::ViewDelivery, ViewError> {
         const MAX_CACHED_DELTAS: usize = 8;
+        const LAZY_FULL_CHECK_BYTES: usize = 12_288;
         let (target_view, target_evicted) = self.display_with_eviction()?;
-        let encoded_view = self.encoded_view(&target_view)?;
         if let Some(base_seed) = base
             && !target_evicted
             && base_seed.cursor.get() > 0
@@ -102,8 +102,8 @@ impl super::CheckpointSeed {
                         view: target_view,
                     },
                     None => super::super::host::ViewDelivery::View {
+                        encoded_view: self.encoded_view(&target_view)?,
                         view: target_view,
-                        encoded_view,
                     },
                 });
             }
@@ -113,28 +113,41 @@ impl super::CheckpointSeed {
                 base_seed,
                 self,
             ));
-            let entry = crate::app_server::wire::encode_view_delta(&delta)
-                .ok()
-                .filter(|encoded| encoded.len() < encoded_view.len())
-                .map(|encoded| {
-                    Arc::new(super::EncodedDeltaEntry {
-                        delta,
-                        encoded,
+            let entry = match crate::app_server::wire::encode_view_delta(&delta) {
+                Ok(encoded) => {
+                    let keep = if delta.is_incremental()
+                        && encoded.len() < LAZY_FULL_CHECK_BYTES
+                        && self.encoded_view.get().is_none()
+                    {
+                        true
+                    } else {
+                        let encoded_view = self.encoded_view(&target_view)?;
+                        encoded.len() < encoded_view.len()
+                    };
+                    keep.then(|| {
+                        Arc::new(super::EncodedDeltaEntry {
+                            delta,
+                            encoded,
+                        })
                     })
-                });
+                }
+                Err(_) => None,
+            };
             let mut cache = self.encoded_deltas.lock().expect("encoded deltas cache");
             if let Some((_, existing)) = cache.iter().find(|(cursor, _)| *cursor == base_seed.cursor)
             {
-                return Ok(match existing {
-                    Some(entry) => super::super::host::ViewDelivery::Delta {
+                return Ok(if let Some(entry) = existing {
+                    super::super::host::ViewDelivery::Delta {
                         delta: Arc::clone(&entry.delta),
                         encoded_delta: Arc::clone(&entry.encoded),
                         view: target_view,
-                    },
-                    None => super::super::host::ViewDelivery::View {
+                    }
+                } else {
+                    drop(cache);
+                    super::super::host::ViewDelivery::View {
+                        encoded_view: self.encoded_view(&target_view)?,
                         view: target_view,
-                        encoded_view,
-                    },
+                    }
                 });
             }
             if cache.len() >= MAX_CACHED_DELTAS {
@@ -150,6 +163,7 @@ impl super::CheckpointSeed {
                 });
             }
         }
+        let encoded_view = self.encoded_view(&target_view)?;
         Ok(super::super::host::ViewDelivery::View {
             view: target_view,
             encoded_view,
