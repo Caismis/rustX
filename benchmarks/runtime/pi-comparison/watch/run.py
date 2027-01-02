@@ -124,6 +124,7 @@ def sample(args, endpoint, mode, count):
                 # No input or provider work occurs during the detached-client handoff.
                 assert row['checkpoint_bytes'] > 0
                 assert row['views'] == row['trailing']['views'] == 0, (phase, row['inbound'], row['trailing']['inbound'])
+                assert row.get('deltas', 0) == row['trailing'].get('deltas', 0) == 0, (phase, row['inbound'], row['trailing']['inbound'])
             if endpoint == 'rustx-client' and phase in ('reconnect', 'reopen'):
                 assert row['requests'].count('session/subscribe') == 1, row['requests']
             assert sum(row['sizes']) == row['entries']

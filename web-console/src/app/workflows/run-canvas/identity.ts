@@ -2,7 +2,7 @@ import type {
   WorkflowDefinitionPath,
   WorkflowNodeInstance,
   WorkflowRunId,
-} from '../../../../../protocol/app-server/v109';
+} from '../../../../../protocol/app-server/v110';
 import { workflowKey } from '../../../bindings/workflow-children';
 import type { BlockPath, BlockStep } from '../document/model';
 import type { SceneNode } from '../ui/editor/scene';

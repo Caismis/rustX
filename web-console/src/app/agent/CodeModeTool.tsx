@@ -19,7 +19,7 @@ import { ToolArtifacts } from '../components/Artifact';
 import { CreatedScriptTasks } from '../scheduler/CreatedTasks';
 import { CodeModeChildren, useCodeModeRun } from './CodeModeChildren';
 import { observationSourceIdentity, useObservationSource } from './ObservationSource';
-import type { ForegroundToolExecution } from '../../../../protocol/app-server/v109';
+import type { ForegroundToolExecution } from '../../../../protocol/app-server/v110';
 import { codeModeReader, useToolInput } from './tool-source';
 import { useCodeModeRead } from './useCodeModeRead';
 import { useToolInspection } from './tool-inspection';

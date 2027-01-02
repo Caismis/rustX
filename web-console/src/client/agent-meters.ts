@@ -1,4 +1,4 @@
-import type { AgentStatistics, AttachmentTarget, ViewAgent } from '../../../protocol/app-server/v109';
+import type { AgentStatistics, AttachmentTarget, ViewAgent } from '../../../protocol/app-server/v110';
 
 /** Native observations invalidate a read; they never supply usage evidence. */
 export const meterDemand = (agent: ViewAgent) => JSON.stringify([

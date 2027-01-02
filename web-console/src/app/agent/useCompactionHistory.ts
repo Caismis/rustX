@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { entryReadCut, sameEntryReadCut } from '../../../../protocol/app-server/content-identity';
-import type { ObservationReadCut, LiveProjectionHeadView } from '../../../../protocol/app-server/v109';
+import type { ObservationReadCut, LiveProjectionHeadView } from '../../../../protocol/app-server/v110';
 import { canActivateHistory } from '../../bindings/projection';
 import type { AppServerClient } from '../../client/app-server';
 import { sameValue, useClientSelector } from '../../client/selectors';

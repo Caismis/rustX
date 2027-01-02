@@ -167,6 +167,40 @@ impl SessionReader {
         view
     }
 
+    pub fn try_live_checkpoint_head(
+        &self,
+        cut: &ObservationReadCut,
+        through: u64,
+        limit: usize,
+    ) -> Result<Option<CheckpointHead>, StoreError> {
+        let Some(view) = self
+            .conn
+            .view
+            .active()
+            .filter(|_| through == cut.read.journal)
+        else {
+            return Ok(None);
+        };
+        let mut window = view.window.lock().expect("mounted transcript");
+        if let Some(previous) = window.as_ref() {
+            if previous.page.cut.read.journal > through || previous.limit != limit {
+                return Ok(None);
+            }
+            if previous.page.cut == *cut {
+                return Ok(Some(previous.head.clone()));
+            }
+        }
+        if let Some(mut active) = window.take() {
+            let commits = view.take_through(cut);
+            if active.advance(cut, &commits)? {
+                let head = active.head.clone();
+                *window = Some(active);
+                return Ok(Some(head));
+            }
+        }
+        Ok(None)
+    }
+
     pub fn live_checkpoint_head(
         &self,
         cut: &ObservationReadCut,

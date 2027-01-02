@@ -1,4 +1,4 @@
-import type { SourceTarget } from '../../../protocol/app-server/v109';
+import type { SourceTarget } from '../../../protocol/app-server/v110';
 import type { AppServerClient } from '../client/app-server';
 
 type Pending = { expected: string; result: Promise<{ revision: string }> };

@@ -1,4 +1,4 @@
-import type { ViewAgent, ViewSnapshot } from '../../protocol/app-server/v109';
+import type { ViewAgent, ViewSnapshot } from '../../protocol/app-server/v110';
 import { workflowRun } from './workflow-data';
 import { Server, snapshot } from './fixture';
 

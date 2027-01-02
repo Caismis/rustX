@@ -45,7 +45,7 @@ import type { PresentationState } from "../presentation/state.ts";
 import { AppServerClient, isUncertainOutcome } from "./client.ts";
 import { requestEffect } from "../../../protocol/app-server/method-policy.ts";
 import { sameTarget } from "../../../protocol/app-server/attachment-identity.ts";
-import type { Request1, ViewCheckpoint } from "../../../protocol/app-server/v109.ts";
+import type { Request1, ViewCheckpoint } from "../../../protocol/app-server/v110.ts";
 import { SessionReaders, TRANSCRIPT_PROJECTION_PAGE_LIMIT } from "./session-readers.ts";
 
 interface SkillOriginsRead {
@@ -218,7 +218,7 @@ export class AppServerSession {
         threadId = selected.active_conversation_id; nodeId = selected.active_node;
       }
     }
-    let attached: Extract<import('../../../protocol/app-server/v109.ts').MethodResult,{type:'attached'}>;
+    let attached: Extract<import('../../../protocol/app-server/v110.ts').MethodResult,{type:'attached'}>;
     try {
       attached = await client.call('thread/resume', {threadId}, 'attached');
     } catch (error) {
@@ -373,17 +373,32 @@ export class AppServerSession {
     }
     switch (notification.method) {
       case "session/view":
+      case "session/delta":
       case "session/observationUnavailable": {
         const registration = notification.params.registration_id;
         if (!this.#observation.follows(registration)) return false;
+        const install = (view: ViewCheckpoint) => {
+          this.#state = replaceFromSnapshot(checkpointSnapshot(view), view.cursor, this.#state);
+          this.#checkpoint = view;
+          this.#followLiveText();
+          this.#observationError = undefined;
+        };
         try {
           if (notification.method === "session/observationUnavailable") throw new Error(notification.params.message);
-          this.#observation.deliver(registration, notification.params.view, view => {
-            this.#state = replaceFromSnapshot(checkpointSnapshot(view), view.cursor, this.#state);
-            this.#checkpoint = view;
-            this.#followLiveText();
-            this.#observationError = undefined;
-          });
+          if (notification.method === "session/view") {
+            this.#observation.deliver(registration, notification.params.view, install);
+          } else {
+            this.#observation.deliverDelta(
+              registration,
+              notification.params.delta,
+              this.#checkpoint,
+              install,
+              () => {
+                this.#observationError = "Session delta gap or invalid patch; resynchronizing.";
+                void this.resync().catch(() => {});
+              },
+            );
+          }
         } catch (error) {
           this.#observation.markUnavailable();
           this.#observationError = (error instanceof Error ? error.message : String(error)).slice(0, 512);
@@ -528,7 +543,7 @@ export class AppServerSession {
     if (!deferred.length) return undefined;
     return `Binding ${this.#state.modelStatus?.binding_revision ?? 'unavailable'}: deferred model/profile choices at native positions ${deferred.map(item => item.offset).join(', ')}. Read /observation model_catalog.models; /model-position selects native defaults at the displayed binding revision.`;
   }
-  #modelCatalogPage?: import('../../../protocol/app-server/v109.ts').CheckpointPage;
+  #modelCatalogPage?: import('../../../protocol/app-server/v110.ts').CheckpointPage;
   get nextModelOffset() { return this.#modelCatalogPage?.next_offset == null ? undefined : Number(this.#modelCatalogPage.next_offset); }
   /** Runs one manual idle compaction to its committed or skipped result. */
   async compactContext(instructions?: string): Promise<NonNullable<ResultOf<'context_compacted'>['compaction']> | undefined> {
@@ -551,12 +566,12 @@ export class AppServerSession {
     return domainValue<ViewGoal>(page,this.#reads.domainReader());
   }
 
-  #configurationCut?:import('../../../protocol/app-server/v109.ts').BoundedSessionApplication;
+  #configurationCut?:import('../../../protocol/app-server/v110.ts').BoundedSessionApplication;
   #configurationRead?:Promise<void>;
   #configurationObservationError?:string;
   get configurationObservationError(){return this.#configurationObservationError;}
   get deferredConfiguration(){return this.#configurationRead?this.#configurationCut:undefined;}
-  #observeConfiguration(cut:import('../../../protocol/app-server/v109.ts').BoundedSessionApplication) {
+  #observeConfiguration(cut:import('../../../protocol/app-server/v110.ts').BoundedSessionApplication) {
     if(this.#configurationCut && BigInt(cut.version)<=BigInt(this.#configurationCut.version))return;
     this.#configurationCut=cut;
     if(cut.inline){this.#configurationObservationError=undefined;this.#installConfiguration(cut.inline);return;}
@@ -634,7 +649,7 @@ export class AppServerSession {
    * a NoOp acknowledgement cannot settle an earlier unanswered request.
    */
   /** Selects native catalog defaults by finite ordinals at the displayed source revision. */
-  async modelSelect(choice:import('../../../protocol/app-server/v109.ts').CatalogModelSelection) {
+  async modelSelect(choice:import('../../../protocol/app-server/v110.ts').CatalogModelSelection) {
     if(!Number.isSafeInteger(choice.model_position)||choice.model_position<0 ||choice.profile_position!=null&&(!Number.isSafeInteger(choice.profile_position)||choice.profile_position<0))throw new Error('Invalid native model selection ordinal.');
     if(this.#released||this.#serverClosed)throw new Error('Session attachment is unavailable.');
     if(this.#modelMutationInFlight)throw new Error('A model selection request is still in flight; wait for its response or connection recovery.');
@@ -726,7 +741,7 @@ export class AppServerSession {
   }
 
   /** One native bounded Agent viewport; continuations retain its exact cut. */
-  async agentPage(offset = 0, previous?: import('../../../protocol/app-server/v109.ts').CheckpointPage) {
+  async agentPage(offset = 0, previous?: import('../../../protocol/app-server/v110.ts').CheckpointPage) {
     const epoch=this.#epoch;
     const page=previous
       ? await this.#reads.domainReader().page(previous,offset)
@@ -742,7 +757,7 @@ export class AppServerSession {
     return domainValue<ViewAgent>(page,this.#reads.domainReader());
   }
 
-  async sendMessage(agentId: AgentId, message: string, attachments: import("../../../protocol/app-server/v109.js").UploadReceipt[] = []) {
+  async sendMessage(agentId: AgentId, message: string, attachments: import("../../../protocol/app-server/v110.js").UploadReceipt[] = []) {
     return this.#call("agent/sendMessage", { target: this.#target, agent_id: agentId, message, attachments }, "agent_message");
   }
 

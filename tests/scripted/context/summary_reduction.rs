@@ -192,7 +192,10 @@ async fn smaller_primary_reduces_summary_only_history_and_preserves_fresh_input(
     assert!(response.is_ok(), "{response:?}");
     let outcome = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
-            let ViewDelivery::View(event) = subscription.next().await else {
+            let (
+                ViewDelivery::View { view: event, .. } | ViewDelivery::Delta { view: event, .. }
+            ) = subscription.next().await
+            else {
                 panic!("subscription closed")
             };
             if let Some(attempt) = &event.snapshot.attempt

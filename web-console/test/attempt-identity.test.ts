@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import type { AttemptIdentitySource, ViewTranscriptEntry, TurnProcessView } from '../../protocol/app-server/v109';
+import type { AttemptIdentitySource, ViewTranscriptEntry, TurnProcessView } from '../../protocol/app-server/v110';
 import { attemptIdentitySourceKey, attemptOwnerKey } from '../../protocol/app-server/attempt-identity';
 import { turnProcesses } from '../src/bindings/turn-process';
 import { turnPresentation } from '../src/bindings/turn-presentation';

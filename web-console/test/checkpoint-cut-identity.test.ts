@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import type { ViewSources, CheckpointPage, CheckpointValueChunk, ViewDeliveryItem } from '../../protocol/app-server/v109';
+import type { ViewSources, CheckpointPage, CheckpointValueChunk, ViewDeliveryItem } from '../../protocol/app-server/v110';
 import { viewSourcesKey, observationReadCutKey } from '../../protocol/app-server/content-identity';
 import { domainOriginalValue } from '../../protocol/app-server/domain-observation';
 import { readTraceSelectedWindow } from '../../protocol/app-server/trace-field';

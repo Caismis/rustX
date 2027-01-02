@@ -6,7 +6,7 @@ import { routeFixture } from './shell-navigation-fixture';
 import { submitRetry } from '../src/app/commands/native';
 import { responseRetryReady } from '../src/app/agent/response-retry';
 import { RpcFailure } from '../src/client/errors';
-import type { MethodResult, Request, SessionNodeObservation, SessionUserMessageBoundaryObservation, UserInputBlock } from '../../protocol/app-server/v109';
+import type { MethodResult, Request, SessionNodeObservation, SessionUserMessageBoundaryObservation, UserInputBlock } from '../../protocol/app-server/v110';
 import { Server } from './fixture';
 
 let server: Server;

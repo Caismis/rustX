@@ -320,6 +320,90 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         }),
         ProtocolMessage::Notification(Notification {
             jsonrpc: JsonRpcVersion::V2,
+            notification: NotificationMethod::ViewDelta {
+                registration_id: "registration_fixture".into(),
+                target: target.clone(),
+                delta: std::sync::Arc::new(crate::session_view::delta::ViewDelta {
+                    base_cursor: crate::session_view::ViewCursor::new(EXACT - 1),
+                    cursor: crate::session_view::ViewCursor::new(EXACT),
+                    content: None,
+                    collections: Some(crate::session_view::delta::CollectionsPatch::Patch {
+                        remove: Vec::new(),
+                        upsert: vec![crate::session_view::delta::CollectionFrontierPatch {
+                            domain: "messages".into(),
+                            revision: Some(EXACT),
+                            total: Some(8),
+                            loaded: Some(8),
+                            next_offset: Some(crate::session_view::delta::OptionPatch::Clear),
+                        }],
+                    }),
+                    read_cut: Some(crate::session_view::delta::ViewSourcesPatch::Patch {
+                        through: Some(EXACT),
+                        canonical_foreground: None,
+                        live: None,
+                        source_cut: None,
+                        domain_revisions_remove: Vec::new(),
+                        domain_revisions_upsert: [("attempt".to_owned(), EXACT)]
+                            .into_iter()
+                            .collect(),
+                        collection_cuts_remove: Vec::new(),
+                        collection_cuts_upsert: std::collections::BTreeMap::new(),
+                    }),
+                    snapshot: Some(crate::session_view::delta::ViewSnapshotPatch {
+                        messages: Some(
+                            crate::session_view::delta::MessagesPatch::ShiftFromTranscript {
+                                drop: 1,
+                                take: 1,
+                            },
+                        ),
+                        transcript: Some(crate::session_view::delta::TranscriptPatch {
+                            source_cut: Some(
+                                crate::session_view::delta::SourceCutPatch::SameAsReadCut,
+                            ),
+                            content: Some(
+                                crate::session_view::delta::TranscriptContentPatch::ShiftFromDescriptors {
+                                    drop: 1,
+                                    start: 7,
+                                },
+                            ),
+                            ..Default::default()
+                        }),
+                        attempt: Some(crate::session_view::delta::AttemptPatch::Patch {
+                            attempt_id: None,
+                            attempt_id_source: None,
+                            phase: None,
+                            turn: Some(1),
+                            last_usage: None,
+                            in_flight: Some(crate::session_view::delta::InFlightPatch::Patch {
+                                request_id: None,
+                                message_id: None,
+                                blocks: Some(
+                                    crate::session_view::delta::InFlightBlocksPatch::Patch {
+                                        keep: 1,
+                                        updates: vec![
+                                            crate::session_view::delta::InFlightBlockUpdate {
+                                                index: 0,
+                                                patch: crate::session_view::delta::InFlightBlockPatch::TextAppend {
+                                                    block_index: rustx_transcript::message::types::ContentBlockIndex::new(0),
+                                                    append: "world".into(),
+                                                },
+                                            },
+                                        ],
+                                        append: Vec::new(),
+                                    },
+                                ),
+                            }),
+                            foreground: None,
+                            model: None,
+                            execution_settings: None,
+                        }),
+                        ..Default::default()
+                    }),
+                }),
+            },
+        }),
+        ProtocolMessage::Notification(Notification {
+            jsonrpc: JsonRpcVersion::V2,
             notification: NotificationMethod::SummaryInvalidated {
                 session_id: target.session_id.clone(),
                 catalog_changed: false,
@@ -2286,9 +2370,9 @@ mod tests {
             })
             .collect();
         generations.sort();
-        assert_eq!(generations, ["v109.schema.json", "v109.ts"]);
+        assert_eq!(generations, ["v110.schema.json", "v110.ts"]);
         assert_eq!(
-            std::fs::read_to_string(root.join("v109.schema.json")).unwrap(),
+            std::fs::read_to_string(root.join("v110.schema.json")).unwrap(),
             format!(
                 "{}\n",
                 serde_json::to_string_pretty(&protocol_schema()).unwrap()

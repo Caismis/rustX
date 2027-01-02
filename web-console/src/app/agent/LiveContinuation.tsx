@@ -3,7 +3,7 @@ import { Button } from '@/components/ui/button';
 import { ContentCache } from '../../../../protocol/app-server/content-cache';
 import { viewSourcesKey } from '../../../../protocol/app-server/content-identity';
 import { liveContinuations, liveDomains, liveItemLabel, validateLivePage } from '../../../../protocol/app-server/live-continuation';
-import type { CheckpointPage, ViewSources, CollectionFrontier, ContentBinding } from '../../../../protocol/app-server/v109';
+import type { CheckpointPage, ViewSources, CollectionFrontier, ContentBinding } from '../../../../protocol/app-server/v110';
 import { useTranslation } from '../../locale/react';
 import { observationSourceIdentity, useObservationSource } from './ObservationSource';
 

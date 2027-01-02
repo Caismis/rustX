@@ -1,7 +1,7 @@
 import { ToolInspectionContext } from '../src/app/agent/tool-inspection';
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { ForegroundToolExecution } from '../../protocol/app-server/v109';
+import type { ForegroundToolExecution } from '../../protocol/app-server/v110';
 import { subagentToolDetails } from '../src/bindings/subagent-tool-details';
 import { Tool } from '../src/app/agent/Tool';
 import { DomainActivity } from '../src/app/agent/DomainActivity';
@@ -114,7 +114,7 @@ it('a Code Mode call opens its original report after a successor starts and reje
       arguments: '{"task":"Locate the loader."}', state: { type: 'settled', status: { type: 'success' } },
       result: { status: { type: 'success' }, duration_ms: '1', content: [{ type: 'json', value: activation }] } }] };
     const child = { agent_id: 'agent-worker', child_conversation_id: 'child-conversation', activation_id: 'activation-b' };
-    const ui = render(<SubagentContext value={{ client: server.client, sessionId: 'A', open, agents: [child as import('../../protocol/app-server/v109').ViewAgent],
+    const ui = render(<SubagentContext value={{ client: server.client, sessionId: 'A', open, agents: [child as import('../../protocol/app-server/v110').ViewAgent],
       metrics: {}, metricErrors: {}, opened: [], close: vi.fn() }}><Tool tool={tool}/></SubagentContext>);
     fireEvent.click(ui.getByRole('button', { name: /Code Mode/ }));
     fireEvent.click(ui.getByRole('button', { name: /Create Agent/ }));

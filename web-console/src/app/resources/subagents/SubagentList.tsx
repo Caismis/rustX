@@ -1,4 +1,4 @@
-import type { SourceScope, SourceSettings, TransferOperation } from '../../../../../protocol/app-server/v109';
+import type { SourceScope, SourceSettings, TransferOperation } from '../../../../../protocol/app-server/v110';
 import { useTranslation } from '../../../locale/react';
 import { catalogCss } from '../../../presentation/catalog/catalogCss';
 import { CardMenu } from '../../../presentation/catalog/CardMenu';

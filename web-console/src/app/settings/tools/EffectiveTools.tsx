@@ -1,4 +1,4 @@
-import type { AgentInspection, ExecutionPermissionMode, WorkflowAgentInspection } from '../../../../../protocol/app-server/v109';
+import type { AgentInspection, ExecutionPermissionMode, WorkflowAgentInspection } from '../../../../../protocol/app-server/v110';
 import { useTranslation } from '../../../locale/react';
 
 type Route = AgentInspection['routes']['native'][string];

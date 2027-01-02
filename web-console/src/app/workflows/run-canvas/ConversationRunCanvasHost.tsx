@@ -7,7 +7,7 @@ import type {
   ViewInteractionHeader,
   WorkflowRunView,
   WorkflowRunId,
-} from '../../../../../protocol/app-server/v109';
+} from '../../../../../protocol/app-server/v110';
 import { traceSourceKey } from '../../../../../protocol/app-server/content-identity';
 import type { AppServerClient } from '../../../client/app-server';
 import type { Observation } from '../../../client/session-lifecycle/port';

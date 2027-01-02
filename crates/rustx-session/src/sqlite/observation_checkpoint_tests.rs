@@ -879,6 +879,71 @@ fn compare_followed_head(store: &Session, expected_read: bool) {
 }
 
 #[test]
+fn try_live_checkpoint_head_advances_without_sql_and_returns_none_when_cold() {
+    use crate::sqlite::query_work;
+    let store = store();
+    store.initialize(&[]).unwrap();
+    store.observe_commits();
+    let cold_cut = store.observation_read_cut().unwrap();
+    // No mounted view yet -> returns Ok(None) without SQLite queries.
+    query_work::capture(&store.lock().unwrap());
+    assert!(
+        store
+            .try_live_checkpoint_head(&cold_cut, cold_cut.read.journal, 8)
+            .unwrap()
+            .is_none()
+    );
+    assert!(query_work::finish(&store.lock().unwrap()).is_empty());
+
+    let _view = store.mount_view();
+    // Mounted view has no window yet -> returns Ok(None) without SQLite queries.
+    query_work::capture(&store.lock().unwrap());
+    assert!(
+        store
+            .try_live_checkpoint_head(&cold_cut, cold_cut.read.journal, 8)
+            .unwrap()
+            .is_none()
+    );
+    assert!(query_work::finish(&store.lock().unwrap()).is_empty());
+
+    // Warm the window via cold read.
+    let _warm = store
+        .live_checkpoint_head(&cold_cut, cold_cut.read.journal, 8, &|| false)
+        .unwrap();
+
+    // Advance after a committed turn -> pure in-memory Ok(Some(head)), zero SQL.
+    crate::sqlite::test_support::append_completed_turns(&store, 0, 1, false);
+    let next_cut = store.observation_read_cut().unwrap();
+    query_work::capture(&store.lock().unwrap());
+    let in_memory = store
+        .try_live_checkpoint_head(&next_cut, next_cut.read.journal, 8)
+        .unwrap()
+        .expect("warm mounted view advances in memory");
+    assert!(query_work::finish(&store.lock().unwrap()).is_empty());
+    let cold = store
+        .observation_checkpoint_head(&next_cut, next_cut.read.journal, 8, &|| false)
+        .unwrap();
+    assert_eq!(in_memory, cold);
+    // Repeated lookup at the exact same cut also hits memory with zero SQL.
+    query_work::capture(&store.lock().unwrap());
+    let repeated = store
+        .try_live_checkpoint_head(&next_cut, next_cut.read.journal, 8)
+        .unwrap()
+        .expect("same cut hits warm mounted view");
+    assert!(query_work::finish(&store.lock().unwrap()).is_empty());
+    assert_eq!(repeated, cold);
+    // Limit mismatch returns Ok(None) without touching SQLite.
+    query_work::capture(&store.lock().unwrap());
+    assert!(
+        store
+            .try_live_checkpoint_head(&next_cut, next_cut.read.journal, 4)
+            .unwrap()
+            .is_none()
+    );
+    assert!(query_work::finish(&store.lock().unwrap()).is_empty());
+}
+
+#[test]
 fn mounting_between_adoption_and_attempt_keeps_the_first_retry_target() {
     let store = store();
     store.initialize(&[]).unwrap();

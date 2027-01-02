@@ -3,7 +3,7 @@ import { backgroundWork } from '../../../protocol/app-server/work-evidence';
 import { statusIdentity } from '../../../protocol/app-server/projection';
 import { jobStateLabel } from './status-labels';
 import type { Translate } from '../locale/translation';
-import type { AgentStatusModuleId, AgentStatusView, ViewStatusSection, LiveProjectionHeadView, ViewTranscriptEntry } from '../../../protocol/app-server/v109';
+import type { AgentStatusModuleId, AgentStatusView, ViewStatusSection, LiveProjectionHeadView, ViewTranscriptEntry } from '../../../protocol/app-server/v110';
 
 /** Where one composed Agent Status belongs, per the runtime's own published facts.
  *

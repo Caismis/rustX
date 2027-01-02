@@ -24,16 +24,11 @@ class AnswerClient(rpc.Client):
     expected = None
     observed = None
 
-    def observe(self, params):
-        super().observe(params)
+    def _record_view(self, thread, view):
+        super()._record_view(thread, view)
         if not self.expected or self.observed is not None:
             return
-        registration = self.subscriptions.get(params['target']['conversation_id'])
-        view = params['view']
-        if (registration and registration['registration_id'] == params['registration_id']
-                and registration['target'] == params['target']
-                and registration['after_cursor'] == view['cursor']
-                and visible_answer(view['snapshot'], self.expected)):
+        if visible_answer(view['snapshot'], self.expected):
             self.observed = perf_counter() * 1000
 
 
@@ -113,7 +108,7 @@ async def sample(binary, root, pi, name, turns, fault, ledger):
                 if binary:
                     path, _, version = binary.partition('@')
                     rpc.PROTOCOL_VERSION = int(version or 108)
-                    assert rpc.PROTOCOL_VERSION in (108, 109)
+                    assert rpc.PROTOCOL_VERSION in (108, 109, 110)
                     data = await rustx(Path(path).resolve(), root, base, turns)
                 else:
                     proc = await asyncio.create_subprocess_exec('node', '--conditions=source',
@@ -285,7 +280,11 @@ async def rustx(binary, root, base, turns):
                     raise
     wire = dict(notification_bytes=cost.notifications['bytes'], frames=cost.notifications['frames'],
                 request_bytes=sum(c['sent'] for c in cost.calls),
-                response_bytes=sum(c['received'] for c in cost.calls), calls=len(cost.calls))
+                response_bytes=sum(c['received'] for c in cost.calls), calls=len(cost.calls),
+                view_frames=cost.deliveries['session/view'],
+                delta_frames=cost.deliveries['session/delta'],
+                view_bytes=cost.notification_bytes['session/view'],
+                delta_bytes=cost.notification_bytes['session/delta'])
     return dict(turn_ms=timings, started_ms=starts, admission_ms=admission,
                 reopen_ms=reopen, history_ms=history, fork_ms=fork,
                 processes=processes, sqlite_files=sqlite_files, protocol=rpc.PROTOCOL_VERSION,

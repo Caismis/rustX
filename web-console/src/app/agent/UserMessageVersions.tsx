@@ -1,6 +1,6 @@
 import { blockCss } from '../../presentation/agent/blockCss';
 import type { ReactNode } from 'react';
-import type { SessionMessageVersion, SessionMessageVersionFamily } from '../../../../protocol/app-server/v109';
+import type { SessionMessageVersion, SessionMessageVersionFamily } from '../../../../protocol/app-server/v110';
 import { useTranslation } from '../../locale/react';
 import { Button } from '@/components/ui/button';
 import { IconChevronLeftOutline14, IconChevronRightOutline14, IconEditOutline16 } from '../../presentation/primitives/icons';

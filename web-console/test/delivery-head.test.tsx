@@ -4,7 +4,7 @@ import {TurnDeliveries} from '../src/app/agent/TurnDeliveries';
 import {JournalSourceProvider} from '../src/app/agent/ObservationSource';
 import {PreviewContext} from '../src/app/components/ArtifactPreview';
 import {checkpoint,readCut,Server,snapshot} from './fixture';
-import type {CheckpointPage,MethodResult,ViewDeliveryHead,ViewDeliveryItem,SessionFileReference} from '../../protocol/app-server/v109';
+import type {CheckpointPage,MethodResult,ViewDeliveryHead,ViewDeliveryItem,SessionFileReference} from '../../protocol/app-server/v110';
 import {deliveryHead,deliveryPage,readDeliveryMetadata} from '../../protocol/app-server/delivery-observation';
 import {validDeliveryLocator} from '../host/file-read';
 import {latestTurnDeliveries} from '../src/bindings/present';

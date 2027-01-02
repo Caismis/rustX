@@ -5,7 +5,7 @@ import type {
   WorkflowFileDocument,
   WorkflowRunId,
   WorkflowTraceNode,
-} from '../../../../../protocol/app-server/v109';
+} from '../../../../../protocol/app-server/v110';
 import { workflowKey } from '../../../bindings/workflow-children';
 import type { TraceFieldReader } from '../../../client/trace';
 import type { WorkflowRunSnapshotHeader, WorkflowRunSnapshotLoadResult, WorkflowRunSnapshotTransport } from './contract';

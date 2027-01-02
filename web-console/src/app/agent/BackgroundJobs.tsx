@@ -4,7 +4,7 @@ import type { ReactNode } from 'react';
 import { useReadSnapshot } from '../useReadSnapshot';
 import { readJobPage, retainJobProgress } from '../../client/job-observation';
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
-import type { ViewJob, ViewJobPage, TraceRecord, TraceTiming } from '../../../../protocol/app-server/v109';
+import type { ViewJob, ViewJobPage, TraceRecord, TraceTiming } from '../../../../protocol/app-server/v110';
 import type { AppServerClient } from '../../client/app-server';
 import { useClientSelector } from '../../client/selectors';
 import { useTranslation } from '../../locale/react';

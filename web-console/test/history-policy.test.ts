@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from 'vitest';
-import type { ViewTranscriptEntry } from '../../protocol/app-server/v109';
+import type { ViewTranscriptEntry } from '../../protocol/app-server/v110';
 import { Server, snapshot, readingWindow } from './fixture';
 import { transcriptWindowReady, traceWindowReady } from '../src/client/history-policy';
 import { traceRecord } from './trace-fixture';

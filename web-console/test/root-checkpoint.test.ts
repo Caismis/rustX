@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import type { ViewCheckpoint } from '../../protocol/app-server/v109';
+import type { ViewCheckpoint } from '../../protocol/app-server/v110';
 import { checkpoint, Server, snapshot } from './fixture';
 
 const servers: Server[] = [];

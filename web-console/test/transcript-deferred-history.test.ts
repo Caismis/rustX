@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from 'vitest';
-import type { ViewMessageDescriptor, ViewTranscriptEntry, ViewTranscriptPage } from '../../protocol/app-server/v109';
+import type { ViewMessageDescriptor, ViewTranscriptEntry, ViewTranscriptPage } from '../../protocol/app-server/v110';
 import { deferredToolDescriptors } from '../src/bindings/deferred-tools';
 import { AgentReading } from '../src/client/agent-reading';
 import { extendTranscriptWindow, refreshTranscript, replaceTranscript } from '../src/client/transcript';

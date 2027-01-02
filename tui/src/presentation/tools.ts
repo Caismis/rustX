@@ -1,7 +1,7 @@
 import { messageDescriptors } from './message-descriptors.ts';
 import { CODE_MODE_TOOL_ID } from '../../../protocol/app-server/code-mode.ts';
 import { sameToolOccurrence } from '../../../protocol/app-server/projection.ts';
-import type { ContentRef, ViewToolOccurrence } from '../../../protocol/app-server/v109.ts';
+import type { ContentRef, ViewToolOccurrence } from '../../../protocol/app-server/v110.ts';
 /**
  * The presentation join between committed tool facts and live execution.
  *

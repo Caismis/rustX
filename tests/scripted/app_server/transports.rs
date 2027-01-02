@@ -946,7 +946,7 @@ async fn blocked_websocket_overflows_with_controlled_duplex_capacity() {
         request.headers_mut().insert(
             "sec-websocket-protocol",
             format!(
-                "rustx.app-server.v109, {}",
+                "rustx.app-server.v110, {}",
                 driver::credential_offer(driver::TOKEN)
             )
             .parse()
@@ -1363,7 +1363,7 @@ async fn authenticated_websocket_capacity_is_released_after_client_reaping() {
         request.headers_mut().insert(
             "sec-websocket-protocol",
             format!(
-                "rustx.app-server.v109, {}",
+                "rustx.app-server.v110, {}",
                 driver::credential_offer(driver::TOKEN)
             )
             .parse()
@@ -2640,8 +2640,8 @@ async fn t16_pending_receipt_supersession_and_stale_queue_progression() {
             queued.hand_off("ordinary", |_| panic!("retired queue head")),
             Acceptance::<()>::Discarded
         ));
-        let stale = transport::Outbound::notification((
-            Notification {
+        let stale = transport::Outbound::notification(crate::app_server::connection::NotificationCandidate {
+            notification: Notification {
                 jsonrpc: JsonRpcVersion::V2,
                 notification: NotificationMethod::View {
                     registration_id,
@@ -2649,8 +2649,9 @@ async fn t16_pending_receipt_supersession_and_stale_queue_progression() {
                     view: std::sync::Arc::from(checkpoint),
                 },
             },
-            Some(publication),
-        ))
+            publication: Some(publication),
+            pre_encoded: None,
+        })
         .unwrap();
         socket.send(stale).await.unwrap();
         socket.send(r3).await.unwrap();
@@ -3252,8 +3253,8 @@ async fn t16_pending_physical_pipe_replacement_advances_without_readiness() {
         else {
             panic!("checkpoint");
         };
-        let mut outbound = transport::Outbound::notification((
-            Notification {
+        let mut outbound = transport::Outbound::notification(crate::app_server::connection::NotificationCandidate {
+            notification: Notification {
                 jsonrpc: JsonRpcVersion::V2,
                 notification: NotificationMethod::View {
                     registration_id: registration.id.clone(),
@@ -3261,8 +3262,9 @@ async fn t16_pending_physical_pipe_replacement_advances_without_readiness() {
                     view: std::sync::Arc::new(*checkpoint.clone()),
                 },
             },
-            Some(registration.view(&checkpoint)),
-        ))
+            publication: Some(registration.view(&checkpoint)),
+            pre_encoded: None,
+        })
         .unwrap();
         // Parallel process fixtures must not inherit this pipe and postpone EOF.
         let (read, write) = std::io::pipe().unwrap();
@@ -3369,11 +3371,14 @@ async fn t17_partial_event_disconnect_replays_from_locally_applied_cursor() {
         f.gates[0].wait_entered().await;
         let candidate = loop {
             let candidate = connection.next_notification_candidate().await;
-            if matches!(&candidate.0.notification, NotificationMethod::View { .. }) {
+            if matches!(
+                &candidate.notification.notification,
+                NotificationMethod::View { .. } | NotificationMethod::ViewDelta { .. }
+            ) {
                 break candidate;
             }
         };
-        let NotificationMethod::View { view, .. } = &candidate.0.notification else {
+        let NotificationMethod::View { view, .. } = &candidate.notification.notification else {
             unreachable!()
         };
         let delivered_cursor = view.cursor;

@@ -1,4 +1,4 @@
-import type { ObservedTurn, ObservedTurnIdentity, ObservedTurnPage, ViewSnapshot } from '../../../../protocol/app-server/v109';
+import type { ObservedTurn, ObservedTurnIdentity, ObservedTurnPage, ViewSnapshot } from '../../../../protocol/app-server/v110';
 import { turnKey, turnPageCount } from '../../client/transcript';
 
 /** One rail mark. A loaded mark carries its native turn; an unloaded one is

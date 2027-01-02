@@ -1,5 +1,5 @@
 import { type Server } from '../fixture';
-import type { ViewSnapshot } from '../../../protocol/app-server/v109';
+import type { ViewSnapshot } from '../../../protocol/app-server/v110';
 import { deliveryConversation } from '../turn-deliveries-fixture';
 
 export function turnDeliveriesFixture(server: Server, current: ViewSnapshot) {

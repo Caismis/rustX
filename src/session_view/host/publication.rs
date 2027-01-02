@@ -103,9 +103,10 @@ impl PublicationGate {
         }
     }
 }
-pub(super) fn commit_display<T>(
+fn commit_display_inner<T>(
     state: &Mutex<ClientState>,
     publication: &PublicationGate,
+    store: Option<&rustx_session::SessionReader>,
     fold: impl FnOnce(&mut LiveProjection) -> T,
 ) -> T {
     #[cfg(test)]
@@ -117,6 +118,16 @@ pub(super) fn commit_display<T>(
     let mut state = state.lock().expect("native display capture");
     state.projection.begin_publication();
     let installed = fold(&mut state.projection);
+    if let Some(store) = store
+        && state.projection.can_advance_read_domains_in_memory()
+        && let Some(cut) = state.projection.read_domain_cut()
+        && !cut.message_gap()
+        && let Ok(Some(values)) = cut.try_read_in_memory(store)
+    {
+        // Pass publish=true while staging is still active so any updated
+        // transcript/occupancy sets batch.changed for the finish_publication() below.
+        state.projection.install_read_domains(&cut, Ok(values), true);
+    }
     #[cfg(test)]
     if let Some(hook) = publication.before_install.lock().unwrap().take() {
         hook();
@@ -127,6 +138,21 @@ pub(super) fn commit_display<T>(
     #[cfg(test)]
     publication.publication_stage("idle");
     installed
+}
+pub(super) fn commit_display<T>(
+    state: &Mutex<ClientState>,
+    publication: &PublicationGate,
+    fold: impl FnOnce(&mut LiveProjection) -> T,
+) -> T {
+    commit_display_inner(state, publication, None, fold)
+}
+pub(super) fn commit_display_with_store<T>(
+    state: &Mutex<ClientState>,
+    publication: &PublicationGate,
+    store: &rustx_session::SessionReader,
+    fold: impl FnOnce(&mut LiveProjection) -> T,
+) -> T {
+    commit_display_inner(state, publication, Some(store), fold)
 }
 pub(super) fn prepared_lock<'a>(
     state: &'a Mutex<ClientState>,
@@ -231,7 +257,7 @@ pub(super) fn apply_prepared_observations(
         let sources = observation_domain_sources(&observation);
         #[cfg(test)]
         publication_gate.preparation_stage("publish");
-        commit_display(state, publication_gate, |projection| {
+        commit_display_with_store(state, publication_gate, store, |projection| {
             projection.install_content_metadata(references);
             #[cfg(test)]
             projection.prepare_message_headers(headers);
@@ -300,9 +326,10 @@ impl crate::runtime::observation::PublicationProjectionCommit for NativePublicat
             })
             .collect::<Vec<_>>();
         let sources = observation_domain_sources(&observation);
-        Some(commit_display(
+        Some(commit_display_with_store(
             &inner.state,
             &inner.publication_gate,
+            &inner.read_store,
             |projection| {
                 projection.apply(observation);
                 for batch in audit_batches {
@@ -328,7 +355,7 @@ impl crate::runtime::observation::PublicationProjectionCommit for NativePublicat
             return crate::runtime::observation::NativeReceiptInstallation::Unavailable;
         };
         let sources = observation_domain_sources(observation);
-        commit_display(&inner.state, &inner.publication_gate, |projection| {
+        commit_display_with_store(&inner.state, &inner.publication_gate, &inner.read_store, |projection| {
             projection.apply(observation.clone());
             if let Some(batch) = batch {
                 projection.apply_native_batch(batch);
@@ -351,7 +378,7 @@ impl crate::runtime::observation::PublicationProjectionCommit for NativePublicat
         let sources = vec![Arc::new(super::super::domain::DomainSource::Goal(
             source_value(receipt.view.clone()),
         ))];
-        commit_display(&inner.state, &inner.publication_gate, |projection| {
+        commit_display_with_store(&inner.state, &inner.publication_gate, &inner.read_store, |projection| {
             projection.apply(ConversationObservation::GoalChanged(receipt.view.clone()));
             if let Some(pending) = &receipt.pending {
                 projection.apply_pending_receipt(Some(pending));
@@ -375,7 +402,7 @@ impl crate::runtime::observation::PublicationProjectionCommit for NativePublicat
         let Some(inner) = self.inner.upgrade() else {
             return;
         };
-        commit_display(&inner.state, &inner.publication_gate, |projection| {
+        commit_display_with_store(&inner.state, &inner.publication_gate, &inner.read_store, |projection| {
             projection.apply_pending_receipt(receipt);
         });
     }
@@ -387,7 +414,7 @@ impl crate::runtime::observation::PublicationProjectionCommit for NativePublicat
         let Some(inner) = self.inner.upgrade() else {
             return crate::runtime::observation::NativeReceiptInstallation::Unavailable;
         };
-        commit_display(&inner.state, &inner.publication_gate, |projection| {
+        commit_display_with_store(&inner.state, &inner.publication_gate, &inner.read_store, |projection| {
             projection.apply_manual_compaction(request, batch);
             projection.native_receipt_installation()
         })
@@ -400,7 +427,7 @@ impl crate::runtime::observation::PublicationProjectionCommit for NativePublicat
         let Some(inner) = self.inner.upgrade() else {
             return crate::runtime::observation::NativeReceiptInstallation::Unavailable;
         };
-        commit_display(&inner.state, &inner.publication_gate, |projection| {
+        commit_display_with_store(&inner.state, &inner.publication_gate, &inner.read_store, |projection| {
             projection.apply_native_batch(batch);
             projection.native_receipt_installation()
         })
@@ -411,7 +438,7 @@ impl crate::runtime::observation::PublicationProjectionCommit for NativePublicat
         start: &rustx_session::stream::PublicationStreamStart,
     ) {
         if let Some(inner) = self.inner.upgrade() {
-            commit_display(&inner.state, &inner.publication_gate, |projection| {
+            commit_display_with_store(&inner.state, &inner.publication_gate, &inner.read_store, |projection| {
                 projection.apply(ConversationObservation::PublicationOpened {
                     attempt_id: attempt.clone(),
                     start: start.clone(),
@@ -434,7 +461,7 @@ impl crate::runtime::observation::PublicationProjectionCommit for NativePublicat
         if let Some(hook) = &mut hook {
             hook(&inner, frame, false);
         }
-        commit_display(&inner.state, &inner.publication_gate, |projection| {
+        commit_display_with_store(&inner.state, &inner.publication_gate, &inner.read_store, |projection| {
             projection.release_frame(frame, output);
         });
         #[cfg(test)]

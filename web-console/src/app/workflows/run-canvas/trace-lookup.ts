@@ -3,7 +3,7 @@ import type {
   ViewSources,
   TraceRecord,
   WorkflowRunId,
-} from '../../../../../protocol/app-server/v109';
+} from '../../../../../protocol/app-server/v110';
 import type { AppServerClient } from '../../../client/app-server';
 import { committedFields } from '../../../client/trace-fields';
 import type { TraceFieldReader } from '../../../client/trace';

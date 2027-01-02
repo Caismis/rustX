@@ -1,5 +1,5 @@
 import { codeModeDomain } from '../../../../protocol/app-server/code-mode.ts';
-import type { CodeModeObservation, UserSource } from '../../../../protocol/app-server/v109.ts';
+import type { CodeModeObservation, UserSource } from '../../../../protocol/app-server/v110.ts';
 import { boundarySeats, type InputBoundary } from '../../presentation/input-boundaries.ts';
 import { attemptOwnerKey } from '../../../../protocol/app-server/attempt-identity.ts';
 import { deferredAttemptIdentities, messageDescriptors } from '../../presentation/message-descriptors.ts';

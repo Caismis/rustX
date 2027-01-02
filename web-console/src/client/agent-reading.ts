@@ -1,4 +1,4 @@
-import type { AttachmentTarget, ObservedTurn, ObservedTurnPage, ConversationWindowAt, ViewSnapshot } from '../../../protocol/app-server/v109';
+import type { AttachmentTarget, ObservedTurn, ObservedTurnPage, ConversationWindowAt, ViewSnapshot } from '../../../protocol/app-server/v110';
 import type { AppServerClient } from './app-server';
 import { readTranscriptPages, transcriptHydrated, HISTORY_PAGE_SIZE, TURN_PAGE_SIZE, installTranscriptWindow, refreshTranscript, replaceTranscript, transcriptCoverageTarget, transcriptRepairs, repairTranscript, sameReadCut, turnKey, turnPageCount, type TranscriptCache, type TurnSelection } from './transcript';
 

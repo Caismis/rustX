@@ -1,4 +1,4 @@
-import type { ViewCompactionOperation, ViewContext } from '../../../protocol/app-server/v109';
+import type { ViewCompactionOperation, ViewContext } from '../../../protocol/app-server/v110';
 
 export interface CompactionNoticeEvidence {
   activation?: string;

@@ -5,6 +5,12 @@ use crate::app_server::protocol::{JsonRpcVersion, Method, Notification, Notifica
 use crate::local_runtime::configuration::application::ApplicationRead;
 use crate::session_view::host::ViewDelivery;
 
+pub(crate) struct NotificationCandidate {
+    pub(crate) notification: Notification,
+    pub(crate) publication: Option<crate::app_server::registration::Publication>,
+    pub(crate) pre_encoded: Option<Arc<str>>,
+}
+
 #[allow(clippy::large_enum_variant)]
 enum RoutedDelivery {
     Projection(ViewDelivery),
@@ -301,7 +307,11 @@ impl AppServerConnection {
     /// Panics if a connection routing mutex is poisoned.
     pub async fn next_notification(&self) -> Notification {
         loop {
-            let (notification, publication) = tokio::select! {
+            let NotificationCandidate {
+                notification,
+                publication,
+                pre_encoded: _,
+            } = tokio::select! {
                 event = self.service_events.next() => {
                     if event.fence.as_ref().is_some_and(tokio_util::sync::CancellationToken::is_cancelled) { continue; }
                     let _ = event.emitted.send(());
@@ -340,12 +350,7 @@ impl AppServerConnection {
     }
 
     #[allow(clippy::too_many_lines)]
-    pub(crate) async fn next_notification_candidate(
-        &self,
-    ) -> (
-        Notification,
-        Option<crate::app_server::registration::Publication>,
-    ) {
+    pub(crate) async fn next_notification_candidate(&self) -> NotificationCandidate {
         let _reader = self.reader.lock().await;
         let mut configuration_changes = self.host.manager().configuration_changes();
         let mut summary_invalidations = self.summary_invalidations.changes();
@@ -355,14 +360,13 @@ impl AppServerConnection {
             .lock()
             .expect("task catalog changes")
             .clone();
-        let level_notification = |notification| {
-            (
-                Notification {
-                    jsonrpc: JsonRpcVersion::V2,
-                    notification,
-                },
-                None,
-            )
+        let level_notification = |notification| NotificationCandidate {
+            notification: Notification {
+                jsonrpc: JsonRpcVersion::V2,
+                notification,
+            },
+            publication: None,
+            pre_encoded: None,
         };
         loop {
             let levels = self.next_level_notification();
@@ -456,12 +460,10 @@ impl AppServerConnection {
         delivery: RoutedDelivery,
         observed: Option<crate::session_view::host::ViewSubscription>,
         registration: crate::app_server::registration::Registration,
-    ) -> Option<(
-        Notification,
-        Option<crate::app_server::registration::Publication>,
-    )> {
+    ) -> Option<NotificationCandidate> {
         let target = route.target.clone();
         let mut publication = None;
+        let mut pre_encoded = None;
         let notification = match delivery {
             RoutedDelivery::Auxiliary(segment) => {
                 let access = self
@@ -480,16 +482,37 @@ impl AppServerConnection {
                     segment,
                 }
             }
-            RoutedDelivery::Projection(ViewDelivery::View(view)) => {
+            RoutedDelivery::Projection(ViewDelivery::View { view, encoded_view }) => {
                 let registration_id = registration.id.clone();
                 publication = Some(registration.view(
                     #[cfg(test)]
                     &view,
                 ));
+                pre_encoded = Some(encoded_view);
                 NotificationMethod::View {
                     registration_id,
                     target,
                     view,
+                }
+            }
+            RoutedDelivery::Projection(ViewDelivery::Delta {
+                delta,
+                encoded_delta,
+                #[cfg(test)]
+                view,
+                #[cfg(not(test))]
+                view: _,
+            }) => {
+                let registration_id = registration.id.clone();
+                publication = Some(registration.view(
+                    #[cfg(test)]
+                    &view,
+                ));
+                pre_encoded = Some(encoded_delta);
+                NotificationMethod::ViewDelta {
+                    registration_id,
+                    target,
+                    delta,
                 }
             }
             RoutedDelivery::Projection(ViewDelivery::Unavailable { message }) => {
@@ -515,12 +538,13 @@ impl AppServerConnection {
                 unreachable!("async delivery never returns Pending")
             }
         };
-        Some((
-            Notification {
+        Some(NotificationCandidate {
+            notification: Notification {
                 jsonrpc: JsonRpcVersion::V2,
                 notification,
             },
             publication,
-        ))
+            pre_encoded,
+        })
     }
 }

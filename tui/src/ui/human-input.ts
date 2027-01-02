@@ -1,5 +1,5 @@
 import { interactionPage, type InteractionPage } from '../../../protocol/app-server/interaction.ts';
-import type { ViewInteractionHeader } from "../../../protocol/app-server/v109.ts";
+import type { ViewInteractionHeader } from "../../../protocol/app-server/v110.ts";
 import type { SizeValue } from "@earendil-works/pi-tui";
 import type { AppServerSession } from "../app-server/session.ts";
 import type { PreferenceChange } from "../commands/outcome.ts";

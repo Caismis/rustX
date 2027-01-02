@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import type { ObservedTurn, ObservedTurnPage, ViewTranscriptEntry } from '../../protocol/app-server/v109';
+import type { ObservedTurn, ObservedTurnPage, ViewTranscriptEntry } from '../../protocol/app-server/v110';
 import { traceRecord } from './trace-fixture';
 import { Server, snapshot, checkpoint, traceRefreshed, domainReceipt } from './fixture';
 import { HISTORY_PAGE_MAX_BYTES, turnKey } from '../src/client/transcript';

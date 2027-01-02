@@ -281,7 +281,8 @@ async fn drained_activity_preserves_terminal_owner_and_unrelated_live_updates() 
             "Agent detail is owned by the native registry, never a duplicate Projection source"
         );
     }
-    let ViewDelivery::View(view) = resumed.try_next() else {
+    let (ViewDelivery::View { view, .. } | ViewDelivery::Delta { view, .. }) = resumed.try_next()
+    else {
         panic!("latest owner state")
     };
     assert_eq!(view.cursor, checkpoint.cursor);

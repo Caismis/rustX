@@ -1,4 +1,4 @@
-import type { ReviewSpecification, ViewSnapshot, ViewTranscriptEntry } from '../../../protocol/app-server/v109';
+import type { ReviewSpecification, ViewSnapshot, ViewTranscriptEntry } from '../../../protocol/app-server/v110';
 import type { Server } from '../fixture';
 import { workflowRunsFixture } from './workflow-runs';
 

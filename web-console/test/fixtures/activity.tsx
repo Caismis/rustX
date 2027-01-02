@@ -15,7 +15,7 @@ import { SessionPanel } from '../../src/app/agent/SessionPanel';
 import { SessionPanelToggle } from '../../src/app/agent/SessionPanelToggle';
 import { SessionPanelProvider } from '../../src/app/agent/session-panel-state';
 import { InboundMessage } from '../../src/app/agent/InboundMessage';
-import type { ViewAgent, ViewJob } from '../../../protocol/app-server/v109';
+import type { ViewAgent, ViewJob } from '../../../protocol/app-server/v110';
 import { Server, snapshot, childConversation } from '../fixture';
 import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';

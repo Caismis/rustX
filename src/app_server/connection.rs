@@ -16,6 +16,7 @@ mod search;
 pub(super) use environment::error as environment_error;
 mod history;
 mod notifications;
+pub(crate) use notifications::NotificationCandidate;
 mod resource_upload;
 mod runtime;
 mod schedule;

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import type { ForegroundToolExecution, ViewMessageDescriptor, ViewTranscriptEntry, ViewTranscriptPage } from '../../protocol/app-server/v109';
+import type { ForegroundToolExecution, ViewMessageDescriptor, ViewTranscriptEntry, ViewTranscriptPage } from '../../protocol/app-server/v110';
 import { deferredToolDescriptors } from '../src/bindings/deferred-tools';
 
 const locator = {type:'by_ledger_position' as const,position:73};

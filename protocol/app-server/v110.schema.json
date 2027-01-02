@@ -36223,6 +36223,39 @@
           ]
         },
         {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "session/delta"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "registration_id": {
+                  "type": "string"
+                },
+                "target": {
+                  "$ref": "#/$defs/AttachmentTarget"
+                },
+                "delta": {
+                  "$ref": "#/$defs/ViewDelta"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "registration_id",
+                "target",
+                "delta"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
           "description": "Source preparation failed. This registration is fenced without consuming a Cursor;\nrecovery requires an explicit checkpoint/subscription after the source is serviceable.",
           "type": "object",
           "properties": {
@@ -36448,6 +36481,2020 @@
             "start",
             "end",
             "text"
+          ]
+        }
+      ]
+    },
+    "ViewDelta": {
+      "description": "Incremental update from `base_cursor` to `cursor`.",
+      "type": "object",
+      "properties": {
+        "base_cursor": {
+          "$ref": "#/$defs/ViewCursor"
+        },
+        "cursor": {
+          "$ref": "#/$defs/ViewCursor"
+        },
+        "content": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/ContentBinding"
+          }
+        },
+        "collections": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CollectionsPatch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "read_cut": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ViewSourcesPatch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "snapshot": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ViewSnapshotPatch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "base_cursor",
+        "cursor"
+      ]
+    },
+    "CollectionsPatch": {
+      "description": "Keyed patch over a list of `CollectionFrontier` rows.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/CollectionFrontier"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "replace"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "items"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "remove": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "upsert": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/CollectionFrontierPatch"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "patch"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ]
+        }
+      ]
+    },
+    "CollectionFrontierPatch": {
+      "description": "Partial update or full insert for one `CollectionFrontier` keyed by `domain`.",
+      "type": "object",
+      "properties": {
+        "domain": {
+          "type": "string"
+        },
+        "revision": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
+        },
+        "total": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
+        },
+        "loaded": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
+        },
+        "next_offset": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OptionPatch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "domain"
+      ]
+    },
+    "OptionPatch": {
+      "description": "Distinguishes omitting an optional field from explicitly clearing it to `null`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "clear"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "value": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
+            },
+            "type": {
+              "type": "string",
+              "const": "set"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "value"
+          ]
+        }
+      ]
+    },
+    "ViewSourcesPatch": {
+      "description": "Incremental update to `ViewSources`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "value": {
+              "$ref": "#/$defs/ViewSources"
+            },
+            "type": {
+              "type": "string",
+              "const": "replace"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "through": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
+            },
+            "canonical_foreground": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OptionPatch2"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "live": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OptionPatch3"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "source_cut": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OptionPatch4"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "domain_revisions_remove": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "domain_revisions_upsert": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
+              }
+            },
+            "collection_cuts_remove": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "collection_cuts_upsert": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/ObservationCollectionCut"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "patch"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ]
+        }
+      ]
+    },
+    "OptionPatch2": {
+      "description": "Distinguishes omitting an optional field from explicitly clearing it to `null`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "clear"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "value": {
+              "$ref": "#/$defs/CanonicalForegroundReadCut"
+            },
+            "type": {
+              "type": "string",
+              "const": "set"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "value"
+          ]
+        }
+      ]
+    },
+    "OptionPatch3": {
+      "description": "Distinguishes omitting an optional field from explicitly clearing it to `null`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "clear"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "value": {
+              "$ref": "#/$defs/PublicationFrontier"
+            },
+            "type": {
+              "type": "string",
+              "const": "set"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "value"
+          ]
+        }
+      ]
+    },
+    "OptionPatch4": {
+      "description": "Distinguishes omitting an optional field from explicitly clearing it to `null`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "clear"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "value": {
+              "$ref": "#/$defs/ObservationReadCut"
+            },
+            "type": {
+              "type": "string",
+              "const": "set"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "value"
+          ]
+        }
+      ]
+    },
+    "ViewSnapshotPatch": {
+      "description": "Partial update to `ViewSnapshot`. Absent fields remain unchanged.",
+      "type": "object",
+      "properties": {
+        "settings_evidence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettingsEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "effective_plugins": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OptionPatch5"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "workflows": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkflowSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "conversation_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConversationId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "shutting_down": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "effective_approval_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExecutionPermissionMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "durability_failure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OptionPatch6"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "messages": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MessagesPatch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "message_descriptors": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DescriptorsPatch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "transcript": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TranscriptPatch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "trace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TracePatch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "trace_updates": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/TraceLifecycle"
+          }
+        },
+        "attempt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AttemptPatch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "inbound": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InboundDiagnostics"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pending_interactions": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/ViewInteractionHeader"
+          }
+        },
+        "jobs": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/ViewJob"
+          }
+        },
+        "agents": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/ViewAgent"
+          }
+        },
+        "statuses": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/AgentStatusView"
+          }
+        },
+        "context": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ViewContext"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "capabilities": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CapabilityView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "resources": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ViewResources"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OptionPatch18"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model_status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OptionPatch19"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "todos": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OptionPatch20"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "goal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OptionPatch21"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "OptionPatch5": {
+      "description": "Distinguishes omitting an optional field from explicitly clearing it to `null`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "clear"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "value": {
+              "$ref": "#/$defs/EffectivePlugins"
+            },
+            "type": {
+              "type": "string",
+              "const": "set"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "value"
+          ]
+        }
+      ]
+    },
+    "OptionPatch6": {
+      "description": "Distinguishes omitting an optional field from explicitly clearing it to `null`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "clear"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "value": {
+              "$ref": "#/$defs/RuntimeDurabilityFailure"
+            },
+            "type": {
+              "type": "string",
+              "const": "set"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "value"
+          ]
+        }
+      ]
+    },
+    "MessagesPatch": {
+      "description": "Sliding-window patch for `ViewSnapshot.messages`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/MessageBlock"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "replace"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "items"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "drop": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "append": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/MessageBlock"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "shift"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "drop"
+          ]
+        },
+        {
+          "description": "Drops `drop` oldest messages and appends the last `take` `Message` items\nfrom the already-updated `transcript.entries`.",
+          "type": "object",
+          "properties": {
+            "drop": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "take": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "type": {
+              "type": "string",
+              "const": "shift_from_transcript"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "drop",
+            "take"
+          ]
+        }
+      ]
+    },
+    "DescriptorsPatch": {
+      "description": "Sliding-window patch for `ViewSnapshot.message_descriptors`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ViewMessageDescriptor"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "replace"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "items"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "drop": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "append": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ViewMessageDescriptor"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "shift"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "drop"
+          ]
+        }
+      ]
+    },
+    "TranscriptPatch": {
+      "description": "Partial update to `ViewTranscriptPage`.",
+      "type": "object",
+      "properties": {
+        "model_recovery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OptionPatch7"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_cut": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceCutPatch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "content": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TranscriptContentPatch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "collections": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CollectionsPatch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "deferred_entries": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/CheckpointPageItem"
+          }
+        },
+        "inherited_through": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OptionPatch8"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "statistics": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OptionPatch9"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "entries": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TranscriptEntriesPatch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "next_cursor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OptionPatch8"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "OptionPatch7": {
+      "description": "Distinguishes omitting an optional field from explicitly clearing it to `null`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "clear"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "value": {
+              "$ref": "#/$defs/ModelRecoveryView"
+            },
+            "type": {
+              "type": "string",
+              "const": "set"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "value"
+          ]
+        }
+      ]
+    },
+    "SourceCutPatch": {
+      "description": "Reference or explicit replacement for `transcript.source_cut`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "same_as_read_cut"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "value": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ObservationReadCut"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "set"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ]
+        }
+      ]
+    },
+    "TranscriptContentPatch": {
+      "description": "Sliding-window patch for `transcript.content` bindings keyed by `[\"entries\", index, ...]`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ContentBinding"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "replace"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "items"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "drop": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "append": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ContentBinding"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "shift_rebase"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "drop"
+          ]
+        },
+        {
+          "description": "Drops bindings referencing entries `< drop`, rebases remaining entry indices\nby `-drop`, and derives appended entry bindings starting at `start` from the\nmatching updated `message_descriptors`.",
+          "type": "object",
+          "properties": {
+            "drop": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "start": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "type": {
+              "type": "string",
+              "const": "shift_from_descriptors"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "drop",
+            "start"
+          ]
+        }
+      ]
+    },
+    "OptionPatch8": {
+      "description": "Distinguishes omitting an optional field from explicitly clearing it to `null`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "clear"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "value": {
+              "$ref": "#/$defs/ViewTranscriptCursor"
+            },
+            "type": {
+              "type": "string",
+              "const": "set"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "value"
+          ]
+        }
+      ]
+    },
+    "OptionPatch9": {
+      "description": "Distinguishes omitting an optional field from explicitly clearing it to `null`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "clear"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "value": {
+              "$ref": "#/$defs/ConversationStatistics"
+            },
+            "type": {
+              "type": "string",
+              "const": "set"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "value"
+          ]
+        }
+      ]
+    },
+    "TranscriptEntriesPatch": {
+      "description": "Sliding-window patch for `transcript.entries`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ViewTranscriptEntry"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "replace"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "items"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "drop": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "append": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ViewTranscriptEntry"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "shift"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "drop"
+          ]
+        }
+      ]
+    },
+    "TracePatch": {
+      "description": "Partial update to `TracePage`.",
+      "type": "object",
+      "properties": {
+        "read_cut": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OptionPatch10"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "records": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/TraceRecord"
+          }
+        },
+        "updates": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/TraceLifecycle"
+          }
+        },
+        "next_cursor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OptionPatch11"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "OptionPatch10": {
+      "description": "Distinguishes omitting an optional field from explicitly clearing it to `null`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "clear"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "value": {
+              "$ref": "#/$defs/ViewSources"
+            },
+            "type": {
+              "type": "string",
+              "const": "set"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "value"
+          ]
+        }
+      ]
+    },
+    "OptionPatch11": {
+      "description": "Distinguishes omitting an optional field from explicitly clearing it to `null`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "clear"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "value": {
+              "$ref": "#/$defs/TraceCursor"
+            },
+            "type": {
+              "type": "string",
+              "const": "set"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "value"
+          ]
+        }
+      ]
+    },
+    "AttemptPatch": {
+      "description": "Patch over `ViewSnapshot.attempt`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "value": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ViewAttempt"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "replace"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "attempt_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OptionPatch12"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "attempt_id_source": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OptionPatch13"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "phase": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ViewAttemptPhase"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "turn": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            "last_usage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OptionPatch14"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "in_flight": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/InFlightPatch"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "foreground": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "$ref": "#/$defs/ForegroundToolExecution"
+              }
+            },
+            "model": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OptionPatch16"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "execution_settings": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OptionPatch17"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "patch"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ]
+        }
+      ]
+    },
+    "OptionPatch12": {
+      "description": "Distinguishes omitting an optional field from explicitly clearing it to `null`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "clear"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "value": {
+              "$ref": "#/$defs/AttemptId"
+            },
+            "type": {
+              "type": "string",
+              "const": "set"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "value"
+          ]
+        }
+      ]
+    },
+    "OptionPatch13": {
+      "description": "Distinguishes omitting an optional field from explicitly clearing it to `null`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "clear"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "value": {
+              "$ref": "#/$defs/AttemptIdentitySource"
+            },
+            "type": {
+              "type": "string",
+              "const": "set"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "value"
+          ]
+        }
+      ]
+    },
+    "OptionPatch14": {
+      "description": "Distinguishes omitting an optional field from explicitly clearing it to `null`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "clear"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "value": {
+              "$ref": "#/$defs/ModelUsage"
+            },
+            "type": {
+              "type": "string",
+              "const": "set"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "value"
+          ]
+        }
+      ]
+    },
+    "InFlightPatch": {
+      "description": "Patch over `ViewAttempt.in_flight`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "value": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/InFlightAssistantMessage"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "replace"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "request_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OptionPatch15"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "message_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/MessageId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "blocks": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/InFlightBlocksPatch"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "patch"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ]
+        }
+      ]
+    },
+    "OptionPatch15": {
+      "description": "Distinguishes omitting an optional field from explicitly clearing it to `null`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "clear"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "value": {
+              "$ref": "#/$defs/RequestId"
+            },
+            "type": {
+              "type": "string",
+              "const": "set"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "value"
+          ]
+        }
+      ]
+    },
+    "InFlightBlocksPatch": {
+      "description": "Patch over `InFlightAssistantMessage.blocks`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/InFlightBlock"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "replace"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "items"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "keep": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "updates": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/InFlightBlockUpdate"
+              }
+            },
+            "append": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/InFlightBlock"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "patch"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "keep"
+          ]
+        }
+      ]
+    },
+    "InFlightBlockUpdate": {
+      "description": "Indexed block patch inside `InFlightBlocksPatch::Patch`.",
+      "type": "object",
+      "properties": {
+        "index": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "patch": {
+          "$ref": "#/$defs/InFlightBlockPatch"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "index",
+        "patch"
+      ]
+    },
+    "InFlightBlockPatch": {
+      "description": "Single-block delta supporting suffix appends for streaming text and tool arguments.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "block": {
+              "$ref": "#/$defs/InFlightBlock"
+            },
+            "type": {
+              "type": "string",
+              "const": "replace"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "block"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "block_index": {
+              "$ref": "#/$defs/ContentBlockIndex"
+            },
+            "append": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "text_append"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "block_index",
+            "append"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "block_index": {
+              "$ref": "#/$defs/ContentBlockIndex"
+            },
+            "append": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "arguments_append"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "block_index",
+            "append"
+          ]
+        }
+      ]
+    },
+    "OptionPatch16": {
+      "description": "Distinguishes omitting an optional field from explicitly clearing it to `null`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "clear"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "value": {
+              "$ref": "#/$defs/AttemptModelView"
+            },
+            "type": {
+              "type": "string",
+              "const": "set"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "value"
+          ]
+        }
+      ]
+    },
+    "OptionPatch17": {
+      "description": "Distinguishes omitting an optional field from explicitly clearing it to `null`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "clear"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "value": {
+              "$ref": "#/$defs/AdmittedSettings"
+            },
+            "type": {
+              "type": "string",
+              "const": "set"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "value"
+          ]
+        }
+      ]
+    },
+    "OptionPatch18": {
+      "description": "Distinguishes omitting an optional field from explicitly clearing it to `null`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "clear"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "value": {
+              "$ref": "#/$defs/SessionModelView"
+            },
+            "type": {
+              "type": "string",
+              "const": "set"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "value"
+          ]
+        }
+      ]
+    },
+    "OptionPatch19": {
+      "description": "Distinguishes omitting an optional field from explicitly clearing it to `null`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "clear"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "value": {
+              "$ref": "#/$defs/ViewModelStatus"
+            },
+            "type": {
+              "type": "string",
+              "const": "set"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "value"
+          ]
+        }
+      ]
+    },
+    "OptionPatch20": {
+      "description": "Distinguishes omitting an optional field from explicitly clearing it to `null`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "clear"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "value": {
+              "$ref": "#/$defs/TodoSnapshot"
+            },
+            "type": {
+              "type": "string",
+              "const": "set"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "value"
+          ]
+        }
+      ]
+    },
+    "OptionPatch21": {
+      "description": "Distinguishes omitting an optional field from explicitly clearing it to `null`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "clear"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "value": {
+              "$ref": "#/$defs/ViewGoal"
+            },
+            "type": {
+              "type": "string",
+              "const": "set"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "value"
           ]
         }
       ]

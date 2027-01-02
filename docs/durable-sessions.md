@@ -181,7 +181,7 @@ record. Recovery never rediscovers a new deletion workset.
 Deletion preview, execution, and recovery on `SessionController` remain
 crate-private. `DeletionScope`, `DeletionRecord`, previews, blockers, and internal
 results are not public native DTOs: their frozen scopes are cleanup authority.
-App Server v109 exposes bounded public control-plane projections. Compile-fail API
+App Server v110 exposes bounded public control-plane projections. Compile-fail API
 regressions enforce this boundary.
 
 ## Conversation identity reservation (Issue #387)

@@ -1,4 +1,4 @@
-import type { AttachmentTarget, SessionInputTarget } from './v109.ts';
+import type { AttachmentTarget, SessionInputTarget } from './v110.ts';
 
 /** Whether two attachment targets name the same attachment in every domain:
  * Session, Conversation, runtime incarnation and attachment. An absent

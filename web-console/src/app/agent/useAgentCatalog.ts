@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { viewSourcesKey } from '../../../../protocol/app-server/content-identity';
 import { domainItems } from '../../../../protocol/app-server/domain-observation';
-import type { ViewAgent } from '../../../../protocol/app-server/v109';
+import type { ViewAgent } from '../../../../protocol/app-server/v110';
 import type { AppServerClient } from '../../client/app-server';
 import { useClientSelector } from '../../client/selectors';
 

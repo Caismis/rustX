@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { ViewTranscriptEntry } from '../../protocol/app-server/v109';
+import type { ViewTranscriptEntry } from '../../protocol/app-server/v110';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { CompactionCheckpoint } from '../src/app/agent/CompactionCheckpoint';
 import { useCompactionHistory } from '../src/app/agent/useCompactionHistory';

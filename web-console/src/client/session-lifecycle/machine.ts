@@ -1,5 +1,5 @@
 import { assign, raise, setup, type ActorRefFrom } from 'xstate';
-import type { AttachmentTarget, ViewSessionDeletionResult } from '../../../../protocol/app-server/v109';
+import type { AttachmentTarget, ViewSessionDeletionResult } from '../../../../protocol/app-server/v110';
 import { emptyFacts, sameClaim, type Admission, type BranchSubmission, type Attached, type LifecycleFacts, type Observation, type SessionLifecyclePort } from './port';
 
 type Kind = 'open' | 'release' | 'switch' | 'delete' | 'recover' | 'inspect';

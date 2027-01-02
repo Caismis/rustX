@@ -43,19 +43,29 @@ class Costs(rpc.SessionCost):
 
 class Observer(rpc.Client):
     def notification(self, value, size):
-        if value['method'] != 'session/view':
+        if value['method'] not in ('session/view', 'session/delta'):
             payload = json.dumps(value)
             assert not TURN.search(payload) and 'fixture-read-' not in payload
         super().notification(value, size)
 
-    def observe(self, params):
+    def _check_registration(self, params):
         thread = params['target']['conversation_id']
         assert thread in self.answers and thread in self.subscriptions
         registration = self.subscriptions[thread]
         assert registration['registration_id'] == params['registration_id']
         assert registration['target'] == params['target']
+
+    def observe(self, params):
+        self._check_registration(params)
         super().observe(params)
-        if visible_answer(params['view']['snapshot'], self.answers[thread]):
+
+    def observe_delta(self, params):
+        self._check_registration(params)
+        super().observe_delta(params)
+
+    def _record_view(self, thread, view):
+        super()._record_view(thread, view)
+        if visible_answer(view['snapshot'], self.answers[thread]):
             self.visible.setdefault(thread, perf_counter())
 
 
@@ -108,7 +118,7 @@ async def workload(clients, process, work, n, detail, row, file_stack):
     async def turn(i, thread):
         client = clients[i // 32]
         target = targets[thread]
-        if rpc.PROTOCOL_VERSION == 109:
+        if rpc.PROTOCOL_VERSION >= 109:
             target = {k: target[k] for k in ('session_id', 'node_id', 'conversation_id')}
         starts[thread] = perf_counter()
         ack = await client.call('turn/start', {'target': target, 'inputId': f'input-{i}',
@@ -219,7 +229,7 @@ async def sample(binary, root, n, detail, row, stack):
 
 async def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('binary', nargs=2, type=Path)
+    parser.add_argument('binary', nargs=2, type=str)
     parser.add_argument('--pairs', type=int, default=2)
     parser.add_argument('--read-limit', type=int, default=8,
                         help='maximum concurrent read proposals across all sessions')
@@ -229,18 +239,23 @@ async def main():
         parser.error("use positive pairs and enable assertions")
     if not 1 <= args.read_limit <= 50:
         parser.error("read limit must be between 1 and 50")
-    binaries = [p.resolve() for p in args.binary]
-    hashes = list(map(sha256, binaries))
+    specs = []
+    for side, raw in enumerate(args.binary):
+        raw_path, _, raw_version = raw.partition('@')
+        version = int(raw_version) if raw_version else 109 + side
+        assert version in (108, 109, 110), version
+        specs.append((Path(raw_path).resolve(), version))
+    hashes = [sha256(path) for path, _ in specs]
     for pair, case, side in schedule(dict(runs=args.pairs, turns=args.cases, sides=[0,1])):
         n, detail = map(int, case.split('/'))
         assert 0 <= detail <= n <= 50 and n > 0
-        rpc.PROTOCOL_VERSION = 108 + side
+        binary, rpc.PROTOCOL_VERSION = specs[side]
         row = dict(pair=pair, read_limit=args.read_limit, case=case,
                    protocol=rpc.PROTOCOL_VERSION, sha256=hashes[side], host=environment())
         try:
             with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
                 async with asyncio.timeout(180):
-                    await sample(binaries[side], Path(tmp), n, detail, row, stack)
+                    await sample(binary, Path(tmp), n, detail, row, stack)
             row['ok'] = True
         except Exception as error:
             row.update(ok=False, failure=repr(error))

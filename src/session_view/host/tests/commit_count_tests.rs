@@ -195,7 +195,7 @@ async fn measure_turn(tool: bool, queue_follow_up: bool, edit_and_remove: bool) 
         .expect("warm inbound");
     let mut previous = receive_until(&subscription, settled).await;
     fixture.host.projection_settled().await;
-    while let ViewDelivery::View(_) = subscription.try_next() {}
+    while let ViewDelivery::View { .. } | ViewDelivery::Delta { .. } = subscription.try_next() {}
 
     fixture
         .store
@@ -273,7 +273,7 @@ async fn measure_turn(tool: bool, queue_follow_up: bool, edit_and_remove: bool) 
     })
     .await;
     fixture.host.projection_settled().await;
-    while let ViewDelivery::View(_) = subscription.try_next() {}
+    while let ViewDelivery::View { .. } | ViewDelivery::Delta { .. } = subscription.try_next() {}
 
     let measured = TurnCommits {
         commits: observation.commits(),

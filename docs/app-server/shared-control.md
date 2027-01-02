@@ -4,7 +4,7 @@ This is the implementation contract for issue #532. The implementation base is
 `4ecd28b8834d91566404ccc24a601ba7cf2e9b7d`. The reference is OpenAI Codex
 `rust-v0.166.0`, resolved to immutable commit
 `6ff1e1ca3b30fc8b914720681fcf5fe62e95f856`.
-App Server v109 carries commands, queries and view updates. The catalog is
+App Server v110 carries commands, queries and view updates. The catalog is
 versionless. The Session store requires format 5 and the Runtime Manifest uses
 v7. Clients and the server must upgrade together.
 
@@ -24,7 +24,7 @@ journal.
 
 | Pinned Codex capability | rustX public contract | Native owner and intentional difference | Validation |
 | --- | --- | --- | --- |
-| `initialize` | `initialize { protocol_version:109, client, presentation }` | Connection negotiation; rustX retains explicit protocol and finite presentation capabilities | Schema fixtures; transport conformance |
+| `initialize` | `initialize { protocol_version:110, client, presentation }` | Connection negotiation; rustX retains explicit protocol and finite presentation capabilities | Schema fixtures; transport conformance |
 | `thread/start` | `thread/start { settings, dynamicTools, submission? }` -> `session_transition { thread, session, ... }` | SessionController allocates exact native lineage; rustX retains its existing first-submission and editor receipts | Catalog and product first-submit suites |
 | `thread/resume` | `thread/resume { threadId }` -> exact AttachmentTarget | SessionRuntimeManager loads the catalog's exact Session/node; attachment identity includes runtime incarnation | Shared-control conformance; attachment and node-switch tests |
 | Thread read/list/status | `thread/read`, `thread/list { offset, limit, archived }`, `thread/loaded/list { offset, limit }`; `thread/status/changed`, `thread/status/resyncRequired` | Native catalog identities plus SessionRuntimeManager residency and SessionDriver activity; 64 rows per Thread page, instance notifications without transcript attachments | Native status, Interaction, physical-tail, shared-control and Web/TUI status regressions |
@@ -72,7 +72,7 @@ network credential flags are rejected for stdio. Initialize does not authenticat
   `now >= nbf - skew`. Additional role/scope/Thread claims grant no permission tier.
 
 A native client sends `Authorization: Bearer <credential>`. A browser offers
-`rustx.app-server.v109` and `rustx-token.<base64url-no-pad(credential bytes)>`. Encode the ASCII bearer bytes
+`rustx.app-server.v110` and `rustx-token.<base64url-no-pad(credential bytes)>`. Encode the ASCII bearer bytes
 with RFC 4648 URL-safe Base64 and omit padding; native Authorization sends the
 original bytes. There is no raw-token subprotocol alternative. Both reach the same verifier.
 The server selects only the normal protocol, never echoes the secret, and rejects
@@ -257,8 +257,8 @@ cargo run --all-features --bin rustx -- app-server --listen ws://127.0.0.1:8787 
 node examples/app-server/connect.mjs ws://127.0.0.1:8787/ /absolute/socket-token
 ```
 
-It connects, initializes v109 and prints the read-only `server/info` result. It is
-not an SDK or a second demo application. Rust-derived `v109.schema.json`, `v109.ts`
+It connects, initializes v110 and prints the read-only `server/info` result. It is
+not an SDK or a second demo application. Rust-derived `v110.schema.json`, `v110.ts`
 and fixtures are generated together; product clients validate server output apart
 from the generic client-response envelope so arbitrary callback results cannot
 weaken native server-response validation.

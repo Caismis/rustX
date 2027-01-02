@@ -2704,7 +2704,8 @@ async fn goal_view(
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             match subscription.next().await {
-                rustx::session_view::ViewDelivery::View(current) => {
+                rustx::session_view::ViewDelivery::View { view: current, .. }
+                | rustx::session_view::ViewDelivery::Delta { view: current, .. } => {
                     if let Some(view) = &current.snapshot.goal
                         && matches(view)
                     {

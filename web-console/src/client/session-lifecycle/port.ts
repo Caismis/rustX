@@ -1,4 +1,4 @@
-import type { AttachmentTarget, Request1, MethodResult, ViewSessionDeletionResult } from '../../../../protocol/app-server/v109';
+import type { AttachmentTarget, Request1, MethodResult, ViewSessionDeletionResult } from '../../../../protocol/app-server/v110';
 
 export interface Admission {
   current(): boolean;

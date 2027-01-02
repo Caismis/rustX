@@ -1,4 +1,4 @@
-import type { ViewMessageDescriptor } from './v109.ts';
+import type { ViewMessageDescriptor } from './v110.ts';
 
 /** A Source-created descriptor carries positive process facts independently of its deferred body. */
 export function messageDescriptor(value: unknown): ViewMessageDescriptor | undefined {

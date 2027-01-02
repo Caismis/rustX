@@ -1,4 +1,4 @@
-import type { ViewJob } from '../../../../protocol/app-server/v109';
+import type { ViewJob } from '../../../../protocol/app-server/v110';
 import { snapshotState } from '../../bindings/jobs';
 import { jobActive } from './job-state';
 import { useSyncExternalStore } from 'react';

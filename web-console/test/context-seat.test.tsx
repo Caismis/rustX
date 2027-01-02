@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { ContextSeat, projectCompactionSeat } from '../src/app/agent/ContextSeat';
 import { checkpoint, Server, snapshot, projectionHead } from './fixture';
-import type { CompactionOperationPhase, ViewContext, ViewCompactionOperation } from '../../protocol/app-server/v109';
+import type { CompactionOperationPhase, ViewContext, ViewCompactionOperation } from '../../protocol/app-server/v110';
 let server: Server;
 beforeEach(async () => { server = new Server(); await server.attached('A'); });
 afterEach(() => { cleanup(); server.client.disconnect(); });

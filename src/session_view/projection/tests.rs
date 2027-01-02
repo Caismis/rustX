@@ -1664,7 +1664,7 @@ fn next_view(
     projection: &mut LiveProjection,
     id: u64,
 ) -> Arc<crate::session_view::checkpoint::ViewCheckpoint> {
-    let SubscriberPoll::View(seed) = projection.poll_subscriber(id) else {
+    let SubscriberPoll::Deliver { target: seed, .. } = projection.poll_subscriber(id) else {
         panic!("expected a newer view")
     };
     seed.display().unwrap()
@@ -1729,7 +1729,7 @@ impl EventPathObserver {
     }
 
     fn inspect_view(&self, projection: &mut LiveProjection) {
-        let SubscriberPoll::View(seed) = projection.poll_subscriber(self.subscriber) else {
+        let SubscriberPoll::Deliver { target: seed, .. } = projection.poll_subscriber(self.subscriber) else {
             return;
         };
         let view = seed.display().unwrap();
@@ -3369,7 +3369,7 @@ fn issue136_foreground_cancellation_phase_round_trips_through_projection() {
     let (watcher, _) = projection.subscribe(ViewCursor::new(0)).unwrap();
     assert!(matches!(
         projection.poll_display(watcher, Delivery::Display),
-        SubscriberPoll::View(_)
+        SubscriberPoll::Deliver { .. }
     ));
     apply_event(
         &mut projection,
@@ -3382,7 +3382,10 @@ fn issue136_foreground_cancellation_phase_round_trips_through_projection() {
         projection.poll_display(watcher, Delivery::BeforeDeadline),
         SubscriberPoll::Pending
     ));
-    let SubscriberPoll::View(running) = projection.poll_display(watcher, Delivery::Display) else {
+    let SubscriberPoll::Deliver {
+        target: running, ..
+    } = projection.poll_display(watcher, Delivery::Display)
+    else {
         panic!("the next frame must show the running tool")
     };
     assert!(matches!(
@@ -3423,7 +3426,7 @@ fn issue136_foreground_cancellation_phase_round_trips_through_projection() {
 
     assert!(matches!(
         projection.poll_display(watcher, Delivery::BeforeDeadline),
-        SubscriberPoll::View(_)
+        SubscriberPoll::Deliver { .. }
     ));
     let (snapshot, _) = projection.snapshot().expect("snapshot");
     let foreground = &snapshot.attempt.as_ref().expect("attempt view").foreground;
@@ -3756,12 +3759,16 @@ fn stalled_viewer_retains_one_frame_while_healthy_viewer_reaches_quiet_state() {
     let held = next_view(&mut projection, stalled);
     let (healthy, _) = projection.subscribe(held.cursor).unwrap();
     let mut old = Arc::downgrade(&held);
+    let mut ring_history = std::collections::VecDeque::new();
     for index in 0..4100 {
         apply_frame(&mut projection, index, text_frame("x"));
         let current = next_view(&mut projection, healthy);
         assert_eq!(current.cursor, projection.cursor());
-        if index > 0 {
-            assert!(old.upgrade().is_none());
+        let weak = Arc::downgrade(&current);
+        ring_history.push_back(weak);
+        if ring_history.len() > super::SEED_RING_CAPACITY {
+            let evicted = ring_history.pop_front().expect("bounded ring eviction");
+            assert!(evicted.upgrade().is_none());
         }
         old = Arc::downgrade(&current);
     }
@@ -3910,7 +3917,7 @@ fn approval_interrupts_coalescing_without_consuming_stream_frames() {
     let (watcher, _) = projection.subscribe(ViewCursor::new(0)).unwrap();
     assert!(matches!(
         projection.poll_display(watcher, Delivery::Display),
-        SubscriberPoll::View(_)
+        SubscriberPoll::Deliver { .. }
     ));
     apply_publication_open(&mut projection);
     assert!(matches!(
@@ -3925,7 +3932,7 @@ fn approval_interrupts_coalescing_without_consuming_stream_frames() {
     apply_frame(&mut projection, 1, text_frame("stream"));
     assert!(matches!(
         projection.poll_display(watcher, Delivery::BeforeDeadline),
-        SubscriberPoll::View(_)
+        SubscriberPoll::Deliver { .. }
     ));
     apply_frame(&mut projection, 2, text_frame("ing"));
     assert!(matches!(
@@ -3939,7 +3946,8 @@ fn approval_interrupts_coalescing_without_consuming_stream_frames() {
         ),
         audit: None,
     });
-    let SubscriberPoll::View(prompt) = projection.poll_display(watcher, Delivery::BeforeDeadline)
+    let SubscriberPoll::Deliver { target: prompt, .. } =
+        projection.poll_display(watcher, Delivery::BeforeDeadline)
     else {
         panic!("approval must bypass stream pacing")
     };
@@ -3957,7 +3965,9 @@ fn approval_interrupts_coalescing_without_consuming_stream_frames() {
         interaction: InteractionRef::new(request.conversation_id, request.id),
         audit: None,
     });
-    let SubscriberPoll::View(resumed) = projection.poll_display(watcher, Delivery::BeforeDeadline)
+    let SubscriberPoll::Deliver {
+        target: resumed, ..
+    } = projection.poll_display(watcher, Delivery::BeforeDeadline)
     else {
         panic!("resolving approval must release the display")
     };
@@ -3976,7 +3986,7 @@ fn paced_display_defers_only_its_own_reads_and_never_cancellation() {
     );
     assert!(matches!(
         projection.poll_display(watcher, Delivery::Display),
-        SubscriberPoll::View(_)
+        SubscriberPoll::Deliver { .. }
     ));
     apply_event(&mut projection, RuntimeEvent::TurnStarted);
     assert!(projection.read_domain_cut().is_some());
@@ -3996,7 +4006,8 @@ fn paced_display_defers_only_its_own_reads_and_never_cancellation() {
         },
     );
     assert!(projection.read_domain_candidate().is_some());
-    let SubscriberPoll::View(done) = projection.poll_display(watcher, Delivery::BeforeDeadline)
+    let SubscriberPoll::Deliver { target: done, .. } =
+        projection.poll_display(watcher, Delivery::BeforeDeadline)
     else {
         panic!("cancellation must release the display")
     };

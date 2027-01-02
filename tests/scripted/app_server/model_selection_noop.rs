@@ -224,7 +224,11 @@ async fn identical_explicit_selection_is_inert_during_an_attempt() {
             .unwrap();
         assert!(runtime.has_current_attempt());
         stage.set("native admitted checkpoint");
-        let crate::session_view::ViewDelivery::View(event) = subscription.try_next() else {
+        let (
+            crate::session_view::ViewDelivery::View { view: event, .. }
+            | crate::session_view::ViewDelivery::Delta { view: event, .. }
+        ) = subscription.try_next()
+        else {
             panic!("original admitted attempt publication");
         };
         assert!(event.cursor > baseline.cursor);

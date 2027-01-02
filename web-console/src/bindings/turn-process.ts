@@ -2,7 +2,7 @@ import { isPlainMessageKind } from '../../../protocol/app-server/message-kind';
 import { attemptOwnerKey } from '../../../protocol/app-server/attempt-identity';
 import { sameCanonicalLocator, statusIdentity } from '../../../protocol/app-server/projection';
 import { statusesAt, type AgentStatusPlacement } from './agent-status';
-import type { TurnProcessView, ViewTranscriptEntry, ViewMessageDescriptor } from '../../../protocol/app-server/v109';
+import type { TurnProcessView, ViewTranscriptEntry, ViewMessageDescriptor } from '../../../protocol/app-server/v110';
 /** Native completion owns finality; a canonical locator only identifies its member. */
 export function isFinalTurnMessage(entry: ViewTranscriptEntry): boolean {
   const process=entry.turn_process;

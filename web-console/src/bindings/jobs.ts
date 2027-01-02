@@ -1,4 +1,4 @@
-import type { ViewJob, ToolExecutionResult, UserMessageBlock } from '../../../protocol/app-server/v109';
+import type { ViewJob, ToolExecutionResult, UserMessageBlock } from '../../../protocol/app-server/v110';
 import type { ToolDetailsModel } from '../presentation/agent/ToolDetails';
 import type { Translate } from '../locale/translation';
 import { jobStateLabel } from './status-labels';

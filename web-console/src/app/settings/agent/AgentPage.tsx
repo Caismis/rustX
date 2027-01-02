@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { useTranslation } from '../../../locale/react';
-import type { ExecutionPermissionMode, RuntimeLayer, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v109';
+import type { ExecutionPermissionMode, RuntimeLayer, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v110';
 import { Choice } from '../primitives/aria';
 import { Textarea } from '@/components/ui/textarea';
 import { PageTransactionFooter, UnitForm } from '../forms/bridge';

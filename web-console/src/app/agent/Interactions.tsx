@@ -3,7 +3,7 @@ import { useCallback, useState } from 'react';
 import type { AppServerClient } from '../../client/app-server';
 import type { ClientView, SessionView } from '../../client/contracts';
 import { interactionKey } from '../../client/contracts';
-import type { Fleet, FleetCardResult, InteractionKind, RoutedInteraction, ViewInteractionHeader, ViewApprovalSummary } from '../../../../protocol/app-server/v109';
+import type { Fleet, FleetCardResult, InteractionKind, RoutedInteraction, ViewInteractionHeader, ViewApprovalSummary } from '../../../../protocol/app-server/v110';
 import { sessionDisplayTitle } from '../../bindings/session-title';
 import { CODE_MODE_TOOL_ID } from '../../../../protocol/app-server/code-mode';
 import { json } from '../../bindings/projection';

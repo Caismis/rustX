@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
-import type { InteractionKind, MethodResult, ViewInteractionHeader } from '../../protocol/app-server/v109';
+import type { InteractionKind, MethodResult, ViewInteractionHeader } from '../../protocol/app-server/v110';
 import { InteractionBodies, interactionBody, interactionRange } from '../../protocol/app-server/interaction';
 import { Interactions } from '../src/app/agent/Interactions';
 import { Server, checkpoint, interaction, snapshot } from './fixture';

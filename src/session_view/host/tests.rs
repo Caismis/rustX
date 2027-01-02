@@ -1053,7 +1053,8 @@ async fn receive_until(
         let mut last = None;
         loop {
             let delivery = subscription.next().await;
-            let ViewDelivery::View(view) = delivery else {
+            let (ViewDelivery::View { view, .. } | ViewDelivery::Delta { view, .. }) = delivery
+            else {
                 panic!("subscription must stay open, got {delivery:?}")
             };
             assert!(last.is_none_or(|cursor| cursor < view.cursor));
@@ -1700,7 +1701,7 @@ fn assert_current_domains(
     let mut state = inner.lock_state();
     let (subscriber, _) = state.projection.subscribe(after_cursor).unwrap();
     if cursor > after_cursor {
-        let super::super::projection::SubscriberPoll::View(seed) =
+        let super::super::projection::SubscriberPoll::Deliver { target: seed, .. } =
             state.projection.poll_subscriber(subscriber)
         else {
             panic!("latest read domains")
@@ -1754,7 +1755,9 @@ async fn display_coalesces_suffixes_without_consuming_them_or_delaying_completio
         .await
         .unwrap();
     receive_until(&native, streaming).await;
-    let ViewDelivery::View(initial) = paced.next_display(None).await else {
+    let (ViewDelivery::View { view: initial, .. } | ViewDelivery::Delta { view: initial, .. }) =
+        paced.next_display(None).await
+    else {
         panic!("missing first output")
     };
     assert!(streaming(&initial));
@@ -1776,7 +1779,9 @@ async fn display_coalesces_suffixes_without_consuming_them_or_delaying_completio
     tokio::pin!(pending);
     assert!(futures_util::poll!(&mut pending).is_pending());
     tokio::time::advance(interval).await;
-    let ViewDelivery::View(latest) = pending.await else {
+    let (ViewDelivery::View { view: latest, .. } | ViewDelivery::Delta { view: latest, .. }) =
+        pending.await
+    else {
         panic!("missing suffix")
     };
     assert_eq!(latest.cursor, streaming_view.cursor);
@@ -1785,7 +1790,15 @@ async fn display_coalesces_suffixes_without_consuming_them_or_delaying_completio
     let terminal = receive_until(&native, settled).await;
     tokio::time::pause();
     let now = tokio::time::Instant::now();
-    let ViewDelivery::View(delivered) = paced.next_display(Some(now + interval)).await else {
+    let (
+        ViewDelivery::View {
+            view: delivered, ..
+        }
+        | ViewDelivery::Delta {
+            view: delivered, ..
+        }
+    ) = paced.next_display(Some(now + interval)).await
+    else {
         panic!("missing settlement")
     };
     assert!(delivered.cursor >= terminal.cursor);
@@ -2333,7 +2346,9 @@ async fn incremental_projection_independent_snapshot_capture() {
         Err(ViewError::ContentSourceUnavailable)
     ));
     let replacement = attachment.subscribe_view(c).unwrap();
-    let ViewDelivery::View(current) = replacement.try_next() else {
+    let (ViewDelivery::View { view: current, .. } | ViewDelivery::Delta { view: current, .. }) =
+        replacement.try_next()
+    else {
         panic!("late viewer receives current state")
     };
     assert_eq!(*current, expected);
@@ -4101,7 +4116,10 @@ async fn trace_snapshot_cut_excludes_commits_after_cursor_capture() {
         after_cursor,
         "discovering historical records does not publish a new display cursor"
     );
-    assert!(matches!(subscription.try_next(), ViewDelivery::View(_)));
+    assert!(matches!(
+        subscription.try_next(),
+        ViewDelivery::View { .. } | ViewDelivery::Delta { .. }
+    ));
     drop(attachment);
     let _reconnected = fixture.host.attach().unwrap();
     let (reconnect, cursor) = checkpoint_state(&fixture.host);
@@ -4194,7 +4212,10 @@ async fn checkpoint_retains_cut_across_two_native_admissions() {
     assert!(current.get() >= checkpoint.cursor.get() + 2);
     let attachment = fixture.host.attach().unwrap();
     let replacement = attachment.subscribe_view(checkpoint.cursor).unwrap();
-    assert!(matches!(replacement.try_next(),ViewDelivery::View(view) if view.cursor>=current));
+    assert!(matches!(
+        replacement.try_next(),
+        ViewDelivery::View { view, .. } | ViewDelivery::Delta { view, .. } if view.cursor >= current
+    ));
     fixture.runtime.shutdown().await.unwrap();
     inner.drain_projection().await.unwrap();
 }
@@ -4503,7 +4524,9 @@ fn assert_source_repair_resumes_normal_events(
             },
         });
     });
-    let ViewDelivery::View(started) = recovered.try_next() else {
+    let (ViewDelivery::View { view: started, .. } | ViewDelivery::Delta { view: started, .. }) =
+        recovered.try_next()
+    else {
         panic!("normal start delivery resumes after genuine source repair");
     };
     assert_eq!(started.cursor.get(), cursor.get() + 1);
@@ -4514,7 +4537,9 @@ fn assert_source_repair_resumes_normal_events(
             event: RuntimeEvent::TurnStarted,
         });
     });
-    let ViewDelivery::View(event) = recovered.try_next() else {
+    let (ViewDelivery::View { view: event, .. } | ViewDelivery::Delta { view: event, .. }) =
+        recovered.try_next()
+    else {
         panic!("normal delivery resumes without another snapshot");
     };
     assert_eq!(event.cursor.get(), cursor.get() + 1);
@@ -4624,7 +4649,9 @@ async fn source_failure_is_unavailable_until_same_cut_native_read_repair() {
     };
     assert!(same_fence && valid && no_spin);
     assert_eq!(fixture.host.checkpoint().unwrap(), repaired);
-    let ViewDelivery::View(repair) = subscriber.try_next() else {
+    let (ViewDelivery::View { view: repair, .. } | ViewDelivery::Delta { view: repair, .. }) =
+        subscriber.try_next()
+    else {
         panic!("genuine Source repair publishes one complete transition");
     };
     assert_eq!(repair.cursor, recovered_cursor);
@@ -4725,7 +4752,7 @@ async fn snapshot_candidate_survives_moving_head_and_subscribes_to_quiet_tail() 
     assert_eq!(candidate.snapshot.attempt.as_ref().unwrap().turn, 0);
     let mut state = inner.lock_state();
     let (subscriber, _) = state.projection.subscribe(candidate.cursor).unwrap();
-    let super::super::projection::SubscriberPoll::View(seed) =
+    let super::super::projection::SubscriberPoll::Deliver { target: seed, .. } =
         state.projection.poll_subscriber(subscriber)
     else {
         panic!("quiet tail")
@@ -4857,7 +4884,10 @@ async fn dormant_display_waits_for_checkpoint_demand_and_publishes_the_latest_vi
     let attachment = fixture.host.attach().unwrap();
     let subscription = attachment.subscribe_view(before.cursor).unwrap();
     assert!(
-        matches!(subscription.try_next(),ViewDelivery::View(view) if view.cursor==current.cursor)
+        matches!(
+            subscription.try_next(),
+            ViewDelivery::View { view, .. } | ViewDelivery::Delta { view, .. } if view.cursor == current.cursor
+        )
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     fixture.runtime.shutdown().await.unwrap();
@@ -4915,7 +4945,7 @@ async fn captured_snapshot_excludes_later_durable_messages_and_a_late_view_conve
     let current = inner.snapshot_candidate().unwrap();
     let mut state = inner.lock_published_state();
     let (subscriber, _) = state.projection.subscribe(candidate.cursor).unwrap();
-    let super::super::projection::SubscriberPoll::View(seed) =
+    let super::super::projection::SubscriberPoll::Deliver { target: seed, .. } =
         state.projection.poll_subscriber(subscriber)
     else {
         panic!("latest state")
@@ -5011,7 +5041,7 @@ async fn captured_snapshot_can_subscribe_after_4097_updates() {
     assert!(!candidate.snapshot.shutting_down);
     let mut state = inner.lock_state();
     let (id, _) = state.projection.subscribe(candidate.cursor).unwrap();
-    let super::super::projection::SubscriberPoll::View(seed) = state.projection.poll_subscriber(id)
+    let super::super::projection::SubscriberPoll::Deliver { target: seed, .. } = state.projection.poll_subscriber(id)
     else {
         panic!("newest publication")
     };
@@ -7591,7 +7621,7 @@ async fn paced_display_releases_the_worker_read_at_its_deadline() {
     inner.projection_settled().await;
     assert!(matches!(
         display.next_display(None).await,
-        ViewDelivery::View(_)
+        ViewDelivery::View { .. } | ViewDelivery::Delta { .. }
     ));
     let (read, mut entered) = tokio::sync::oneshot::channel();
     *inner.read_domain_hook.lock().unwrap() = Some(Box::new(move || {
@@ -7623,7 +7653,10 @@ async fn paced_display_releases_the_worker_read_at_its_deadline() {
     tokio::pin!(frame);
     assert!(futures_util::poll!(&mut frame).is_pending());
     tokio::time::advance(interval).await;
-    assert!(matches!(frame.await, ViewDelivery::View(_)));
+    assert!(matches!(
+        frame.await,
+        ViewDelivery::View { .. } | ViewDelivery::Delta { .. }
+    ));
     tokio::time::resume();
     tokio::time::timeout(STREAM_LIVENESS_GUARD, entered)
         .await
@@ -7652,7 +7685,7 @@ async fn interrupted_display_releases_dirty_read_without_another_publication() {
     let deadline = tokio::time::Instant::now() + STREAM_LIVENESS_GUARD;
     assert!(matches!(
         display.next_display(Some(deadline)).await,
-        ViewDelivery::View(_)
+        ViewDelivery::View { .. } | ViewDelivery::Delta { .. }
     ));
     tokio::time::timeout_at(deadline, entered)
         .await

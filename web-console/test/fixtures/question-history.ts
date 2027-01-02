@@ -1,4 +1,4 @@
-import type { ForegroundToolExecution, ViewSnapshot } from '../../../protocol/app-server/v109';
+import type { ForegroundToolExecution, ViewSnapshot } from '../../../protocol/app-server/v110';
 import { interaction, type Server } from '../fixture';
 import { workflowReviewHistoryFixture } from './workflow-review-history';
 

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ViewCheckpoint, ViewSnapshot, WorkflowRunId, WorkflowRunView, WorkflowSnapshot } from '../../../../protocol/app-server/v109';
+import type { ViewCheckpoint, ViewSnapshot, WorkflowRunId, WorkflowRunView, WorkflowSnapshot } from '../../../../protocol/app-server/v110';
 import { viewSourcesKey } from '../../../../protocol/app-server/content-identity';
 import { parseObservedValue } from '../../../../protocol/app-server/domain-observation';
 import { validateCanonicalInspectionPage } from '../../../../protocol/app-server/trace-inspection';

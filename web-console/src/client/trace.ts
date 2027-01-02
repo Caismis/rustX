@@ -2,7 +2,7 @@ import { viewSourcesKey } from '../../../protocol/app-server/content-identity';
 export {traceInspectionHead} from '../../../protocol/app-server/trace-inspection';
 import {traceInspectionHead} from '../../../protocol/app-server/trace-inspection';
 import type {TraceValueSelector} from '../../../protocol/app-server/trace-field';
-import type { TraceDetail, TracePage, TraceRecord, TraceLifecycle,ViewSources,CheckpointPage,CheckpointValueChunk,ContentRef,ContentChunk, Request1, WorkflowNodeInstance, WorkflowTraceNode } from '../../../protocol/app-server/v109';
+import type { TraceDetail, TracePage, TraceRecord, TraceLifecycle,ViewSources,CheckpointPage,CheckpointValueChunk,ContentRef,ContentChunk, Request1, WorkflowNodeInstance, WorkflowTraceNode } from '../../../protocol/app-server/v110';
 import { TraceOfflineError, TraceScopeReplacedError } from './errors';
 import { TRACE_WINDOW_RECORDS, traceWindowReady } from './history-policy';
 import type { TraceReadErrorKind } from './trace-errors';
@@ -104,8 +104,8 @@ export interface TraceDetailEntry {
   /** One in-flight read; lifecycle refreshes may mark its result stale without cancelling it. */
   readonly read?: object;
   readonly stale?: boolean;
-  readonly content?:import('../../../protocol/app-server/v109').ContentBinding[];
-  readonly readContent?:(ref:import('../../../protocol/app-server/v109').ContentRef,offset:number,current:()=>boolean)=>Promise<import('../../../protocol/app-server/v109').ContentChunk>;
+  readonly content?:import('../../../protocol/app-server/v110').ContentBinding[];
+  readonly readContent?:(ref:import('../../../protocol/app-server/v110').ContentRef,offset:number,current:()=>boolean)=>Promise<import('../../../protocol/app-server/v110').ContentChunk>;
   /** A positive finite descriptor is not a complete TraceDetail. */
   readonly page?: CheckpointPage;
   readonly reader?: TraceFieldReader;

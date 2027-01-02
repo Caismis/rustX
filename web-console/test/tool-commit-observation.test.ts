@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { checkpointSnapshot, observationCheckpoint, sameToolOccurrence } from '../../protocol/app-server/projection';
-import type { ForegroundToolExecution, ToolExecutionResult } from '../../protocol/app-server/v109';
+import type { ForegroundToolExecution, ToolExecutionResult } from '../../protocol/app-server/v110';
 import { toolCard } from '../src/bindings/tools';
 import { checkpoint, snapshot } from './fixture';
 

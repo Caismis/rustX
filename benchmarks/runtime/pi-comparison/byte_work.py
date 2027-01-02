@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Linux paired probes for #782 @108 and candidate @109. See BYTE_WORK.md."""
+"""Linux paired probes for baseline @109 and candidate @110 (or explicit path@version). See BYTE_WORK.md."""
 import argparse
 import io
 import json
@@ -130,14 +130,19 @@ def sample(binary, version, operation, prompt, provider):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('baseline', type=Path)
-    parser.add_argument('candidate', type=Path)
+    parser.add_argument('baseline', type=str)
+    parser.add_argument('candidate', type=str)
     parser.add_argument('--sizes', nargs='+', type=int, default=[4096, 65536])
     parser.add_argument('--pairs', type=int, default=2)
     args = parser.parse_args()
     if not __debug__ or min(*args.sizes, args.pairs) < 1:
         parser.error('Use positive sizes and pair count with assertions enabled')
-    builds = [(args.baseline.resolve(), 108), (args.candidate.resolve(), 109)]
+    def parse_side(raw, default_version):
+        path, _, version = raw.partition('@')
+        parsed = int(version or default_version)
+        assert parsed in (108, 109, 110), parsed
+        return Path(path).resolve(), parsed
+    builds = [parse_side(args.baseline, 109), parse_side(args.candidate, 110)]
     with ThreadingHTTPServer(('127.0.0.1', 0), Provider) as provider:
         Thread(target=provider.serve_forever, daemon=True).start()
         for size in args.sizes:

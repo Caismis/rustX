@@ -1,5 +1,5 @@
 import {interactionBody} from '../../../protocol/app-server/interaction.ts';
-import type { ViewInteractionHeader } from '../../../protocol/app-server/v109.ts';
+import type { ViewInteractionHeader } from '../../../protocol/app-server/v110.ts';
 import type { RoutedInteraction } from '../protocol/app-server.ts';
 /** A missing native body is a deferred display row, never an empty request. */
 export type DisplayInteraction = RoutedInteraction | ViewInteractionHeader;

@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { ForegroundToolExecution } from '../../protocol/app-server/v109';
+import type { ForegroundToolExecution } from '../../protocol/app-server/v110';
 import { JournalSourceProvider } from '../src/app/agent/ObservationSource';
 import { Tool } from '../src/app/agent/Tool';
 import { CopyMessage } from '../src/app/agent/TurnTail';
@@ -12,11 +12,11 @@ afterEach(cleanup);
 function fixture(code: boolean) {
   const cut = checkpoint(snapshot()).read_cut;
   const delta = 'x'.repeat(131072) + 'final bytes';
-  const content_ref: import('../../protocol/app-server/v109').ContentRef = {
+  const content_ref: import('../../protocol/app-server/v110').ContentRef = {
     conversation_id: cut.conversation_id, representation: 'utf8_text' as const, content_revision: 1, readable_end: delta.length,
     source: {type:'canonical_message_block' as const, component:'payload' as const, locator:{type:'by_message_id' as const,message_id:'msg'}, block_index:0},
   };
-  const binding: import('../../protocol/app-server/v109').ContentBinding = {path:['state','arguments'],content_ref,deferred:true};
+  const binding: import('../../protocol/app-server/v110').ContentBinding = {path:['state','arguments'],content_ref,deferred:true};
   const readContent = vi.fn(async (_target, _agent, _ref, offset: number) => {
     const end = Math.min(offset + 65536, delta.length);
     return { content_ref, offset, end_offset:end, readable_end:delta.length, complete:end === delta.length,

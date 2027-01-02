@@ -1,4 +1,4 @@
-import type { ViewDeliveryHead, ViewSnapshot, ViewTranscriptEntry, SessionFileReference, TurnProcessView } from '../../protocol/app-server/v109';
+import type { ViewDeliveryHead, ViewSnapshot, ViewTranscriptEntry, SessionFileReference, TurnProcessView } from '../../protocol/app-server/v110';
 import { snapshot } from './fixture';
 
 export function deliveryConversation(deferred = false): ViewSnapshot {

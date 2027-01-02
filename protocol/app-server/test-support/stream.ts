@@ -1,4 +1,4 @@
-import type { ContentRef } from '../v109.ts';
+import type { ContentRef } from '../v110.ts';
 
 export function streamRef(
   conversation_id: string,

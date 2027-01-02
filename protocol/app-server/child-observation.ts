@@ -1,4 +1,4 @@
-import type { AgentObservation, AgentObservationCursor, ViewCheckpoint, ViewSnapshot } from './v109.ts';
+import type { AgentObservation, AgentObservationCursor, ViewCheckpoint, ViewSnapshot } from './v110.ts';
 import { checkpointCursor, validateObservationCut } from './observation.ts';
 import { checkpointSnapshot, contentBindings } from './projection.ts';
 

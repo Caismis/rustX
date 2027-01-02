@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted resource controls; see PROVENANCE.md. */
 import { useState } from 'react';
-import type { McpWrite, SourceSettings, SourceScope, WorkflowToolChoice } from '../../../../../protocol/app-server/v109';
+import type { McpWrite, SourceSettings, SourceScope, WorkflowToolChoice } from '../../../../../protocol/app-server/v110';
 import { Switch } from '@/components/ui/switch';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';

@@ -18,7 +18,7 @@ import type {
   WorkflowRunView,
   WorkflowRunId,
   WorkflowTraceNode,
-} from '../../../../../protocol/app-server/v109';
+} from '../../../../../protocol/app-server/v110';
 import { RunTime } from '../RunTime';
 import { workflowKey } from '../../../bindings/workflow-children';
 import { traceSourceKey, viewSourcesKey } from '../../../../../protocol/app-server/content-identity';

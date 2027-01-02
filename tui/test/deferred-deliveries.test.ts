@@ -3,7 +3,7 @@ import {it} from 'node:test';
 import {isDeliveryCancelled} from '../src/app-server/client.ts';
 import {harness} from './support/app-server-harness.ts';
 import {snapshot} from './support/fixtures.ts';
-import type {ViewDeliveryHead,ViewDeliveryItem,SessionFileReference} from '../../protocol/app-server/v109.ts';
+import type {ViewDeliveryHead,ViewDeliveryItem,SessionFileReference} from '../../protocol/app-server/v110.ts';
 
 it('finite delivery discovery preserves the source cut, ninth original index, selected metadata and protected RPC ownership',async(t)=>{
  const original:SessionFileReference={scope:{conversation_id:'conv_01900000-0000-7000-8000-000000000004',device:'1',inode:'2'},path:'out/报告.md',name:'报告.md',mime_type:'text/markdown'};

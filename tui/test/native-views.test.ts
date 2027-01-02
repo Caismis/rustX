@@ -1,7 +1,7 @@
 import { harness, nextRequest } from './support/app-server-harness.ts';
 import { snapshot, userMessage } from './support/fixtures.ts';
 import { mergeTranscriptPage } from '../src/presentation/projection.ts';
-import type { ViewTranscriptPage } from '../../protocol/app-server/v109.ts';
+import type { ViewTranscriptPage } from '../../protocol/app-server/v110.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {nativeViews, streamCapture} from '../../protocol/app-server/test-support/native-views.ts';

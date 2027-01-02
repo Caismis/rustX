@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { useReadSnapshot } from '../useReadSnapshot';
-import type { ViewSources, TraceInspectionCompactionCall, TraceInspectionCompactionCalls, LiveProjectionHeadView } from '../../../../protocol/app-server/v109';
+import type { ViewSources, TraceInspectionCompactionCall, TraceInspectionCompactionCalls, LiveProjectionHeadView } from '../../../../protocol/app-server/v110';
 import { traceSourceKey } from '../../../../protocol/app-server/content-identity';
 import { compactionCallsPage, compactionPageOffset, compactionRequestsPage, type CompactionPhysicalRequest } from '../../client/compaction-inspection';
 import { traceReaderIdentity, traceReaderScope, type TraceFieldReader } from '../../client/trace';

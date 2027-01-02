@@ -6,7 +6,7 @@ import { act, cleanup, render, fireEvent } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
 import { Server } from './fixture';
 import { ConversationLive } from '../src/app/agent/ConversationLive';
-import type { ViewSnapshot } from '../../protocol/app-server/v109';
+import type { ViewSnapshot } from '../../protocol/app-server/v110';
 const servers: Server[] = [];
 afterEach(() => { cleanup(); for (const s of servers) s.client.disconnect(); servers.length = 0; });
 function streaming(text = ''): ViewSnapshot {

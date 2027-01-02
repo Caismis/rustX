@@ -1,6 +1,6 @@
 import { useToolInspection } from './tool-inspection';
 import { useTranslation } from '../../locale/react';
-import type { ForegroundToolExecution } from '../../../../protocol/app-server/v109';
+import type { ForegroundToolExecution } from '../../../../protocol/app-server/v110';
 import { OriginalViewer } from './OriginalViewer';
 import { useToolInput } from './tool-source';
 import { ToolPresentation } from './ToolPresentation';
@@ -13,7 +13,7 @@ export type ToolDisclosureChoice = 'open' | 'closed' | 'automatic';
 /** One conversation presentation owns disclosure across process-group reparenting. */
 export const ToolDisclosureContext = createContext<{
   scope: string;
-  searchHit?: import('../../../../protocol/app-server/v109').MessageSearchHit;
+  searchHit?: import('../../../../protocol/app-server/v110').MessageSearchHit;
   choice: (key: string) => ToolDisclosureChoice | undefined;
   toggle: (key: string) => void;
   openOnFailure: (key: string) => void;

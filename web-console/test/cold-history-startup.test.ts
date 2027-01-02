@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { RpcFailure } from '../src/client/errors';
-import type { ViewTranscriptEntry } from '../../protocol/app-server/v109';
+import type { ViewTranscriptEntry } from '../../protocol/app-server/v110';
 import { Server } from './fixture';
 
 let server: Server;

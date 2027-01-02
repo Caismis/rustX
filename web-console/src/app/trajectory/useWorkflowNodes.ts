@@ -4,7 +4,7 @@ import { viewSourcesKey } from '../../../../protocol/app-server/content-identity
 import { validateCanonicalInspectionPage } from '../../../../protocol/app-server/trace-inspection';
 import { traceReaderIdentity, traceReaderScope, type TraceCache } from '../../client/trace';
 import { classifyTraceError, rawTraceErrorDetail, type TraceReadErrorKind } from '../../client/trace-errors';
-import type { TraceRecord } from '../../../../protocol/app-server/v109';
+import type { TraceRecord } from '../../../../protocol/app-server/v110';
 import { workflowCollection, type WorkflowNodes, type WorkflowTraceNode } from './workflow';
 
 type WorkflowStateMap = Record<string, { key: string; epoch: number; value: WorkflowNodes }>;

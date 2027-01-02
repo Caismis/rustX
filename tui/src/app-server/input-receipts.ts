@@ -1,4 +1,4 @@
-import type {InboundAcceptance, SessionInputTarget} from '../../../protocol/app-server/v109.ts';
+import type {InboundAcceptance, SessionInputTarget} from '../../../protocol/app-server/v110.ts';
 
 /** Local operation evidence, owned across transport replacements. Nothing here
  * can admit or replay input. The server alone proves durable acceptance. */

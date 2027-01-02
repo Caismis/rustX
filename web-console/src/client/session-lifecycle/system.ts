@@ -1,6 +1,6 @@
 import { createActor } from 'xstate';
 import { observationCurrent, controlCurrent, sessionLifecycleMachine, type Command, type LifecycleActor, type LifecycleContext, type LifecycleEvent } from './machine';
-import type { AttachmentTarget, ViewSessionDeletionResult } from '../../../../protocol/app-server/v109';
+import type { AttachmentTarget, ViewSessionDeletionResult } from '../../../../protocol/app-server/v110';
 import { emptyFacts, type Observation, type SessionLifecyclePort } from './port';
 
 /** Registry and work bound only. All Session decisions belong to the machine. */

@@ -783,7 +783,7 @@ mod tests {
         }
         assert!(matches!(
             client.poll_subscriber(subscriber),
-            SubscriberPoll::View(_)
+            SubscriberPoll::Deliver { .. }
         ));
         assert!(matches!(
             client.snapshot().unwrap().0.workflows.runs[0].instances[0].state,

@@ -1,6 +1,6 @@
 import {afterEach,expect,it} from 'vitest';
 import {Server,snapshot} from './fixture';
-import type {ThreadStatusEntry} from '../../protocol/app-server/v109';
+import type {ThreadStatusEntry} from '../../protocol/app-server/v110';
 import {ThreadStatusNotifications} from '../../protocol/app-server/thread-status';
 const servers:Server[]=[];
 const server=()=>{const s=new Server();servers.push(s);return s;};

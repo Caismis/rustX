@@ -5,7 +5,7 @@ import type { TranscriptCache } from './transcript';
 import type {
   AttachmentTarget, ConfigRepairReceipt, ConfigurationApplication, InteractionRef, MethodResult, ObservedTurnPage, PendingMutationOutcome,
   Request1, ViewCursor, ViewSnapshot, ServerCapabilities, SessionModelConfig, SessionPersistentState, SessionSummary as NativeSessionSummary, ThreadStatusEntry, SourceTarget, UserInputBlock,
-} from '../../../protocol/app-server/v109';
+} from '../../../protocol/app-server/v110';
 
 /** Optional only in the replaceable local view before a native status read. */
 export type SessionSummary = Omit<NativeSessionSummary, 'thread_id'> & {thread_id?:string;thread_status?:ThreadStatusEntry|null};
@@ -50,7 +50,7 @@ export interface SessionView extends Omit<LifecycleFacts, 'error' | 'attachmentI
   snapshot?: ViewSnapshot;
   /** Monotonic display rows, separate from the native checkpoint used for deltas. */
   jobPreview?: ViewSnapshot['jobs'];
-  checkpoint?: import('../../../protocol/app-server/v109').ViewCheckpoint;
+  checkpoint?: import('../../../protocol/app-server/v110').ViewCheckpoint;
   observationState?: import('../../../protocol/app-server/observation').ObservationPhase;
   selectedInteraction?: InteractionRef;
   questionnaireDraftKeys?: ReadonlyMap<string, InteractionRef>;
@@ -60,7 +60,7 @@ export interface SessionView extends Omit<LifecycleFacts, 'error' | 'attachmentI
   readingBookmark?: { conversationId: string; message?: string; trace?: string };
   /** Read-only durable history, never an execution snapshot or control claim. */
   preview?: { conversationId: string; history: TranscriptCache; statuses?: ViewSnapshot['statuses']; tail?: TranscriptCache['page'] };
-  statisticsPreview?: { conversationId: string; nodeId?: string; cut: import('../../../protocol/app-server/v109').ViewSources; statistics: import('../../../protocol/app-server/v109').ConversationStatistics; occupancy?: import('../../../protocol/app-server/v109').ViewContextOccupancy | null };
+  statisticsPreview?: { conversationId: string; nodeId?: string; cut: import('../../../protocol/app-server/v110').ViewSources; statistics: import('../../../protocol/app-server/v110').ConversationStatistics; occupancy?: import('../../../protocol/app-server/v110').ViewContextOccupancy | null };
   tracePreview?: { conversationId: string; cache: TraceCache };
   turnOutline?: { paging: OutlinePagingIntent; page?: ObservedTurnPage; tail?: ObservedTurnPage; loading?: boolean; error?: string };
   turnNavigation?: { intent: number; pending?: string; error?: string };

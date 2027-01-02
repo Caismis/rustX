@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { waitFor as waitIdle } from 'xstate';
-import type { ViewTranscriptEntry, TraceRecord } from '../../protocol/app-server/v109';
+import type { ViewTranscriptEntry, TraceRecord } from '../../protocol/app-server/v110';
 import { isDurableColdRead } from '../src/client/cold-reads';
 import { RpcFailure } from '../src/client/errors';
 import { deriveSessionProductState } from '../src/bindings/session-product';

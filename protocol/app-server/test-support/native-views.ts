@@ -1,6 +1,6 @@
 import display from './display-capture.json' with {type:'json'};
 import canonical from './canonical-capture.json' with {type:'json'};
-import type { ContentRef, Notification, ViewCheckpoint } from '../v109.ts';
+import type { ContentRef, Notification, ViewCheckpoint } from '../v110.ts';
 
 type Frame = Extract<Notification,{method:'session/view'}>;
 type Checkpoint = {result:{checkpoint:ViewCheckpoint}};

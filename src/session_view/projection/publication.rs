@@ -43,13 +43,117 @@ impl super::CheckpointSeed {
     pub(crate) fn load_frozen_head(&self, store: &rustx_session::SessionReader) {
         let _ = self
             .display
-            .get_or_init(|| self.checkpoint_with_read_domains(store).map(Arc::new));
+            .get_or_init(|| self.checkpoint_with_read_domains_with_eviction(store).map(|(v, e)| (Arc::new(v), e)));
     }
 
-    pub(crate) fn display(&self) -> Result<Arc<ViewCheckpoint>, ViewError> {
+    pub(crate) fn display_with_eviction(&self) -> Result<(Arc<ViewCheckpoint>, bool), ViewError> {
         self.display
-            .get_or_init(|| self.checkpoint_candidate().map(Arc::new))
+            .get_or_init(|| self.checkpoint_candidate_with_eviction().map(|(v, e)| (Arc::new(v), e)))
             .clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn display(&self) -> Result<Arc<ViewCheckpoint>, ViewError> {
+        self.display_with_eviction().map(|(view, _)| view)
+    }
+
+    pub(crate) fn encoded_view(&self, view: &ViewCheckpoint) -> Result<Arc<str>, ViewError> {
+        self.encoded_view
+            .get_or_init(|| {
+                crate::app_server::wire::encode_view_checkpoint(view).map_err(|error| {
+                    if error.kind() == std::io::ErrorKind::FileTooLarge {
+                        ViewError::ObservationUnavailable {
+                            message: "current view exceeds the transport frame limit".into(),
+                        }
+                    } else {
+                        ViewError::ObservationUnavailable {
+                            message: error.to_string(),
+                        }
+                    }
+                })
+            })
+            .clone()
+    }
+
+    pub(crate) fn delivery(
+        &self,
+        base: Option<&CheckpointSeed>,
+    ) -> Result<super::super::host::ViewDelivery, ViewError> {
+        const MAX_CACHED_DELTAS: usize = 8;
+        let (target_view, target_evicted) = self.display_with_eviction()?;
+        let encoded_view = self.encoded_view(&target_view)?;
+        if let Some(base_seed) = base
+            && !target_evicted
+            && base_seed.cursor.get() > 0
+            && let Some(Ok((base_view, false))) = base_seed.display.get()
+        {
+            if let Some((_, cached)) = self
+                .encoded_deltas
+                .lock()
+                .expect("encoded deltas cache")
+                .iter()
+                .find(|(cursor, _)| *cursor == base_seed.cursor)
+                .cloned()
+            {
+                return Ok(match cached {
+                    Some(entry) => super::super::host::ViewDelivery::Delta {
+                        delta: Arc::clone(&entry.delta),
+                        encoded_delta: Arc::clone(&entry.encoded),
+                        view: target_view,
+                    },
+                    None => super::super::host::ViewDelivery::View {
+                        view: target_view,
+                        encoded_view,
+                    },
+                });
+            }
+            let delta = Arc::new(super::super::delta::ViewDelta::build(
+                base_view,
+                &target_view,
+                base_seed,
+                self,
+            ));
+            let entry = crate::app_server::wire::encode_view_delta(&delta)
+                .ok()
+                .filter(|encoded| encoded.len() < encoded_view.len())
+                .map(|encoded| {
+                    Arc::new(super::EncodedDeltaEntry {
+                        delta,
+                        encoded,
+                    })
+                });
+            let mut cache = self.encoded_deltas.lock().expect("encoded deltas cache");
+            if let Some((_, existing)) = cache.iter().find(|(cursor, _)| *cursor == base_seed.cursor)
+            {
+                return Ok(match existing {
+                    Some(entry) => super::super::host::ViewDelivery::Delta {
+                        delta: Arc::clone(&entry.delta),
+                        encoded_delta: Arc::clone(&entry.encoded),
+                        view: target_view,
+                    },
+                    None => super::super::host::ViewDelivery::View {
+                        view: target_view,
+                        encoded_view,
+                    },
+                });
+            }
+            if cache.len() >= MAX_CACHED_DELTAS {
+                cache.remove(0);
+            }
+            cache.push((base_seed.cursor, entry.clone()));
+            drop(cache);
+            if let Some(entry) = entry {
+                return Ok(super::super::host::ViewDelivery::Delta {
+                    delta: Arc::clone(&entry.delta),
+                    encoded_delta: Arc::clone(&entry.encoded),
+                    view: target_view,
+                });
+            }
+        }
+        Ok(super::super::host::ViewDelivery::View {
+            view: target_view,
+            encoded_view,
+        })
     }
 }
 
@@ -80,6 +184,8 @@ impl PublishedOutput {
             let mut seed = base.clone();
             seed.frozen_head = OnceLock::new();
             seed.display = OnceLock::new();
+            seed.encoded_view = OnceLock::new();
+            seed.encoded_deltas = Arc::default();
             seed.cursor = self.cursor;
             seed.live_revision = self.frame.through;
             self.stamp(&mut seed.read_cut);

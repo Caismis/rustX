@@ -4,7 +4,7 @@ The durable unit of execution is one foreground task per conversation.
 The most recent commit tells the Host what to do next, including after
 the writer dies. A session can run without an attached UI.
 
-Use App Server protocol 109 and Session format 5 together. Older Session
+Use App Server protocol 110 and Session format 5 together. Older Session
 databases are refused before opening a writer. Keep the previous installation
 and its data together, or start a fresh runtime root. There is no importer,
 upgrade procedure or old protocol path. A session archive is a record for

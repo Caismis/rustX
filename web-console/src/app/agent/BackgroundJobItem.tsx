@@ -2,7 +2,7 @@
 import { readJob, regressesJob } from '../../client/job-observation';
 import { useReadSnapshot } from '../useReadSnapshot';
 import { useEffect, useId, useMemo, useState } from 'react';
-import type { ViewJob, TraceTiming } from '../../../../protocol/app-server/v109';
+import type { ViewJob, TraceTiming } from '../../../../protocol/app-server/v110';
 import type { AppServerClient } from '../../client/app-server';
 import { jobResultOutput, outputErrorText } from '../../bindings/jobs';
 import { jobStateLabel } from '../../bindings/status-labels';

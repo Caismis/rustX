@@ -9,7 +9,7 @@ import { connectRemote, openEmptySession, openWorkspaceSettings, openSettingsPag
 import { wireProbe } from './wire-probe';
 
 import { sameTarget } from '../../../protocol/app-server/attachment-identity';
-import type { Notification, ViewOutcome } from '../../../protocol/app-server/v109';
+import type { Notification, ViewOutcome } from '../../../protocol/app-server/v110';
 
 function gate() { let resolve!: () => void; const promise = new Promise<void>(done => { resolve = done; }); return { promise, resolve }; }
 

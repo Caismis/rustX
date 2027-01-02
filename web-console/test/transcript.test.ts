@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from 'vitest';
-import type { ViewTranscriptEntry } from '../../protocol/app-server/v109';
+import type { ViewTranscriptEntry } from '../../protocol/app-server/v110';
 import { Server, snapshot, readingWindow } from './fixture';
 import { HISTORY_PAGE_MAX_BYTES, acceptOlderTranscriptPage, prependTranscript, refreshTranscript, replaceTranscript, transcriptCoverageComplete, transcriptRepairs } from '../src/client/transcript';
 const entry = (n: number): ViewTranscriptEntry => ({ cursor: String(n), item: { type: 'message', message: { id: `m${n}`, role: 'assistant', content: [{ type: 'text', text: `Message ${n}` }] } } });

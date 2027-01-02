@@ -1,4 +1,4 @@
-import type { MessageSearchHit, ConversationWindowAt } from '../../../protocol/app-server/v109';
+import type { MessageSearchHit, ConversationWindowAt } from '../../../protocol/app-server/v110';
 import { HISTORY_PAGE_SIZE, historySources, installTranscriptWindow, readTranscriptPages, sameReadCut, transcriptHydrated, prependTranscript, replaceTranscript, type TranscriptCache } from './transcript';
 import type { ClientView, ConnectionRequest, OperationAdmission, SessionView } from './contracts';
 import type { SessionReads } from './session-reads';

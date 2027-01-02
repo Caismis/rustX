@@ -1,5 +1,5 @@
 import { createContext } from 'react';
-import type { ViewToolOccurrence } from '../../../protocol/app-server/v109';
+import type { ViewToolOccurrence } from '../../../protocol/app-server/v110';
 import type { FileReference } from '../presentation/markdown/FileLinks';
 import { toolFileReader } from '../client/tool-file';
 import type { AppServerClient } from '../client/app-server';

@@ -1,5 +1,5 @@
 import { interactionRange } from '../../../protocol/app-server/interaction.ts';
-import type { ViewInteractionHeader } from '../../../protocol/app-server/v109.ts';
+import type { ViewInteractionHeader } from '../../../protocol/app-server/v110.ts';
 import { viewSourcesKey } from '../../../protocol/app-server/content-identity.ts';
 import { FrozenInputReader, requestChoices, type InputSelection } from './request-input.ts';
 import { ContentCache } from '../../../protocol/app-server/content-cache.ts';
@@ -22,7 +22,7 @@ import type { PresentationState } from "../presentation/state.ts";
 import { appendDeliveryHead, appendTranscriptDeliveries, type DeliveryLocation, type DeliveryPage, type DeliveryRecord } from "../presentation/deliveries.ts";
 import type { AppServerClient } from "./client.ts";
 import type { DeliveryRangeReader } from "./delivery-files.ts";
-import type { CheckpointPage, ViewSources, ViewCheckpoint } from "../../../protocol/app-server/v109.ts";
+import type { CheckpointPage, ViewSources, ViewCheckpoint } from "../../../protocol/app-server/v110.ts";
 import type { SurfaceRevision, SessionUserMessageBoundaryObservation } from "../protocol/app-server.ts";
 
 
@@ -84,12 +84,12 @@ export class SessionReaders {
     const page = this.#projectionHistory;
     return page && page.epoch === this.#port.epoch() && sameTarget(page.target, this.#port.target()) && !this.#port.released() ? page.records : [];
   }
-  #traceInspection?: {epoch:number;id:string;owned:()=>boolean;head?:import('../../../protocol/app-server/v109.ts').TraceInspectionHead;page?:import('../../../protocol/app-server/v109.ts').CheckpointPage;messages?:import('../../../protocol/app-server/v109.ts').TraceInspectionMessage[];compactionCalls?:import('../../../protocol/app-server/v109.ts').TraceInspectionCompactionCall[];collection?:import('../../../protocol/app-server/v109.ts').CheckpointPage};
+  #traceInspection?: {epoch:number;id:string;owned:()=>boolean;head?:import('../../../protocol/app-server/v110.ts').TraceInspectionHead;page?:import('../../../protocol/app-server/v110.ts').CheckpointPage;messages?:import('../../../protocol/app-server/v110.ts').TraceInspectionMessage[];compactionCalls?:import('../../../protocol/app-server/v110.ts').TraceInspectionCompactionCall[];collection?:import('../../../protocol/app-server/v110.ts').CheckpointPage};
   #currentTraceInspection() {
     const selected=this.#traceInspection;
     return selected?.head&&selected.page&&!this.#port.released()&&!this.#port.serverClosed()&&selected.epoch===this.#port.epoch()&&selected.owned() ? selected : undefined;
   }
-  #traceHead?: {epoch: number; page: import('../../../protocol/app-server/v109.ts').TracePage};
+  #traceHead?: {epoch: number; page: import('../../../protocol/app-server/v110.ts').TracePage};
   get traceHead() {
     return this.#traceHead?.epoch === this.#port.epoch() ? this.#traceHead.page : this.#port.checkpoint()?.snapshot.trace;
   }
@@ -143,7 +143,7 @@ export class SessionReaders {
     if(!head)throw new Error('This selection is not a finite Trace inspection head.');
     return {head,page};
   }
-  async agentInspectionPage(agent:ViewAgent,cut:import('../../../protocol/app-server/v109.ts').ViewSources,domain:string,offset:number,owned:()=>boolean) {
+  async agentInspectionPage(agent:ViewAgent,cut:import('../../../protocol/app-server/v110.ts').ViewSources,domain:string,offset:number,owned:()=>boolean) {
     const epoch=this.#port.epoch();
     const current=()=>!this.#port.released()&&!this.#port.serverClosed()&&epoch===this.#port.epoch()&&owned();
     validateObservationCut(cut,agent.child_conversation_id,agent.activation_id);
@@ -152,7 +152,7 @@ export class SessionReaders {
     if(!current()||page.domain!==domain||readEvidence(page.read_cut)!==readEvidence(cut))throw new Error('Child Trace page was replaced.');
     return page;
   }
-  async readAgentTraceField(agent:ViewAgent,cut:import('../../../protocol/app-server/v109.ts').ViewSources,source:import('../../../protocol/app-server/v109.ts').TraceFieldSource,offset:number,owned:()=>boolean) {
+  async readAgentTraceField(agent:ViewAgent,cut:import('../../../protocol/app-server/v110.ts').ViewSources,source:import('../../../protocol/app-server/v110.ts').TraceFieldSource,offset:number,owned:()=>boolean) {
     const epoch=this.#port.epoch(),target=this.#port.target();
     const current=()=>!this.#port.released()&&!this.#port.serverClosed()&&epoch===this.#port.epoch()&&owned();
     validateObservationCut(cut,agent.child_conversation_id,agent.activation_id);
@@ -180,7 +180,7 @@ export class SessionReaders {
   get observationCollections() {
     const checkpoint=this.#port.checkpoint();
     if(!checkpoint)return [];
-    const rows=new Map<string,{frontier:Pick<import('../../../protocol/app-server/v109.ts').CollectionFrontier,'domain'|'total'|'loaded'|'next_offset'>;cut:import('../../../protocol/app-server/v109.ts').ViewSources;inspection?:object}>((checkpoint.collections??[]).map(frontier=>[frontier.domain,{frontier,cut:checkpoint.read_cut}]));
+    const rows=new Map<string,{frontier:Pick<import('../../../protocol/app-server/v110.ts').CollectionFrontier,'domain'|'total'|'loaded'|'next_offset'>;cut:import('../../../protocol/app-server/v110.ts').ViewSources;inspection?:object}>((checkpoint.collections??[]).map(frontier=>[frontier.domain,{frontier,cut:checkpoint.read_cut}]));
     const trace=this.traceHead;
     for(const record of trace?.records ?? []){
       const cut=trace?.record_cuts?.[record.id]??trace?.read_cut??checkpoint.read_cut;
@@ -208,7 +208,7 @@ export class SessionReaders {
   get deferredTraceFields() {
     const checkpoint=this.#port.checkpoint();
     if(!checkpoint)return [];
-    const fields=new Map<string,{record:string;source:import('../../../protocol/app-server/v109.ts').TraceFieldSource;cut:import('../../../protocol/app-server/v109.ts').ViewSources;inspection?:object}>();
+    const fields=new Map<string,{record:string;source:import('../../../protocol/app-server/v110.ts').TraceFieldSource;cut:import('../../../protocol/app-server/v110.ts').ViewSources;inspection?:object}>();
     const trace=this.traceHead;
     for(const record of trace?.records ?? []){
       const cut=trace?.record_cuts?.[record.id]??trace?.read_cut??checkpoint.read_cut;
@@ -248,8 +248,8 @@ export class SessionReaders {
     try {const range=await cache.read(source.binding.content_ref,offset,current);return {...range,end:source.binding.content_ref.readable_end,representation:source.binding.content_ref.representation,cut};}
     finally{cache.clear();}
   }
-  async readAttemptIdentity(reference:import('../../../protocol/app-server/v109.ts').AttemptIdentitySource,offset:number,
-    capturedCut?:import('../../../protocol/app-server/v109.ts').ViewSources,agentId?:string) {
+  async readAttemptIdentity(reference:import('../../../protocol/app-server/v110.ts').AttemptIdentitySource,offset:number,
+    capturedCut?:import('../../../protocol/app-server/v110.ts').ViewSources,agentId?:string) {
     const epoch=this.#port.epoch(),target=this.#port.target(),cut=capturedCut??this.#port.checkpoint()?.read_cut;
     const {domain,path,encodedBytes}=attemptIdentityField(reference),identity=attemptIdentitySourceKey(reference);
     if(!cut||!Number.isSafeInteger(encodedBytes)||encodedBytes<0||!Number.isSafeInteger(offset)||offset<0||offset>encodedBytes)throw new Error('Invalid native owner identity range.');
@@ -265,7 +265,7 @@ export class SessionReaders {
     if(!Number.isSafeInteger(end)||bytes.length>65536||end>encodedBytes||offset<encodedBytes&&!bytes.length||(chunk.next_offset??null)!==(end<encodedBytes?end:null))throw new Error('Native owner identity did not advance exactly.');
     return {bytes,next:chunk.next_offset??undefined,end:encodedBytes,cut};
   }
-  async readJournalField(reference:import('../../../protocol/app-server/v109.ts').JournalFieldRef,offset:number) {
+  async readJournalField(reference:import('../../../protocol/app-server/v110.ts').JournalFieldRef,offset:number) {
     const checkpoint=this.#port.checkpoint(),epoch=this.#port.epoch();
     if(!checkpoint || !Number.isSafeInteger(offset)||offset<0 ||offset>reference.encoded_bytes)throw new Error('Invalid deferred native field range.');
     const identity=JSON.stringify(reference);
@@ -279,7 +279,7 @@ export class SessionReaders {
     return {bytes,next:chunk.next_offset??undefined};
   }
 
-  async readChildJournalField(agentId:string,cut:import('../../../protocol/app-server/v109.ts').ViewSources,reference:import('../../../protocol/app-server/v109.ts').JournalFieldRef,offset:number) {
+  async readChildJournalField(agentId:string,cut:import('../../../protocol/app-server/v110.ts').ViewSources,reference:import('../../../protocol/app-server/v110.ts').JournalFieldRef,offset:number) {
     if(!Number.isSafeInteger(offset)||offset<0||offset>reference.encoded_bytes)throw new Error('Invalid Child result byte range.');
     const epoch=this.#port.epoch(),target=this.#port.target(),domain=`journal.${reference.sequence}`;
     const {chunk}=await this.#port.call('conversation/checkpointValueRead',{target,agent_id:agentId,cut,domain,item_offset:0,path:reference.path,offset,max_bytes:65536},'checkpoint_value_chunk');
@@ -321,7 +321,7 @@ export class SessionReaders {
   }
 
   /** One bounded page of committed deliveries, by the same transcript paging. */
-  async deliveryPage(before?: ViewTranscriptCursor,capturedCut?:import('../../../protocol/app-server/v109.ts').ViewSources): Promise<DeliveryPage> {
+  async deliveryPage(before?: ViewTranscriptCursor,capturedCut?:import('../../../protocol/app-server/v110.ts').ViewSources): Promise<DeliveryPage> {
     const cut=capturedCut??this.#port.checkpoint()?.read_cut,epoch=this.#port.epoch();
     if(!cut)throw new Error('Load a native checkpoint first.');
     const offset=before==null?0:Number(BigInt(before));if(!Number.isSafeInteger(offset)||offset<0)throw new Error('Native delivery history coordinate is unavailable.');
@@ -431,13 +431,13 @@ export class SessionReaders {
     return { file, path, device, inode };
   }
 
-  async observeAgent(agentId: string, after: import('../../../protocol/app-server/v109.ts').AgentObservationCursor | undefined, signal: AbortSignal) {
+  async observeAgent(agentId: string, after: import('../../../protocol/app-server/v110.ts').AgentObservationCursor | undefined, signal: AbortSignal) {
     const epoch = this.#port.epoch();
     const result = await this.#port.client().observe({ target: this.#port.target(), agent_id: agentId, after: after ?? null }, signal);
     if (this.#port.released() || epoch !== this.#port.epoch() || signal.aborted) throw new Error('Child observation view was replaced.');
     return result.observation;
   }
-  async readOccupancyModel(offset: number, capturedCut?: import('../../../protocol/app-server/v109.ts').ViewSources) {
+  async readOccupancyModel(offset: number, capturedCut?: import('../../../protocol/app-server/v110.ts').ViewSources) {
     const occupancy = this.#port.state().context.occupancy, domain = occupancy?.model_source;
     const cut = capturedCut ?? this.#port.checkpoint()?.read_cut, epoch = this.#port.epoch(), target = this.#port.target();
     if (!occupancy?.model_deferred || !domain || !cut || !Number.isSafeInteger(offset) || offset < 0)
@@ -461,7 +461,7 @@ export class SessionReaders {
       throw new Error('Original context model range did not advance exactly.');
     return {bytes,next:chunk.next_offset ?? undefined,end:chunk.readable_end,cut};
   }
-  async readContent(content_ref: import('../../../protocol/app-server/v109.ts').ContentRef, offset: number,
+  async readContent(content_ref: import('../../../protocol/app-server/v110.ts').ContentRef, offset: number,
     agentId?: string, cut = this.#port.checkpoint()?.read_cut) {
     const epoch = this.#port.epoch(), range = { content_ref, offset, max_bytes: 65_536 };
     const live = agentId != null || content_ref.source.type === 'live_publication_prefix';
@@ -534,7 +534,7 @@ export class SessionReaders {
     }, 'checkpoint_page');
     if (!reader.current() || page.domain !== domain || readEvidence(page.read_cut) !== readEvidence(cut)) throw new Error('Agent observation changed.');
     const read = page.items[0]?.deferred ? domainOriginalValue : domainValue;
-    const inspection = await read<import('../../../protocol/app-server/v109.ts').AgentInspection | null>(page, reader);
+    const inspection = await read<import('../../../protocol/app-server/v110.ts').AgentInspection | null>(page, reader);
     return { inspection, mode: checkpoint.snapshot.effective_approval_mode, activation: observation?.activation_id };
   }
   async observationPage(domain:string,offset=0,from?:CheckpointPage|ViewSources,owned:()=>boolean=()=>true,limit=32) {
@@ -572,7 +572,7 @@ export class SessionReaders {
     }
     return page;
   }
-  async observationValue(page:import('../../../protocol/app-server/v109.ts').CheckpointPage,itemOffset:number,path:string[],offset:number,owned:()=>boolean=()=>true,expectedEnd?:number) {
+  async observationValue(page:import('../../../protocol/app-server/v110.ts').CheckpointPage,itemOffset:number,path:string[],offset:number,owned:()=>boolean=()=>true,expectedEnd?:number) {
     if(/^messages\..+\.(?:blocks|tools)$/.test(page.domain))throw new Error('Canonical source bytes use their advertised content references.');
     if(!Number.isSafeInteger(itemOffset)||itemOffset<0||!page.items.some(item=>item.offset===String(itemOffset)))throw new Error('Invalid selected observation range.');
     const epoch=this.#port.epoch(),target=this.#port.target(),current=()=>!this.#port.released()&&!this.#port.serverClosed()&&epoch===this.#port.epoch()&&owned();
@@ -587,7 +587,7 @@ export class SessionReaders {
     }, current, expectedEnd);
     return {...range,end:range.readable_end};
   }
-  async checkpointPage(domain: string, offset=0, previous?: import('../../../protocol/app-server/v109.ts').CheckpointPage) {
+  async checkpointPage(domain: string, offset=0, previous?: import('../../../protocol/app-server/v110.ts').CheckpointPage) {
     const cut=previous?.read_cut ?? this.#port.checkpoint()?.read_cut;
     if (!cut) throw new Error('Load a checkpoint first.');
     const page=(await this.#port.call('conversation/checkpointPage',{target:this.#port.target(),agent_id:null,cut,domain,offset,limit:32},'checkpoint_page')).page;
@@ -609,7 +609,7 @@ export class SessionReaders {
   loadInteractionBody(header: ViewInteractionHeader) {
     return this.#port.client().callbacks.bodies.load(header, this.#port.target(), (offset, path) => this.interactionValue(header, offset, path));
   }
-  async capabilitiesPage(): Promise<import('../../../protocol/app-server/v109.ts').CheckpointPage> {
+  async capabilitiesPage(): Promise<import('../../../protocol/app-server/v110.ts').CheckpointPage> {
     const { current } = this.domainReader();
     const { page } = await this.#port.call('resources/read', { target: this.#port.target() }, 'domain_page');
     if (!current()) throw new Error('Capability observation was replaced.');
@@ -624,7 +624,7 @@ export class SessionReaders {
     const header = head.items[0]?.value as { revision?: string } | null;
     if (header?.revision !== revision || viewSourcesKey(current.read_cut) !== viewSourcesKey(head.read_cut)) throw new Error('Skill resource generation changed.');
     const domain = 'resources.inspection.skills';
-    const origins: import('../../../protocol/app-server/v109.ts').SkillProvenance[] = [];
+    const origins: import('../../../protocol/app-server/v110.ts').SkillProvenance[] = [];
     let offset = 0;
     while (names.size) {
       const page = await reader.page({ ...head, domain }, offset);

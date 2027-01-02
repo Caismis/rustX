@@ -10,7 +10,7 @@ import { displayText } from '../../locale/translation';
 import { useTranslation } from '../../locale/react';
 import { createPortal } from 'react-dom';
 import { useEffect, useLayoutEffect, useContext, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import type { AgentStatistics, ViewAgent, MethodResult } from '../../../../protocol/app-server/v109';
+import type { AgentStatistics, ViewAgent, MethodResult } from '../../../../protocol/app-server/v110';
 import type { Observation } from '../../client/session-lifecycle/port';
 import { AppServerClient } from '../../client/app-server';
 import { ArtifactContext } from './Artifact';

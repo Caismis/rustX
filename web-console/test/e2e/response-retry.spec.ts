@@ -9,7 +9,7 @@ import { choose, connectRemote, createBoundSession, openEmptySession, openExisti
 import { wireProbe } from './wire-probe';
 import { attemptOwnerKey } from '../../../protocol/app-server/attempt-identity';
 
-import type { CompletedResponseView } from '../../../protocol/app-server/v109';
+import type { CompletedResponseView } from '../../../protocol/app-server/v110';
 
 for (const [width, zh] of [[1440, false], [390, true]] as const) {
   test(`message Retry removes the old reply immediately and keeps a resident reading surface ${width}`, async ({ page }) => {

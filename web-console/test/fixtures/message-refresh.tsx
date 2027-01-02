@@ -1,6 +1,6 @@
 import { useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { ViewGoalSnapshot, ViewJob } from '../../../protocol/app-server/v109';
+import type { ViewGoalSnapshot, ViewJob } from '../../../protocol/app-server/v110';
 import { useComposerContent } from '../../src/app/agent/useComposerContent';
 import { useWorkflowContent } from '../../src/app/agent/useWorkflowContent';
 import { WorkflowRunPanel } from '../../src/app/agent/WorkflowRunPanel';

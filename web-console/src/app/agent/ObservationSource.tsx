@@ -1,11 +1,11 @@
 import { createContext, useContext, useCallback, useRef, type ReactNode } from 'react';
-import type { AttachmentTarget, ViewSources, ObservationReadCut, ContentRef, ContentBinding, MessageBlock, ViewTranscriptPage } from '../../../../protocol/app-server/v109';
+import type { AttachmentTarget, ViewSources, ObservationReadCut, ContentRef, ContentBinding, MessageBlock, ViewTranscriptPage } from '../../../../protocol/app-server/v110';
 import { messageSource, sameContentRef } from '../../../../protocol/app-server/content-identity';
 import { historySources } from '../../client/transcript';
 import { committedFields } from '../../client/trace-fields';
 import type { AppServerClient } from '../../client/app-server';
 
-type Source = { collections?: import('../../../../protocol/app-server/v109').CollectionFrontier[]; client: AppServerClient; cut: () => ViewSources | undefined; owned: () => boolean; epoch?: number; historyFrozen?: boolean; content?: ContentBinding[]; messages?: MessageBlock[]; transcript?: ViewTranscriptPage; history?: ViewTranscriptPage } & (
+type Source = { collections?: import('../../../../protocol/app-server/v110').CollectionFrontier[]; client: AppServerClient; cut: () => ViewSources | undefined; owned: () => boolean; epoch?: number; historyFrozen?: boolean; content?: ContentBinding[]; messages?: MessageBlock[]; transcript?: ViewTranscriptPage; history?: ViewTranscriptPage } & (
   { target: AttachmentTarget; agentId?: string; nodeId?: string | null } | { sessionId: string; nodeId?: string | null; historyCut?: ObservationReadCut }
 );
 export function observationSourceIdentity(source?: Source) {

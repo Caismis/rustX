@@ -83,7 +83,9 @@ async fn explicit_checkpoint_repairs_a_real_source_fault_on_the_original_worker_
         model.requests(),
         [] as [rustx_model::types::ModelRequest; 0]
     );
-    let ViewDelivery::View(event) = subscriber.try_next() else {
+    let (ViewDelivery::View { view: event, .. } | ViewDelivery::Delta { view: event, .. }) =
+        subscriber.try_next()
+    else {
         panic!("one original-worker repair transition")
     };
     assert_eq!(event.cursor, repaired.cursor);

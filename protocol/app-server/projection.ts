@@ -1,4 +1,4 @@
-import type { ViewSnapshot as Snapshot, ForegroundToolExecution, ContentBinding, CanonicalContentLocator, ViewCheckpoint } from './v109.ts';
+import type { ViewSnapshot as Snapshot, ForegroundToolExecution, ContentBinding, CanonicalContentLocator, ViewCheckpoint } from './v110.ts';
 import { canonicalLocatorKey } from './content-identity.ts';
 
 const views = new WeakMap<Snapshot, {view:ViewCheckpoint; bindings?:ContentBinding[]}>();

@@ -1,4 +1,4 @@
-import type { CodeModeChild } from './v109.ts';
+import type { CodeModeChild } from './v110.ts';
 
 type Peer = { name: string; session_id: string; may: 'start' | 'reply' };
 type Author = { kind: 'human' | 'session' | 'other'; session_id?: string };

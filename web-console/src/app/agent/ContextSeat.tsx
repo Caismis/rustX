@@ -1,4 +1,4 @@
-import type { ViewContext, ViewCompactionOperation, CompactionMode } from '../../../../protocol/app-server/v109';
+import type { ViewContext, ViewCompactionOperation, CompactionMode } from '../../../../protocol/app-server/v110';
 import type { AppServerClient } from '../../client/app-server';
 import { compactionNoticeKey } from '../../client/compaction-notices';
 import type { CompactionRequestEvidence } from '../../client/contracts';

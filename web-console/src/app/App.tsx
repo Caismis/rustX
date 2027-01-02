@@ -44,7 +44,7 @@ import { shellNavigationMachine, isHomeRoute, committedRouteCurrent, draftSessio
 import { SessionTabs, navigationPreferencesKey, readNavigationPreferences, restoreRoute, resumableViews, saveRoute } from './navigation/preferences';
 import { SessionPins } from '../workspaces/session-pins';
 import type { AppServerClient } from '../client/app-server';
-import type { CompletedResponseView, SourceTarget } from '../../../protocol/app-server/v109';
+import type { CompletedResponseView, SourceTarget } from '../../../protocol/app-server/v110';
 import { CommandPanel, type CommandRequest } from './commands/CommandPanel';
 import { type ResponseAction } from './commands/native';
 import { available, commands } from './commands/registry';

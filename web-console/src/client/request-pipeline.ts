@@ -2,7 +2,7 @@ import { sameInputTarget, sameTarget } from '../../../protocol/app-server/attach
 import { ATTACHMENT_REQUEST_CAPACITY, hasResponseDeadline, requestEffect, requestLane } from '../../../protocol/app-server/method-policy';
 import { ConnectionClosedError, OutcomeUncertain, RequestAdmissionDeferred, RequestNotDispatched, type RequestNotDispatchedReason, RpcFailure, TraceScopeReplacedError } from './errors';
 import { type ClientView, type OperationAdmission, type SessionView, type Socket, type Submission, type UncertainOperation } from './contracts';
-import type { MethodResult, Request, Request1, Response } from '../../../protocol/app-server/v109';
+import type { MethodResult, Request, Request1, Response } from '../../../protocol/app-server/v110';
 
 export function acceptedSubmission(messageId: string, content: Submission['content'], method: Request1['method'], disposition?: 'started' | 'steered'): Submission {
   const steering = disposition ? disposition === 'steered' : method === 'turn/steer';

@@ -30,7 +30,7 @@ import {
   classifyTraceError,
   rawTraceErrorDetail,
 } from './trace-errors';
-import type { AttachmentTarget, MethodResult, ProjectionPage, ViewToolOccurrence, TraceToolLocator } from '../../../protocol/app-server/v109';
+import type { AttachmentTarget, MethodResult, ProjectionPage, ViewToolOccurrence, TraceToolLocator } from '../../../protocol/app-server/v110';
 import { traceWindowReady } from './history-policy';
 import type { SessionLifecycles } from './session-lifecycle/system';
 import type { ClientView, ConnectionRequest, OperationAdmission, SessionView } from './contracts';

@@ -1,5 +1,5 @@
 import { materializeSource } from '../../../protocol/app-server/source-observation';
-import type { AttachmentTarget, ViewCheckpoint, SourceTarget } from '../../../protocol/app-server/v109';
+import type { AttachmentTarget, ViewCheckpoint, SourceTarget } from '../../../protocol/app-server/v110';
 import { ViewSubscription } from '../../../protocol/app-server/observation';
 import { checkpointSnapshot } from '../../../protocol/app-server/projection';
 import { materializeEffective } from '../../../protocol/app-server/effective-observation';

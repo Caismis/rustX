@@ -3388,7 +3388,7 @@ session view snapshot identity is never a configuration invalidation signal.
 Ordinary streaming session view deltas cause no Session-configuration RPC.
 ```
 
-See [Automatic Session configuration commit](app-server-protocol.md#automatic-session-configuration-commit-v109).
+See [Automatic Session configuration commit](app-server-protocol.md#automatic-session-configuration-commit-v110).
 
 Session/Node/Conversation/ToolExecution identities are typed UUIDv7, allocated with
 collision/no-overwrite checks. Semantic order uses explicit metadata. The fixed

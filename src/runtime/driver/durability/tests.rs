@@ -228,7 +228,8 @@ async fn alternating_select_adopt_failures_exhaust_one_admission_cycle() {
     let failure = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             match subscription.next().await {
-                crate::session_view::ViewDelivery::View(view) => {
+                crate::session_view::ViewDelivery::View { view, .. }
+                | crate::session_view::ViewDelivery::Delta { view, .. } => {
                     if view.snapshot.durability_failure.is_some() {
                         break view;
                     }
@@ -290,7 +291,8 @@ async fn alternating_select_adopt_failures_exhaust_one_admission_cycle() {
     let mut cursor = failure.cursor.get();
     loop {
         let event = match subscription.try_next() {
-            crate::session_view::ViewDelivery::View(event) => event,
+            crate::session_view::ViewDelivery::View { view: event, .. }
+            | crate::session_view::ViewDelivery::Delta { view: event, .. } => event,
             crate::session_view::ViewDelivery::Pending => break,
             other => panic!("unexpected delivery: {other:?}"),
         };

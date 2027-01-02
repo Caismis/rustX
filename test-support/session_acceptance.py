@@ -80,7 +80,7 @@ class Server:
         Thread(target=self.read, daemon=True).start()
 
         try:
-            self.call('initialize', protocol_version=109, client=dict(name='acceptance', version='1'),
+            self.call('initialize', protocol_version=110, client=dict(name='acceptance', version='1'),
                       presentation=dict(images=False, questionnaires=True, reviews=False))
             return self
         except BaseException:

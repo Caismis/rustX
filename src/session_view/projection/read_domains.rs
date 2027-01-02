@@ -19,6 +19,41 @@ use super::{
 use rustx_session::StoreError;
 
 impl ReadDomainCut {
+    pub(crate) fn message_gap(&self) -> bool {
+        self.message_gap
+    }
+
+    pub(crate) fn try_read_in_memory(
+        &self,
+        store: &rustx_session::SessionReader,
+    ) -> Result<Option<ReadDomainValues>, StoreError> {
+        if self.message_gap {
+            return Ok(None);
+        }
+        let Some(cut) = self.source_cut.as_ref() else {
+            return Ok(None);
+        };
+        let Some(head) = store.try_live_checkpoint_head(
+            cut,
+            self.through,
+            super::checkpoint::CHECKPOINT_NATIVE_HEAD_ITEMS,
+        )?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(ReadDomainValues {
+            messages: None,
+            projection_head: head.projection_head,
+            transcript: head.transcript,
+            transcript_rows: crate::observation::transcript::PreparedTranscriptHead::new(
+                head.transcript_rows,
+            ),
+            occupancy: head.occupancy,
+            trace: None,
+            trace_total: head.trace_total,
+        }))
+    }
+
     pub(crate) fn read_live(
         &self,
         store: &rustx_session::SessionReader,
@@ -152,6 +187,10 @@ impl LiveProjection {
 
     pub(crate) fn display_read_dirty(&self) -> bool {
         self.read_demand == ReadDemand::Dirty
+    }
+
+    pub(crate) fn can_advance_read_domains_in_memory(&self) -> bool {
+        self.read_demand == ReadDemand::Dirty && self.read_failure.is_none()
     }
 
     pub(crate) fn display_read_deferred(&self) -> bool {

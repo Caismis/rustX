@@ -1,4 +1,4 @@
-import type { ViewJob } from '../../../../protocol/app-server/v109';
+import type { ViewJob } from '../../../../protocol/app-server/v110';
 import type { StateDotState } from '../../presentation/primitives/StateDot';
 
 /** Publication is still owned work; an unknown terminal outcome is ended. */

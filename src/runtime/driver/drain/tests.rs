@@ -226,7 +226,7 @@ async fn shutdown_propagates_existing_user_cancellation_to_pending_interaction()
 
     let pending = loop {
         match subscription.next().await {
-            ViewDelivery::View(view) => {
+            ViewDelivery::View { view, .. } | ViewDelivery::Delta { view, .. } => {
                 if let Some(request) = view.snapshot.pending_interactions.first() {
                     break request.clone();
                 }
@@ -300,7 +300,9 @@ async fn shutdown_propagates_existing_user_cancellation_to_pending_interaction()
     assert_eq!(runtime.inner.interaction.pending_count(), 0);
 
     loop {
-        let ViewDelivery::View(view) = subscription.next().await else {
+        let (ViewDelivery::View { view, .. } | ViewDelivery::Delta { view, .. }) =
+            subscription.next().await
+        else {
             panic!("settled view")
         };
         if view.snapshot.shutting_down && view.snapshot.pending_interactions.is_empty() {
@@ -1943,7 +1945,7 @@ async fn runtime_shutdown_rejects_unproven_child_physical_settlement() {
     );
     let streamed = loop {
         match subscription.next().await {
-            ViewDelivery::View(view) => {
+            ViewDelivery::View { view, .. } | ViewDelivery::Delta { view, .. } => {
                 if let Some(agent) = view.snapshot.agents.iter().find(|agent| {
                     agent.agent_id == admitted.child_agent_id
                         && agent.activation_state.is_terminal()

@@ -1,5 +1,5 @@
 import { attemptOwnerKey } from '../../../protocol/app-server/attempt-identity';
-import type { TurnProcessView, CompletedResponseView, ViewTranscriptEntry } from '../../../protocol/app-server/v109';
+import type { TurnProcessView, CompletedResponseView, ViewTranscriptEntry } from '../../../protocol/app-server/v110';
 
 export type TurnNode =
   | { kind: 'process'; key: string; process: TurnProcessView }

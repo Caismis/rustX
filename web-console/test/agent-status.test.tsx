@@ -3,7 +3,7 @@ import { checkpointSnapshot, statusIdentity } from '../../protocol/app-server/pr
 import { translator } from '../src/locale/translation';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { AgentStatusView, MessageBlock, ViewSnapshot, ViewStatusSection, ViewTranscriptEntry, UserMessageBlock } from '../../protocol/app-server/v109';
+import type { AgentStatusView, MessageBlock, ViewSnapshot, ViewStatusSection, ViewTranscriptEntry, UserMessageBlock } from '../../protocol/app-server/v110';
 import { App } from '../src/app/App';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { isRoutineStatus, agentStatusFacets, agentStatusAnchor, agentStatusPlacement, isRuntimeStatusContext, statusesAt } from '../src/bindings/agent-status';

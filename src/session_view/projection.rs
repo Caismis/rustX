@@ -68,9 +68,59 @@ pub(crate) enum Delivery {
     BeforeDeadline,
 }
 
+pub(crate) const SEED_RING_CAPACITY: usize = 16;
+
+pub(crate) struct EncodedDeltaEntry {
+    pub(crate) delta: Arc<super::delta::ViewDelta>,
+    pub(crate) encoded: Arc<str>,
+}
+
+type EncodedDeltaCache =
+    Arc<std::sync::Mutex<Vec<(ViewCursor, Option<Arc<EncodedDeltaEntry>>)>>>;
+
+#[derive(Clone, Copy, Debug)]
+#[allow(clippy::struct_excessive_bools)]
+pub(crate) struct SnapshotSameOwners {
+    pub(crate) effective_plugins: bool,
+    pub(crate) workflows: bool,
+    pub(crate) durability_failure: bool,
+    pub(crate) messages: bool,
+    pub(crate) message_descriptors: bool,
+    pub(crate) transcript_model_recovery: bool,
+    pub(crate) transcript_content: bool,
+    pub(crate) transcript_collections: bool,
+    pub(crate) transcript_deferred_entries: bool,
+    pub(crate) transcript_statistics: bool,
+    pub(crate) transcript_entries: bool,
+    pub(crate) trace_records: bool,
+    pub(crate) trace_updates_page: bool,
+    pub(crate) trace_updates: bool,
+    pub(crate) attempt: bool,
+    pub(crate) attempt_in_flight: bool,
+    pub(crate) attempt_foreground: bool,
+    pub(crate) attempt_model: bool,
+    pub(crate) attempt_execution_settings: bool,
+    pub(crate) inbound: bool,
+    pub(crate) pending_interactions: bool,
+    pub(crate) jobs: bool,
+    pub(crate) agents: bool,
+    pub(crate) statuses: bool,
+    pub(crate) context: bool,
+    pub(crate) capabilities: bool,
+    pub(crate) resources: bool,
+    pub(crate) model: bool,
+    pub(crate) todos: bool,
+    pub(crate) goal: bool,
+    pub(crate) domain_revisions: bool,
+    pub(crate) collection_cuts: bool,
+}
+
 pub(crate) enum SubscriberPoll {
     Preparing(Arc<CheckpointSeed>),
-    View(Arc<CheckpointSeed>),
+    Deliver {
+        base: Option<Arc<CheckpointSeed>>,
+        target: Arc<CheckpointSeed>,
+    },
     Pending,
     Closed,
     Unavailable { message: String },
@@ -179,6 +229,7 @@ pub(crate) struct LiveProjection {
     activation_id: Option<crate::runtime::identity::SubagentId>,
     batch: PublicationBatch,
     published_seed: Option<Arc<CheckpointSeed>>,
+    seed_ring: std::collections::VecDeque<Arc<CheckpointSeed>>,
 
     seen_activations: std::collections::HashSet<crate::runtime::identity::SubagentId>,
     journal_through: u64,
@@ -291,7 +342,9 @@ pub(crate) struct CheckpointSeed {
     frozen_head: std::sync::OnceLock<
         futures_util::future::Shared<futures_util::future::BoxFuture<'static, ()>>,
     >,
-    display: std::sync::OnceLock<Result<Arc<checkpoint::ViewCheckpoint>, ViewError>>,
+    display: std::sync::OnceLock<Result<(Arc<checkpoint::ViewCheckpoint>, bool), ViewError>>,
+    encoded_view: std::sync::OnceLock<Result<Arc<str>, ViewError>>,
+    encoded_deltas: EncodedDeltaCache,
     prepared: prepared_capture::PreparedCaptures,
     attempt_bindings: prepared_capture::PreparedAttemptBindings,
     prepared_attempt: prepared_attempt::PreparedAttemptItems,

@@ -7648,6 +7648,14 @@ export type Notification1 =
       };
     }
   | {
+      method: 'session/delta';
+      params: {
+        registration_id: string;
+        target: AttachmentTarget;
+        delta: ViewDelta;
+      };
+    }
+  | {
       method: 'session/observationUnavailable';
       params: {
         registration_id: string;
@@ -7696,6 +7704,739 @@ export type AuxiliarySegment =
       end: string;
       text: string;
       kind: 'text';
+    };
+/**
+ * Keyed patch over a list of `CollectionFrontier` rows.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "CollectionsPatch".
+ */
+export type CollectionsPatch =
+  | {
+      items: CollectionFrontier[];
+      type: 'replace';
+    }
+  | {
+      remove?: string[];
+      upsert?: CollectionFrontierPatch[];
+      type: 'patch';
+    };
+/**
+ * Distinguishes omitting an optional field from explicitly clearing it to `null`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "OptionPatch".
+ */
+export type OptionPatch =
+  | {
+      type: 'clear';
+    }
+  | {
+      value: string;
+      type: 'set';
+    };
+/**
+ * Incremental update to `ViewSources`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ViewSourcesPatch".
+ */
+export type ViewSourcesPatch =
+  | {
+      value: ViewSources;
+      type: 'replace';
+    }
+  | {
+      through?: string | null;
+      canonical_foreground?: OptionPatch2 | null;
+      live?: OptionPatch3 | null;
+      source_cut?: OptionPatch4 | null;
+      domain_revisions_remove?: string[];
+      domain_revisions_upsert?: {
+        [k: string]: string;
+      };
+      collection_cuts_remove?: string[];
+      collection_cuts_upsert?: {
+        [k: string]: ObservationCollectionCut;
+      };
+      type: 'patch';
+    };
+/**
+ * Distinguishes omitting an optional field from explicitly clearing it to `null`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "OptionPatch2".
+ */
+export type OptionPatch2 =
+  | {
+      type: 'clear';
+    }
+  | {
+      value: CanonicalForegroundReadCut;
+      type: 'set';
+    };
+/**
+ * Distinguishes omitting an optional field from explicitly clearing it to `null`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "OptionPatch3".
+ */
+export type OptionPatch3 =
+  | {
+      type: 'clear';
+    }
+  | {
+      value: PublicationFrontier;
+      type: 'set';
+    };
+/**
+ * Distinguishes omitting an optional field from explicitly clearing it to `null`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "OptionPatch4".
+ */
+export type OptionPatch4 =
+  | {
+      type: 'clear';
+    }
+  | {
+      value: ObservationReadCut;
+      type: 'set';
+    };
+/**
+ * Distinguishes omitting an optional field from explicitly clearing it to `null`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "OptionPatch5".
+ */
+export type OptionPatch5 =
+  | {
+      type: 'clear';
+    }
+  | {
+      value: EffectivePlugins;
+      type: 'set';
+    };
+/**
+ * Distinguishes omitting an optional field from explicitly clearing it to `null`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "OptionPatch6".
+ */
+export type OptionPatch6 =
+  | {
+      type: 'clear';
+    }
+  | {
+      value: RuntimeDurabilityFailure;
+      type: 'set';
+    };
+/**
+ * Sliding-window patch for `ViewSnapshot.messages`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "MessagesPatch".
+ */
+export type MessagesPatch =
+  | {
+      items: MessageBlock[];
+      type: 'replace';
+    }
+  | {
+      drop: number;
+      append?: MessageBlock[];
+      type: 'shift';
+    }
+  | {
+      drop: number;
+      take: number;
+      type: 'shift_from_transcript';
+    };
+/**
+ * Sliding-window patch for `ViewSnapshot.message_descriptors`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "DescriptorsPatch".
+ */
+export type DescriptorsPatch =
+  | {
+      items: ViewMessageDescriptor[];
+      type: 'replace';
+    }
+  | {
+      drop: number;
+      append?: ViewMessageDescriptor[];
+      type: 'shift';
+    };
+/**
+ * Distinguishes omitting an optional field from explicitly clearing it to `null`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "OptionPatch7".
+ */
+export type OptionPatch7 =
+  | {
+      type: 'clear';
+    }
+  | {
+      value: ModelRecoveryView;
+      type: 'set';
+    };
+/**
+ * Reference or explicit replacement for `transcript.source_cut`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SourceCutPatch".
+ */
+export type SourceCutPatch =
+  | {
+      type: 'same_as_read_cut';
+    }
+  | {
+      value?: ObservationReadCut | null;
+      type: 'set';
+    };
+/**
+ * Sliding-window patch for `transcript.content` bindings keyed by `["entries", index, ...]`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TranscriptContentPatch".
+ */
+export type TranscriptContentPatch =
+  | {
+      items: ContentBinding[];
+      type: 'replace';
+    }
+  | {
+      drop: number;
+      append?: ContentBinding[];
+      type: 'shift_rebase';
+    }
+  | {
+      drop: number;
+      start: number;
+      type: 'shift_from_descriptors';
+    };
+/**
+ * Distinguishes omitting an optional field from explicitly clearing it to `null`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "OptionPatch8".
+ */
+export type OptionPatch8 =
+  | {
+      type: 'clear';
+    }
+  | {
+      value: ViewTranscriptCursor;
+      type: 'set';
+    };
+/**
+ * Distinguishes omitting an optional field from explicitly clearing it to `null`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "OptionPatch9".
+ */
+export type OptionPatch9 =
+  | {
+      type: 'clear';
+    }
+  | {
+      value: ConversationStatistics;
+      type: 'set';
+    };
+/**
+ * Sliding-window patch for `transcript.entries`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TranscriptEntriesPatch".
+ */
+export type TranscriptEntriesPatch =
+  | {
+      items: ViewTranscriptEntry[];
+      type: 'replace';
+    }
+  | {
+      drop: number;
+      append?: ViewTranscriptEntry[];
+      type: 'shift';
+    };
+/**
+ * Distinguishes omitting an optional field from explicitly clearing it to `null`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "OptionPatch10".
+ */
+export type OptionPatch10 =
+  | {
+      type: 'clear';
+    }
+  | {
+      value: ViewSources;
+      type: 'set';
+    };
+/**
+ * Distinguishes omitting an optional field from explicitly clearing it to `null`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "OptionPatch11".
+ */
+export type OptionPatch11 =
+  | {
+      type: 'clear';
+    }
+  | {
+      value: TraceCursor;
+      type: 'set';
+    };
+/**
+ * Patch over `ViewSnapshot.attempt`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "AttemptPatch".
+ */
+export type AttemptPatch =
+  | {
+      value?: ViewAttempt | null;
+      type: 'replace';
+    }
+  | {
+      attempt_id?: OptionPatch12 | null;
+      attempt_id_source?: OptionPatch13 | null;
+      phase?: ViewAttemptPhase | null;
+      turn?: number | null;
+      last_usage?: OptionPatch14 | null;
+      in_flight?: InFlightPatch | null;
+      foreground?: ForegroundToolExecution[] | null;
+      model?: OptionPatch16 | null;
+      execution_settings?: OptionPatch17 | null;
+      type: 'patch';
+    };
+/**
+ * Distinguishes omitting an optional field from explicitly clearing it to `null`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "OptionPatch12".
+ */
+export type OptionPatch12 =
+  | {
+      type: 'clear';
+    }
+  | {
+      value: AttemptId;
+      type: 'set';
+    };
+/**
+ * Distinguishes omitting an optional field from explicitly clearing it to `null`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "OptionPatch13".
+ */
+export type OptionPatch13 =
+  | {
+      type: 'clear';
+    }
+  | {
+      value: AttemptIdentitySource;
+      type: 'set';
+    };
+/**
+ * The externally meaningful phase of one attempt.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ViewAttemptPhase".
+ */
+export type ViewAttemptPhase =
+  | {
+      type: 'incomplete';
+    }
+  | {
+      type: 'admitted';
+    }
+  | {
+      type: 'running';
+    }
+  | {
+      /**
+       * The platform-level terminal settlement.
+       */
+      outcome:
+        | {
+            /**
+             * The normalized finish reason.
+             */
+            finish_reason:
+              | {
+                  type: 'stop';
+                }
+              | {
+                  type: 'tool_calls';
+                }
+              | {
+                  type: 'length';
+                }
+              | {
+                  type: 'content_filter';
+                }
+              | {
+                  type: 'refusal';
+                }
+              | {
+                  /**
+                   * The original provider reason, preserved for diagnostics.
+                   */
+                  reason: string;
+                  type: 'other';
+                };
+            /**
+             * The original reason exceeds its finite inline preview.
+             */
+            finish_reason_deferred?: boolean;
+            /**
+             * Exact allowlisted reason bytes at the published native cut.
+             */
+            finish_reason_source?: JournalFieldRef | null;
+            type: 'completed';
+          }
+        | {
+            /**
+             * Why an operation was cancelled.
+             */
+            reason:
+              | 'user_requested'
+              | 'runtime_shutdown'
+              | 'parent_cancelled'
+              | 'subagent_execution_deadline_exceeded';
+            type: 'cancelled';
+          }
+        | {
+            type: 'timed_out';
+          }
+        | {
+            /**
+             * Which limit was exceeded.
+             */
+            limit: 'max_turns' | 'max_tool_calls' | 'max_runtime_seconds';
+            type: 'limit_exceeded';
+          }
+        | {
+            /**
+             * The normalized client-visible failure of one attempt.
+             *
+             * This is the external projection of the internal [`AttemptFailure`](rustx_events::types::AttemptFailure): provider-specific fields
+             * (such as the raw provider error code) never appear here.
+             */
+            error:
+              | {
+                  /**
+                   * Error classes the runtime distinguishes for retry/termination decisions.
+                   * Provider SDK error structs never cross this boundary.
+                   */
+                  kind:
+                    | 'invalid_request'
+                    | 'authentication'
+                    | 'rate_limit'
+                    | 'timeout'
+                    | 'transport'
+                    | 'provider_error'
+                    | 'context_window_exceeded'
+                    | 'cancelled'
+                    | 'unsupported'
+                    | 'native_format_unsupported'
+                    | 'structured_output_contract_violation'
+                    | 'malformed_tool_proposal'
+                    | 'generation_degenerated'
+                    | 'generation_budget_exceeded';
+                  /**
+                   * The normalized human-readable message.
+                   */
+                  message: string;
+                  /**
+                   * The retry hint, when the provider reported one.
+                   */
+                  retry_after_ms?: string | null;
+                  type: 'model';
+                }
+              | {
+                  /**
+                   * The normalized runtime error.
+                   */
+                  error:
+                    | {
+                        /**
+                         * Human-readable diagnostic message.
+                         */
+                        message: string;
+                        type: 'internal';
+                      }
+                    | {
+                        /**
+                         * Human-readable diagnostic message.
+                         */
+                        message: string;
+                        type: 'invalid_state';
+                      }
+                    | {
+                        /**
+                         * Human-readable diagnostic message.
+                         */
+                        message: string;
+                        type: 'unsupported';
+                      }
+                    | {
+                        type: 'missing_workflow_output';
+                      }
+                    | {
+                        /**
+                         * The consecutive malformed tool batches that ended the attempt.
+                         */
+                        batches: number;
+                        type: 'malformed_tool_call_limit';
+                      }
+                    | {
+                        /**
+                         * Human-readable diagnostic message.
+                         */
+                        message: string;
+                        type: 'durable_store';
+                      }
+                    | {
+                        /**
+                         * Human-readable diagnostic message.
+                         */
+                        message: string;
+                        type: 'contract_violation';
+                      }
+                    | {
+                        /**
+                         * Human-readable diagnostic message.
+                         */
+                        message: string;
+                        type: 'context_preparation_failed';
+                      }
+                    | {
+                        /**
+                         * Human-readable diagnostic message.
+                         */
+                        message: string;
+                        type: 'context_compaction_failed';
+                      }
+                    | {
+                        /**
+                         * The policy's bounded rejection reason.
+                         */
+                        reason: string;
+                        type: 'pre_step_rejected';
+                      }
+                    | {
+                        /**
+                         * Human-readable diagnostic message.
+                         */
+                        message: string;
+                        type: 'pre_step_policy_failed';
+                      }
+                    | {
+                        /**
+                         * Human-readable diagnostic message.
+                         */
+                        message: string;
+                        type: 'tool_result_observation_failed';
+                      }
+                    | {
+                        /**
+                         * The bounded recovery diagnostic: which durable evidence settled
+                         * the attempt and what remained indeterminate.
+                         */
+                        message: string;
+                        type: 'restart_interrupted';
+                      }
+                    | {
+                        /**
+                         * Human-readable diagnostic message.
+                         */
+                        message: string;
+                        type: 'deferred_context_rejected';
+                      };
+                  type: 'runtime';
+                };
+            /**
+             * The normalized diagnostic exceeds its finite inline preview.
+             */
+            error_deferred?: boolean;
+            /**
+             * Normalized diagnostic source; never a raw provider error.
+             */
+            error_source?: JournalFieldRef | null;
+            type: 'failed';
+          };
+      type: 'settled';
+    };
+/**
+ * Distinguishes omitting an optional field from explicitly clearing it to `null`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "OptionPatch14".
+ */
+export type OptionPatch14 =
+  | {
+      type: 'clear';
+    }
+  | {
+      value: ModelUsage;
+      type: 'set';
+    };
+/**
+ * Patch over `ViewAttempt.in_flight`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "InFlightPatch".
+ */
+export type InFlightPatch =
+  | {
+      value?: InFlightAssistantMessage | null;
+      type: 'replace';
+    }
+  | {
+      request_id?: OptionPatch15 | null;
+      message_id?: MessageId | null;
+      blocks?: InFlightBlocksPatch | null;
+      type: 'patch';
+    };
+/**
+ * Distinguishes omitting an optional field from explicitly clearing it to `null`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "OptionPatch15".
+ */
+export type OptionPatch15 =
+  | {
+      type: 'clear';
+    }
+  | {
+      value: RequestId;
+      type: 'set';
+    };
+/**
+ * Patch over `InFlightAssistantMessage.blocks`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "InFlightBlocksPatch".
+ */
+export type InFlightBlocksPatch =
+  | {
+      items: InFlightBlock[];
+      type: 'replace';
+    }
+  | {
+      keep: number;
+      updates?: InFlightBlockUpdate[];
+      append?: InFlightBlock[];
+      type: 'patch';
+    };
+/**
+ * Single-block delta supporting suffix appends for streaming text and tool arguments.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "InFlightBlockPatch".
+ */
+export type InFlightBlockPatch =
+  | {
+      block: InFlightBlock;
+      type: 'replace';
+    }
+  | {
+      block_index: ContentBlockIndex;
+      append: string;
+      type: 'text_append';
+    }
+  | {
+      block_index: ContentBlockIndex;
+      append: string;
+      type: 'arguments_append';
+    };
+/**
+ * Distinguishes omitting an optional field from explicitly clearing it to `null`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "OptionPatch16".
+ */
+export type OptionPatch16 =
+  | {
+      type: 'clear';
+    }
+  | {
+      value: AttemptModelView;
+      type: 'set';
+    };
+/**
+ * Distinguishes omitting an optional field from explicitly clearing it to `null`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "OptionPatch17".
+ */
+export type OptionPatch17 =
+  | {
+      type: 'clear';
+    }
+  | {
+      value: AdmittedSettings;
+      type: 'set';
+    };
+/**
+ * Distinguishes omitting an optional field from explicitly clearing it to `null`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "OptionPatch18".
+ */
+export type OptionPatch18 =
+  | {
+      type: 'clear';
+    }
+  | {
+      value: SessionModelView;
+      type: 'set';
+    };
+/**
+ * Distinguishes omitting an optional field from explicitly clearing it to `null`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "OptionPatch19".
+ */
+export type OptionPatch19 =
+  | {
+      type: 'clear';
+    }
+  | {
+      value: ViewModelStatus;
+      type: 'set';
+    };
+/**
+ * Distinguishes omitting an optional field from explicitly clearing it to `null`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "OptionPatch20".
+ */
+export type OptionPatch20 =
+  | {
+      type: 'clear';
+    }
+  | {
+      value: TodoSnapshot;
+      type: 'set';
+    };
+/**
+ * Distinguishes omitting an optional field from explicitly clearing it to `null`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "OptionPatch21".
+ */
+export type OptionPatch21 =
+  | {
+      type: 'clear';
+    }
+  | {
+      value: ViewGoal;
+      type: 'set';
     };
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -9541,237 +10282,6 @@ export type InteractionSettlement =
         | 'parent_cancelled'
         | 'subagent_execution_deadline_exceeded';
       type: 'cancelled';
-    };
-/**
- * The externally meaningful phase of one attempt.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ViewAttemptPhase".
- */
-export type ViewAttemptPhase =
-  | {
-      type: 'incomplete';
-    }
-  | {
-      type: 'admitted';
-    }
-  | {
-      type: 'running';
-    }
-  | {
-      /**
-       * The platform-level terminal settlement.
-       */
-      outcome:
-        | {
-            /**
-             * The normalized finish reason.
-             */
-            finish_reason:
-              | {
-                  type: 'stop';
-                }
-              | {
-                  type: 'tool_calls';
-                }
-              | {
-                  type: 'length';
-                }
-              | {
-                  type: 'content_filter';
-                }
-              | {
-                  type: 'refusal';
-                }
-              | {
-                  /**
-                   * The original provider reason, preserved for diagnostics.
-                   */
-                  reason: string;
-                  type: 'other';
-                };
-            /**
-             * The original reason exceeds its finite inline preview.
-             */
-            finish_reason_deferred?: boolean;
-            /**
-             * Exact allowlisted reason bytes at the published native cut.
-             */
-            finish_reason_source?: JournalFieldRef | null;
-            type: 'completed';
-          }
-        | {
-            /**
-             * Why an operation was cancelled.
-             */
-            reason:
-              | 'user_requested'
-              | 'runtime_shutdown'
-              | 'parent_cancelled'
-              | 'subagent_execution_deadline_exceeded';
-            type: 'cancelled';
-          }
-        | {
-            type: 'timed_out';
-          }
-        | {
-            /**
-             * Which limit was exceeded.
-             */
-            limit: 'max_turns' | 'max_tool_calls' | 'max_runtime_seconds';
-            type: 'limit_exceeded';
-          }
-        | {
-            /**
-             * The normalized client-visible failure of one attempt.
-             *
-             * This is the external projection of the internal [`AttemptFailure`](rustx_events::types::AttemptFailure): provider-specific fields
-             * (such as the raw provider error code) never appear here.
-             */
-            error:
-              | {
-                  /**
-                   * Error classes the runtime distinguishes for retry/termination decisions.
-                   * Provider SDK error structs never cross this boundary.
-                   */
-                  kind:
-                    | 'invalid_request'
-                    | 'authentication'
-                    | 'rate_limit'
-                    | 'timeout'
-                    | 'transport'
-                    | 'provider_error'
-                    | 'context_window_exceeded'
-                    | 'cancelled'
-                    | 'unsupported'
-                    | 'native_format_unsupported'
-                    | 'structured_output_contract_violation'
-                    | 'malformed_tool_proposal'
-                    | 'generation_degenerated'
-                    | 'generation_budget_exceeded';
-                  /**
-                   * The normalized human-readable message.
-                   */
-                  message: string;
-                  /**
-                   * The retry hint, when the provider reported one.
-                   */
-                  retry_after_ms?: string | null;
-                  type: 'model';
-                }
-              | {
-                  /**
-                   * The normalized runtime error.
-                   */
-                  error:
-                    | {
-                        /**
-                         * Human-readable diagnostic message.
-                         */
-                        message: string;
-                        type: 'internal';
-                      }
-                    | {
-                        /**
-                         * Human-readable diagnostic message.
-                         */
-                        message: string;
-                        type: 'invalid_state';
-                      }
-                    | {
-                        /**
-                         * Human-readable diagnostic message.
-                         */
-                        message: string;
-                        type: 'unsupported';
-                      }
-                    | {
-                        type: 'missing_workflow_output';
-                      }
-                    | {
-                        /**
-                         * The consecutive malformed tool batches that ended the attempt.
-                         */
-                        batches: number;
-                        type: 'malformed_tool_call_limit';
-                      }
-                    | {
-                        /**
-                         * Human-readable diagnostic message.
-                         */
-                        message: string;
-                        type: 'durable_store';
-                      }
-                    | {
-                        /**
-                         * Human-readable diagnostic message.
-                         */
-                        message: string;
-                        type: 'contract_violation';
-                      }
-                    | {
-                        /**
-                         * Human-readable diagnostic message.
-                         */
-                        message: string;
-                        type: 'context_preparation_failed';
-                      }
-                    | {
-                        /**
-                         * Human-readable diagnostic message.
-                         */
-                        message: string;
-                        type: 'context_compaction_failed';
-                      }
-                    | {
-                        /**
-                         * The policy's bounded rejection reason.
-                         */
-                        reason: string;
-                        type: 'pre_step_rejected';
-                      }
-                    | {
-                        /**
-                         * Human-readable diagnostic message.
-                         */
-                        message: string;
-                        type: 'pre_step_policy_failed';
-                      }
-                    | {
-                        /**
-                         * Human-readable diagnostic message.
-                         */
-                        message: string;
-                        type: 'tool_result_observation_failed';
-                      }
-                    | {
-                        /**
-                         * The bounded recovery diagnostic: which durable evidence settled
-                         * the attempt and what remained indeterminate.
-                         */
-                        message: string;
-                        type: 'restart_interrupted';
-                      }
-                    | {
-                        /**
-                         * Human-readable diagnostic message.
-                         */
-                        message: string;
-                        type: 'deferred_context_rejected';
-                      };
-                  type: 'runtime';
-                };
-            /**
-             * The normalized diagnostic exceeds its finite inline preview.
-             */
-            error_deferred?: boolean;
-            /**
-             * Normalized diagnostic source; never a raw provider error.
-             */
-            error_source?: JournalFieldRef | null;
-            type: 'failed';
-          };
-      type: 'settled';
     };
 /**
  * The platform-level settlement outcome of one attempt.
@@ -20398,6 +20908,271 @@ export interface Changed {
   retired: boolean;
 }
 /**
+ * Incremental update from `base_cursor` to `cursor`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ViewDelta".
+ */
+export interface ViewDelta {
+  base_cursor: ViewCursor;
+  cursor: ViewCursor;
+  content?: ContentBinding[] | null;
+  collections?: CollectionsPatch | null;
+  read_cut?: ViewSourcesPatch | null;
+  snapshot?: ViewSnapshotPatch | null;
+}
+/**
+ * Partial update or full insert for one `CollectionFrontier` keyed by `domain`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "CollectionFrontierPatch".
+ */
+export interface CollectionFrontierPatch {
+  domain: string;
+  revision?: string | null;
+  total?: string | null;
+  loaded?: string | null;
+  next_offset?: OptionPatch | null;
+}
+/**
+ * Partial update to `ViewSnapshot`. Absent fields remain unchanged.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ViewSnapshotPatch".
+ */
+export interface ViewSnapshotPatch {
+  settings_evidence?: SettingsEvidence | null;
+  effective_plugins?: OptionPatch5 | null;
+  workflows?: WorkflowSnapshot1 | null;
+  conversation_id?: ConversationId | null;
+  shutting_down?: boolean | null;
+  effective_approval_mode?: ExecutionPermissionMode | null;
+  durability_failure?: OptionPatch6 | null;
+  messages?: MessagesPatch | null;
+  message_descriptors?: DescriptorsPatch | null;
+  transcript?: TranscriptPatch | null;
+  trace?: TracePatch | null;
+  trace_updates?: TraceLifecycle[] | null;
+  attempt?: AttemptPatch | null;
+  inbound?: InboundDiagnostics1 | null;
+  pending_interactions?: ViewInteractionHeader[] | null;
+  jobs?: ViewJob[] | null;
+  agents?: ViewAgent[] | null;
+  statuses?: AgentStatusView[] | null;
+  context?: ViewContext1 | null;
+  capabilities?: CapabilityView1 | null;
+  resources?: ViewResources1 | null;
+  model?: OptionPatch18 | null;
+  model_status?: OptionPatch19 | null;
+  todos?: OptionPatch20 | null;
+  goal?: OptionPatch21 | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorkflowSnapshot".
+ */
+export interface WorkflowSnapshot1 {
+  revision: string;
+  runs: WorkflowRunView[];
+  omitted_runs: number;
+}
+/**
+ * Partial update to `ViewTranscriptPage`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TranscriptPatch".
+ */
+export interface TranscriptPatch {
+  model_recovery?: OptionPatch7 | null;
+  source_cut?: SourceCutPatch | null;
+  content?: TranscriptContentPatch | null;
+  collections?: CollectionsPatch | null;
+  deferred_entries?: CheckpointPageItem[] | null;
+  inherited_through?: OptionPatch8 | null;
+  statistics?: OptionPatch9 | null;
+  entries?: TranscriptEntriesPatch | null;
+  next_cursor?: OptionPatch8 | null;
+}
+/**
+ * Partial update to `TracePage`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TracePatch".
+ */
+export interface TracePatch {
+  read_cut?: OptionPatch10 | null;
+  records?: TraceRecord[] | null;
+  updates?: TraceLifecycle[] | null;
+  next_cursor?: OptionPatch11 | null;
+}
+/**
+ * Indexed block patch inside `InFlightBlocksPatch::Patch`.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "InFlightBlockUpdate".
+ */
+export interface InFlightBlockUpdate {
+  index: number;
+  patch: InFlightBlockPatch;
+}
+/**
+ * The inbound mailbox diagnostics of the session view projection.
+ *
+ * A read-only view of authoritative mailbox state: it validates the
+ * Issue #22 ordering contract and supports reconnect, and it can never
+ * drain or mutate the mailbox.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "InboundDiagnostics".
+ */
+export interface InboundDiagnostics1 {
+  /**
+   * The currently pending inbound items in runtime-assigned inbound
+   * sequence order.
+   */
+  pending?: InboundItemView[];
+  /**
+   * Bounded Followup head in native admission order.
+   */
+  followups?: InboundItemView[];
+  /**
+   * Total pending Followups, including those outside the head.
+   */
+  followup_total?: string;
+  /**
+   * The latest observed finite drain boundary, when any drain occurred.
+   */
+  last_drain?: InboundDrainView | null;
+}
+/**
+ * The context diagnostics carried by the session view snapshot.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ViewContext".
+ */
+export interface ViewContext1 {
+  /**
+   * Independent current historical projection, including inherited activations.
+   */
+  projection_head?: LiveProjectionHeadView | null;
+  /**
+   * Latest manual operation admitted in this runtime incarnation. Never inferred
+   * from a newer canonical checkpoint. Absence is insufficient evidence.
+   */
+  manual_compaction?: ViewManualCompaction | null;
+  /**
+   * Latest pre-commit diagnostic; cleared when the next compaction starts.
+   */
+  compaction_error?: string | null;
+  /**
+   * Latest native measured request or committed compacted-context estimate.
+   */
+  occupancy?: ViewContextOccupancy | null;
+  /**
+   * At most two most recently admitted asynchronous compaction operations.
+   */
+  compaction_operations?: ViewCompactionOperation[];
+  /**
+   * Latest accepted fragment, scoped to the currently active operation.
+   */
+  compaction_progress?: ViewCompactionProgress | null;
+  /**
+   * Whether the runtime currently owns a context-compaction operation.
+   * This is live operation state, not inferred from token usage.
+   */
+  compaction_in_progress: boolean;
+  /**
+   * session view projection statistic: the number of committed
+   * compaction completions folded into this read model. The compaction
+   * generation remains the conversation-owned identity.
+   */
+  compaction_count: number;
+  /**
+   * The latest committed compaction metadata, when compaction occurred.
+   */
+  latest_compaction?: ViewCompaction | null;
+}
+/**
+ * The deterministic capability projection.
+ *
+ * Projected from the active [`CapabilitySnapshot`]
+ * ([`crate::capabilities::CapabilitySnapshot`]) plus the
+ * coordinator-owned availability state (Issue #81): the revision, the
+ * active Tool catalog, the complete available Tool catalog, the deterministic
+ * model-visible Skill catalog, and the typed per-source availability. No
+ * executors, environment paths, package-manager state, or private dependency
+ * internals appear.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "CapabilityView".
+ */
+export interface CapabilityView1 {
+  /**
+   * The active monotonic capability revision.
+   */
+  revision: string;
+  /**
+   * The active Tool catalog in registry order.
+   */
+  tools?: ViewTool[];
+  /**
+   * The complete available Tool catalog, including inactive Tools. The
+   * active set above is an explicit subset; availability never implies
+   * model activation.
+   */
+  available_tools?: ViewTool[];
+  /**
+   * The deterministic model-visible Skill catalog ordered by Skill name.
+   * Skills hidden by `disable-model-invocation` remain runtime-owned but
+   * are omitted here. Every entry includes the canonical absolute host
+   * path of its `SKILL.md`.
+   */
+  skills?: ViewSkill[];
+  /**
+   * The typed availability of every evaluated optional capability
+   * source, in deterministic source-identity order (Issue #81).
+   */
+  sources?: CapabilitySourceView[];
+}
+/**
+ * The client-visible projection of one immutable runtime resource
+ * generation.
+ *
+ * It carries identity and provenance, never content: a client that wants
+ * the text of a project context file reads the file, exactly as it would
+ * read a `SKILL.md`. Publishing the bytes here would create a second copy
+ * of request input inside a conversation projection.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ViewResources".
+ */
+export interface ViewResources1 {
+  /**
+   * Facts copied from the same immutable generation as this revision.
+   * Deferred inspection facts are loaded through finite native field pages.
+   */
+  inspection?: CapabilityInspection | null;
+  /**
+   * Identifies one immutable process-local runtime resource generation.
+   *
+   * This is deliberately separate from `ContextGeneration` (one context
+   * assembly provenance set) and `CapabilityRevision` (one executable
+   * capability set). A resource-only change may advance this revision while
+   * retaining an identical capability revision.
+   */
+  revision?: string;
+  /**
+   * The runtime-loaded project instruction files, root-most to
+   * workspace, in the exact order the runtime concatenated them.
+   */
+  context_files?: ViewContextFile[];
+  /**
+   * Whether an immutable agent profile/persona is frozen into this
+   * generation. The persona text itself is runtime-owned request input.
+   */
+  agent_profile?: boolean;
+}
+/**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "HostToolCall".
  */
@@ -21702,15 +22477,6 @@ export interface ObservedResponseOrigin1 {
   closing_message_id?: MessageId | null;
 }
 /**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "WorkflowSnapshot".
- */
-export interface WorkflowSnapshot1 {
-  revision: string;
-  runs: WorkflowRunView[];
-  omitted_runs: number;
-}
-/**
  * The semantic capability set of a model, an adapter/protocol, or the
  * runtime.
  *
@@ -21742,35 +22508,6 @@ export interface ModelCapabilities4 {
    * An omitted claim is conservative; ordinary text requests never opt in implicitly.
    */
   jsonSchemaOutput?: boolean;
-}
-/**
- * The inbound mailbox diagnostics of the session view projection.
- *
- * A read-only view of authoritative mailbox state: it validates the
- * Issue #22 ordering contract and supports reconnect, and it can never
- * drain or mutate the mailbox.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "InboundDiagnostics".
- */
-export interface InboundDiagnostics1 {
-  /**
-   * The currently pending inbound items in runtime-assigned inbound
-   * sequence order.
-   */
-  pending?: InboundItemView[];
-  /**
-   * Bounded Followup head in native admission order.
-   */
-  followups?: InboundItemView[];
-  /**
-   * Total pending Followups, including those outside the head.
-   */
-  followup_total?: string;
-  /**
-   * The latest observed finite drain boundary, when any drain occurred.
-   */
-  last_drain?: InboundDrainView | null;
 }
 /**
  * The latest live-activity projection of one subagent child.
@@ -21879,134 +22616,6 @@ export interface SubagentActivityCounters1 {
    * Tool executions finished (completed plus failed).
    */
   tool_executions: number;
-}
-/**
- * The context diagnostics carried by the session view snapshot.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ViewContext".
- */
-export interface ViewContext1 {
-  /**
-   * Independent current historical projection, including inherited activations.
-   */
-  projection_head?: LiveProjectionHeadView | null;
-  /**
-   * Latest manual operation admitted in this runtime incarnation. Never inferred
-   * from a newer canonical checkpoint. Absence is insufficient evidence.
-   */
-  manual_compaction?: ViewManualCompaction | null;
-  /**
-   * Latest pre-commit diagnostic; cleared when the next compaction starts.
-   */
-  compaction_error?: string | null;
-  /**
-   * Latest native measured request or committed compacted-context estimate.
-   */
-  occupancy?: ViewContextOccupancy | null;
-  /**
-   * At most two most recently admitted asynchronous compaction operations.
-   */
-  compaction_operations?: ViewCompactionOperation[];
-  /**
-   * Latest accepted fragment, scoped to the currently active operation.
-   */
-  compaction_progress?: ViewCompactionProgress | null;
-  /**
-   * Whether the runtime currently owns a context-compaction operation.
-   * This is live operation state, not inferred from token usage.
-   */
-  compaction_in_progress: boolean;
-  /**
-   * session view projection statistic: the number of committed
-   * compaction completions folded into this read model. The compaction
-   * generation remains the conversation-owned identity.
-   */
-  compaction_count: number;
-  /**
-   * The latest committed compaction metadata, when compaction occurred.
-   */
-  latest_compaction?: ViewCompaction | null;
-}
-/**
- * The deterministic capability projection.
- *
- * Projected from the active [`CapabilitySnapshot`]
- * ([`crate::capabilities::CapabilitySnapshot`]) plus the
- * coordinator-owned availability state (Issue #81): the revision, the
- * active Tool catalog, the complete available Tool catalog, the deterministic
- * model-visible Skill catalog, and the typed per-source availability. No
- * executors, environment paths, package-manager state, or private dependency
- * internals appear.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "CapabilityView".
- */
-export interface CapabilityView1 {
-  /**
-   * The active monotonic capability revision.
-   */
-  revision: string;
-  /**
-   * The active Tool catalog in registry order.
-   */
-  tools?: ViewTool[];
-  /**
-   * The complete available Tool catalog, including inactive Tools. The
-   * active set above is an explicit subset; availability never implies
-   * model activation.
-   */
-  available_tools?: ViewTool[];
-  /**
-   * The deterministic model-visible Skill catalog ordered by Skill name.
-   * Skills hidden by `disable-model-invocation` remain runtime-owned but
-   * are omitted here. Every entry includes the canonical absolute host
-   * path of its `SKILL.md`.
-   */
-  skills?: ViewSkill[];
-  /**
-   * The typed availability of every evaluated optional capability
-   * source, in deterministic source-identity order (Issue #81).
-   */
-  sources?: CapabilitySourceView[];
-}
-/**
- * The client-visible projection of one immutable runtime resource
- * generation.
- *
- * It carries identity and provenance, never content: a client that wants
- * the text of a project context file reads the file, exactly as it would
- * read a `SKILL.md`. Publishing the bytes here would create a second copy
- * of request input inside a conversation projection.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ViewResources".
- */
-export interface ViewResources1 {
-  /**
-   * Facts copied from the same immutable generation as this revision.
-   * Deferred inspection facts are loaded through finite native field pages.
-   */
-  inspection?: CapabilityInspection | null;
-  /**
-   * Identifies one immutable process-local runtime resource generation.
-   *
-   * This is deliberately separate from `ContextGeneration` (one context
-   * assembly provenance set) and `CapabilityRevision` (one executable
-   * capability set). A resource-only change may advance this revision while
-   * retaining an identical capability revision.
-   */
-  revision?: string;
-  /**
-   * The runtime-loaded project instruction files, root-most to
-   * workspace, in the exact order the runtime concatenated them.
-   */
-  context_files?: ViewContextFile[];
-  /**
-   * Whether an immutable agent profile/persona is frozen into this
-   * generation. The persona text itself is runtime-owned request input.
-   */
-  agent_profile?: boolean;
 }
 /**
  * The identity one upload candidate belongs to. The Server callback

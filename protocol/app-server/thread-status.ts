@@ -1,4 +1,4 @@
-import type {ThreadStatusEntry} from './v109.ts';
+import type {ThreadStatusEntry} from './v110.ts';
 
 export const statusPageSize = 64;
 

@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { AgentCard, Fleet, FleetCommand } from '../../protocol/app-server/v109';
+import type { AgentCard, Fleet, FleetCommand } from '../../protocol/app-server/v110';
 import { FleetPage } from '../src/app/FleetPage';
 import { Server, snapshot } from './fixture';
 

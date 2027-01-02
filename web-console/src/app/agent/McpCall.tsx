@@ -1,7 +1,7 @@
 import { McpApp } from './McpApp';
 import { appMime } from './mcp-app-bridge';
 import { createContext, useMemo, type ReactNode } from 'react';
-import type { CapabilityView, ToolExecutionResult, ToolProgress } from '../../../../protocol/app-server/v109';
+import type { CapabilityView, ToolExecutionResult, ToolProgress } from '../../../../protocol/app-server/v110';
 import { useTranslation } from '../../locale/react';
 import { blockCss } from '../../presentation/agent/blockCss';
 import { JsonTree } from '../../presentation/primitives/JsonTree';

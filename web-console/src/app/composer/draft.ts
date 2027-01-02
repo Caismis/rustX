@@ -1,4 +1,4 @@
-import type { AttachmentTarget, SessionInputTarget, MethodResult, UserInputBlock, UploadReceipt } from '../../../../protocol/app-server/v109';
+import type { AttachmentTarget, SessionInputTarget, MethodResult, UserInputBlock, UploadReceipt } from '../../../../protocol/app-server/v110';
 import type { AttachmentIntake } from '../../client/uploads';
 import { editableContent } from './editor-content';
 

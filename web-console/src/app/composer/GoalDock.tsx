@@ -6,7 +6,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Menu } from '../../presentation/primitives/Menu';
 import { Modal } from '../../presentation/primitives/Modal';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import type { GoalMutation, GoalRef, ViewGoalSnapshot } from '../../../../protocol/app-server/v109';
+import type { GoalMutation, GoalRef, ViewGoalSnapshot } from '../../../../protocol/app-server/v110';
 import type { GoalDockState } from '../../bindings/composer-context';
 import type { GoalControlOutcome } from '../../client/contracts';
 import {

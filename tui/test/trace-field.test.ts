@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {it} from 'node:test';
-import type {ViewSources,CheckpointValueChunk} from '../../protocol/app-server/v109.ts';
+import type {ViewSources,CheckpointValueChunk} from '../../protocol/app-server/v110.ts';
 import {readTraceFieldWindow,type TraceValueField} from '../../protocol/app-server/trace-field.ts';
 
 const cut:ViewSources={conversation_id:'original',through:'4',domain_revisions:{},collection_cuts:{}};

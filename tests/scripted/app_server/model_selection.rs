@@ -439,7 +439,9 @@ async fn r04_manager_selection_and_attempt_admission_have_both_complete_orders()
                 resources.revision()
             );
             loop {
-                let ViewDelivery::View(view) = observations.next().await else {
+                let (ViewDelivery::View { view, .. } | ViewDelivery::Delta { view, .. }) =
+                    observations.next().await
+                else {
                     panic!("live observations")
                 };
                 assert!(view.cursor > before_cursor);
@@ -824,7 +826,10 @@ async fn r10_native_selection_survives_request_waiter_abort_without_replay() {
         assert_eq!(host.checkpoint().unwrap().cursor, original_cursor);
         drop(gate);
         loop {
-            let ViewDelivery::View(event) = observations.next().await else {
+            let (
+                ViewDelivery::View { view: event, .. } | ViewDelivery::Delta { view: event, .. }
+            ) = observations.next().await
+            else {
                 panic!("late native selection observation")
             };
             if event

@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { SubagentTranscript } from '../src/app-server/subagent-transcript.ts';
 import { emptyPresentationState } from '../src/presentation/projection.ts';
 import { attemptView, checkpoint, foreground, snapshot, subagent, userMessage } from './support/fixtures.ts';
-import type { AgentObservation, AgentObservationCursor, ViewTranscriptPage } from '../../protocol/app-server/v109.ts';
+import type { AgentObservation, AgentObservationCursor, ViewTranscriptPage } from '../../protocol/app-server/v110.ts';
 import { harness, nextRequest } from './support/app-server-harness.ts';
 const page = (id: string, next?: string): ViewTranscriptPage => ({ entries: [{ cursor: id, item: { type: 'message', message: userMessage(id, id) } }], next_cursor: next });
 function controlled(id = 'A') {

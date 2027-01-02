@@ -11,7 +11,7 @@ const passive = tier === 'browse' || tier === 'restart';
 const clients = [];
 const following = new Set();
 function counters() {
-  return { checkpoint_bytes: 0, view_bytes: 0, inbound: {} as Record<string, {frames: number; bytes: number}>, notifications: 0, bytes: 0, frames: 0, views: 0, publishes: 0, requests: [] as string[], pages: [] as { at: string; limit: number; returned: number }[], heads: [] as number[] };
+  return { checkpoint_bytes: 0, view_bytes: 0, delta_bytes: 0, inbound: {} as Record<string, {frames: number; bytes: number}>, notifications: 0, bytes: 0, frames: 0, views: 0, deltas: 0, publishes: 0, requests: [] as string[], pages: [] as { at: string; limit: number; returned: number }[], heads: [] as number[] };
 }
 let stats = counters();
 const sockets = new Set();
@@ -42,6 +42,7 @@ function socket(url, protocols) {
     inbound.bytes += bytes;
     if (route === 'session/checkpoint') stats.checkpoint_bytes += bytes;
     if (route === 'session/view') stats.view_bytes += bytes;
+    if (route === 'session/delta') stats.delta_bytes += bytes;
     if (!frame.method) {
       if (frame.result?.type === 'session_history') {
         stats.pages.push({ ...request, returned: frame.result.window.page.entries?.length ?? 0 });
@@ -53,6 +54,7 @@ function socket(url, protocols) {
     }
     if (frame.method && frame.id == null) stats.notifications++;
     if (frame.method === 'session/view') stats.views++;
+    if (frame.method === 'session/delta') stats.deltas++;
   });
   return ws;
 }

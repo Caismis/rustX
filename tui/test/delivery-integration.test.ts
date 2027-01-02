@@ -101,7 +101,7 @@ class Fixture {
   }
 }
 
-function cutDiagnostic(cut: import('../../protocol/app-server/v109.ts').ViewSources | undefined) {
+function cutDiagnostic(cut: import('../../protocol/app-server/v110.ts').ViewSources | undefined) {
   if (!cut) return undefined;
   const source = cut.source_cut;
   return { conversation_id: cut.conversation_id, activation_id: cut.activation_id,

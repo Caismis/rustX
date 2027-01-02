@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import type { Request, ViewTranscriptEntry } from '../../protocol/app-server/v109';
+import type { Request, ViewTranscriptEntry } from '../../protocol/app-server/v110';
 import { Server, checkpoint, interaction, snapshot, traceReceipt, traceRefreshed } from './fixture';
 import { tracePage, traceRecord, requestDetail } from './trace-fixture';
 const servers: Server[] = [];

@@ -4,7 +4,7 @@ import type {
   ViewSources,
   WorkflowFileDocument,
   WorkflowRunId,
-} from '../../../../../protocol/app-server/v109';
+} from '../../../../../protocol/app-server/v110';
 import { workflowKey } from '../../../bindings/workflow-children';
 import { RequestNotDispatched, RpcFailure } from '../../../client/errors';
 import { organizeDocument } from '../ui/editor/layout';

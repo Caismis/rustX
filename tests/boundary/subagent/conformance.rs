@@ -1035,7 +1035,8 @@ async fn await_root_interaction(
     tokio::time::timeout(LIVENESS, async {
         loop {
             match subscription.next().await {
-                rustx::session_view::ViewDelivery::View(view) => {
+                rustx::session_view::ViewDelivery::View { view, .. }
+                | rustx::session_view::ViewDelivery::Delta { view, .. } => {
                     for interaction in &view.snapshot.pending_interactions {
                         let routed = rustx_events::runtime::interaction::RoutedInteraction {
                             interaction: interaction.interaction.clone(),
@@ -1073,7 +1074,8 @@ async fn await_root_interaction_removed(
     tokio::time::timeout(LIVENESS, async {
         loop {
             match subscription.next().await {
-                rustx::session_view::ViewDelivery::View(view) => {
+                rustx::session_view::ViewDelivery::View { view, .. }
+                | rustx::session_view::ViewDelivery::Delta { view, .. } => {
                     let pending = &view.snapshot.pending_interactions;
                     if view.collections.iter().any(|frontier| {
                         frontier.domain == "pending_interactions"
@@ -2859,7 +2861,8 @@ async fn mixed_child_interactions_route_by_full_identity_without_cross_talk() {
         let mut interactions = Vec::new();
         while interactions.len() < 2 {
             match subscription.next().await {
-                rustx::session_view::ViewDelivery::View(view) => {
+                rustx::session_view::ViewDelivery::View { view, .. }
+                | rustx::session_view::ViewDelivery::Delta { view, .. } => {
                     interactions.clear();
                     for interaction in &view.snapshot.pending_interactions {
                         if matches!(
@@ -3116,7 +3119,8 @@ async fn child_death_removes_only_its_routed_interactions() {
         let mut interactions = Vec::new();
         while interactions.len() < 2 {
             match subscription.next().await {
-                rustx::session_view::ViewDelivery::View(view) => {
+                rustx::session_view::ViewDelivery::View { view, .. }
+                | rustx::session_view::ViewDelivery::Delta { view, .. } => {
                     interactions.clear();
                     for interaction in &view.snapshot.pending_interactions {
                         if matches!(
@@ -4487,7 +4491,11 @@ async fn await_child_view<T>(
 ) -> T {
     tokio::time::timeout(LIVENESS, async {
         loop {
-            let rustx::session_view::ViewDelivery::View(record) = subscription.next().await else {
+            let (
+                rustx::session_view::ViewDelivery::View { view: record, .. }
+                | rustx::session_view::ViewDelivery::Delta { view: record, .. }
+            ) = subscription.next().await
+            else {
                 panic!("{description}: Child publication stopped or requires repair");
             };
             assert_eq!(&record.read_cut.conversation_id, conversation);

@@ -21,7 +21,7 @@ import { useComposerContent } from '../../src/app/agent/useComposerContent';
 import { TodoDock } from '../../src/app/composer/TodoDock';
 import { todoDock } from '../../src/bindings/composer-context';
 import { conversationPreferences } from '../../src/app/conversation-preferences';
-import type { ContentChunk, ContentRef, MessageBlock, ForegroundToolExecution, ViewGoalSnapshot, ViewMessageDescriptor, ViewTranscriptEntry, TurnProcessView } from '../../../protocol/app-server/v109';
+import type { ContentChunk, ContentRef, MessageBlock, ForegroundToolExecution, ViewGoalSnapshot, ViewMessageDescriptor, ViewTranscriptEntry, TurnProcessView } from '../../../protocol/app-server/v110';
 import { Server, snapshot, checkpoint, projectionHead } from '../fixture';
 
 import '../../src/components/ui/coss.css';

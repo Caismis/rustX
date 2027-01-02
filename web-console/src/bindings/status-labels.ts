@@ -1,4 +1,4 @@
-import type { ViewJob, TraceState } from '../../../protocol/app-server/v109';
+import type { ViewJob, TraceState } from '../../../protocol/app-server/v110';
 import type { Translate, TranslationKey } from '../locale/translation';
 
 const jobStates = {

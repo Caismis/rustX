@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ViewGoalSnapshot, ViewSnapshot, TodoTask } from '../../protocol/app-server/v109';
+import type { ViewGoalSnapshot, ViewSnapshot, TodoTask } from '../../protocol/app-server/v110';
 import { App } from '../src/app/App';
 import { ComposerContextStack } from '../src/app/composer/ComposerContextStack';
 import { GoalDock } from '../src/app/composer/GoalDock';

@@ -31,7 +31,7 @@ impl ClientInner {
         let delivery =
             tokio::time::timeout(std::time::Duration::from_secs(10), subscription.next()).await;
         let view = match delivery {
-            Ok(ViewDelivery::View(view)) => Some(view),
+            Ok(ViewDelivery::View { view, .. } | ViewDelivery::Delta { view, .. }) => Some(view),
             Err(_) | Ok(ViewDelivery::Pending) => None,
             Ok(ViewDelivery::Unavailable { message }) => {
                 return Err(ViewError::ObservationUnavailable { message });
@@ -140,7 +140,8 @@ impl ViewSubscription {
         let polled = projection.poll_display(self.inner.subscriber_id, delivery);
         // An interrupt can clear coalescing before the poll. Consuming a dirty
         // view releases its read even when no further publication will arrive.
-        let refresh = matches!(polled, SubscriberPoll::View(_)) && projection.display_read_dirty();
+        let refresh =
+            matches!(polled, SubscriberPoll::Deliver { .. }) && projection.display_read_dirty();
         drop(state);
         if refresh {
             host.pending
@@ -148,8 +149,8 @@ impl ViewSubscription {
         }
         Ok(match polled {
             SubscriberPoll::Preparing(seed) => return Err((host, seed)),
-            SubscriberPoll::View(seed) => match seed.display() {
-                Ok(view) => ViewDelivery::View(view),
+            SubscriberPoll::Deliver { base, target } => match target.delivery(base.as_deref()) {
+                Ok(delivery) => delivery,
                 Err(error) => ViewDelivery::Unavailable {
                     message: format!("{error:?}"),
                 },

@@ -1,5 +1,5 @@
 import { attemptOwnerKey } from '../../../protocol/app-server/attempt-identity';
-import type { CodeModeObservation, AssistantContentBlock, InFlightBlock, MessageBlock, ViewTranscriptEntry, TurnProcessOutcome } from '../../../protocol/app-server/v109';
+import type { CodeModeObservation, AssistantContentBlock, InFlightBlock, MessageBlock, ViewTranscriptEntry, TurnProcessOutcome } from '../../../protocol/app-server/v110';
 import type { StepActivity, StepCounts } from '../presentation/agent/StepGroup';
 
 /** One member of a step group: an Assistant message's listed blocks, or a whole bodied entry. */

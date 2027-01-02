@@ -1,6 +1,6 @@
 import {traceFields,traceFieldKey} from '../../../protocol/app-server/trace-identity.ts';
 import {traceInspectionMessage,validateCanonicalInspectionPage} from '../../../protocol/app-server/trace-inspection.ts';
-import type {TraceInspectionHead,TraceInspectionMessage,CheckpointPage,ViewAgent} from '../../../protocol/app-server/v109.ts';
+import type {TraceInspectionHead,TraceInspectionMessage,CheckpointPage,ViewAgent} from '../../../protocol/app-server/v110.ts';
 import { attemptIdentitySourceKey } from '../../../protocol/app-server/attempt-identity.ts';
 import { deferredAttemptIdentities } from '../presentation/message-descriptors.ts';
 import { extendsLiveText } from '../../../protocol/app-server/live-text.ts';
@@ -26,14 +26,14 @@ export class SubagentTranscript {
   #controller?: AbortController;
   #following?: Promise<void>;
   #opening?: Promise<void>;
-  #agent?:import('../../../protocol/app-server/v109.ts').ViewAgent;
+  #agent?:import('../../../protocol/app-server/v110.ts').ViewAgent;
   #agentStamp?:string;
   #refreshing?:Promise<void>;
   #stopState:()=>void;
 
   #error?: string;
   #content?: { index: number; text: string; next?: number };
-  #attemptCut?:{identity:string;generation:number;cut:import('../../../protocol/app-server/v109.ts').ViewSources};
+  #attemptCut?:{identity:string;generation:number;cut:import('../../../protocol/app-server/v110.ts').ViewSources};
   readonly #cache: ContentCache;
   #decoder = new TextDecoder('utf-8', {ignoreBOM: true});
   #decoding?: { identity: string; end: number };

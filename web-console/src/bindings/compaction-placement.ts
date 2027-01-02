@@ -1,4 +1,4 @@
-import type { LiveProjectionHeadView, ViewTranscriptEntry, ViewTranscriptPage } from '../../../protocol/app-server/v109';
+import type { LiveProjectionHeadView, ViewTranscriptEntry, ViewTranscriptPage } from '../../../protocol/app-server/v110';
 import type { TranscriptCache } from '../client/transcript';
 import type { TurnNode } from './turn-presentation';
 

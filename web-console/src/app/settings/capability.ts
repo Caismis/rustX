@@ -1,10 +1,10 @@
-import type { ResourceFamily } from '../../../../protocol/app-server/v109';
+import type { ResourceFamily } from '../../../../protocol/app-server/v110';
 import type { ExtensionFamily } from './projection';
 
 /** What the native App Server actually lets a client do to one resource family.
  *
  * This is derived from the generated protocol, not from the shape the pages
- * would like to have. At App Server v109 the complete set of source-authoring
+ * would like to have. At App Server v110 the complete set of source-authoring
  * operations is `SourceMutation`:
  *
  * ```text

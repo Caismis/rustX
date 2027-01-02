@@ -1,4 +1,4 @@
-import type { ViewAgent, AgentStatistics } from '../../../../protocol/app-server/v109';
+import type { ViewAgent, AgentStatistics } from '../../../../protocol/app-server/v110';
 import type { useTranslation } from '../../locale/react';
 import type { StateDotState } from '../../presentation/primitives/StateDot';
 

@@ -1,7 +1,7 @@
 import { domainOriginalValue, domainValue } from '../../../protocol/app-server/domain-observation';
 import type { AppServerClient } from './app-server';
 import { isReadCutExpiredError } from './trace-errors';
-import type { ViewJob } from '../../../protocol/app-server/v109';
+import type { ViewJob } from '../../../protocol/app-server/v110';
 
 type State = ViewJob['state'];
 const order: Partial<Record<State, number>> = { starting: 0, running: 1, cancelling: 2, publishing_terminal: 3 };

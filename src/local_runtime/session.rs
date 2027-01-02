@@ -1041,16 +1041,7 @@ impl SessionCatalog {
 
     pub(crate) fn read_under_guard_with_directories(
         guard: &crate::runtime::local_storage::ProductRoot,
-    ) -> Result<
-        Option<(
-            Self,
-            std::collections::BTreeMap<
-                SessionId,
-                Vec<rustx_session::sqlite::archive::SessionConversation>,
-            >,
-        )>,
-        SessionError,
-    > {
+    ) -> Result<Option<(Self, SessionDirectories)>, SessionError> {
         Self::open_directory(guard, rustx_session::SessionReader::read_tree)
     }
 
@@ -1074,16 +1065,7 @@ impl SessionCatalog {
             rustx_session::sqlite::tree::StoredTree<SessionNode>,
             rustx_session::StoreError,
         >,
-    ) -> Result<
-        Option<(
-            Self,
-            std::collections::BTreeMap<
-                SessionId,
-                Vec<rustx_session::sqlite::archive::SessionConversation>,
-            >,
-        )>,
-        SessionError,
-    > {
+    ) -> Result<Option<(Self, SessionDirectories)>, SessionError> {
         let root = guard.root().join("sessions");
         let path = guard
             .confined(&root.join("catalog.json"))
@@ -1134,6 +1116,9 @@ impl SessionCatalog {
         )))
     }
 }
+
+pub(crate) type SessionDirectories =
+    BTreeMap<SessionId, Vec<rustx_session::sqlite::archive::SessionConversation>>;
 
 /// A native Session-domain failure.
 #[derive(Debug, Clone, PartialEq, Eq)]

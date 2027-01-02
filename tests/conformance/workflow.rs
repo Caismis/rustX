@@ -1001,7 +1001,12 @@ impl Driver {
                 .await
                 .expect("Workflow attempt settles");
             match delivery {
-                ViewDelivery::View(published) => {
+                ViewDelivery::View {
+                    view: published, ..
+                }
+                | ViewDelivery::Delta {
+                    view: published, ..
+                } => {
                     let outcome = workflow_terminal(
                         &published,
                         &mut original,
@@ -1507,7 +1512,9 @@ async fn fixed_question_and_review_use_root_client_while_parent_model_remains_in
             let delivery = tokio::time::timeout(EVENT_TIMEOUT, driver.events.next())
                 .await
                 .expect("human publication liveness guard");
-            let ViewDelivery::View(event) = delivery else {
+            let (
+                ViewDelivery::View { view: event, .. } | ViewDelivery::Delta { view: event, .. }
+            ) = delivery else {
                 panic!("live event stream")
             };
             let Some(interaction) = event
@@ -1812,7 +1819,9 @@ async fn reference_repair(exhausted: bool, tampered: bool) {
         let mut original = None;
         let mut answered = Vec::new();
         'wait: loop {
-            let ViewDelivery::View(event) =
+            let (
+                ViewDelivery::View { view: event, .. } | ViewDelivery::Delta { view: event, .. }
+            ) =
                 tokio::time::timeout(std::time::Duration::from_mins(1), driver.events.next())
                     .await
                     .unwrap()
@@ -2065,7 +2074,8 @@ async fn shipped_parallel_reverses_completion_without_git_or_parent_orchestratio
     assert_eq!(emulator.requests().await.len(), 3);
     emulator.release_gate("parallel-child-1").await;
     loop {
-        let ViewDelivery::View(_) = tokio::time::timeout(EVENT_TIMEOUT, driver.events.next())
+        let (ViewDelivery::View { .. } | ViewDelivery::Delta { .. }) =
+            tokio::time::timeout(EVENT_TIMEOUT, driver.events.next())
             .await
             .unwrap()
         else {

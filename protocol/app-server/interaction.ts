@@ -1,4 +1,4 @@
-import type { AttachmentTarget, InteractionRef, InteractionRequest, MethodResult, RoutedInteraction, ViewInteractionHeader } from './v109.ts';
+import type { AttachmentTarget, InteractionRef, InteractionRequest, MethodResult, RoutedInteraction, ViewInteractionHeader } from './v110.ts';
 import { parseJson } from './json.ts';
 import { sameTarget } from './attachment-identity.ts';
 

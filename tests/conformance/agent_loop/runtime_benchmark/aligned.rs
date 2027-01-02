@@ -328,7 +328,7 @@ impl NativeDriver {
             Some(tokio::spawn(async move {
                 loop {
                     match subscription.next().await {
-                        ViewDelivery::View(view) => {
+                        ViewDelivery::View { view, .. } | ViewDelivery::Delta { view, .. } => {
                             let mut state = target.lock().unwrap();
                             assert!(view.cursor.get() > state.cursor);
                             state.cursor = view.cursor.get();
@@ -377,7 +377,9 @@ impl NativeDriver {
             ViewAttemptPhase::Settled { .. }
         ));
         let subscription = self.attachment.subscribe_view(self.initial_cursor).unwrap();
-        let ViewDelivery::View(view) = subscription.try_next() else {
+        let (ViewDelivery::View { view, .. } | ViewDelivery::Delta { view, .. }) =
+            subscription.try_next()
+        else {
             panic!("late subscriber needs the current view")
         };
         assert_eq!(view.as_ref(), &checkpoint);

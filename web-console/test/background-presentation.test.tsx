@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { RpcFailure } from '../src/client/errors';
-import type { ForegroundToolExecution, MessageBlock } from '../../protocol/app-server/v109';
+import type { ForegroundToolExecution, MessageBlock } from '../../protocol/app-server/v110';
 import { JournalSourceProvider } from '../src/app/agent/ObservationSource';
 import { Tool } from '../src/app/agent/Tool';
 import { InboundMessage } from '../src/app/agent/InboundMessage';

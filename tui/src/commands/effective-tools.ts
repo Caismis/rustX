@@ -1,4 +1,4 @@
-import type { AgentInspection } from '../../../protocol/app-server/v109.ts';
+import type { AgentInspection } from '../../../protocol/app-server/v110.ts';
 
 const dependencies = 'Derived Tools · Background Bash requires all Job controls. Agent controls follow admitted profiles. MCP resource access is independent of tool selection.';
 

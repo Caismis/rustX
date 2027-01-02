@@ -4320,7 +4320,7 @@ environment, finite timeout, bounded diagnostics, and no generic
 
 ### Layer 7: Interfaces and projections
 
-[App Server v109](../src/app_server/protocol.rs) is the product protocol.
+[App Server v110](../src/app_server/protocol.rs) is the product protocol.
 The local TUI uses JSONL over stdio. Web and remote TUI use WebSocket.
 [ViewHost](../src/session_view/host.rs) provides native controls and
 observations in the server process. It has no separate client handshake
@@ -5401,7 +5401,7 @@ a smaller 512 KiB byte ceiling. Graph, value, presentation and run protections
 remain separate. Counting/bounded serialization stops before oversized encoded
 buffers grow; an expanded-JSON-footprint preflight protects typed YAML allocation.
 
-App Server v109 carries references to Workflow documents.
+App Server v110 carries references to Workflow documents.
 Connection-owned anonymous scratch receives/serves 64 KiB chunks and verifies
 length, SHA-256 and the native document before use. Content uses the same
 lossless numeric/unique-field codec; a 32 MiB encoded allowance preserves the

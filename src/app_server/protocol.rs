@@ -37,7 +37,7 @@ mod job_timeout {
 
 /// Independent of crate, journal, manifest and local stdio protocol versions.
 /// One version identifies the complete mandatory method vocabulary. No compatibility mode.
-pub const APP_SERVER_PROTOCOL_VERSION: u16 = 109;
+pub const APP_SERVER_PROTOCOL_VERSION: u16 = 110;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum JsonRpcVersion {
@@ -2710,6 +2710,12 @@ pub enum NotificationMethod {
         registration_id: String,
         target: AttachmentTarget,
         view: std::sync::Arc<crate::session_view::checkpoint::ViewCheckpoint>,
+    },
+    #[serde(rename = "session/delta")]
+    ViewDelta {
+        registration_id: String,
+        target: AttachmentTarget,
+        delta: std::sync::Arc<crate::session_view::delta::ViewDelta>,
     },
     /// Source preparation failed. This registration is fenced without consuming a Cursor;
     /// recovery requires an explicit checkpoint/subscription after the source is serviceable.

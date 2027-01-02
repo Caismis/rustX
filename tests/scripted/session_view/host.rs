@@ -332,7 +332,11 @@ async fn stalled_subscriber_converges_at_a_quiet_boundary() {
         .expect("model parks before the release");
 
     host.projection_settled().await;
-    let rustx::session_view::ViewDelivery::View(view) = stalled.try_next() else {
+    let (
+        rustx::session_view::ViewDelivery::View { view, .. }
+        | rustx::session_view::ViewDelivery::Delta { view, .. }
+    ) = stalled.try_next()
+    else {
         panic!("latest view")
     };
     assert!(matches!(

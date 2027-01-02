@@ -1,4 +1,4 @@
-import type { ContentRef, MessageBlock, ViewSnapshot, TurnProcessView } from '../../../protocol/app-server/v109';
+import type { ContentRef, MessageBlock, ViewSnapshot, TurnProcessView } from '../../../protocol/app-server/v110';
 import type { Server } from '../fixture';
 import { conversationPreferences } from '../../src/app/conversation-preferences';
 

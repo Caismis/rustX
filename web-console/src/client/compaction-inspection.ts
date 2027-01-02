@@ -1,4 +1,4 @@
-import type { CheckpointPage, ViewSources, TraceInspectionCompactionCall, TraceInspectionCompactionCalls } from '../../../protocol/app-server/v109';
+import type { CheckpointPage, ViewSources, TraceInspectionCompactionCall, TraceInspectionCompactionCalls } from '../../../protocol/app-server/v110';
 import { viewSourcesKey } from '../../../protocol/app-server/content-identity';
 
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);

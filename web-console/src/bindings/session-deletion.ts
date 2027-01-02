@@ -1,5 +1,5 @@
 import { message, type Message } from '../locale/translation';
-import type { ViewSessionDeletionResult } from '../../../protocol/app-server/v109';
+import type { ViewSessionDeletionResult } from '../../../protocol/app-server/v110';
 
 /** Product copy must preserve committed, blocked and uncertain deletion outcomes. */
 export function sessionDeletionNotice(result: ViewSessionDeletionResult): Message {

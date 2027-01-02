@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from 'vitest';
-import type { ViewSnapshot, ViewTranscriptEntry } from '../../protocol/app-server/v109';
+import type { ViewSnapshot, ViewTranscriptEntry } from '../../protocol/app-server/v110';
 import { AgentReading } from '../src/client/agent-reading';
 import { refreshTranscript, repairTranscript, replaceTranscript } from '../src/client/transcript';
 import { Server, snapshot, readingWindow } from './fixture';

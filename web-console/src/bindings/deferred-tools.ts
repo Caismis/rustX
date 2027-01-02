@@ -1,4 +1,4 @@
-import type { ViewMessageDescriptor, ViewTranscriptEntry, ViewTranscriptPage } from '../../../protocol/app-server/v109';
+import type { ViewMessageDescriptor, ViewTranscriptEntry, ViewTranscriptPage } from '../../../protocol/app-server/v110';
 import { messageDescriptor } from '../../../protocol/app-server/message-descriptor';
 import { canonicalLocatorKey } from '../../../protocol/app-server/content-identity';
 

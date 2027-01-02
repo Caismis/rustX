@@ -3,7 +3,7 @@ import { applicationReceipt, streamingText } from './fixture';
 import { afterEach, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { SessionConfiguration } from '../src/app/SessionConfiguration';
-import type { ConfigurationApplication } from '../../protocol/app-server/v109';
+import type { ConfigurationApplication } from '../../protocol/app-server/v110';
 import { RpcFailure } from '../src/client/errors';
 import { cfg3Application } from './cfg3-data';
 import { cfg3Client, cfg3Session } from './cfg3-fixture';

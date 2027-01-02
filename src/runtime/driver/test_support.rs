@@ -871,7 +871,9 @@ pub(super) fn assert_recovered_manual_publication(
     let head = after.snapshot.context.projection_head.as_ref().unwrap();
     assert_eq!(head.checkpoint_id, latest.checkpoint_id);
     assert_eq!(head.activation_id, latest.activation_id);
-    let ViewDelivery::View(view) = subscription.try_next() else {
+    let (ViewDelivery::View { view, .. } | ViewDelivery::Delta { view, .. }) =
+        subscription.try_next()
+    else {
         panic!("committed compaction view")
     };
     assert_eq!(view.cursor, after.cursor);

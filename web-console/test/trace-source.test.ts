@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import type {AttemptIdentitySource,ViewSources,TraceFieldSource} from '../../protocol/app-server/v109';
+import type {AttemptIdentitySource,ViewSources,TraceFieldSource} from '../../protocol/app-server/v110';
 import {sameTraceOwner,sameTraceStep,traceAttemptKey,traceOccurrenceKey,traceRequestAccepts} from '../../protocol/app-server/trace-identity';
 import {refreshTrace,replaceTrace,selectTrace,standaloneTraceCut,traceInterestBatches,inlineTraceDetail} from '../src/client/trace';
 import {projectTrajectory} from '../src/app/trajectory/layout';

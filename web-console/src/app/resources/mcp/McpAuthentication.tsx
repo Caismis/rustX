@@ -1,5 +1,5 @@
 import { createContext, useContext, useRef, useState } from 'react';
-import type { McpWrite, OauthAction, OauthResult, SourceTarget } from '../../../../../protocol/app-server/v109';
+import type { McpWrite, OauthAction, OauthResult, SourceTarget } from '../../../../../protocol/app-server/v110';
 import { randomUuid } from '../../../../../protocol/app-server/random';
 import { MoreHorizontalIcon } from 'lucide-react';
 import { Menu } from '../../../presentation/primitives/Menu';

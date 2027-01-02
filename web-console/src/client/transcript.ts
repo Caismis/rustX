@@ -1,6 +1,6 @@
 import { transcriptWindowReady } from './history-policy';
 import { attemptOwnerKey } from '../../../protocol/app-server/attempt-identity';
-import type { ContentBinding, ObservationReadCut, ViewSources, ConversationReadCut, ConversationWindow, ConversationWindowAt, ObservedTurn, ObservedTurnPage, ViewTranscriptEntry, ViewTranscriptPage } from '../../../protocol/app-server/v109';
+import type { ContentBinding, ObservationReadCut, ViewSources, ConversationReadCut, ConversationWindow, ConversationWindowAt, ObservedTurn, ObservedTurnPage, ViewTranscriptEntry, ViewTranscriptPage } from '../../../protocol/app-server/v110';
 import { messageDescriptor } from '../../../protocol/app-server/message-descriptor';
 import { contentRefKey } from '../../../protocol/app-server/content-identity';
 

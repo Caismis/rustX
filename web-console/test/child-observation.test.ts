@@ -1,6 +1,6 @@
 import {expect,it} from 'vitest';
 import {ChildObservation} from '../../protocol/app-server/child-observation';
-import type {AgentObservation} from '../../protocol/app-server/v109';
+import type {AgentObservation} from '../../protocol/app-server/v110';
 import {checkpoint,snapshot} from './fixture';
 
 it('T05/T18 Child repair retains Applied and ignores older views and rejects mismatched native checkpoints',()=>{

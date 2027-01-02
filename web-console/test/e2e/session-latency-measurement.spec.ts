@@ -3,7 +3,7 @@ import { startDogfood } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
 import { connectRemote, openEmptySession, closeSessionView, inspectSessionTree } from './shell-actions';
 import { recoveredThreadStatusReads, supersededHistoryReads, supersededTraceReads, type RequestTiming, type ThreadStatusTiming } from '../session-latency';
-import type { ThreadStatusEntry } from '../../../protocol/app-server/v109';
+import type { ThreadStatusEntry } from '../../../protocol/app-server/v110';
 
 type HttpTiming = { path: string; start: number; end?: number };
 type Mark = { kind: 'click' | 'selected' | 'phase'; name: string; time: number };

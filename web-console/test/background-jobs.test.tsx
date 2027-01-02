@@ -1,7 +1,7 @@
 import { jobResultItems } from '../src/bindings/jobs';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { ViewJob } from '../../protocol/app-server/v109';
+import type { ViewJob } from '../../protocol/app-server/v110';
 import { BackgroundJobsSection } from '../src/app/agent/BackgroundJobs';
 import { SessionPanel } from '../src/app/agent/SessionPanel';
 import { SessionPanelToggle } from '../src/app/agent/SessionPanelToggle';

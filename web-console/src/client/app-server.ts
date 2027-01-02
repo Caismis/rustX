@@ -2,7 +2,7 @@ import { dequal } from 'dequal/lite';
 import { retainJobProgress } from './job-observation';
 import { RecoveryBackoff } from './recovery';
 import {newerThreadStatus, statusPage, statusPageSize, ThreadStatusNotifications} from '../../../protocol/app-server/thread-status';
-import type {ThreadStatusEntry} from '../../../protocol/app-server/v109';
+import type {ThreadStatusEntry} from '../../../protocol/app-server/v110';
 import {credentialSubprotocol} from '../../../protocol/app-server/auth';
 import {randomUuid} from '../../../protocol/app-server/random';
 import { ServerCallbacks, type HostToolHandler, type ProviderRequest } from '../../../protocol/app-server/callbacks';
@@ -35,7 +35,7 @@ import type {
   TraceToolLocator, PendingInboundRef, SessionInputTarget, AttachmentTarget, GoalMutation, GoalRef, InteractionRef, InteractionResponse, MethodResult, Notification,
   Request1, Response, ViewSnapshot, ViewCheckpoint,
   UserInputBlock, UploadReceipt, UploadedFile, SessionModelConfig, ViewInteractionHeader,
-} from '../../../protocol/app-server/v109';
+} from '../../../protocol/app-server/v110';
 import { transferUpload } from '../../../protocol/app-server/upload';
 import { refreshTranscript, replaceTranscript, type TurnSelection } from './transcript';
 import { acceptedSubmission, RequestPipeline } from './request-pipeline';
@@ -564,7 +564,7 @@ export class AppServerClient {
     this.publish({ configuration: {}, configurationObservation: {}, sourceRepairs: {}, endpoint: url.href, dialOrigin: new URL(dial ?? url.href).origin, connection: transition === 'reconnect' ? 'reconnecting' : 'connecting', capabilities: undefined, error: undefined });
     committed?.();
     try {
-      const socket = this.socketFactory(dial ?? url.href, ['rustx.app-server.v109', credentialSubprotocol(token)]);
+      const socket = this.socketFactory(dial ?? url.href, ['rustx.app-server.v110', credentialSubprotocol(token)]);
       this.socket = socket;
       this.interrupted = interrupted;
       await new Promise<void>((resolve, reject) => {
@@ -588,12 +588,12 @@ export class AppServerClient {
         };
       });
       const hello = await this.request({ method: 'initialize', params: {
-        protocol_version: 109, client: { name: 'rustx-web-console', version: '0.1.0' },
+        protocol_version: 110, client: { name: 'rustx-web-console', version: '0.1.0' },
         presentation: { images: true, questionnaires: true, reviews: true },
       } }, 'initialized');
       if (!this.current(generation)) return;
-      if (!hello.authority_id || hello.protocol_version !== 109 || !hello.capabilities.multi_session || !hello.capabilities.headless_interactions || !hello.capabilities.shared_writable_clients) {
-        throw new Error('Incompatible App Server protocol or capabilities. Protocol v109 with native multi-Session, headless interactions, and shared writable admission is required.');
+      if (!hello.authority_id || hello.protocol_version !== 110 || !hello.capabilities.multi_session || !hello.capabilities.headless_interactions || !hello.capabilities.shared_writable_clients) {
+        throw new Error('Incompatible App Server protocol or capabilities. Protocol v110 with native multi-Session, headless interactions, and shared writable admission is required.');
       }
       if (this.state.authorityId && this.state.authorityId !== hello.authority_id) {
         try { this.admitAuthorityReplacement(); }
@@ -804,7 +804,7 @@ export class AppServerClient {
       if (this.hasAuxiliaryAuthority(target.session_id) && chain?.follows(registration_id) && sameTarget(chain.target, target)) this.auxiliary.segment(target, segment);
       return;
     }
-    if (!['session/view', 'session/observationUnavailable', 'session/closed'].includes(value.method) || !value.params?.target) {
+    if (!['session/view', 'session/delta', 'session/observationUnavailable', 'session/closed'].includes(value.method) || !value.params?.target) {
       this.lose(generation); return;
     }
     const target = value.params.target;
@@ -819,6 +819,24 @@ export class AppServerClient {
       const { proof } = observation;
       const chain = this.subscriptions.get(target.session_id);
       if (!chain || !chain.follows(value.params.registration_id)) return;
+      if (value.method === 'session/delta') {
+        chain.deliverDelta(
+          value.params.registration_id,
+          value.params.delta,
+          view.checkpoint,
+          checkpoint => {
+            this.applyObservation(target.session_id, checkpoint, chain.journalThrough);
+          },
+          () => {
+            if (!observation.current() || this.subscriptions.get(target.session_id) !== chain) return;
+            this.observationUnavailable(target.session_id);
+            this.lifecycles.event(target.session_id, {
+              type: 'OBSERVATION', proof, status: 'stale', error: 'Session delta gap or invalid patch; resynchronizing.',
+            });
+          },
+        );
+        return;
+      }
       try {
         if (value.method === 'session/observationUnavailable') throw new Error(value.params.message);
         chain.deliver(value.params.registration_id, value.params.view, checkpoint => {

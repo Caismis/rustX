@@ -1,4 +1,4 @@
-import type { ForegroundToolExecution, MessageBlock, ViewSnapshot, TurnProcessView } from '../../../protocol/app-server/v109';
+import type { ForegroundToolExecution, MessageBlock, ViewSnapshot, TurnProcessView } from '../../../protocol/app-server/v110';
 import type { Server } from '../fixture';
 import { workflowRun } from '../workflow-data';
 

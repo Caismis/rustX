@@ -1,5 +1,5 @@
 import { InteractionBodies } from './interaction.ts';
-import type { AppServerRequestId, AttachmentTarget, HostToolCall, HostToolResponse, InteractionRef, InteractionResponse, ViewInteractionHeader, ServerRequest } from './v109.ts';
+import type { AppServerRequestId, AttachmentTarget, HostToolCall, HostToolResponse, InteractionRef, InteractionResponse, ViewInteractionHeader, ServerRequest } from './v110.ts';
 
 type Call = ServerRequest;
 type Provider = Pick<AttachmentTarget, 'conversation_id' | 'runtime_incarnation'>;

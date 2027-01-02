@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from 'vitest';
 import { createElement } from 'react';
 import { act, cleanup, render } from '@testing-library/react';
-import type { ViewCompactionOperation, ViewCompaction } from '../../protocol/app-server/v109';
+import type { ViewCompactionOperation, ViewCompaction } from '../../protocol/app-server/v110';
 import { compactionPresentation, ContextSeat } from '../src/app/agent/ContextSeat';
 import { Server, snapshot, projectionHead } from './fixture';
 

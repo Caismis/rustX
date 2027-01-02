@@ -455,6 +455,45 @@ pub(super) fn bounded_envelope<T: Envelope>(value: &T) -> impl Serialize + '_ {
     Wire(value)
 }
 
+pub(super) fn bounded_target(
+    target: &super::protocol::AttachmentTarget,
+) -> impl Serialize + '_ {
+    struct Wire<'a>(&'a super::protocol::AttachmentTarget);
+    impl Serialize for Wire<'_> {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            let schema =
+                rustx_observation::structural_json::codec::<super::protocol::AttachmentTarget>();
+            rustx_observation::structural_json::serialize_wire(self.0, &schema, serializer)
+        }
+    }
+    Wire(target)
+}
+
+pub(crate) fn encode_view_checkpoint(
+    view: &crate::session_view::checkpoint::ViewCheckpoint,
+) -> std::io::Result<std::sync::Arc<str>> {
+    encode_wire_fragment(view)
+}
+
+pub(crate) fn encode_view_delta(
+    delta: &crate::session_view::delta::ViewDelta,
+) -> std::io::Result<std::sync::Arc<str>> {
+    encode_wire_fragment(delta)
+}
+
+fn encode_wire_fragment<T: Serialize + schemars::JsonSchema + 'static>(
+    value: &T,
+) -> std::io::Result<std::sync::Arc<str>> {
+    struct Wire<'a, T>(&'a T, &'a rustx_observation::structural_json::plan::Plan);
+    impl<T: Serialize> Serialize for Wire<'_, T> {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            rustx_observation::structural_json::serialize_wire(self.0, self.1, serializer)
+        }
+    }
+    let plan = rustx_observation::structural_json::codec::<T>();
+    super::transport::serialize_record(&Wire(value, &plan)).map(std::sync::Arc::from)
+}
+
 #[cfg(test)]
 thread_local! { static NATIVE_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 #[cfg(test)]
@@ -816,7 +855,7 @@ mod tests {
             "the complete nested public surface was audited"
         );
         let types = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("protocol/app-server/v109.ts"),
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("protocol/app-server/v110.ts"),
         )
         .unwrap();
         for domain in [

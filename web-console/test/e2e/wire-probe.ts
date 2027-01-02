@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import type { AttachmentTarget, CheckpointPage, EffectiveFieldRef, MethodResult, Notification, TraceDetail } from '../../../protocol/app-server/v109';
+import type { AttachmentTarget, CheckpointPage, EffectiveFieldRef, MethodResult, Notification, TraceDetail } from '../../../protocol/app-server/v110';
 import { domainOriginalValue } from '../../../protocol/app-server/domain-observation';
 import { sameTarget } from '../../../protocol/app-server/attachment-identity';
 import { checkpointSnapshot } from '../../../protocol/app-server/projection';
@@ -183,7 +183,7 @@ export async function wireProbe(page: Page, observer?: {
       const registration = newest.find(row => row.result?.type === 'subscribed'
         && sameTarget(row.result.target, target))?.result;
       if (!registration) return undefined;
-      let view: import('../../../protocol/app-server/v109').ViewCheckpoint | undefined = newest.find(row => {
+      let view: import('../../../protocol/app-server/v110').ViewCheckpoint | undefined = newest.find(row => {
         if (row.method !== 'session/checkpoint' || row.result?.checkpoint?.cursor !== registration.after_cursor) return false;
         const owner = requests.find(request => request.id === row.id)?.params.target;
         return owner?.conversation_id === target.conversation_id && owner.runtime_incarnation === target.runtime_incarnation;

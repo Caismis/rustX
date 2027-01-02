@@ -1,4 +1,4 @@
-import type { ViewSnapshot } from '../../../protocol/app-server/v109';
+import type { ViewSnapshot } from '../../../protocol/app-server/v110';
 import type { SessionView } from '../client/contracts';
 /** Select only canonical snapshot messages. Streaming is a separately labelled
  * server projection and disappears when its canonical identity is committed. */

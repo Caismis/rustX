@@ -1,4 +1,4 @@
-import type { ContentChunk, ContentRef } from './v109.ts';
+import type { ContentChunk, ContentRef } from './v110.ts';
 import { contentRefKey, sameContentRef } from './content-identity.ts';
 
 type RangeOwner = { cache: WeakRef<ContentCache>; key: string };

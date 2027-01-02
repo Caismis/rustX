@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { cfg3Client, cfg3Host } from './cfg3-fixture';
 import { openResourceModule, settingsReady, SettingsSurface } from './settings-harness';
 import { userSettingsTarget, workspaceSettingsTarget } from '../src/app/settings/projection';
-import type { MethodResult, SkillDisplay } from '../../protocol/app-server/v109';
+import type { MethodResult, SkillDisplay } from '../../protocol/app-server/v110';
 
 afterEach(cleanup);
 const writes = (subject: ReturnType<typeof cfg3Client>) => subject.request.mock.calls.flatMap(([op]) => op.method === 'configuration/sourceWrite' ? [op.params] : []);

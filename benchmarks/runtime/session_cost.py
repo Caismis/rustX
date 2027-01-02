@@ -56,6 +56,7 @@ class SessionCost:
         self.calls = []
         self.phases = []
         self.notifications = collections.Counter()
+        self.notification_bytes = collections.Counter()
         self.deliveries = collections.Counter()
         self.peak_pending = 0
         self.failures = set()

@@ -63,7 +63,9 @@ async fn completed(
 ) -> Arc<ViewCheckpoint> {
     tokio::time::timeout(LIVENESS, async {
         loop {
-            let ViewDelivery::View(view) = subscription.next().await else {
+            let (ViewDelivery::View { view, .. } | ViewDelivery::Delta { view, .. }) =
+                subscription.next().await
+            else {
                 panic!("latest view")
             };
             if let Some(attempt) = &view.snapshot.attempt

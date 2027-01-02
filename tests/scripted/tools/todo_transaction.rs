@@ -345,7 +345,11 @@ async fn the_projection_follows_a_committed_todo_result() {
     assert!(response.is_ok(), "{response:?}");
     tokio::time::timeout(std::time::Duration::from_secs(20), async {
         loop {
-            let rustx::session_view::ViewDelivery::View(event) = subscription.next().await else {
+            let (
+                rustx::session_view::ViewDelivery::View { view: event, .. }
+                | rustx::session_view::ViewDelivery::Delta { view: event, .. }
+            ) = subscription.next().await
+            else {
                 panic!("the subscription must stay open");
             };
             if event.snapshot.attempt.as_ref().is_some_and(|attempt| {

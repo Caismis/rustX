@@ -88,15 +88,48 @@ struct TurnWork {
     sql: std::collections::BTreeMap<&'static str, ScopeWork>,
     source_signals: usize,
     views: usize,
+    deltas: usize,
+    full_views: usize,
     max_bytes: usize,
     delivered_bytes: usize,
+    wire_bytes: usize,
     transport_bytes: usize,
     transport_payload_bytes: usize,
 }
 
-fn count_view(work: &mut TurnWork, view: &Arc<ViewCheckpoint>) {
+fn count_view(
+    work: &mut TurnWork,
+    previous: &mut Option<Arc<ViewCheckpoint>>,
+    delivery: &ViewDelivery,
+) {
+    let view = delivery.view().expect("view or delta");
     let (bytes, payload) = crate::app_server::transport::view_notification_work(view);
     work.views += 1;
+    match delivery {
+        ViewDelivery::Delta {
+            delta,
+            encoded_delta,
+            view: target,
+        } => {
+            if let Some(base) = previous.as_ref()
+                && base.cursor == delta.base_cursor
+            {
+                assert_eq!(
+                    delta.apply(base).expect("real turn delta applies cleanly"),
+                    **target,
+                    "real turn delta round-trip mismatch"
+                );
+            }
+            work.deltas += 1;
+            work.wire_bytes += encoded_delta.len();
+        }
+        ViewDelivery::View { encoded_view, .. } => {
+            work.full_views += 1;
+            work.wire_bytes += encoded_view.len();
+        }
+        _ => unreachable!(),
+    }
+    *previous = Some(Arc::clone(view));
     work.max_bytes = work.max_bytes.max(bytes);
     work.transport_bytes += bytes;
     work.transport_payload_bytes += payload;
@@ -132,11 +165,16 @@ async fn measure_turns(tool: bool) -> TurnWork {
     let initial = fixture.host.checkpoint().unwrap();
     let subscription = attachment.subscribe_view(initial.cursor).unwrap();
     let mut work = TurnWork::default();
+    let mut previous = None;
     let mut initial_signals = 0;
     for turn in 0..turns {
         if turn == WARM_TURNS {
             fixture.host.projection_settled().await;
-            while let ViewDelivery::View(_) = subscription.try_next() {}
+            while let delivery @ (ViewDelivery::View { .. } | ViewDelivery::Delta { .. }) =
+                subscription.try_next()
+            {
+                previous = delivery.view().cloned();
+            }
             store.begin_shared_query_work();
 
             work = TurnWork::default();
@@ -149,10 +187,9 @@ async fn measure_turns(tool: bool) -> TurnWork {
             .unwrap();
         tokio::time::timeout(STREAM_LIVENESS_GUARD, async {
             loop {
-                let ViewDelivery::View(view) = subscription.next().await else {
-                    panic!("turn view")
-                };
-                count_view(&mut work, &view);
+                let delivery = subscription.next().await;
+                let view = delivery.view().expect("turn view").clone();
+                count_view(&mut work, &mut previous, &delivery);
                 if settled(&view) {
                     break;
                 }
@@ -161,8 +198,10 @@ async fn measure_turns(tool: bool) -> TurnWork {
         .await
         .unwrap();
         fixture.host.projection_settled().await;
-        while let ViewDelivery::View(view) = subscription.try_next() {
-            count_view(&mut work, &view);
+        while let delivery @ (ViewDelivery::View { .. } | ViewDelivery::Delta { .. }) =
+            subscription.try_next()
+        {
+            count_view(&mut work, &mut previous, &delivery);
         }
     }
     for (scope, measured) in query_work::take_shared() {
@@ -206,8 +245,11 @@ fn report(kind: &str, work: &TurnWork) {
         }
     }
     eprintln!(
-        "{kind} turn work views/turn={:.2} delivered_json_bytes/turn={:.1} transport_json_bytes/turn={:.1} transport_payload_bytes/turn={:.1} max_frame_bytes={}",
+        "{kind} turn work views/turn={:.2} (deltas/turn={:.2} full/turn={:.2}) wire_bytes/turn={:.1} delivered_json_bytes/turn={:.1} transport_json_bytes/turn={:.1} transport_payload_bytes/turn={:.1} max_frame_bytes={}",
         per_turn(work.views as f64),
+        per_turn(work.deltas as f64),
+        per_turn(work.full_views as f64),
+        per_turn(work.wire_bytes as f64),
         per_turn(work.delivered_bytes as f64),
         per_turn(work.transport_bytes as f64),
         per_turn(work.transport_payload_bytes as f64),

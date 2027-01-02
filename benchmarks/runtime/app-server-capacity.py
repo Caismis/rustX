@@ -78,6 +78,293 @@ class ObservationFailure(AssertionError):
     pass
 
 
+def _apply_option_patch(patch):
+    return None if patch['type'] == 'clear' else patch['value']
+
+
+def _apply_collections_patch(patch, base):
+    if patch['type'] == 'replace':
+        return list(patch['items'])
+    remove = set(patch.get('remove') or ())
+    upsert = patch.get('upsert') or ()
+    if not remove and not upsert:
+        return base
+    items = [item for item in base if item['domain'] not in remove]
+    for entry in upsert:
+        domain = entry['domain']
+        for idx, existing in enumerate(items):
+            if existing['domain'] == domain:
+                updated = dict(existing)
+                for key in ('revision', 'total', 'loaded'):
+                    if entry.get(key) is not None:
+                        updated[key] = entry[key]
+                if entry.get('next_offset') is not None:
+                    updated['next_offset'] = _apply_option_patch(entry['next_offset'])
+                items[idx] = updated
+                break
+        else:
+            for key in ('revision', 'total', 'loaded', 'next_offset'):
+                if entry.get(key) is None:
+                    raise ObservationFailure(f'new collection frontier {domain} missing {key}')
+            items.append({
+                'domain': domain,
+                'revision': entry['revision'],
+                'total': entry['total'],
+                'loaded': entry['loaded'],
+                'next_offset': _apply_option_patch(entry['next_offset']),
+            })
+    items.sort(key=lambda item: item['domain'])
+    return items
+
+
+def _apply_read_cut_patch(patch, base):
+    if patch['type'] == 'replace':
+        return patch['value']
+    next_cut = dict(base)
+    if patch.get('through') is not None:
+        next_cut['through'] = patch['through']
+    for key in ('canonical_foreground', 'live', 'source_cut'):
+        if patch.get(key) is not None:
+            next_cut[key] = _apply_option_patch(patch[key])
+    rev_remove = patch.get('domain_revisions_remove') or ()
+    rev_upsert = patch.get('domain_revisions_upsert') or {}
+    if rev_remove or rev_upsert:
+        revs = dict(base['domain_revisions'])
+        for key in rev_remove:
+            revs.pop(key, None)
+        revs.update(rev_upsert)
+        next_cut['domain_revisions'] = revs
+    cut_remove = patch.get('collection_cuts_remove') or ()
+    cut_upsert = patch.get('collection_cuts_upsert') or {}
+    if cut_remove or cut_upsert:
+        cuts = dict(base['collection_cuts'])
+        for key in cut_remove:
+            cuts.pop(key, None)
+        cuts.update(cut_upsert)
+        next_cut['collection_cuts'] = cuts
+    return next_cut
+
+
+def _rebase_transcript_content(base, drop):
+    rebased = []
+    for binding in base:
+        path = binding['path']
+        if len(path) < 2 or path[0] != 'entries':
+            raise ObservationFailure('non-entry binding in transcript.content')
+        raw = path[1]
+        if not raw.isdigit() or str(int(raw)) != raw:
+            raise ObservationFailure('non-canonical entry index in transcript.content')
+        index = int(raw)
+        if index < drop:
+            continue
+        updated_path = list(path)
+        updated_path[1] = str(index - drop)
+        updated = dict(binding)
+        updated['path'] = updated_path
+        rebased.append(updated)
+    return rebased
+
+
+def _derive_transcript_content(entries, descriptors, start):
+    derived = []
+    for entry_index in range(start, len(entries)):
+        entry = entries[entry_index]
+        descriptor = next(
+            (d for d in descriptors if d.get('transcript_cursor') == entry['cursor']),
+            None,
+        )
+        if descriptor is None:
+            continue
+        for binding in descriptor.get('content') or ():
+            if not binding['path']:
+                raise ObservationFailure('descriptor content missing path')
+            derived_binding = {
+                'path': ['entries', str(entry_index), 'item', 'message', *binding['path'][1:]],
+                'content_ref': binding['content_ref'],
+                'deferred': binding['deferred'],
+            }
+            if 'source_path' in binding:
+                derived_binding['source_path'] = binding['source_path']
+            derived.append(derived_binding)
+    return derived
+
+
+def _trailing_transcript_messages(entries, take):
+    if take == 0:
+        return []
+    messages = []
+    for entry in reversed(entries):
+        item = entry['item']
+        if item.get('type') == 'message':
+            messages.append(item['message'])
+            if len(messages) == take:
+                break
+    messages.reverse()
+    return messages
+
+
+def _apply_shift_patch(patch, base, label):
+    if patch['type'] == 'replace':
+        return list(patch['items'])
+    drop = patch['drop']
+    if drop < 0 or drop > len(base):
+        raise ObservationFailure(f'{label} shift drop exceeds base length')
+    return list(base[drop:]) + list(patch.get('append') or ())
+
+
+def _apply_in_flight_patch(patch, base):
+    if patch['type'] == 'replace':
+        return patch.get('value')
+    if base is None:
+        raise ObservationFailure('in_flight patch applied to absent in_flight')
+    next_flight = dict(base)
+    if patch.get('request_id') is not None:
+        next_flight['request_id'] = _apply_option_patch(patch['request_id'])
+    if patch.get('message_id') is not None:
+        next_flight['message_id'] = patch['message_id']
+    blocks_patch = patch.get('blocks')
+    if blocks_patch is not None:
+        if blocks_patch['type'] == 'replace':
+            next_flight['blocks'] = list(blocks_patch['items'])
+        else:
+            base_blocks = base.get('blocks') or []
+            keep = blocks_patch['keep']
+            if keep < 0 or keep > len(base_blocks):
+                raise ObservationFailure('in_flight blocks keep exceeds base length')
+            next_blocks = list(base_blocks[:keep])
+            for update in blocks_patch.get('updates') or ():
+                idx = update['index']
+                if idx < 0 or idx >= len(next_blocks):
+                    raise ObservationFailure('in_flight block update index out of bounds')
+                bp = update['patch']
+                if bp['type'] == 'replace':
+                    next_blocks[idx] = bp['block']
+                elif bp['type'] == 'text_append':
+                    target = next_blocks[idx]
+                    if target.get('type') not in ('text', 'reasoning', 'refusal') or target['block_index'] != bp['block_index']:
+                        raise ObservationFailure('in_flight text_append mismatch')
+                    updated = dict(target)
+                    updated['text'] = target['text'] + bp['append']
+                    next_blocks[idx] = updated
+                elif bp['type'] == 'arguments_append':
+                    target = next_blocks[idx]
+                    if target.get('type') != 'tool_call' or target['block_index'] != bp['block_index']:
+                        raise ObservationFailure('in_flight arguments_append mismatch')
+                    updated = dict(target)
+                    updated['arguments'] = target['arguments'] + bp['append']
+                    next_blocks[idx] = updated
+                else:
+                    raise ObservationFailure(f"unknown in_flight block patch {bp['type']}")
+            next_blocks.extend(blocks_patch.get('append') or ())
+            next_flight['blocks'] = next_blocks
+    return next_flight
+
+
+def _apply_attempt_patch(patch, base):
+    if patch['type'] == 'replace':
+        return patch.get('value')
+    if base is None:
+        raise ObservationFailure('attempt patch applied to absent attempt')
+    next_attempt = dict(base)
+    for key in ('attempt_id', 'attempt_id_source', 'last_usage', 'model', 'execution_settings'):
+        if patch.get(key) is not None:
+            next_attempt[key] = _apply_option_patch(patch[key])
+    for key in ('phase', 'turn', 'foreground'):
+        if patch.get(key) is not None:
+            next_attempt[key] = patch[key]
+    if patch.get('in_flight') is not None:
+        next_attempt['in_flight'] = _apply_in_flight_patch(patch['in_flight'], base.get('in_flight'))
+    return next_attempt
+
+
+def apply_view_delta(current, delta):
+    if delta['base_cursor'] != current['cursor']:
+        raise ObservationFailure(f"delta base cursor mismatch: expected {delta['base_cursor']}, got {current['cursor']}")
+    if int(delta['cursor']) <= int(current['cursor']):
+        raise ObservationFailure(f"delta cursor {delta['cursor']} does not advance past {current['cursor']}")
+    next_cut = _apply_read_cut_patch(delta['read_cut'], current['read_cut']) if delta.get('read_cut') is not None else current['read_cut']
+    next_collections = _apply_collections_patch(delta['collections'], current['collections']) if delta.get('collections') is not None else current['collections']
+    next_content = delta['content'] if delta.get('content') is not None else current['content']
+    snap_patch = delta.get('snapshot')
+    if snap_patch is None:
+        next_snapshot = current['snapshot']
+    else:
+        base_snap = current['snapshot']
+        next_snapshot = dict(base_snap)
+        for key in ('settings_evidence', 'workflows', 'conversation_id', 'shutting_down', 'effective_approval_mode',
+                    'trace_updates', 'inbound', 'pending_interactions', 'jobs', 'agents', 'statuses', 'context',
+                    'capabilities', 'resources'):
+            if snap_patch.get(key) is not None:
+                next_snapshot[key] = snap_patch[key]
+        for key in ('effective_plugins', 'durability_failure', 'model', 'model_status', 'todos', 'goal'):
+            if snap_patch.get(key) is not None:
+                next_snapshot[key] = _apply_option_patch(snap_patch[key])
+        if snap_patch.get('message_descriptors') is not None:
+            next_snapshot['message_descriptors'] = _apply_shift_patch(
+                snap_patch['message_descriptors'], base_snap['message_descriptors'], 'message_descriptors')
+        if snap_patch.get('transcript') is not None:
+            tp = snap_patch['transcript']
+            base_tr = base_snap['transcript']
+            next_tr = dict(base_tr)
+            for key in ('model_recovery', 'inherited_through', 'statistics', 'next_cursor'):
+                if tp.get(key) is not None:
+                    next_tr[key] = _apply_option_patch(tp[key])
+            if tp.get('source_cut') is not None:
+                sc = tp['source_cut']
+                next_tr['source_cut'] = next_cut.get('source_cut') if sc['type'] == 'same_as_read_cut' else sc.get('value')
+            if tp.get('collections') is not None:
+                next_tr['collections'] = _apply_collections_patch(tp['collections'], base_tr.get('collections') or [])
+            if tp.get('deferred_entries') is not None:
+                next_tr['deferred_entries'] = tp['deferred_entries']
+            if tp.get('entries') is not None:
+                next_tr['entries'] = _apply_shift_patch(tp['entries'], base_tr.get('entries') or [], 'transcript.entries')
+            if tp.get('content') is not None:
+                cp = tp['content']
+                if cp['type'] == 'replace':
+                    next_tr['content'] = list(cp['items'])
+                elif cp['type'] == 'shift_rebase':
+                    next_tr['content'] = _rebase_transcript_content(base_tr.get('content') or [], cp['drop']) + list(cp.get('append') or ())
+                elif cp['type'] == 'shift_from_descriptors':
+                    rebased = _rebase_transcript_content(base_tr.get('content') or [], cp['drop'])
+                    derived = _derive_transcript_content(next_tr.get('entries') or [], next_snapshot['message_descriptors'], cp['start'])
+                    next_tr['content'] = rebased + derived
+                else:
+                    raise ObservationFailure(f"unknown transcript.content patch {cp['type']}")
+            next_snapshot['transcript'] = next_tr
+        if snap_patch.get('messages') is not None:
+            mp = snap_patch['messages']
+            if mp['type'] == 'shift_from_transcript':
+                drop, take = mp['drop'], mp['take']
+                if drop < 0 or drop > len(base_snap['messages']):
+                    raise ObservationFailure('messages shift drop exceeds base length')
+                derived = _trailing_transcript_messages(next_snapshot['transcript'].get('entries') or [], take)
+                if len(derived) != take:
+                    raise ObservationFailure(f'transcript contains only {len(derived)} messages, expected {take}')
+                next_snapshot['messages'] = list(base_snap['messages'][drop:]) + derived
+            else:
+                next_snapshot['messages'] = _apply_shift_patch(mp, base_snap['messages'], 'messages')
+        if snap_patch.get('trace') is not None:
+            trp = snap_patch['trace']
+            next_trace = dict(base_snap['trace'])
+            for key in ('read_cut', 'next_cursor'):
+                if trp.get(key) is not None:
+                    next_trace[key] = _apply_option_patch(trp[key])
+            for key in ('records', 'updates'):
+                if trp.get(key) is not None:
+                    next_trace[key] = trp[key]
+            next_snapshot['trace'] = next_trace
+        if snap_patch.get('attempt') is not None:
+            next_snapshot['attempt'] = _apply_attempt_patch(snap_patch['attempt'], base_snap.get('attempt'))
+    return {
+        **current,
+        'cursor': delta['cursor'],
+        'read_cut': next_cut,
+        'collections': next_collections,
+        'content': next_content,
+        'snapshot': next_snapshot,
+    }
+
+
 class Client:
     def __init__(self, ws, path, cost):
         self.cost = cost
@@ -85,6 +372,7 @@ class Client:
         self.sequence = 0
         self.pending = {}
         self.subscriptions = {}
+        self.checkpoints = {}
         self.progress = {}
         self.changed = collections.defaultdict(asyncio.Event)
         self.ordinary = asyncio.Semaphore(6)
@@ -106,15 +394,7 @@ class Client:
         assert initialized['type'] == 'initialized', initialized
         return self
 
-    def observe(self, params):
-        target, view = params['target'], params['view']
-        thread = target['conversation_id']
-        registration = self.subscriptions.get(thread)
-        if not registration or registration['target'] != target or registration['registration_id'] != params['registration_id']:
-            return
-        if int(view['cursor']) <= int(registration['after_cursor']):
-            return
-        registration['after_cursor'] = view['cursor']
+    def _record_view(self, thread, view):
         snapshot = view['snapshot']
         attempt = snapshot.get('attempt')
         if not attempt:
@@ -136,6 +416,34 @@ class Client:
             progress.setdefault('settled', now)
         self.changed[thread].set()
 
+    def observe(self, params):
+        target, view = params['target'], params['view']
+        thread = target['conversation_id']
+        registration = self.subscriptions.get(thread)
+        if not registration or registration['target'] != target or registration['registration_id'] != params['registration_id']:
+            return
+        if int(view['cursor']) <= int(registration['after_cursor']):
+            return
+        registration['after_cursor'] = view['cursor']
+        self.checkpoints[thread] = view
+        self._record_view(thread, view)
+
+    def observe_delta(self, params):
+        target, delta = params['target'], params['delta']
+        thread = target['conversation_id']
+        registration = self.subscriptions.get(thread)
+        if not registration or registration['target'] != target or registration['registration_id'] != params['registration_id']:
+            return
+        if int(delta['cursor']) <= int(registration['after_cursor']):
+            return
+        current = self.checkpoints.get(thread)
+        if current is None or delta['base_cursor'] != registration['after_cursor']:
+            raise ObservationFailure('session/delta gap')
+        view = apply_view_delta(current, delta)
+        registration['after_cursor'] = delta['cursor']
+        self.checkpoints[thread] = view
+        self._record_view(thread, view)
+
     async def wait_for_turn(self, thread, identity, field, timeout):
         async with asyncio.timeout(timeout):
             while True:
@@ -150,10 +458,13 @@ class Client:
         self.cost.deliveries[method] += 1
         self.cost.notifications['frames'] += 1
         self.cost.notifications['bytes'] += size
+        self.cost.notification_bytes[method] += size
         if method == 'thread/status/changed':
             self.cost.status(self.path.stem, value['params'], time.monotonic_ns())
         elif method == 'session/view':
             self.observe(value['params'])
+        elif method == 'session/delta':
+            self.observe_delta(value['params'])
         elif method == 'session/observationUnavailable':
             if not self.pending:
                 self.cost.call(method, self.path.stem, time.monotonic_ns(), 0, 0,
@@ -169,6 +480,9 @@ class Client:
                         future, method, start, sent = self.pending.pop(value['id'])
                         self.cost.call(method, self.path.stem, start, sent, len(raw.encode()), value.get('error'))
                         log.write(json.dumps({'id': value['id'], 'method': method, 'ok': 'error' not in value}) + '\n')
+                        if method == 'session/checkpoint' and 'result' in value:
+                            cp = value['result']['checkpoint']
+                            self.checkpoints[cp['read_cut']['conversation_id']] = cp
                         if method == 'session/subscribe' and 'result' in value:
                             receipt = value['result']
                             self.subscriptions[receipt['target']['conversation_id']] = receipt.copy()

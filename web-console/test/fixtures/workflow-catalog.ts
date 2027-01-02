@@ -1,5 +1,5 @@
 import { childConversation, type Server } from '../fixture';
-import type { ViewSnapshot } from '../../../protocol/app-server/v109';
+import type { ViewSnapshot } from '../../../protocol/app-server/v110';
 import { installWorkflowChildStatus, workflowCatalogSnapshot, workflowChildHeader } from '../workflow-catalog-data';
 import { agentMetrics } from '../agent-statistics-fixture';
 

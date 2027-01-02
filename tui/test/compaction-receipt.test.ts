@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
-import type { ViewCompaction } from '../../protocol/app-server/v109.ts';
+import type { ViewCompaction } from '../../protocol/app-server/v110.ts';
 import { harness, nextRequest } from './support/app-server-harness.ts';
 import { paramsOf } from './support/app-server-peer.ts';
 import { snapshot } from './support/fixtures.ts';

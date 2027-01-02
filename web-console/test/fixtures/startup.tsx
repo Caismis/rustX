@@ -25,7 +25,7 @@ import { Server, snapshot, checkpoint, childConversation, readingWindow } from '
 import { cfg3Source, cfg3Effective } from '../cfg3-data';
 import { traceRecord, traceTool, requestDetail, toolDetail } from '../trace-fixture';
 import { RpcFailure } from '../../src/client/errors';
-import type { ViewSources, Request, MessageBlock, GoalSnapshot, ViewTranscriptEntry } from '../../../protocol/app-server/v109';
+import type { ViewSources, Request, MessageBlock, GoalSnapshot, ViewTranscriptEntry } from '../../../protocol/app-server/v110';
 import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';
 import '../../src/presentation/theme/typography.css';

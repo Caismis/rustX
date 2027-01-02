@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
-import type { ViewCheckpoint } from '../../protocol/app-server/v109.ts';
+import type { ViewCheckpoint } from '../../protocol/app-server/v110.ts';
 import { AppServerSession } from '../src/app-server/session.ts';
 import { harness, nextRequest } from './support/app-server-harness.ts';
 import { checkpoint, sessionView, snapshot } from './support/fixtures.ts';

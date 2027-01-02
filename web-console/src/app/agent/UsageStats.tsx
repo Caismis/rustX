@@ -1,5 +1,5 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source-derived; see PROVENANCE.md. */
-import type { ViewContextOccupancy, ConversationStatistics, ModelUsage } from '../../../../protocol/app-server/v109';
+import type { ViewContextOccupancy, ConversationStatistics, ModelUsage } from '../../../../protocol/app-server/v110';
 import { useTransition } from 'react';
 import type { Translate } from '../../locale/translation';
 import { useTranslation } from '../../locale/react';

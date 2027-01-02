@@ -11,7 +11,8 @@ use super::ReadDemand;
 use super::in_flight::inline_prefix;
 use super::shared_snapshot::CowDomain;
 use super::{
-    ApprovalMode, Arc, ContentMetadata, ConversationId, DomainSources, ForegroundResultContent,
+    ApprovalMode, Arc, CheckpointSeed, ContentMetadata, ConversationId, DomainSources,
+    ForegroundResultContent,
     InboundDiagnostics, LiveProjection, MessageBlock, NativePublicationState,
     ObservationSourceState, PreparedDurableToolReading, SessionModelView, SharedSnapshot,
     ViewAttempt, ViewContext, ViewCursor, agent_view, background_view, inbound_item_view,
@@ -71,6 +72,7 @@ impl LiveProjection {
             activation_id: None,
             batch: super::PublicationBatch::default(),
             published_seed: None,
+            seed_ring: std::collections::VecDeque::new(),
             seen_activations: std::collections::HashSet::new(),
             journal_through: 0,
             native_canonical_highwater: 0,
@@ -397,10 +399,41 @@ impl LiveProjection {
         self.activation_id.as_ref()
     }
 
+    pub(super) fn record_seed(&mut self, seed: Arc<CheckpointSeed>) {
+        if self
+            .seed_ring
+            .back()
+            .is_some_and(|back| back.cursor == seed.cursor)
+        {
+            if let Some(back) = self.seed_ring.back()
+                && Arc::ptr_eq(back, &seed)
+            {
+                return;
+            }
+            // Same cursor was replaced by a different seed; drop it so no delta
+            // is ever computed against the overwritten version.
+            self.seed_ring.pop_back();
+            return;
+        }
+        if self
+            .seed_ring
+            .back()
+            .is_some_and(|back| seed.cursor < back.cursor)
+        {
+            return;
+        }
+        self.seed_ring.push_back(seed);
+        while self.seed_ring.len() > super::SEED_RING_CAPACITY {
+            self.seed_ring.pop_front();
+        }
+    }
+
     pub(crate) fn initialize_publication_view(&mut self) {
         let cut = self.working_read_cut();
         self.snapshot.trace.stamp_cut(&cut);
-        self.published_seed = Some(Arc::new(self.capture_seed_at(cut)));
+        let seed = Arc::new(self.capture_seed_at(cut));
+        self.record_seed(Arc::clone(&seed));
+        self.published_seed = Some(seed);
         self.publish_output();
     }
 }

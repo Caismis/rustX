@@ -150,7 +150,9 @@ impl Issue459Observations {
         resources: crate::runtime::identity::RuntimeResourceRevision,
     ) {
         loop {
-            let crate::session_view::ViewDelivery::View(view) = self.subscription.next().await
+            let (crate::session_view::ViewDelivery::View { view, .. }
+            | crate::session_view::ViewDelivery::Delta { view, .. }) =
+                self.subscription.next().await
             else {
                 panic!("observation stream ended")
             };

@@ -25,7 +25,8 @@ async fn current_view(
     tokio::time::timeout(std::time::Duration::from_mins(2), async {
         loop {
             let delivery = subscription.next().await;
-            let ViewDelivery::View(view) = delivery else {
+            let (ViewDelivery::View { view, .. } | ViewDelivery::Delta { view, .. }) = delivery
+            else {
                 panic!("expected current view, got {delivery:?}")
             };
             if matches(&view) {

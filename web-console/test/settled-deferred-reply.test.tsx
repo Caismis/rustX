@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
-import type { ContentBinding, ContentRef, ViewSnapshot, TurnProcessView } from '../../protocol/app-server/v109';
+import type { ContentBinding, ContentRef, ViewSnapshot, TurnProcessView } from '../../protocol/app-server/v110';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { JournalSourceProvider } from '../src/app/agent/ObservationSource';
 import { Server, checkpoint, readCut, snapshot } from './fixture';

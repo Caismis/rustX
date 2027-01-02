@@ -1,4 +1,4 @@
-import type { AttachmentTarget, ViewToolOccurrence } from '../../../protocol/app-server/v109';
+import type { AttachmentTarget, ViewToolOccurrence } from '../../../protocol/app-server/v110';
 import { FILE_PREVIEW_LIMITS, type FileBytes, type FileReadOptions } from '../../shared/file-preview';
 import { WorkspaceHostError } from '../../shared/workspaces/host';
 import type { ConnectionRequest } from './contracts';

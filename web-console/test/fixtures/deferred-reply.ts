@@ -1,4 +1,4 @@
-import type { ContentRef, ViewSnapshot } from '../../../protocol/app-server/v109';
+import type { ContentRef, ViewSnapshot } from '../../../protocol/app-server/v110';
 import { checkpoint, type Server } from '../fixture';
 import { messageSource } from '../../../protocol/app-server/content-identity';
 

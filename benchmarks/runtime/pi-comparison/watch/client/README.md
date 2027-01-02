@@ -1,6 +1,6 @@
 # rustX Web console store benchmark
 
-Run from the checkout root with a matching v109 binary, Python 3.12 with websockets,
+Run from the checkout root with a matching v110 binary, Python 3.12 with websockets,
 Node 26 and web-console's installed dependencies. The launcher imports the existing
 pi-comparison fixtures and uses the local jiti executable. Each run creates a new
 temporary home, local workspace, HTTP model fixture and loopback App Server.

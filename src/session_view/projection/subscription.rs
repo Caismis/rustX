@@ -145,7 +145,23 @@ impl LiveProjection {
         let subscriber = &mut self.subscribers[index];
         subscriber.coalescing = delivery != Delivery::Native;
         subscriber.consumed = self.cursor;
-        SubscriberPoll::View(self.checkpoint_seed())
+        let target = self.checkpoint_seed();
+        if self
+            .seed_ring
+            .back()
+            .is_none_or(|back| back.cursor != target.cursor)
+        {
+            self.record_seed(Arc::clone(&target));
+        }
+        let base = (consumed.get() > 0)
+            .then(|| {
+                self.seed_ring
+                    .iter()
+                    .find(|seed| seed.cursor == consumed)
+                    .cloned()
+            })
+            .flatten();
+        SubscriberPoll::Deliver { base, target }
     }
 
     pub(crate) fn remove_subscriber(&mut self, subscriber_id: u64) {

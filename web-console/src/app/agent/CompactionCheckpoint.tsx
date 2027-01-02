@@ -1,4 +1,4 @@
-import type { LiveProjectionHeadView } from '../../../../protocol/app-server/v109';
+import type { LiveProjectionHeadView } from '../../../../protocol/app-server/v110';
 import { useTranslation } from '../../locale/react';
 import { CompactionMessage } from '../../presentation/agent/Message';
 import { MarkdownText } from '../../presentation/markdown/MarkdownText';

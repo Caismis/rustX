@@ -1,6 +1,6 @@
 import { cleanup, render } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
-import type { MessageBlock, ViewSnapshot, ViewTranscriptEntry, UserMessageBlock } from '../../protocol/app-server/v109';
+import type { MessageBlock, ViewSnapshot, ViewTranscriptEntry, UserMessageBlock } from '../../protocol/app-server/v110';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { conversationPreferences } from '../src/app/conversation-preferences';
 import { snapshot } from './fixture';

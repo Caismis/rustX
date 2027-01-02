@@ -109,11 +109,13 @@ impl Outbound {
         })
     }
     pub(crate) fn notification(
-        (notification, registration): (
-            super::protocol::Notification,
-            Option<super::registration::Publication>,
-        ),
+        candidate: super::connection::NotificationCandidate,
     ) -> io::Result<Self> {
+        let super::connection::NotificationCandidate {
+            notification,
+            publication: registration,
+            pre_encoded,
+        } = candidate;
         let encoded = if matches!(
             notification.notification,
             super::protocol::NotificationMethod::Auxiliary { .. }
@@ -122,6 +124,17 @@ impl Outbound {
                 &notification,
                 crate::runtime::auxiliary::delivery::RESULT_RECORD_BYTES_MAX,
             )
+        } else if let Some(pre_encoded) = pre_encoded.as_deref() {
+            #[cfg(test)]
+            if let Some(result) = notification_fault::maybe_serialize(&notification) {
+                result
+            } else {
+                splice_view_notification(&notification, pre_encoded, MAX_MESSAGE_BYTES)
+            }
+            #[cfg(not(test))]
+            {
+                splice_view_notification(&notification, pre_encoded, MAX_MESSAGE_BYTES)
+            }
         } else {
             #[cfg(test)]
             {
@@ -144,15 +157,22 @@ impl Outbound {
                 service_fence: None,
             }),
             Err(error) if error.kind() == io::ErrorKind::FileTooLarge => {
-                let (
-                    super::protocol::NotificationMethod::View {
-                        registration_id,
-                        target,
-                        ..
+                let (Some((registration_id, target)), Some(registration)) = (
+                    match notification.notification {
+                        super::protocol::NotificationMethod::View {
+                            registration_id,
+                            target,
+                            ..
+                        }
+                        | super::protocol::NotificationMethod::ViewDelta {
+                            registration_id,
+                            target,
+                            ..
+                        } => Some((registration_id, target)),
+                        _ => None,
                     },
-                    Some(registration),
-                ) = (notification.notification, registration)
-                else {
+                    registration,
+                ) else {
                     return Err(error);
                 };
                 let registration = registration.oversized();
@@ -528,6 +548,65 @@ fn serialize_control_record_limit(
     }
 }
 
+pub(super) fn splice_view_notification(
+    notification: &super::protocol::Notification,
+    pre_encoded: &str,
+    limit: usize,
+) -> io::Result<String> {
+    use io::Write as _;
+    let (method, field, registration_id, target) = match &notification.notification {
+        super::protocol::NotificationMethod::View {
+            registration_id,
+            target,
+            ..
+        } => ("session/view", "view", registration_id.as_str(), target),
+        super::protocol::NotificationMethod::ViewDelta {
+            registration_id,
+            target,
+            ..
+        } => ("session/delta", "delta", registration_id.as_str(), target),
+        _ => return serialize_control_record_limit(notification, limit),
+    };
+    let mut prefix = Vec::with_capacity(256);
+    write!(
+        prefix,
+        r#"{{"jsonrpc":"2.0","method":"{method}","params":{{"registration_id":"#
+    )?;
+    serde_json::to_writer(&mut prefix, registration_id).map_err(|error| {
+        io::Error::new(
+            error.io_error_kind().unwrap_or(io::ErrorKind::InvalidData),
+            error,
+        )
+    })?;
+    prefix.extend_from_slice(br#","target":"#);
+    serde_json::to_writer(&mut prefix, &super::wire::bounded_target(target)).map_err(|error| {
+        io::Error::new(
+            error.io_error_kind().unwrap_or(io::ErrorKind::InvalidData),
+            error,
+        )
+    })?;
+    write!(prefix, r#","{field}":"#)?;
+    let total = prefix
+        .len()
+        .saturating_add(pre_encoded.len())
+        .saturating_add(2);
+    if total > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            "outbound message exceeds limit",
+        ));
+    }
+    #[cfg(feature = "issue-387-profile")]
+    crate::session_cost::ENCODES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut record = String::with_capacity(total);
+    record.push_str(
+        std::str::from_utf8(&prefix).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?,
+    );
+    record.push_str(pre_encoded);
+    record.push_str("}}");
+    Ok(record)
+}
+
 pub(super) fn serialize_record(value: &impl Serialize) -> io::Result<String> {
     serialize_record_limit(value, MAX_MESSAGE_BYTES)
 }
@@ -621,28 +700,63 @@ pub(crate) mod notification_fault {
             self.inner.flush()
         }
     }
-    pub(super) fn serialize(
+    pub(super) fn maybe_serialize(
         notification: &super::super::protocol::Notification,
-    ) -> io::Result<String> {
-        let super::super::protocol::NotificationMethod::View {
-            registration_id,
-            view,
-            ..
-        } = &notification.notification
-        else {
-            return serialize_control_record_limit(notification, MAX_MESSAGE_BYTES);
+    ) -> Option<io::Result<String>> {
+        let (registration_id, canonical_user) = match &notification.notification {
+            super::super::protocol::NotificationMethod::View {
+                registration_id,
+                view,
+                ..
+            } => (
+                registration_id,
+                view.snapshot.messages.iter().any(|message| {
+                    matches!(message, rustx_transcript::message::types::MessageBlock::User(user) if user.kind == rustx_transcript::message::types::InboundKind::Message)
+                }) || view
+                    .snapshot
+                    .message_descriptors
+                    .iter()
+                    .any(|descriptor| descriptor.role == "user" && descriptor.kind == "message"),
+            ),
+            super::super::protocol::NotificationMethod::ViewDelta {
+                registration_id,
+                delta,
+                ..
+            } => (
+                registration_id,
+                delta.snapshot.as_ref().is_some_and(|snapshot| {
+                    let msg_user = match &snapshot.messages {
+                        Some(crate::session_view::delta::MessagesPatch::Replace { items })
+                        | Some(crate::session_view::delta::MessagesPatch::Shift {
+                            append: items,
+                            ..
+                        }) => items.iter().any(|message| {
+                            matches!(message, rustx_transcript::message::types::MessageBlock::User(user) if user.kind == rustx_transcript::message::types::InboundKind::Message)
+                        }),
+                        _ => false,
+                    };
+                    let desc_user = match &snapshot.message_descriptors {
+                        Some(crate::session_view::delta::DescriptorsPatch::Replace { items })
+                        | Some(crate::session_view::delta::DescriptorsPatch::Shift {
+                            append: items,
+                            ..
+                        }) => items.iter().any(|descriptor| {
+                            descriptor.role == "user" && descriptor.kind == "message"
+                        }),
+                        None => false,
+                    };
+                    msg_user || desc_user
+                }),
+            ),
+            _ => return None,
         };
-        let canonical_user = view.snapshot.messages.iter().any(|message| matches!(message, rustx_transcript::message::types::MessageBlock::User(user) if user.kind == rustx_transcript::message::types::InboundKind::Message))
-            || view.snapshot.message_descriptors.iter().any(|descriptor| descriptor.role == "user" && descriptor.kind == "message");
         if !canonical_user {
-            return serialize_control_record_limit(notification, MAX_MESSAGE_BYTES);
+            return None;
         }
-        let Some(fault) = faults().lock().unwrap().remove(registration_id) else {
-            return serialize_control_record_limit(notification, MAX_MESSAGE_BYTES);
-        };
+        let fault = faults().lock().unwrap().remove(registration_id)?;
         fault.fired.store(true, Ordering::SeqCst);
         let mut record = Record(Vec::new(), MAX_MESSAGE_BYTES);
-        serde_json::to_writer(
+        let res = serde_json::to_writer(
             &mut Budget {
                 inner: &mut record,
                 remaining: fault.limit,
@@ -654,8 +768,14 @@ pub(crate) mod notification_fault {
                 error.io_error_kind().unwrap_or(io::ErrorKind::InvalidData),
                 error,
             )
-        })?;
-        String::from_utf8(record.0).map_err(io::Error::other)
+        });
+        Some(res.and_then(|()| String::from_utf8(record.0).map_err(io::Error::other)))
+    }
+    pub(super) fn serialize(
+        notification: &super::super::protocol::Notification,
+    ) -> io::Result<String> {
+        maybe_serialize(notification)
+            .unwrap_or_else(|| serialize_control_record_limit(notification, MAX_MESSAGE_BYTES))
     }
 }
 
@@ -906,7 +1026,12 @@ mod tests {
         };
         let expected = serialize_record_limit(&notification, MAX_MESSAGE_BYTES).unwrap();
         crate::app_server::wire::take_native_passes();
-        let outbound = Outbound::notification((notification, None)).unwrap();
+        let outbound = Outbound::notification(super::super::connection::NotificationCandidate {
+            notification,
+            publication: None,
+            pre_encoded: None,
+        })
+        .unwrap();
         assert_eq!(crate::app_server::wire::take_native_passes(), 1);
         assert_eq!(outbound.record, expected);
     }
@@ -1111,6 +1236,112 @@ mod tests {
             "refused bytes allocate nothing"
         );
         assert_eq!(record.0.len(), MAX_MESSAGE_BYTES);
+    }
+
+    #[test]
+    fn spliced_view_and_delta_match_wire_serialization_and_enforce_limit() {
+        use super::super::protocol::{
+            AttachmentTarget, JsonRpcVersion, Notification, NotificationMethod,
+        };
+        let target = AttachmentTarget {
+            node_id: crate::local_runtime::session::SessionNodeId::new(
+                "node_00000000-0000-7000-8000-000000000001",
+            ),
+            session_id: crate::local_runtime::session::SessionId::new(
+                "ses_00000000-0000-7000-8000-000000000001",
+            ),
+            conversation_id: crate::runtime::identity::ConversationId::new(
+                "conv_00000000-0000-7000-8000-000000000001",
+            ),
+            runtime_incarnation: serde_json::from_str(&u64::MAX.to_string()).unwrap(),
+            attachment_id: crate::session_view::types::AttachmentId::new("att-\"quoted\""),
+        };
+        let mut view = crate::session_view::projection::LiveProjection::new(
+            target.conversation_id.clone(),
+            Vec::new(),
+            crate::observation::capability_source::CapabilityView {
+                revision: crate::runtime::identity::CapabilityRevision::new(u64::MAX),
+                tools: Vec::new(),
+                available_tools: Vec::new(),
+                skills: Vec::new(),
+                sources: Vec::new(),
+            },
+            None,
+        )
+        .checkpoint_candidate()
+        .unwrap();
+        view.cursor = crate::session_view::ViewCursor::new(u64::MAX);
+        view.read_cut.through = u64::MAX;
+        let encoded_view = super::super::wire::encode_view_checkpoint(&view).unwrap();
+        let view_notification = Notification {
+            jsonrpc: JsonRpcVersion::V2,
+            notification: NotificationMethod::View {
+                registration_id: "reg-\"1\"".into(),
+                target: target.clone(),
+                view: Arc::new(view),
+            },
+        };
+        let spliced_view =
+            splice_view_notification(&view_notification, &encoded_view, MAX_MESSAGE_BYTES).unwrap();
+        let expected_view =
+            serialize_control_record_limit(&view_notification, MAX_MESSAGE_BYTES).unwrap();
+        assert_eq!(spliced_view, expected_view);
+        let decoded_view: Notification = serde_json::from_str(&spliced_view).unwrap();
+        assert_eq!(decoded_view, view_notification);
+
+        let delta = crate::session_view::delta::ViewDelta {
+            base_cursor: crate::session_view::ViewCursor::new(u64::MAX - 1),
+            cursor: crate::session_view::ViewCursor::new(u64::MAX),
+            content: None,
+            collections: Some(crate::session_view::delta::CollectionsPatch::Patch {
+                remove: Vec::new(),
+                upsert: vec![crate::session_view::delta::CollectionFrontierPatch {
+                    domain: "messages".into(),
+                    revision: Some(u64::MAX),
+                    total: Some(1),
+                    loaded: Some(1),
+                    next_offset: Some(crate::session_view::delta::OptionPatch::Clear),
+                }],
+            }),
+            read_cut: Some(crate::session_view::delta::ViewSourcesPatch::Patch {
+                through: Some(u64::MAX),
+                canonical_foreground: None,
+                live: None,
+                source_cut: None,
+                domain_revisions_remove: Vec::new(),
+                domain_revisions_upsert: [("attempt".to_owned(), u64::MAX)].into_iter().collect(),
+                collection_cuts_remove: Vec::new(),
+                collection_cuts_upsert: std::collections::BTreeMap::new(),
+            }),
+            snapshot: None,
+        };
+        let encoded_delta = super::super::wire::encode_view_delta(&delta).unwrap();
+        let delta_notification = Notification {
+            jsonrpc: JsonRpcVersion::V2,
+            notification: NotificationMethod::ViewDelta {
+                registration_id: "reg-\"1\"".into(),
+                target,
+                delta: Arc::new(delta),
+            },
+        };
+        let spliced_delta =
+            splice_view_notification(&delta_notification, &encoded_delta, MAX_MESSAGE_BYTES)
+                .unwrap();
+        let expected_delta =
+            serialize_control_record_limit(&delta_notification, MAX_MESSAGE_BYTES).unwrap();
+        assert_eq!(spliced_delta, expected_delta);
+        let decoded_delta: Notification = serde_json::from_str(&spliced_delta).unwrap();
+        assert_eq!(decoded_delta, delta_notification);
+
+        // O(1) limit enforcement rejects oversized splice cleanly with FileTooLarge.
+        let err =
+            splice_view_notification(&delta_notification, &encoded_delta, spliced_delta.len() - 1)
+                .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::FileTooLarge);
+        assert!(
+            splice_view_notification(&delta_notification, &encoded_delta, spliced_delta.len())
+                .is_ok()
+        );
     }
 
     fn pending_reply() -> Reply {

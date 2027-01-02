@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import type { ViewAgent } from '../../../../protocol/app-server/v109';
+import type { ViewAgent } from '../../../../protocol/app-server/v110';
 import { useTranslation } from '../../locale/react';
 import type { AppServerClient } from '../../client/app-server';
 import { useClientSelector } from '../../client/selectors';

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ViewSources, ViewDeliveryHead } from '../../../../protocol/app-server/v109';
+import type { ViewSources, ViewDeliveryHead } from '../../../../protocol/app-server/v110';
 import { deliveryHead, deliveryItemKey, deliveryPage, readDeliveryMetadata } from '../../../../protocol/app-server/delivery-observation';
 import { canActivateHistory } from '../../bindings/projection';
 import { latestTurnDeliveries, type DeliveryBatch } from '../../bindings/present';

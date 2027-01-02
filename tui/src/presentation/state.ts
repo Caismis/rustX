@@ -146,8 +146,8 @@ export interface PresentationState {
   attempt?: AttemptPresentation;
   inbound: InboundDiagnostics;
   pendingInteractions: DisplayInteraction[];
-  deferredTranscriptEntries: import("../../../protocol/app-server/v109.ts").CheckpointPageItem[];
-  messageDescriptors: import("../../../protocol/app-server/v109.ts").ViewMessageDescriptor[];
+  deferredTranscriptEntries: import("../../../protocol/app-server/v110.ts").CheckpointPageItem[];
+  messageDescriptors: import("../../../protocol/app-server/v110.ts").ViewMessageDescriptor[];
   jobs: ViewJob[];
   agents: ViewAgent[];
   /**
@@ -166,9 +166,9 @@ export interface PresentationState {
   dismissedCompactionNotices?: readonly string[];
   capabilities: CapabilityView;
   resources: ViewResources;
-  pluginSkillOrigins?: readonly import('../../../protocol/app-server/v109.ts').SkillProvenance[];
+  pluginSkillOrigins?: readonly import('../../../protocol/app-server/v110.ts').SkillProvenance[];
   sessionModel: SessionModelView | null;
-  modelStatus: import("../../../protocol/app-server/v109.ts").ViewModelStatus | null;
+  modelStatus: import("../../../protocol/app-server/v110.ts").ViewModelStatus | null;
   effectivePlugins: import("../protocol/app-server.ts").EffectivePlugins | null;
   runtimeShutdown: boolean;
   durabilityFailure: import("../protocol/app-server.ts").RuntimeDurabilityFailure | null;

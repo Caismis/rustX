@@ -871,7 +871,15 @@ pub struct ViewHostConfig {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ViewDelivery {
-    View(Arc<super::checkpoint::ViewCheckpoint>),
+    View {
+        view: Arc<super::checkpoint::ViewCheckpoint>,
+        encoded_view: Arc<str>,
+    },
+    Delta {
+        delta: Arc<super::delta::ViewDelta>,
+        encoded_delta: Arc<str>,
+        view: Arc<super::checkpoint::ViewCheckpoint>,
+    },
     Pending,
     Closed,
     /// The native source is unavailable; no cursor is consumed or skipped.
@@ -880,6 +888,16 @@ pub enum ViewDelivery {
     },
     /// The cursor space is exhausted; nothing further will be published.
     Exhausted,
+}
+
+impl ViewDelivery {
+    #[must_use]
+    pub fn view(&self) -> Option<&Arc<super::checkpoint::ViewCheckpoint>> {
+        match self {
+            Self::View { view, .. } | Self::Delta { view, .. } => Some(view),
+            _ => None,
+        }
+    }
 }
 
 struct SubscriptionInner {

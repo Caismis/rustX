@@ -1,6 +1,6 @@
 import { ContentCache } from './content-cache.ts';
 import { contentSourceKey } from './content-identity.ts';
-import type { ContentRef } from './v109.ts';
+import type { ContentRef } from './v110.ts';
 
 type Demand = {
   ref: ContentRef;

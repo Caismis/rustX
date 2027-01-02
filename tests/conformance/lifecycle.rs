@@ -303,7 +303,12 @@ async fn interactive_production_turn_still_builds_over_the_same_composition() {
         .await
         .expect("inbound accepted");
     let mut settled = false;
-    while let rustx::session_view::host::ViewDelivery::View(published) =
+    while let rustx::session_view::host::ViewDelivery::View {
+        view: published, ..
+    }
+    | rustx::session_view::host::ViewDelivery::Delta {
+        view: published, ..
+    } =
         tokio::time::timeout(std::time::Duration::from_secs(30), subscription.next())
             .await
             .expect("the observation stream stays open")

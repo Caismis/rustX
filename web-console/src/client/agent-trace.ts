@@ -1,5 +1,5 @@
 import { committedFields } from './trace-fields';
-import type { ViewSources, ViewAgent, TraceToolLocator } from '../../../protocol/app-server/v109';
+import type { ViewSources, ViewAgent, TraceToolLocator } from '../../../protocol/app-server/v110';
 import type { AppServerClient } from './app-server';
 import type { Observation } from './session-lifecycle/port';
 import {

@@ -1,4 +1,4 @@
-import type { CheckpointPage, ViewSources, CheckpointValueChunk, ViewDeliveryHead, ViewDeliveryItem, SessionFileReference } from './v109.ts';
+import type { CheckpointPage, ViewSources, CheckpointValueChunk, ViewDeliveryHead, ViewDeliveryItem, SessionFileReference } from './v110.ts';
 import { canonicalLocatorKey, viewSourcesKey } from './content-identity.ts';
 
 const uint64 = (value:unknown):bigint => {

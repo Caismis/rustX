@@ -165,7 +165,7 @@ interruption without asserting that unresolved provider work never executed.
 Primary occupancy and separately attributed Auxiliary usage retain their
 measurement provenance; absent usage is unknown.
 
-The integrated contract uses App Server v109, SQLite Session
+The integrated contract uses App Server v110, SQLite Session
 format 5 and Child IPC v48.
 Web and TUI consume the same native facts; presentation owns no policy,
 retry decision or installation permission.

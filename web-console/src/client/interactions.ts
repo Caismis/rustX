@@ -2,7 +2,7 @@ import type { ServerCallbacks } from '../../../protocol/app-server/callbacks';
 import { interactionBody, interactionRange, interactionPage, type InteractionPage } from '../../../protocol/app-server/interaction';
 import { OutcomeUncertain } from './errors';
 import { interactionKey, type ClientView, type SessionView, type ConnectionRequest } from './contracts';
-import type { AttachmentTarget, InteractionRef, InteractionResponse, ViewInteractionHeader } from '../../../protocol/app-server/v109';
+import type { AttachmentTarget, InteractionRef, InteractionResponse, ViewInteractionHeader } from '../../../protocol/app-server/v110';
 import type { SessionLifecycles } from './session-lifecycle/system';
 export interface InteractionPort {
   request: ConnectionRequest;

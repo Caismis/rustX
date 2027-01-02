@@ -188,7 +188,9 @@ pub async fn receive_until(
 ) -> Arc<ViewCheckpoint> {
     tokio::time::timeout(LIVENESS_GUARD, async {
         loop {
-            let ViewDelivery::View(view) = driver.next_view().await else {
+            let (ViewDelivery::View { view, .. } | ViewDelivery::Delta { view, .. }) =
+                driver.next_view().await
+            else {
                 panic!("closed view")
             };
             assert!(view.cursor > after);

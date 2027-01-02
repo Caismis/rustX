@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
-import type { AssistantContentBlock, ForegroundToolExecution, ViewMessageDescriptor, ViewTranscriptEntry, TurnProcessView } from '../../protocol/app-server/v109';
+import type { AssistantContentBlock, ForegroundToolExecution, ViewMessageDescriptor, ViewTranscriptEntry, TurnProcessView } from '../../protocol/app-server/v110';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { stepActivity, stepGroups } from '../src/bindings/step-groups';
 import { localeController } from '../src/locale/controller';

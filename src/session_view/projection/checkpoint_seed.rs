@@ -228,20 +228,117 @@ impl CheckpointSeed {
             .transpose()
     }
 
+    pub(crate) fn diff_owners(&self, other: &CheckpointSeed) -> super::SnapshotSameOwners {
+        let left = &self.snapshot;
+        let right = &other.snapshot;
+        let (attempt_in_flight, attempt_foreground, attempt_model, attempt_execution_settings) =
+            match (left.attempt.as_ref(), right.attempt.as_ref()) {
+                (Some(a), Some(b)) => (
+                    a.in_flight.same_owner(&b.in_flight),
+                    a.foreground.same_owner(&b.foreground),
+                    a.model.same_owner(&b.model),
+                    a.execution_settings.same_owner(&b.execution_settings),
+                ),
+                _ => (false, false, false, false),
+            };
+        let transcript_model_recovery =
+            match (&left.transcript.model_recovery, &right.transcript.model_recovery) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            };
+        super::SnapshotSameOwners {
+            effective_plugins: left.effective_plugins.same_owner(&right.effective_plugins),
+            workflows: left.workflows.same_owner(&right.workflows),
+            durability_failure: left.durability_failure.same_owner(&right.durability_failure),
+            messages: left.conversation_id == right.conversation_id
+                && left.messages.same_owner(&right.messages),
+            message_descriptors: left
+                .message_descriptors
+                .same_owner(&right.message_descriptors),
+            transcript_model_recovery,
+            transcript_content: left
+                .transcript
+                .content
+                .same_owner(&right.transcript.content),
+            transcript_collections: left
+                .transcript
+                .collections
+                .same_owner(&right.transcript.collections),
+            transcript_deferred_entries: left
+                .transcript
+                .deferred_entries
+                .same_owner(&right.transcript.deferred_entries),
+            transcript_statistics: left
+                .transcript
+                .statistics
+                .same_owner(&right.transcript.statistics),
+            transcript_entries: self.transcript_head.same_owners(&other.transcript_head)
+                && left.transcript.entries.same_owner(&right.transcript.entries),
+            trace_records: self.trace_head.same_owner(&other.trace_head)
+                && left.trace.records.same_owner(&right.trace.records),
+            trace_updates_page: left.trace.updates.same_owner(&right.trace.updates),
+            trace_updates: left.trace_updates.same_owner(&right.trace_updates),
+            attempt: left.attempt.same_owner(&right.attempt),
+            attempt_in_flight,
+            attempt_foreground,
+            attempt_model,
+            attempt_execution_settings,
+            inbound: left.inbound.same_owner(&right.inbound),
+            pending_interactions: left
+                .pending_interactions
+                .same_owner(&right.pending_interactions),
+            jobs: left.jobs.same_owner(&right.jobs),
+            agents: left.agents.same_owner(&right.agents),
+            statuses: left.statuses.same_owner(&right.statuses),
+            context: left.context.same_owner(&right.context),
+            capabilities: left.capabilities.same_owner(&right.capabilities),
+            resources: left.resources.same_owner(&right.resources),
+            model: left.model.same_owner(&right.model),
+            todos: left.todos.same_owner(&right.todos),
+            goal: left.goal.same_owner(&right.goal),
+            domain_revisions: self
+                .read_cut
+                .domain_revisions
+                .same_owner(&other.read_cut.domain_revisions),
+            collection_cuts: self
+                .read_cut
+                .collection_cuts
+                .same_owner(&other.read_cut.collection_cuts),
+        }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn checkpoint_with_read_domains(
         &self,
         store: &rustx_session::SessionReader,
     ) -> Result<super::checkpoint::ViewCheckpoint, ViewError> {
+        self.checkpoint_with_read_domains_with_eviction(store)
+            .map(|(v, _)| v)
+    }
+
+    pub(crate) fn checkpoint_with_read_domains_with_eviction(
+        &self,
+        store: &rustx_session::SessionReader,
+    ) -> Result<(super::checkpoint::ViewCheckpoint, bool), ViewError> {
         match self.load_domains(store)? {
-            Some((_, values)) => self.frozen_checkpoint(values),
-            None => self.checkpoint_candidate(),
+            Some((_, values)) => self.frozen_checkpoint_with_eviction(values),
+            None => self.checkpoint_candidate_with_eviction(),
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn frozen_checkpoint(
         &self,
         values: ReadDomainValues,
     ) -> Result<super::checkpoint::ViewCheckpoint, ViewError> {
+        self.frozen_checkpoint_with_eviction(values).map(|(v, _)| v)
+    }
+
+    pub(crate) fn frozen_checkpoint_with_eviction(
+        &self,
+        values: ReadDomainValues,
+    ) -> Result<(super::checkpoint::ViewCheckpoint, bool), ViewError> {
         let ReadDomainValues {
             messages,
             projection_head,
@@ -252,6 +349,10 @@ impl CheckpointSeed {
             ..
         } = values;
         let mut seed = self.clone();
+        seed.frozen_head = std::sync::OnceLock::new();
+        seed.display = std::sync::OnceLock::new();
+        seed.encoded_view = std::sync::OnceLock::new();
+        seed.encoded_deltas = Arc::default();
         if let Some(messages) = messages {
             messages.install(
                 &mut seed.snapshot,
@@ -270,7 +371,7 @@ impl CheckpointSeed {
         seed.snapshot.trace = crate::observation::trace::TracePage::default().into();
         seed.trace_head = super::checkpoint::PreparedTraceHead::default();
         seed.prepared = prepared_capture::PreparedCaptures::default();
-        seed.checkpoint_candidate()
+        seed.checkpoint_candidate_with_eviction()
     }
 
     #[cfg(test)]
@@ -506,14 +607,21 @@ impl CheckpointSeed {
         })
     }
 
-    pub(crate) fn checkpoint_candidate(
+    pub(crate) fn checkpoint_candidate_with_eviction(
         &self,
-    ) -> Result<super::super::checkpoint::ViewCheckpoint, ViewError> {
+    ) -> Result<(super::super::checkpoint::ViewCheckpoint, bool), ViewError> {
         let captured = self.capture_checkpoint()?;
         let fit_budget = captured.fit_budget;
         let mut checkpoint = captured.materialize();
-        super::super::checkpoint::fit_checkpoint_with_budget(&mut checkpoint, fit_budget)?;
-        Ok(checkpoint)
+        let evicted =
+            super::super::checkpoint::fit_checkpoint_with_budget(&mut checkpoint, fit_budget)?;
+        Ok((checkpoint, evicted))
+    }
+
+    pub(crate) fn checkpoint_candidate(
+        &self,
+    ) -> Result<super::super::checkpoint::ViewCheckpoint, ViewError> {
+        self.checkpoint_candidate_with_eviction().map(|(v, _)| v)
     }
 
     #[cfg(test)]

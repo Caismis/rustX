@@ -35,6 +35,8 @@ impl LiveProjection {
             preview: std::sync::OnceLock::new(),
             frozen_head: std::sync::OnceLock::new(),
             display: std::sync::OnceLock::new(),
+            encoded_view: std::sync::OnceLock::new(),
+            encoded_deltas: Arc::default(),
             prepared: prepared_capture::PreparedCaptures::default(),
             attempt_bindings: self
                 .published_seed
